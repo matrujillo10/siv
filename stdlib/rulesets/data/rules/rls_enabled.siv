@@ -1,0 +1,10 @@
+rule data.rls_enabled(require_force: Bool = false) on Data {
+  summary "Row-level security is enabled (and, on request, forced) on every tenant-scoped table"
+  docs "./docs/rls_enabled.md"
+
+  invariant {
+    for table: TenantScoped
+    assert table.rls_enabled == true
+      and (require_force == false or table.rls_forced == true)
+  }
+}

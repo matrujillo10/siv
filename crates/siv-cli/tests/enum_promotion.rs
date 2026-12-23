@@ -1,0 +1,135 @@
+//! `siv run` end to end on an entity typed only by `bind relation`: the declarative Back-end and an
+//! external formal Back-end (a real subprocess) see enum attributes in one spelling, and a value
+//! that an enum type and a `String` type read differently is an `ERROR`, never a green run.
+
+use serde_json::Value;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+/// Reports every entity whose `a` and `b` are the same text, as a Back-end author would write it.
+const CHECK_PY: &str = r#"import json, sys
+
+bad = [e["id"] for e in json.load(sys.stdin)["entities"] if e["attrs"]["a"] == e["attrs"]["b"]]
+for i in bad:
+    print(json.dumps({"kind": "finding", "entity_id": i, "message": "a equals b"}))
+print(json.dumps({"kind": "done", "status": "fail" if bad else "pass"}))
+"#;
+
+/// Runs `for i: Item assert i.a != i.b` with `--strict-coverage` over one `raw.Item` fact.
+fn run(tag: &str, binder: &str, a: &str, b: &str) -> (Option<i32>, Value) {
+    let root = std::env::temp_dir().join(format!("siv_enum_promo_{tag}_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let write = |path: &str, text: &str| {
+        let p = root.join(path);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    write(
+        "pkg/siv.ruleset.toml",
+        "[package]\nname = \"t\"\nversion = \"0.1.0\"\n[ruleset]\nmetamodel = \"metamodel.siv\"\nrules = [\"rules/differ.siv\"]\n",
+    );
+    write(
+        "pkg/metamodel.siv",
+        "metamodel M {\n  enum Status { Pending, Done }\n  entity Root { name: String }\n  entity Item { a: Status  b: Status }\n  entity Rec { a: String }\n  relation Root.owns(Item)\n  relation Root.logs(Rec)\n}\n",
+    );
+    write(
+        "pkg/rules/differ.siv",
+        "rule t.differ on M {\n  summary \"a and b differ\"\n  docs \"d.md\"\n  invariant {\n    for i: Item\n    assert i.a != i.b\n  }\n}\n",
+    );
+    write(
+        "pkg/backends/cmp/backend.toml",
+        "id = \"cmp\"\nrule = \"t.differ\"\nkind = \"formal\"\nregime = \"exact_static\"\ncommand = [\"python3\", \"check.py\"]\ntimeout_ms = 10000\n",
+    );
+    write("pkg/backends/cmp/check.py", CHECK_PY);
+    write(
+        "app/siv/deps.toml",
+        "[rulesets]\nt = { path = \"../../pkg\" }\n",
+    );
+    write(
+        "app/siv/runtime.toml",
+        "[backends.\"t/cmp\"]\ntrusted = true\n",
+    );
+    write("app/siv/ruleset.siv", "ruleset r {\n  use t.differ\n}\n");
+    write(
+        "app/siv/binder.siv",
+        &format!("binder app {{\n  bind roots: raw.Root as M.Root\n  {binder}\n}}\n"),
+    );
+    let facts = [
+        serde_json::json!({"kind": "entity", "id": "r", "type": "raw.Root", "attrs": {"name": "r"}, "source_file": "f", "line": 1}),
+        serde_json::json!({"kind": "entity", "id": "i", "type": "raw.Item", "attrs": {"a": a, "b": b}, "source_file": "f", "line": 2}),
+        serde_json::json!({"kind": "relation", "name": "raw.owns", "from": "r", "to": "i", "source_file": "f", "line": 3}),
+        serde_json::json!({"kind": "relation", "name": "raw.logs", "from": "r", "to": "i", "source_file": "f", "line": 4}),
+    ];
+    write("facts.jsonl", &facts.map(|f| f.to_string() + "\n").concat());
+
+    let siv = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_siv"))
+            .arg("--project")
+            .arg(root.join("app"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let facts_path: PathBuf = root.join("facts.jsonl");
+    let ingest = siv(&["ingest", facts_path.to_str().unwrap()]);
+    assert!(ingest.status.success(), "{tag}: {ingest:?}");
+    let out = siv(&["run", "--static", "--strict-coverage", "--format", "json"]);
+    let report = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    let _ = fs::remove_dir_all(&root);
+    (out.status.code(), report)
+}
+
+#[test]
+fn enum_spellings_of_promoted_entities_cannot_turn_a_run_green() {
+    let owns = "bind relation raw.owns as M.Root.owns";
+    let bound = "bind items: raw.Item as M.Item";
+    let owns_and_logs = format!("{owns}\n  bind relation raw.logs as M.Root.logs");
+
+    // (tag, binder, a, b, exit code, status of the rule and of each of its two Back-ends)
+    for (tag, binder, a, b, exit, status) in [
+        ("bound", bound, "Status.Pending", "Pending", 1, "FAIL"),
+        ("promoted", owns, "Status.Pending", "Pending", 1, "FAIL"),
+        (
+            "promoted_full",
+            owns,
+            "M.Status.Pending",
+            "Pending",
+            1,
+            "FAIL",
+        ),
+        ("promoted_same", owns, "Pending", "Pending", 1, "FAIL"),
+        ("promoted_other", owns, "Status.Pending", "Done", 0, "PASS"),
+        (
+            "views_agree",
+            owns_and_logs.as_str(),
+            "Pending",
+            "Status.Pending",
+            1,
+            "FAIL",
+        ),
+    ] {
+        let (code, report) = run(tag, binder, a, b);
+        let verdict = &report["verdicts"][0];
+        assert_eq!(code, Some(exit), "{tag}: {report}");
+        assert_eq!(verdict["status"], status, "{tag}: {report}");
+        assert_eq!(verdict["entities_evaluated"], 1, "{tag}: {report}");
+        assert_eq!(verdict["disagreements"], serde_json::json!([]), "{tag}");
+        let backends = verdict["backends"].as_array().unwrap();
+        assert_eq!(backends.len(), 2, "{tag}: {report}");
+        assert!(
+            backends.iter().all(|b| b["status"] == status),
+            "{tag}: {report}"
+        );
+    }
+
+    let (code, report) = run("views_differ", &owns_and_logs, "Status.Pending", "Pending");
+    assert_eq!(code, Some(3), "{report}");
+    let verdict = &report["verdicts"][0];
+    assert_eq!(verdict["status"], "ERROR", "{report}");
+    assert_eq!(verdict["errors"][0]["kind"], "data_quality", "{report}");
+    let detail = verdict["errors"][0]["stderr_excerpt"].as_str().unwrap();
+    for part in ["M.Item.a", "M.Rec.a", "'i' (f:2)", "Status.Pending"] {
+        assert!(detail.contains(part), "missing `{part}`: {detail}");
+    }
+}

@@ -1,0 +1,53 @@
+// Source-code structure as `siv-extract-scip` (stdlib/scip) extracts it from SCIP indexes.
+// Attribute and relation semantics, and the declared over-approximations of `calls`, are in
+// stdlib/scip/README.md; `stdlib/presets/code` binds the extractor's types to this metamodel.
+metamodel CodeGraph {
+  // A module: a Python module (`shop.orders`), a TypeScript file (`src/orders.ts`) or a Go
+  // package (`example.com/shop/orders`).
+  entity Module {
+    name: String
+    language: String
+    package: String
+  }
+
+  // A prefix of module names ending at a segment boundary (`shop`, `shop.domain`,
+  // `shop.domain.order`): the unit a "layer" is named by. `Namespace.contains` links it to
+  // every module whose name starts with it (the module of exactly that name included).
+  entity Namespace {
+    name: String
+    language: String
+    package: String
+  }
+
+  // A module of a package no index of the scope defines (`requests`, `fs`, `fmt`).
+  entity ExternalModule {
+    name: String
+    language: String
+    package: String
+  }
+
+  // kind: class | interface | struct | enum | type_alias | other
+  entity Type {
+    name: String
+    qualified_name: String
+    language: String
+    kind: String
+  }
+
+  // kind: function | method | constructor
+  entity Function {
+    name: String
+    qualified_name: String
+    language: String
+    kind: String
+    abstract: Bool
+  }
+
+  relation Namespace.contains(Module)
+  relation Module.imports(Module)
+  relation Module.imports_external(ExternalModule)
+  relation Module.defines_type(Type)
+  relation Module.defines_function(Function)
+  relation Type.implements(Type)
+  relation Function.calls(Function)
+}

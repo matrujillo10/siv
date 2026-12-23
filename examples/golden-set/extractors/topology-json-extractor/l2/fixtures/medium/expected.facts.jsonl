@@ -1,0 +1,6 @@
+{"kind":"header","schema_version":1}
+{"attrs":{"name":"billing-worker","tier":"worker","timeout_ms":1000},"id":"topology:billing-worker","kind":"entity","line":2,"source_file":"stack.json","type":"topology.Deployment"}
+{"attrs":{"name":"edge","timeout_ms":10000},"id":"topology:edge","kind":"entity","line":15,"source_file":"stack.json","type":"topology.Ingress"}
+{"attrs":{"name":"api-gw","tier":"gateway","timeout_ms":3000},"id":"topology:api-gw","kind":"entity","line":8,"source_file":"stack.json","type":"topology.Service"}
+{"from":"topology:edge","kind":"relation","line":15,"name":"topology.Ingress.exposes","source_file":"stack.json","to":"topology:api-gw"}
+{"from":"topology:api-gw","kind":"relation","line":8,"name":"topology.Service.fronts","source_file":"stack.json","to":"topology:billing-worker"}

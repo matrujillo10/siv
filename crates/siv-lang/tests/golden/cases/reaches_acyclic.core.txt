@@ -1,0 +1,12 @@
+rule sys.no_unauth_pii
+  core: forall ep: Sys.PublicEndpoint. forall store: Sys.PiiStore. not reaches(ep, store, via: Sys.Node.calls, avoiding: Sys.AuthGuard)
+
+rule sys.reachable_plain
+  core: forall a: Sys.Node. forall b: Sys.Node. (((a.name == "entry") and (b.name == "db")) -> reaches(a, b, via: Sys.Node.depends))
+
+rule sys.acyclic_calls
+  core: forall __acyclic_x__1: Sys.Node. not reaches(__acyclic_x__1, __acyclic_x__1, via: Sys.Node.calls)
+
+rule sys.acyclic_and_reach
+  core: forall n: Sys.Node. (((forall __acyclic_x__1: Sys.Node. not reaches(__acyclic_x__1, __acyclic_x__1, via: Sys.Node.calls)) and (forall __acyclic_x__2: Sys.Node. not reaches(__acyclic_x__2, __acyclic_x__2, via: Sys.Node.depends))) and not reaches(n, n, via: Sys.Node.calls))
+

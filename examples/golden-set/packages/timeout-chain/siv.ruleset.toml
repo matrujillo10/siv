@@ -1,0 +1,11 @@
+[package]
+name = "timeout-chain"
+version = "0.1.0"
+description = "Cross-layer timeout ordering invariants (worker < gateway < ingress)"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = [
+    "rules/ordered.siv",
+]

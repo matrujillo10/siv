@@ -1,0 +1,13 @@
+scenario lookalike_layer_name on CodeGraph expect pass {
+  // A layer is a whole module-name prefix: `domainx` is not `domain`, so its module may import adapters.
+  Namespace ns_domain { name: "domain", language: "python", package: "shop" }
+  Namespace ns_domain_x { name: "domainx", language: "python", package: "shop" }
+  Namespace ns_adapters { name: "adapters", language: "python", package: "shop" }
+  Module core { name: "domain.core", language: "python", package: "shop" }
+  Module extras { name: "domainx.extras", language: "python", package: "shop" }
+  Module sql { name: "adapters.sql", language: "python", package: "shop" }
+  ns_domain.contains(core)
+  ns_domain_x.contains(extras)
+  ns_adapters.contains(sql)
+  extras.imports(sql)
+}

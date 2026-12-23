@@ -1,0 +1,15 @@
+[package]
+name = "siv-stdlib-data"
+version = "0.1.0"
+description = "siv-stdlib Data rules: tenant isolation (tenant column, row-level security, policies) and relational hygiene (primary keys, indexed foreign keys) over SQL schemas"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = [
+    "rules/tenant_column.siv",
+    "rules/rls_enabled.siv",
+    "rules/rls_has_policy.siv",
+    "rules/primary_key.siv",
+    "rules/foreign_key_indexed.siv",
+]

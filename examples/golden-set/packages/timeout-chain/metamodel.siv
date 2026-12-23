@@ -1,0 +1,19 @@
+metamodel ServiceBoundary {
+  entity Worker {
+    name: String
+    timeout_ms: Int
+  }
+
+  entity Gateway {
+    name: String
+    timeout_ms: Int
+  }
+
+  entity Ingress {
+    name: String
+    timeout_ms: Int
+  }
+
+  relation Gateway.fronts(Worker)
+  relation Ingress.exposes(Gateway)
+}

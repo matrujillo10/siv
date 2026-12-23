@@ -1,0 +1,1 @@
+{"results":[{"check_id":"rules.badge-on-board","path":"app/users.py","start":{"line":4,"col":5,"offset":109},"end":{"line":4,"col":25,"offset":129},"extra":{"message":"A membership number reaches the display","severity":"ERROR"}}],"errors":[]}

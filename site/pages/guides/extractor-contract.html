@@ -1,0 +1,10 @@
+<h1 id="adr-012-formal-extractor-contract-schema-distribution-modes-and-extractor-toolkit">Package an extractor</h1>
+<p class="lead">An extractor declares what it reads, which facts it emits and what it can miss.</p>
+<h2 id="1-formal-extractor-package-contract">What belongs in the package?</h2>
+<dl>
+<dt><code>siv.extractor.toml</code></dt><dd>Declare the command, schema, cache scope, file patterns and blind spots.</dd>
+<dt><code>schema.siv</code></dt><dd>Define the entity and relation types the extractor emits.</dd>
+<dt><code>src/</code></dt><dd>Read the host payload and emit facts. Document assumptions in <code>README.md</code>.</dd>
+<dt><code>l2/fixtures/</code></dt><dd>Pair small, medium and large inputs with expected facts. Include cases spanning files where relevant.</dd>
+</dl>
+<p class="note">Review extractor code before trusting it. The v1 CLI does not sandbox filesystem access.</p>

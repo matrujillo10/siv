@@ -1,0 +1,66 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  labels: {app.kubernetes.io/name: api, team: payments}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app.kubernetes.io/name: api}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: api, tier: backend}
+    spec:
+      serviceAccountName: api
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: migrate
+          image: registry.example.com/api@sha256:3f2a9c0d
+          command: ["migrate", "up"]
+      containers:
+        - name: api
+          image: registry.example.com/api:latest
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add: [NET_BIND_SERVICE]
+          env:
+            - name: DB_HOST
+              valueFrom: {configMapKeyRef: {name: api-config, key: db_host}}
+            - name: DB_PASSWORD
+              valueFrom: {secretKeyRef: {name: api-db, key: password}}
+            - name: PLAIN
+              value: "not-emitted-literal-env-value"
+          envFrom:
+            - configMapRef: {name: external-config}
+          livenessProbe: {httpGet: {path: /healthz, port: 8080}}
+          readinessProbe: {httpGet: {path: /ready, port: 8080}}
+          resources:
+            requests: {cpu: 250m, memory: 256Mi}
+            limits: {cpu: "1", memory: 512Mi}
+      volumes:
+        - name: cfg
+          configMap: {name: api-config}
+        - name: host
+          hostPath: {path: /var/log}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: api
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api-config
+data:
+  db_host: db.internal
+  log_level: info
+binaryData:
+  blob: AAEC

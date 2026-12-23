@@ -1,0 +1,16 @@
+binder billing_service {
+  bind billing_workers: topology.Deployment where tier == "worker"
+    as ServiceBoundary.Worker
+
+  bind billing_gateways: topology.Service where tier == "gateway"
+    as ServiceBoundary.Gateway
+
+  bind billing_ingresses: topology.Ingress
+    as ServiceBoundary.Ingress
+
+  bind relation topology.Service.fronts
+    as ServiceBoundary.Gateway.fronts
+
+  bind relation topology.Ingress.exposes
+    as ServiceBoundary.Ingress.exposes
+}

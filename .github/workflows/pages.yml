@@ -1,0 +1,126 @@
+# Manual release only. Verify the reviewed README digest below before dispatch.
+# A Pages deployment would REPLACE the entire site, including any old source pages.
+name: SIV landing and docs
+on:
+  workflow_dispatch:
+    inputs:
+      approved_sha:
+        description: Reviewed main commit (40 lowercase hex digits)
+        required: true
+        type: string
+      inventory_sha256:
+        description: Reviewed SHA-256 of pages/inventory.tsv
+        required: true
+        type: string
+      confirm_scope:
+        description: Type PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS54 after anonymous link review and site replacement approval
+        required: true
+        type: string
+permissions: {}
+jobs:
+  build:
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check repository, event, scope and review
+        env:
+          APPROVED: ${{ inputs.approved_sha }}
+          INVENTORY: ${{ inputs.inventory_sha256 }}
+          SCOPE: ${{ inputs.confirm_scope }}
+        run: |
+          set -eu
+          test "$GITHUB_REPOSITORY" = matrujillo10/siv
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/main
+          test "$SCOPE" = PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS54
+          test "$INVENTORY" = 9e3f399b210328f5baa0e52b0fb768288cb77656ff4a276f97334d258d8d525e
+          test "${#APPROVED}" = 40
+          case "$APPROVED" in *[!0-9a-f]*) exit 1 ;; esac
+          test "$APPROVED" = "$GITHUB_SHA"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Stage only the reviewed files in a fresh directory
+        run: |
+          set -eu
+          test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"
+          python3 -IB site/build.py --docs-only --check
+          node site/test_search.cjs
+          node site/test_landing.cjs site/dist
+          python3 -IB pages/stage.py stage "$GITHUB_SHA"
+          python3 -IB pages/stage.py verify "$GITHUB_SHA"
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf
+        with:
+          name: docs54-${{ github.run_id }}-${{ github.run_attempt }}
+          path: pages-docs-output
+  deploy:
+    permissions:
+      pages: write
+      id-token: write
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Require anonymous public access and current main after any approval wait
+        id: current
+        env:
+          APPROVED: ${{ inputs.approved_sha }}
+          INVENTORY: ${{ inputs.inventory_sha256 }}
+          SCOPE: ${{ inputs.confirm_scope }}
+        run: |
+          python3 -IB - <<'PY'
+          import hashlib, http.client, json, os, re
+          def require(ok):
+              if not ok:
+                  raise SystemExit("Public repository, scope or reviewed main not confirmed")
+          def unique(pairs):
+              obj = {}
+              for k,v in pairs:
+                  require(k not in obj)
+                  obj[k] = v
+              return obj
+          def get(host, path, mime):
+              c = http.client.HTTPSConnection(host, timeout=10)
+              try:
+                  c.request("GET",path,headers={"User-Agent":"SIV-docs-review","Accept":mime})
+                  r = c.getresponse()
+                  require(r.status==200 and r.getheader("Content-Type","").split(";")[0]==mime)
+                  body = r.read(4000001)
+                  require(0<len(body)<=4000000)
+                  return body
+              finally:
+                  c.close()
+          def api(path):
+              raw = get("api.github.com","/repos/"+repo+path,"application/json")
+              return json.loads(raw.decode("utf-8"),object_pairs_hook=unique,parse_constant=lambda x:require(False))
+          repo = "matrujillo10/siv"
+          env = os.environ
+          sha = env["APPROVED"]
+          require(env["GITHUB_REPOSITORY"]==repo and env["GITHUB_REF"]=="refs/heads/main")
+          require(env["GITHUB_EVENT_NAME"]=="workflow_dispatch" and env["GITHUB_SHA"]==sha)
+          require(re.fullmatch("[0-9a-f]{40}",sha))
+          require(env["SCOPE"]=="PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS54")
+          require(env["INVENTORY"]=="9e3f399b210328f5baa0e52b0fb768288cb77656ff4a276f97334d258d8d525e")
+          meta = api("")
+          require(meta["full_name"]==repo and meta["html_url"]=="https://github.com/"+repo)
+          require(meta["private"] is False and meta["visibility"]=="public" and meta["disabled"] is False)
+          # Anonymous retrieval of reviewed bytes. Browser routes still need manual review.
+          body = get("raw.githubusercontent.com",f"/{repo}/{sha}/README.md","text/plain")
+          require(hashlib.sha256(body).hexdigest()=="6be9602e669220deb5ffe9af13309bbfcedfb6010fb2abd13a89b1b6cfcd41ee")
+          ref = api("/git/ref/heads/main")
+          require(ref["ref"]=="refs/heads/main" and ref["object"]["type"]=="commit" and ref["object"]["sha"]==sha)
+          PY
+      - id: deployment
+        if: success() && steps.current.outcome == 'success'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
+        with:
+          artifact_name: docs54-${{ github.run_id }}-${{ github.run_attempt }}

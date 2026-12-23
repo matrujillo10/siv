@@ -1,0 +1,6 @@
+rule scopes.on_a
+  core: forall n: A.Node. ((n.n > 0) and (exists y: A.Node. (A.Node.next(n, y) and (y.n > 0))))
+
+rule scopes.on_b
+  core: forall n: B.Node. ((n.n > 0) and (exists y: B.Node. (B.Node.next(n, y) and (y.n > 0))))
+

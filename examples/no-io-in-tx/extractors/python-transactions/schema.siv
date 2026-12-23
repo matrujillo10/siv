@@ -1,0 +1,17 @@
+metamodel py_tx {
+  // One node of the call graph. `kind` says what the node is:
+  //   function         - a project function or method that is part of a call chain
+  //   tx_scope         - one database transaction scope (a `with` block or a decorated function);
+  //                      it `calls` everything invoked inside the scope
+  //   external_io      - an I/O primitive matched by `options.io_calls` (requests.post, ...)
+  //   post_commit_hook - a call such as `transaction.on_commit(cb)`; the callback runs after the
+  //                      transaction, so the hook (not the scope) calls it
+  entity Callable {
+    name: String
+    module: String
+    kind: String
+    framework: String
+  }
+
+  relation Callable.calls(Callable)
+}

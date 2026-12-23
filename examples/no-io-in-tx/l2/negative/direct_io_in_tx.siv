@@ -1,0 +1,6 @@
+scenario direct_io_in_tx on Execution expect fail {
+  CallNode place_order_tx { name: "place_order (sqlalchemy transaction)", module: "app.orders", kind: "tx_scope" }
+  CallNode http_post { name: "requests.post", module: "requests", kind: "external_io" }
+
+  place_order_tx.calls(http_post)
+}

@@ -1,0 +1,9 @@
+rule enums.on_a
+  core: forall i: A.Item. ((i.status == A.Status.Active) or or((i.status == A.Status.Retired)))
+
+rule enums.on_b
+  core: forall i: B.Item. (i.status != B.Status.Archived)
+
+rule enums.qualified
+  core: forall a: A.Item. forall b: B.Item. ((a.status == A.Status.Active) -> ((b.status == B.Status.Active) and (A.Status.Retired != a.status)))
+

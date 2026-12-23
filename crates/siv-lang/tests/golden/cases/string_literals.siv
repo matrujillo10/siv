@@ -1,0 +1,42 @@
+// String literals containing dots, quotes and escapes stay strings (never enum references);
+// `in` over strings, ints and bools.
+metamodel M {
+  enum Mode { A, B }
+  entity File { path: String mode: Mode size: Int ro: Bool }
+}
+
+rule m.dotted_strings on M {
+  summary "Dots inside strings"
+  docs "d.md"
+  invariant {
+    for f: File
+    assert f.path != "M.Mode.A" and f.path != "a.b.c" and f.path != "v1.2"
+  }
+}
+
+rule m.escapes on M {
+  summary "Escapes"
+  docs "d.md"
+  invariant {
+    for f: File
+    assert f.path != "say \"hi\"" and f.path != "back\\slash" and f.path != "line\nbreak\ttab"
+  }
+}
+
+rule m.in_lists on M {
+  summary "in with strings, ints, and negatives"
+  docs "d.md"
+  invariant {
+    for f: File
+    assert f.path in ["x.y", "z"] and f.size in [-1, 0, 1] and f.ro in [true]
+  }
+}
+
+rule m.single_in on M {
+  summary "in with one-element lists"
+  docs "d.md"
+  invariant {
+    for f: File
+    assert f.size in [7] or f.path in ["only"]
+  }
+}

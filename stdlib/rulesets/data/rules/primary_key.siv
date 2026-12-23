@@ -1,0 +1,9 @@
+rule data.primary_key on Data {
+  summary "Every table has a primary key"
+  docs "./docs/primary_key.md"
+
+  invariant {
+    for table: Table
+    assert table.has_primary_key == true
+  }
+}

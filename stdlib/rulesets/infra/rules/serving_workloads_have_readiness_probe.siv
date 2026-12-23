@@ -1,0 +1,13 @@
+rule infra.serving_workloads_have_readiness_probe on Infra {
+  summary "Containers of workloads selected by a Service must declare a readiness probe"
+  docs "./docs/serving_workloads_have_readiness_probe.md"
+
+  invariant {
+    for w: Workload,
+        c: Container
+    when w.has_container(c)
+     and not c.init
+     and exists s: Service where s.selects(w)
+    assert c.has_readiness_probe
+  }
+}

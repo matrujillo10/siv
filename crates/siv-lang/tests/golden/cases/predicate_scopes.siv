@@ -1,0 +1,31 @@
+// A predicate is resolved where it is called, in the caller's metamodels: the same predicates
+// over `Node` are used from a rule on `A` and from a rule on `B`.
+metamodel A {
+  entity Node { n: Int }
+  relation Node.next(Node)
+}
+metamodel B {
+  entity Node { n: Int }
+  relation Node.next(Node)
+}
+
+predicate positive(x: Node) = x.n > 0
+predicate has_next(x: Node) = exists y: Node where x.next(y) and positive(y)
+
+rule scopes.on_a on A {
+  summary "Predicate resolved under A"
+  docs "d.md"
+  invariant {
+    for n: Node
+    assert positive(n) and has_next(n)
+  }
+}
+
+rule scopes.on_b on B {
+  summary "Predicate resolved under B"
+  docs "d.md"
+  invariant {
+    for n: Node
+    assert positive(n) and has_next(n)
+  }
+}

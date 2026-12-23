@@ -1,0 +1,12 @@
+[solver]
+binary = "z3"
+default_scope = 6
+timeout_ms = 10000
+
+[extractors.siv-extract-sql]
+targets = ["db/migrations"]
+trusted = true
+
+[extractors.topology-json-extractor]
+targets = ["topology"]
+trusted = true

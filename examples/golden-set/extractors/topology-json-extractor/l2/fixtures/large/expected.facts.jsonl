@@ -1,0 +1,8 @@
+{"kind":"header","schema_version":1}
+{"attrs":{"name":"w1","tier":"worker","timeout_ms":500},"id":"topology:w1","kind":"entity","line":2,"source_file":"workers.json","type":"topology.Deployment"}
+{"attrs":{"name":"w2","tier":"worker","timeout_ms":800},"id":"topology:w2","kind":"entity","line":12,"source_file":"workers.json","type":"topology.Deployment"}
+{"attrs":{"name":"edge1","timeout_ms":8000},"id":"topology:edge1","kind":"entity","line":9,"source_file":"edge.json","type":"topology.Ingress"}
+{"attrs":{"name":"gw1","tier":"gateway","timeout_ms":2000},"id":"topology:gw1","kind":"entity","line":2,"source_file":"edge.json","type":"topology.Service"}
+{"from":"topology:edge1","kind":"relation","line":9,"name":"topology.Ingress.exposes","source_file":"edge.json","to":"topology:gw1"}
+{"from":"topology:gw1","kind":"relation","line":2,"name":"topology.Service.fronts","source_file":"edge.json","to":"topology:w1"}
+{"from":"topology:gw1","kind":"relation","line":2,"name":"topology.Service.fronts","source_file":"edge.json","to":"topology:w2"}

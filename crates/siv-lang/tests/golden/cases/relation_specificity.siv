@@ -1,0 +1,37 @@
+// A relation declared on a parent type and on one of its subsets: a call picks the most specific
+// declaration for the receiver's type. Canonical relation names use the receiver's canonical name.
+metamodel Net {
+  entity Host { port: Int }
+  subset Edge of Host
+  subset Dmz of Edge
+  relation Host.peers(Host)
+  relation Edge.peers(Host)
+  relation Host.owns(Host)
+}
+
+rule net.host_peers on Net {
+  summary "Receiver typed as the parent"
+  docs "d.md"
+  invariant {
+    for h: Host, o: Host
+    assert not h.peers(o) or h.port > 0
+  }
+}
+
+rule net.edge_peers on Net {
+  summary "Receiver typed as the subset picks the subset's relation"
+  docs "d.md"
+  invariant {
+    for e: Edge, h: Host
+    assert not e.peers(h) or e.port > 0
+  }
+}
+
+rule net.dmz_peers on Net {
+  summary "A subset of the subset still picks the nearest declaration"
+  docs "d.md"
+  invariant {
+    for d: Dmz, h: Host
+    assert not d.peers(h) or d.owns(h)
+  }
+}

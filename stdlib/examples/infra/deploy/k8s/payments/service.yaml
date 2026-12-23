@@ -1,0 +1,32 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: payments-api
+  namespace: shop
+spec:
+  selector:
+    app: payments-api
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+# Intentional violation (infra.services_select_workloads): the exporter's pod label is
+# `payments-exporter`, so this selector matches nothing and Prometheus scrapes no endpoints.
+apiVersion: v1
+kind: Service
+metadata:
+  name: payments-metrics
+  namespace: shop
+spec:
+  selector:
+    app: payments-metrics-exporter
+  ports:
+    - port: 9102
+      targetPort: 9102
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: payments-api
+  namespace: shop
+automountServiceAccountToken: false

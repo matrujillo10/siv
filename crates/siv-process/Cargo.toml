@@ -1,0 +1,13 @@
+[package]
+name = "siv-process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Unified, hardened subprocess runner shared by extractors, formal back-ends and git (ADR-005 amendment 4)"
+
+[dependencies]
+thiserror.workspace = true
+which = "8.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

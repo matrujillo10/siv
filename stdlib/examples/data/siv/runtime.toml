@@ -1,0 +1,14 @@
+[solver]
+binary = "z3"
+default_scope = 6
+timeout_ms = 10000
+
+# siv-extract-sql is resolved on PATH (`cargo install --path stdlib/sql`). The package comes from
+# outside this project's root, so running it needs explicit consent (ADR-012): review stdlib/sql,
+# then keep this.
+[extractors.sql]
+targets = ["db/migrations"]
+trusted = true
+
+[extractors.sql.options]
+dialect = "postgres"

@@ -1,0 +1,11 @@
+rule data.tenant_column(column_name: String = "tenant_id") on Data {
+  summary "Every tenant-scoped table has a NOT NULL tenant column"
+  docs "./docs/tenant_column.md"
+
+  invariant {
+    for table: TenantScoped
+    assert exists col: Column where table.has_column(col)
+      and col.name == column_name
+      and col.nullable == false
+  }
+}

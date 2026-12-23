@@ -1,0 +1,6 @@
+<h1 id="siv-extract-k8s-kubernetes-manifests-for-siv-siv-stdlib-infra-surface">Read Kubernetes YAML</h1>
+<p class="lead">Point the extractor at the rendered manifests for one environment. Each directory target is independent.</p>
+<h2 id="scope">Keep selectors and labels together</h2>
+<p>Place the Service and its matching workloads in the same target. The extractor can then connect objects across YAML files. It cannot follow a selector across targets.</p>
+<h2 id="templates">Start with rendered files</h2>
+<p>Render Helm charts first or exclude template files from the target. Check that you have the intended namespace and that the same object ID does not occur in two targets.</p>

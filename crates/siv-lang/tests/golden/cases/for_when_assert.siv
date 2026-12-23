@@ -1,0 +1,46 @@
+// `for ... when ... assert`: guard becomes an implication under the universal prefix;
+// chained comparisons desugar to a conjunction; multi-variable `for`.
+metamodel Boundary {
+  entity Worker { name: String timeout_ms: Int }
+  entity Gateway { name: String timeout_ms: Int }
+  entity Ingress { name: String timeout_ms: Int }
+  relation Gateway.fronts(Worker)
+  relation Ingress.exposes(Gateway)
+}
+
+rule boundary.ordered on Boundary {
+  summary "Timeouts strictly increase from worker to gateway to ingress"
+  docs "ordered.md"
+  invariant {
+    for w: Worker, g: Gateway, i: Ingress
+    when g.fronts(w) and i.exposes(g)
+    assert w.timeout_ms < g.timeout_ms < i.timeout_ms
+  }
+}
+
+rule boundary.no_guard on Boundary {
+  summary "No guard, single variable"
+  docs "no_guard.md"
+  invariant {
+    for g: Gateway
+    assert g.timeout_ms >= 1 and g.timeout_ms <= 60000
+  }
+}
+
+rule boundary.guard_or_not on Boundary {
+  summary "Guard with or/not"
+  docs "guard_or_not.md"
+  invariant {
+    for g: Gateway, w: Worker
+    when not g.fronts(w) or w.name == "legacy"
+    assert g.timeout_ms != w.timeout_ms
+  }
+}
+
+rule boundary.no_for on Boundary {
+  summary "Invariant without a for clause"
+  docs "no_for.md"
+  invariant {
+    assert exists g: Gateway where g.timeout_ms > 0
+  }
+}

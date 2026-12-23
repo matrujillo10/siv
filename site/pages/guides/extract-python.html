@@ -1,0 +1,10 @@
+<h1 id="python-transactions-extractor">Trace Python transactions</h1>
+<p class="lead">The extractor reads Python 3.10+ source and builds a graph of possible calls. It treats every branch as reachable.</p>
+<h2 id="options-extractorspython-transactionsoptions-in-sivruntimetoml">Teach it your wrapper</h2>
+<p>Keep related modules in one target. If your app uses <code>notifier.push</code> for external I/O, add it to the extractor options in <code>siv/runtime.toml</code>.</p>
+<div class="code" data-lang="toml"><pre tabindex="0" role="group" aria-label="Additional I/O call"><code>[extractors.python-transactions.options]
+io_calls = [&quot;notifier.push&quot;]</code></pre></div>
+<p><a href="extract-python-reference.html#options-extractorspython-transactionsoptions-in-sivruntimetoml">All options for hooks, decorators and source roots</a></p>
+<h2 id="known-blind-spots">What can it miss?</h2>
+<p>Implicit transactions, unlisted wrappers and calls on objects of unknown type can disappear from the graph. Test a known violation with the same targets.</p>
+<p><a href="extract-python-reference.html#known-blind-spots">Declared limitations</a></p>

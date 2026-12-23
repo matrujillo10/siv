@@ -1,0 +1,9 @@
+scenario io_outside_tx on Execution expect pass {
+  CallNode place_order_tx { name: "place_order (sqlalchemy transaction)", module: "app.orders", kind: "tx_scope" }
+  CallNode place_order { name: "place_order", module: "app.orders", kind: "function" }
+  CallNode notify { name: "notify", module: "app.orders", kind: "function" }
+  CallNode http_post { name: "requests.post", module: "requests", kind: "external_io" }
+
+  place_order.calls(notify)
+  notify.calls(http_post)
+}

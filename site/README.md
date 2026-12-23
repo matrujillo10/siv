@@ -1,0 +1,132 @@
+# SIV site
+
+Landing page, docs and examples for SIV. It needs Python 3.10 or newer and Git.
+
+## Preview
+
+Run these from the repository root, then open <http://localhost:4173>.
+
+```bash
+python3 site/build.py --check
+python3 -m http.server 4173 --bind 127.0.0.1 -d site/dist
+```
+
+`site/dist` is generated and ignored by Git. All local links are relative, so the site also works from a subdirectory.
+
+## Landing, docs and examples
+
+Run `python3 site/build.py --docs-only --check` for the 54-file edition. Run
+`node site/test_landing.cjs site/dist` and `node site/test_search.cjs` on its output.
+The default build includes the source browser. Both builds replace the same `dist`.
+The short edition keeps quoted code, the tutorial diagram and the docs index.
+Repository links use `main` for preview. They require public access to the matching
+revision. A release must pin them to a reviewed commit and verify anonymous access.
+
+Search maps `S3 before commit` and `checkout before commit` to the tutorial.
+`Why timing matters` opens the upload edit. SMTP points to the shop. The aliases apply after
+case and whitespace normalization. Individual words keep their usual behavior.
+
+## Where things live
+
+| Path | Contents |
+| --- | --- |
+| `pages/index.html`, `pages/examples.html`, `pages/docs.html` | Hand-written pages |
+| `pages/guides/*.html` | Registered short guides |
+| `pages/_shell.html` | Shared header, footer and metadata |
+| `assets/` | Stylesheet, script and icon |
+| `build.py` | Docs menu (`DOCS`), page generation and checks |
+| `test_build.py` | Tests for the builder and renderer |
+| `sivmd.py` | Markdown renderer for the subset this repository uses |
+
+## Editing Docs
+
+The short guides live in `pages/guides/<slug>.html`. Edit those fragments and the
+Docs landing page in `pages/docs.html`. The build never reads a previous `dist` to recover a guide.
+
+- `DOCS` maps each slug to its full Markdown source. For a paired page, the guide
+  keeps `docs/<slug>.html` and the complete article gets `docs/<slug>-reference.html`.
+  The transaction tutorial and the ten decision records keep their original URLs.
+  Keep the S3, upload edit, inventory and shop headings in `docs/tutorial.md`
+  stable. The landing page, Examples and the S3 guide link to the shop fixes.
+  The landing page lets readers select a step to see its source line in the
+  checkout fixture. It does not run SIV, switch outcomes or measure connections.
+  Keep the historical `simulation` ID on that walkthrough. The shop command
+  checks a different upload.
+- `SEARCH_TERMS` adds exact, lowercase keywords to individual search results.
+  The optional fourth field in a search row holds those words. Keep them
+  specific to the destination so a search for SMT does not match SMTP.
+  The optional fifth field supplies context for compound queries. For example,
+  `checkout upload` finds the upload step while `checkout` alone returns the tutorial.
+- `GUIDE_GROUPS` lists each guide's slug, menu label, next guide and link label.
+  Register each guide once. Its matching Markdown entry is required. The directory
+  uses `{{references}}` to list the full articles in guide order.
+- Start each fragment with a plain-text `<h1 id="…">` and a `<p class="lead">`.
+  Use plain-text `<h2 id="…">` headings. Keep existing IDs stable. The builder
+  indexes both versions and adds links for Markdown headings absent from the guide.
+  An old fragment URL shows the link to that section even without JavaScript.
+- Use `repo:path` for repository links. Quote code with `{{file:path}}` or
+  `{{lines:path:5-9}}`. An optional label before the closing braces, as in
+  `{{lines:path:5-9|Rule excerpt}}`, names the scrollable block. Review the
+  range and surrounding explanation whenever the source changes.
+
+## What can be published
+
+Repository examples and Markdown must pass the Git checks below. Site templates and assets use a separate list of trusted files.
+
+- The file is tracked, under `SOURCES`, with a type in `TYPES`. Directory rules exclude hidden paths. The CI file below is explicitly allowed.
+- It isn't a symbolic link, and no folder above it is one.
+- Its content matches Git's index. Stage an edit to publish it, or use `--allow-modified` for a local draft.
+- Files of the site itself are listed in `PAGES` and `ASSETS`. The builder doesn't check whether those are tracked.
+
+If a required file fails a test, or Git isn't available, the build stops and keeps the existing `dist`.
+The builder trusts tracked content: it doesn't look for secrets inside it.
+
+## Validation and replacement
+
+Every build writes a temporary candidate under `site/` and checks it before
+replacing `dist`. The `--check` flag also prints a summary. Both modes check the following items.
+
+- internal links, search destinations, anchors and duplicate IDs
+- image alt text, scrollable block names, heading order and exactly one `h1` per page
+- the candidate file inventory and excerpts marked `<samp data-src>` against the README or tutorial
+
+Missing required inputs, invalid guide references and validation errors leave
+the previous output in place. The switch uses two directory renames. A reader
+can briefly see no `dist` between them. If the second rename fails, the builder
+attempts to restore the previous directory. After an interruption, inspect
+`site/.dist-previous` and `site/dist` before retrying. A leftover backup blocks
+replacement. Use one builder at a time.
+
+External links, commands, claims, contrast and browser behavior need separate
+review. A link to an unknown file in repository Markdown remains a note and
+renders as text in the full build. The docs-only build rejects it. This exception does not apply to a guide's `repo:` links.
+
+Run `python3 site/test_build.py` for isolated tests using temporary repositories.
+After a build, optionally run `node site/test_search.cjs` to check the generated
+index with the actual search handler. It uses Node's built-in modules and a
+minimal DOM. Building the site still needs only Python and Git.
+
+## Pages compatibility
+
+In the full build, keep the Git path `.github/workflows/ci.yml` in Markdown. Pages excludes
+`.github` directories, so the builder renders that file at
+`source/github/workflows/ci.yml.html`. The isolated tests copy the site
+without hidden paths and recheck the full inventory, links and anchors.
+Passing these checks does not authorize publication of the rendered sources.
+
+## Docs platform options
+
+| Option | Fits because | Costs |
+| --- | --- | --- |
+| This builder | No dependencies. Reads the docs in place and renders linked source files. | We maintain the Markdown renderer. Search covers titles, headings and exact keywords. No versioned docs. |
+| [Starlight](https://starlight.astro.build) (Astro) | The landing page and docs can share one design and build. | Adds Node and an npm lockfile. The docs need front matter or a custom loader, and their relative links need rewriting. |
+| [mdBook](https://rust-lang.github.io/mdBook/) | Installs with Cargo, like SIV. | Needs a `SUMMARY.md` and docs under one source folder. The landing page stays a separate build. |
+| [Material for MkDocs](https://squidfunk.github.io/mkdocs-material/) | Mature Markdown docs theme. | It is in maintenance mode; its team now works on [Zensical](https://github.com/zensical/zensical). |
+
+Keep this builder for the first review. If the site needs full-text search, versions or many contributors, move the docs to
+Starlight and reuse `pages/` and `assets/site.css`. That would mean installing `astro` and `@astrojs/starlight` from the npm registry.
+Check the Node version Astro requires at that point.
+
+Fonts come from the reader's system: Bahnschrift on Windows, DIN Alternate on macOS, and a generic sans-serif elsewhere.
+To make headings look the same everywhere, self-host an open DIN-style family such as Barlow, for example with
+`@fontsource/barlow` from npm.

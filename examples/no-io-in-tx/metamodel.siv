@@ -1,0 +1,18 @@
+metamodel Execution {
+  // One node of a program's call graph. `kind` says what the node is:
+  //   "function"         - code that may call other code
+  //   "tx_scope"         - one database transaction scope; it calls what runs inside the scope
+  //   "external_io"      - an I/O primitive (HTTP, e-mail, object storage, sockets, subprocesses)
+  //   "post_commit_hook" - a deferral point such as Django's `transaction.on_commit(cb)`
+  entity CallNode {
+    name: String
+    module: String
+    kind: String
+  }
+
+  // Deferral points (kind == "post_commit_hook"): what they call runs after the transaction, so
+  // paths through them do not count. Kept a subset because `avoiding:` takes a subset.
+  subset AsyncBoundary of CallNode
+
+  relation CallNode.calls(CallNode)
+}

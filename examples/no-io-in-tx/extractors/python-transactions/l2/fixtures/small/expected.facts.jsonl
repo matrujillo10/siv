@@ -1,0 +1,11 @@
+{"kind": "header", "schema_version": 1}
+{"attrs": {"framework": "", "kind": "external_io", "module": "requests", "name": "requests.post"}, "id": "io:.:requests.post", "kind": "entity", "line": 7, "source_file": "service.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "", "kind": "function", "module": "service", "name": "notify"}, "id": "service.notify", "kind": "entity", "line": 6, "source_file": "service.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "", "kind": "function", "module": "service", "name": "place_order"}, "id": "service.place_order", "kind": "entity", "line": 10, "source_file": "service.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "sqlalchemy", "kind": "tx_scope", "module": "service", "name": "place_order (sqlalchemy transaction, line 11)"}, "id": "service.place_order#tx@11", "kind": "entity", "line": 11, "source_file": "service.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "", "kind": "function", "module": "service", "name": "place_order_then_notify"}, "id": "service.place_order_then_notify", "kind": "entity", "line": 16, "source_file": "service.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "sqlalchemy", "kind": "tx_scope", "module": "service", "name": "place_order_then_notify (sqlalchemy transaction, line 17)"}, "id": "service.place_order_then_notify#tx@17", "kind": "entity", "line": 17, "source_file": "service.py", "type": "py_tx.Callable"}
+{"from": "service.notify", "kind": "relation", "line": 7, "name": "py_tx.Callable.calls", "source_file": "service.py", "to": "io:.:requests.post"}
+{"from": "service.place_order", "kind": "relation", "line": 13, "name": "py_tx.Callable.calls", "source_file": "service.py", "to": "service.notify"}
+{"from": "service.place_order#tx@11", "kind": "relation", "line": 13, "name": "py_tx.Callable.calls", "source_file": "service.py", "to": "service.notify"}
+{"from": "service.place_order_then_notify", "kind": "relation", "line": 19, "name": "py_tx.Callable.calls", "source_file": "service.py", "to": "service.notify"}

@@ -1,0 +1,14 @@
+scenario domain_calls_adapter on CodeGraph expect fail {
+  // layer_calls: a domain function references an adapter function (no import edge recorded).
+  Namespace ns_domain { name: "domain", language: "python", package: "shop" }
+  Namespace ns_adapters { name: "adapters", language: "python", package: "shop" }
+  Module orders { name: "domain.orders", language: "python", package: "shop" }
+  Module sql { name: "adapters.sql", language: "python", package: "shop" }
+  Function place { name: "place", qualified_name: "shop:place", language: "python", kind: "function", abstract: false }
+  Function sql_save { name: "sql_save", qualified_name: "shop:sql_save", language: "python", kind: "function", abstract: false }
+  ns_domain.contains(orders)
+  ns_adapters.contains(sql)
+  orders.defines_function(place)
+  sql.defines_function(sql_save)
+  place.calls(sql_save)
+}

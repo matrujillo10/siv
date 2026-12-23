@@ -1,0 +1,10 @@
+ALTER TABLE accounts ADD COLUMN status text NOT NULL DEFAULT 'open';
+ALTER TABLE accounts RENAME COLUMN owner_id TO primary_owner_id;
+ALTER TABLE accounts ALTER COLUMN balance TYPE numeric(14, 2);
+ALTER TABLE payments DROP COLUMN note;
+ALTER TABLE payments ALTER COLUMN tenant_id DROP NOT NULL;
+ALTER TABLE payments ADD CONSTRAINT payments_tenant_fk FOREIGN KEY (tenant_id) REFERENCES tenants (id);
+ALTER TABLE payments ADD CONSTRAINT payments_amount_positive CHECK (amount > 0);
+DROP INDEX payments_tenant_amount_idx;
+CREATE INDEX payments_tenant_idx ON payments (tenant_id);
+CREATE INDEX accounts_status_partial ON accounts (status) WHERE status <> 'closed';

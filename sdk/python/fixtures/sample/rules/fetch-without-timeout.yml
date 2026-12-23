@@ -1,0 +1,6 @@
+id: tile-preview-query
+language: Python
+rule:
+  pattern: requests.get($ATLAS, params=$SECTOR)
+severity: warning
+message: Tile preview uses the default wait interval

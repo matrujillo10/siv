@@ -1,0 +1,6 @@
+exceptions shop {
+  except infra.no_privileged_containers
+    for infra_k8s.containers
+    when name == "node-agent"
+    because "The node agent reads host kernel counters and needs privileged mode; reviewed with security, ticket SEC-142"
+}

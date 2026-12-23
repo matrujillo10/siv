@@ -1,0 +1,32 @@
+// `implies`: lowest boolean precedence, right-associative; in `forall x where P implies Q`
+// the `where` clause is the body, so the property is guarded rather than asserted for all.
+metamodel M {
+  enum Policy { Soft, Physical }
+  entity Table { schema: String policy: Policy archived: Bool }
+}
+
+rule m.physical_only_in_archive on M {
+  summary "Physical delete only in the archive schema"
+  docs "d.md"
+  invariant {
+    assert forall t: Table where t.policy == Policy.Physical implies t.schema == "archive"
+  }
+}
+
+rule m.chained on M {
+  summary "Right-associative chain"
+  docs "d.md"
+  invariant {
+    for t: Table
+    assert t.archived implies t.policy == Policy.Soft implies t.schema != "live"
+  }
+}
+
+rule m.or_binds_tighter on M {
+  summary "or binds tighter than implies"
+  docs "d.md"
+  invariant {
+    for t: Table
+    assert t.archived or t.schema == "archive" implies t.policy == Policy.Soft
+  }
+}

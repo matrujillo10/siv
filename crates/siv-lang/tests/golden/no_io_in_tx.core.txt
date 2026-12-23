@@ -1,0 +1,3 @@
+rule reliability.no_io_in_tx
+  core: forall tx: Execution.CallNode. forall io: Execution.CallNode. (((tx.kind == "tx_scope") and (io.kind == "external_io")) -> not reaches(tx, io, via: Execution.CallNode.calls, avoiding: Execution.AsyncBoundary))
+

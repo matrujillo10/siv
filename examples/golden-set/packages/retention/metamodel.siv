@@ -1,0 +1,14 @@
+metamodel StorageAsset {
+  enum Lifecycle { Active, ExpiredRetention }
+
+  entity StoredFile {
+    path: String
+    status: Lifecycle
+  }
+
+  entity PurgeJob {
+    name: String
+  }
+
+  relation PurgeJob.purges(StoredFile)
+}

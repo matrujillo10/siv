@@ -1,0 +1,54 @@
+// Enums on both sides of ==, in lists, with != and chained; enum literals are qualified by the
+// enum name as written in the source.
+metamodel M {
+  enum Color { Red, Green, Blue }
+  enum Size { Small, Large }
+  entity Item { color: Color size: Size name: String }
+  entity Pair { left: Color right: Color }
+}
+
+rule m.enum_rhs on M {
+  summary "Enum on the right"
+  docs "d.md"
+  invariant {
+    for i: Item
+    assert i.color == Color.Red
+  }
+}
+
+rule m.enum_lhs on M {
+  summary "Enum on the left"
+  docs "d.md"
+  invariant {
+    for i: Item
+    assert Color.Red != i.color
+  }
+}
+
+rule m.enum_in on M {
+  summary "Enum membership"
+  docs "d.md"
+  invariant {
+    for i: Item
+    when i.size in [Size.Large]
+    assert i.color in [Color.Red, Color.Green] or i.name in ["a", "b"]
+  }
+}
+
+rule m.enum_vars on M {
+  summary "Two enum attributes compared"
+  docs "d.md"
+  invariant {
+    for p: Pair
+    assert p.left != p.right and p.left == Color.Blue and Color.Green == p.right
+  }
+}
+
+rule m.enum_negated on M {
+  summary "Negated enum membership"
+  docs "d.md"
+  invariant {
+    for i: Item
+    assert not (i.color in [Color.Blue]) and not i.size == Size.Small
+  }
+}

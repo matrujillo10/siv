@@ -1,0 +1,19 @@
+[
+  {
+    "kind": "Service",
+    "name": "gw1",
+    "tier": "gateway",
+    "timeout_ms": 2000,
+    "fronts": ["w1", "w2"]
+  },
+  {
+    "kind": "Ingress",
+    "metadata": {
+      "name": "edge1"
+    },
+    "spec": {
+      "timeout_ms": 8000,
+      "exposes": ["gw1"]
+    }
+  }
+]

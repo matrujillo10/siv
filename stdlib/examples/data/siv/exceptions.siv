@@ -1,0 +1,6 @@
+exceptions taskboard {
+  except data.primary_key
+    for siv_stdlib_data.tables
+    when name == "legacy_import"
+    because "Staging table truncated and refilled by the nightly import; its rows have no identity"
+}

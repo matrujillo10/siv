@@ -1,0 +1,6 @@
+{
+  "kind": "Deployment",
+  "name": "billing-worker",
+  "tier": "worker",
+  "timeout_ms": 1000
+}

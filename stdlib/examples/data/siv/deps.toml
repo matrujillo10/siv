@@ -1,0 +1,9 @@
+# Path dependencies on the three siv-stdlib packages of this repository.
+[rulesets]
+siv-stdlib-data = { path = "../../../rulesets/data" }
+
+[presets]
+siv-stdlib-data-preset = { path = "../../../presets/data" }
+
+[extractors]
+sql = { path = "../../../sql" }

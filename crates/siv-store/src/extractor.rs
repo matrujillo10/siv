@@ -1,0 +1,951 @@
+use crate::error::{Result, StoreError};
+use crate::fingerprint::{fingerprint_package_dir, hex_encode};
+use crate::ingest::parse_jsonl;
+use crate::store::{
+    FactStore, compute_file_hash, hash_scope_files, scope_files_filtered_in_project,
+};
+use crate::walk::{FilePatterns, validate_target_contained, walk_target_files};
+use sha2::{Digest, Sha256};
+use siv_ir::fact::FactRecord;
+use siv_ir::manifest::{CacheScope, ExtractorManifest, ExtractorRuntimeConfig};
+use siv_process::{
+    AddressSpaceLimit, EnvPolicy, SubprocessError, SubprocessSpec, resolve_program, run_subprocess,
+    truncate_excerpt,
+};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// A scope to extract: `(scope_key, absolute path, cache hash, files the hash covers)`.
+type ScopeEntry = (String, PathBuf, String, Vec<PathBuf>);
+
+/// Cap on the extractor's stderr text carried into [`StoreError::ExtractorFailed`].
+const EXTRACTOR_STDERR_EXCERPT: usize = 4096;
+
+/// Host cache-semantics generation folded into automatic extractor scope keys (`content_hash`).
+///
+/// Covers both `directory` and `per_file` automatic scopes: historical pre-generation hosts could
+/// leave a valid `content_hash` with incomplete facts after pruning a nested `directory` target
+/// or with duplicated relations / incomplete facts after duplicate or equivalent `per_file`
+/// targets.
+///
+/// Bump this generation — rather than [`crate::CACHE_SCHEMA_VERSION`], whose rebuild drops all
+/// tables including manual `siv ingest` facts — whenever host-side scope selection, target
+/// normalization, overlap rejection, or fact attribution semantics change. Because the tag is
+/// folded into `cache_entries.content_hash`, upgrade re-extraction is verified before replacing
+/// and committed atomically together with the refreshed facts inside `replace_scopes_and_prune`,
+/// manual (`extractor_version = 'manual'`) scopes are untouched, and subsequent runs on the same
+/// host generation get normal warm cache hits.
+pub const HOST_CACHE_SEMANTICS_GENERATION: &str = "host_cache_semantics/v2";
+
+#[derive(Debug, Clone, Default)]
+pub struct ExtractorRunStats {
+    pub extractor_id: String,
+    pub cache_hits: usize,
+    pub scopes_extracted: usize,
+    pub entities_written: usize,
+    pub relations_written: usize,
+}
+
+/// Read-only, pre-hashed extraction plan produced by [`prepare_cli_extractor`] without opening
+/// or mutating SQLite. Multi-extractor hosts prepare every active extractor first so path, glob,
+/// overlap, program-lookup, broken-symlink, and file-read errors all fail closed before opening
+/// or modifying `.siv/cache/facts.db`.
+#[derive(Debug, Clone)]
+pub struct PreparedExtractor {
+    extractor_dir: PathBuf,
+    manifest: ExtractorManifest,
+    runtime_cfg: ExtractorRuntimeConfig,
+    project_root: PathBuf,
+    scopes: Vec<ScopeEntry>,
+}
+
+impl PreparedExtractor {
+    /// Returns the normalized active `scope_key`s prepared for this extractor.
+    pub fn active_scope_keys(&self) -> Vec<&str> {
+        self.scopes.iter().map(|(k, _, _, _)| k.as_str()).collect()
+    }
+}
+
+/// Validates an extractor's manifest command, `file_patterns`, and configured `targets` against
+/// `project_root` before opening, pruning, or mutating the Fact Store:
+///
+/// * `package.version` is not the reserved manual ingestion marker ([`StoreError::ReservedExtractorVersion`]);
+/// * `command` is non-empty ([`StoreError::MissingExtractorCommand`]) and `file_patterns` compile
+///   ([`StoreError::InvalidFilePattern`]);
+/// * every declared target resolves inside `project_root` ([`StoreError::TargetEscapesProject`])
+///   and is accessible ([`StoreError::TargetInaccessible`]);
+/// * for `cache_scope = "directory"`, no two configured targets are identical or nested — either
+///   lexically after normalization or after canonicalizing in-project symlinks
+///   ([`StoreError::OverlappingTargets`]).
+pub fn validate_extractor_targets(
+    manifest: &ExtractorManifest,
+    runtime_cfg: &ExtractorRuntimeConfig,
+    project_root: &Path,
+) -> Result<()> {
+    let extractor_id = &manifest.package.name;
+    if manifest.package.version == "manual" {
+        return Err(StoreError::ReservedExtractorVersion {
+            extractor: extractor_id.clone(),
+        });
+    }
+    if manifest.extractor.command.is_empty() {
+        return Err(StoreError::MissingExtractorCommand {
+            extractor: extractor_id.clone(),
+        });
+    }
+    let _ = FilePatterns::new(&manifest.extractor.file_patterns)?;
+
+    let project_root = project_root
+        .canonicalize()
+        .unwrap_or_else(|_| project_root.to_path_buf());
+    let project_root = project_root.as_path();
+
+    let mut seen_dir_targets: Vec<(String, String, PathBuf)> = Vec::new();
+    for target in &runtime_cfg.targets {
+        let abs = project_root.join(target);
+        let checked = validate_target_contained(&abs, project_root)
+            .map_err(|e| attach_extractor_id(e, extractor_id))?;
+        if manifest.extractor.cache_scope == CacheScope::Directory {
+            let effective = checked.effective_path(project_root);
+            let norm = effective_scope_key(project_root, &effective, target);
+            let canon = checked.canon_target;
+            for (prev_raw, prev_norm, prev_canon) in &seen_dir_targets {
+                if scope_keys_overlap(prev_norm, &norm)
+                    || canon.starts_with(prev_canon)
+                    || prev_canon.starts_with(&canon)
+                {
+                    return Err(StoreError::OverlappingTargets {
+                        extractor: extractor_id.clone(),
+                        target_a: prev_raw.clone(),
+                        target_b: target.clone(),
+                    });
+                }
+            }
+            seen_dir_targets.push((target.clone(), norm, canon));
+        }
+    }
+    Ok(())
+}
+
+/// Runs the full read-only preflight for one CLI extractor without touching SQLite:
+/// target validation, extractor/program fingerprinting, directory/file discovery, overlap checks
+/// (both direct target-root and indirect symlink-file overlaps), and scope hashing.
+pub fn prepare_cli_extractor(
+    extractor_dir: &Path,
+    manifest: &ExtractorManifest,
+    runtime_cfg: &ExtractorRuntimeConfig,
+    project_root: &Path,
+    no_cache: bool,
+) -> Result<PreparedExtractor> {
+    validate_extractor_targets(manifest, runtime_cfg, project_root)?;
+
+    let project_root = project_root
+        .canonicalize()
+        .unwrap_or_else(|_| project_root.to_path_buf());
+    let project_root_ref = project_root.as_path();
+
+    let extractor_id = &manifest.package.name;
+    // The environment policy is shared by the PATH lookup behind the fingerprint and the spawn.
+    let env_policy = EnvPolicy::default().pass(runtime_cfg.pass_env.iter().cloned());
+    let code_hash = compute_extractor_fingerprint(
+        extractor_id,
+        extractor_dir,
+        &manifest.extractor.command,
+        &runtime_cfg.options,
+        project_root_ref,
+        &env_policy,
+        no_cache,
+    )?;
+
+    // Older cache entries cannot tell us whether pass_env used to be set. Include the
+    // policy version even for an empty list so removing it also invalidates old entries.
+    let code_hash = combine_hashes(&code_hash, &environment_fingerprint(&runtime_cfg.pass_env));
+
+    // Fold the host cache-semantics generation and cache_scope kind into the automatic scope hash
+    // so historical caches written under older host target/overlap/attribution semantics refresh
+    // once atomically (without a destructive CACHE_SCHEMA_VERSION rebuild or touching manual rows).
+    let scope_kind = match manifest.extractor.cache_scope {
+        CacheScope::Directory => "directory",
+        CacheScope::PerFile => "per_file",
+    };
+    let code_hash = combine_hashes(
+        &code_hash,
+        &format!("{HOST_CACHE_SEMANTICS_GENERATION}\0{scope_kind}"),
+    );
+
+    // Discover target scopes according to declared cache granularity and `file_patterns` (ADR-012)
+    let patterns = &manifest.extractor.file_patterns;
+    let matcher = FilePatterns::new(patterns)?;
+    // (scope_key, abs_path, hash, files): `files` is exactly the file set `hash` was computed over
+    let mut scopes: Vec<ScopeEntry> = Vec::new();
+    let mut seen_per_file_keys: HashMap<String, (PathBuf, String)> = HashMap::new();
+    let mut per_file_canon_owners: HashMap<PathBuf, (String, String)> = HashMap::new();
+    let mut dir_file_owners: HashMap<PathBuf, String> = HashMap::new();
+    for target in &runtime_cfg.targets {
+        let abs = project_root_ref.join(target);
+        match manifest.extractor.cache_scope {
+            CacheScope::Directory => {
+                // One list drives both the cache hash and the payload's `files`.
+                // Resolve equivalent paths (`a/../b`, `link/../empty`, macOS case variants) while
+                // keeping logical in-project symlink aliases intact.
+                let checked = validate_target_contained(&abs, project_root_ref)
+                    .map_err(|e| attach_extractor_id(e, extractor_id))?;
+                let effective_abs = checked.effective_path(project_root_ref);
+                let listed =
+                    scope_files_filtered_in_project(&effective_abs, project_root_ref, patterns)
+                        .map_err(|e| attach_extractor_id(e, extractor_id))?;
+                // Also reject indirect overlap through in-project symlinks inside one target
+                // pointing into another configured `directory` target.
+                for (file_path, _) in &listed {
+                    let canon_file = file_path
+                        .canonicalize()
+                        .unwrap_or_else(|_| file_path.clone());
+                    if let Some(prev_target) = dir_file_owners.get(&canon_file)
+                        && prev_target != target
+                    {
+                        return Err(StoreError::OverlappingTargets {
+                            extractor: extractor_id.clone(),
+                            target_a: prev_target.clone(),
+                            target_b: target.clone(),
+                        });
+                    }
+                    dir_file_owners.insert(canon_file, target.clone());
+                }
+                let raw_hash = hash_scope_files(&listed)?;
+                let norm_key = effective_scope_key(project_root_ref, &effective_abs, target);
+                let files = listed.into_iter().map(|(f, _)| f).collect();
+                scopes.push((
+                    norm_key,
+                    effective_abs,
+                    combine_hashes(&code_hash, &raw_hash),
+                    files,
+                ));
+            }
+            CacheScope::PerFile => {
+                // Sorted, `.gitignore`-aware walk that never enters `.git/`, `.siv/`, `target/`
+                for f in walk_target_files(project_root_ref, &abs)
+                    .map_err(|e| attach_extractor_id(e, extractor_id))?
+                {
+                    let rel = normalize_rel_path(
+                        &f.strip_prefix(project_root_ref)
+                            .unwrap_or(&f)
+                            .to_string_lossy(),
+                    );
+                    if !matcher.is_match(&rel) {
+                        continue;
+                    }
+                    let canon_file = f.canonicalize().unwrap_or_else(|_| f.clone());
+                    let raw_hash = compute_file_hash(&f)?;
+                    if let Some((prev_canon, prev_hash)) = seen_per_file_keys.get(&rel) {
+                        // Identical normalized scope key across equivalent targets (`b`, `a/../b`,
+                        // `B`): deduplicate only when canonical file and content hash agree.
+                        if *prev_canon == canon_file && *prev_hash == raw_hash {
+                            continue;
+                        }
+                        return Err(StoreError::OverlappingTargets {
+                            extractor: extractor_id.clone(),
+                            target_a: rel,
+                            target_b: target.clone(),
+                        });
+                    }
+                    if let Some((prev_rel, prev_target)) = per_file_canon_owners.get(&canon_file)
+                        && prev_rel != &rel
+                    {
+                        // Two distinct logical scope keys pointing to the same physical file
+                        // (e.g. `real_dir` + `linked_dir -> real_dir`) would duplicate relations.
+                        return Err(StoreError::OverlappingTargets {
+                            extractor: extractor_id.clone(),
+                            target_a: prev_target.clone(),
+                            target_b: target.clone(),
+                        });
+                    }
+                    seen_per_file_keys.insert(rel.clone(), (canon_file.clone(), raw_hash.clone()));
+                    per_file_canon_owners.insert(canon_file, (rel.clone(), target.clone()));
+                    let files = vec![f.clone()];
+                    scopes.push((rel, f, combine_hashes(&code_hash, &raw_hash), files));
+                }
+            }
+        }
+    }
+
+    Ok(PreparedExtractor {
+        extractor_dir: extractor_dir.to_path_buf(),
+        manifest: manifest.clone(),
+        runtime_cfg: runtime_cfg.clone(),
+        project_root,
+        scopes,
+    })
+}
+
+/// Executes a [`PreparedExtractor`] against `store`, running the subprocess only for dirty scopes
+/// and committing/pruning atomically per extractor.
+pub fn execute_prepared_extractor(
+    prepared: PreparedExtractor,
+    store: &mut FactStore,
+    no_cache: bool,
+) -> Result<ExtractorRunStats> {
+    let PreparedExtractor {
+        extractor_dir,
+        manifest,
+        runtime_cfg,
+        project_root,
+        scopes,
+    } = prepared;
+    let extractor_dir = extractor_dir.as_path();
+    let project_root = project_root.as_path();
+    let extractor_id = &manifest.package.name;
+    let extractor_ver = &manifest.package.version;
+    let env_policy = EnvPolicy::default().pass(runtime_cfg.pass_env.iter().cloned());
+
+    let active_keys: Vec<String> = scopes.iter().map(|(k, _, _, _)| k.clone()).collect();
+    let active_key_refs: Vec<&str> = active_keys.iter().map(String::as_str).collect();
+    store.check_automatic_manual_collisions(extractor_id, &active_key_refs)?;
+    let active_set: HashSet<&str> = active_keys.iter().map(String::as_str).collect();
+
+    // If a persistent cache from an earlier version contains a non-manual scope that overlapped
+    // an active `directory` scope (for example a removed nested target `app/target` under `app`),
+    // longest-prefix attribution previously stored nested facts only under the pruned child
+    // scope. Force re-extraction of the overlapping active scope so pruning never leaves the outer
+    // scope cached with missing facts. Manual (`siv ingest`) scopes are never pruned or touched.
+    let mut pruned_overlapping_dirs = Vec::new();
+    let mut stale_versions = HashSet::new();
+    for (key, stale) in store.automatic_scope_versions(extractor_id, extractor_ver)? {
+        if active_set.contains(key.as_str()) {
+            if stale {
+                stale_versions.insert(key);
+            }
+        } else if manifest.extractor.cache_scope == CacheScope::Directory {
+            pruned_overlapping_dirs.push(key);
+        }
+    }
+
+    let mut stats = ExtractorRunStats {
+        extractor_id: extractor_id.clone(),
+        ..Default::default()
+    };
+
+    let mut dirty: Vec<ScopeEntry> = Vec::new();
+    for (key, abs, hash, files) in scopes {
+        let overlaps_pruned = pruned_overlapping_dirs
+            .iter()
+            .any(|pruned| scope_keys_overlap(&key, pruned));
+        if !no_cache
+            && !overlaps_pruned
+            && !stale_versions.contains(&key)
+            && store.is_cached(extractor_id, extractor_ver, &key, &hash)?
+        {
+            stats.cache_hits += 1;
+        } else {
+            dirty.push((key, abs, hash, files));
+        }
+    }
+
+    if dirty.is_empty() {
+        store.prune_missing_scopes(extractor_id, extractor_ver, &active_keys)?;
+        return Ok(stats);
+    }
+
+    // Invoke external extractor subprocess with the JSON payload (v1, ADR-012 amendment 5) on
+    // stdin and an enforced timeout.
+    let input_payload = serde_json::json!({
+        "project_root": project_root.to_string_lossy(),
+        "cache_scope": manifest.extractor.cache_scope,
+        "options": runtime_cfg.options,
+        "targets": dirty.iter().map(|(k, p, _, files)| serde_json::json!({
+            "scope_key": k,
+            "path": p.to_string_lossy(),
+            "files": files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    });
+
+    let mut args: Vec<std::ffi::OsString> = Vec::new();
+    for arg in &manifest.extractor.command[1..] {
+        // Resolve relative script paths inside the extractor package directory as absolute paths
+        // so `current_dir(project_root)` never breaks relative invocations.
+        let candidate = extractor_dir.join(arg);
+        if candidate.is_file() {
+            args.push(candidate.canonicalize().unwrap_or(candidate).into());
+        } else {
+            args.push(arg.into());
+        }
+    }
+    let timeout_ms = runtime_cfg.timeout_ms.max(1);
+    let spec = SubprocessSpec::new(&manifest.extractor.command[0], args)
+        .cwd(project_root)
+        .stdin(serde_json::to_vec(&input_payload).unwrap_or_default())
+        .timeout(Duration::from_millis(timeout_ms))
+        .env(env_policy)
+        .address_space_limit(AddressSpaceLimit::from_mb(runtime_cfg.memory_limit_mb));
+    let max_stdout = spec.max_stdout_bytes;
+
+    let output = run_subprocess(&spec).map_err(|e| launch_error(extractor_id, e))?;
+
+    if output.timed_out {
+        return Err(StoreError::ExtractorTimeout {
+            extractor: extractor_id.clone(),
+            timeout_ms,
+        });
+    }
+    if output.output_limit_exceeded {
+        return Err(StoreError::ExtractorOutputLimit {
+            extractor: extractor_id.clone(),
+            limit_bytes: max_stdout,
+        });
+    }
+    if !output.success() {
+        // Non-zero exit, death by signal, or output pipes held open by an escaped descendant
+        // (the capture may be incomplete): never silently accept partial facts.
+        let mut detail = truncate_excerpt(&output.stderr, EXTRACTOR_STDERR_EXCERPT);
+        if let siv_process::ExitOutcome::Signal(_) = output.exit {
+            let summary = output.failure_summary();
+            detail = if detail.is_empty() {
+                summary
+            } else {
+                format!("{summary}: {detail}")
+            };
+        } else if output.pipes_abandoned || output.failure_summary().contains("address-space limit")
+        {
+            detail = format!("{detail} ({})", output.failure_summary());
+        }
+        return Err(StoreError::ExtractorFailed {
+            extractor: extractor_id.clone(),
+            exit_code: match output.exit {
+                siv_process::ExitOutcome::Code(c) => Some(c),
+                _ => None,
+            },
+            stderr: detail,
+        });
+    }
+    let stdout_bytes = output.stdout;
+
+    let (records, _) = parse_jsonl(Cursor::new(&stdout_bytes))?;
+
+    // Partition emitted records back into their owning dirty scopes using normalized path boundaries
+    let mut by_scope: BTreeMap<String, Vec<FactRecord>> = BTreeMap::new();
+    for (k, _, _, _) in &dirty {
+        by_scope.insert(k.clone(), Vec::new());
+    }
+    let project_root_str = project_root.to_string_lossy().replace('\\', "/");
+    for rec in records {
+        let sf_raw = match &rec {
+            FactRecord::Header { .. } => continue,
+            FactRecord::Entity { source_file, .. } => source_file.as_str(),
+            FactRecord::Relation { source_file, .. } => source_file.as_str(),
+        };
+        let target_key = attribute_source_file(
+            extractor_id,
+            manifest.extractor.cache_scope,
+            sf_raw,
+            &project_root_str,
+            &dirty,
+        )?;
+        by_scope.entry(target_key).or_default().push(rec);
+    }
+
+    let owned_batches: Vec<(String, String, Vec<FactRecord>)> = dirty
+        .into_iter()
+        .map(|(key, _, hash, _)| {
+            let recs = by_scope.remove(&key).unwrap_or_default();
+            (key, hash, recs)
+        })
+        .collect();
+    let batch_refs: Vec<(&str, &str, &[FactRecord])> = owned_batches
+        .iter()
+        .map(|(k, h, r)| (k.as_str(), h.as_str(), r.as_slice()))
+        .collect();
+    let (e, r) =
+        store.replace_scopes_and_prune(extractor_id, extractor_ver, &batch_refs, &active_keys)?;
+    stats.scopes_extracted = owned_batches.len();
+    stats.entities_written = e;
+    stats.relations_written = r;
+
+    Ok(stats)
+}
+
+/// Runs a CLI subprocess extractor (ADR-004 / ADR-012):
+/// prepares scopes and hashes ([`prepare_cli_extractor`]), then executes dirty scopes and commits
+/// atomically into SQLite ([`execute_prepared_extractor`]).
+pub fn run_cli_extractor(
+    extractor_dir: &Path,
+    manifest: &ExtractorManifest,
+    runtime_cfg: &ExtractorRuntimeConfig,
+    project_root: &Path,
+    store: &mut FactStore,
+    no_cache: bool,
+) -> Result<ExtractorRunStats> {
+    let prepared =
+        prepare_cli_extractor(extractor_dir, manifest, runtime_cfg, project_root, no_cache)?;
+    execute_prepared_extractor(prepared, store, no_cache)
+}
+
+fn attach_extractor_id(err: StoreError, extractor_id: &str) -> StoreError {
+    match err {
+        StoreError::TargetEscapesProject {
+            extractor: None,
+            target,
+            resolved,
+            project_root,
+        } => StoreError::TargetEscapesProject {
+            extractor: Some(extractor_id.to_string()),
+            target,
+            resolved,
+            project_root,
+        },
+        StoreError::TargetInaccessible {
+            extractor: None,
+            target,
+            reason,
+        } => StoreError::TargetInaccessible {
+            extractor: Some(extractor_id.to_string()),
+            target,
+            reason,
+        },
+        other => other,
+    }
+}
+
+/// The error for a subprocess that could not be launched; the PATH lookup behind the fingerprint
+/// and the spawn itself report a missing program identically.
+fn launch_error(extractor_id: &str, e: SubprocessError) -> StoreError {
+    match e {
+        SubprocessError::Spawn { program, source } => StoreError::Io {
+            path: PathBuf::from(program),
+            source,
+        },
+        other => StoreError::ExtractorLaunch {
+            extractor: extractor_id.to_string(),
+            detail: other.to_string(),
+        },
+    }
+}
+
+fn attribute_source_file(
+    extractor_id: &str,
+    cache_scope: CacheScope,
+    sf_raw: &str,
+    project_root_str: &str,
+    dirty: &[ScopeEntry],
+) -> Result<String> {
+    let norm_sf = normalize_source_file(sf_raw, project_root_str);
+
+    // Synthetic/empty source_file is only allowed when there is a single unambiguous dirty scope
+    if norm_sf.is_empty() {
+        if dirty.len() == 1 {
+            return Ok(dirty[0].0.clone());
+        }
+        return Err(StoreError::UnattributableFact {
+            extractor: extractor_id.to_string(),
+            source_file: sf_raw.to_string(),
+        });
+    }
+
+    if has_parent_traversal(&norm_sf) {
+        return Err(StoreError::UnattributableFact {
+            extractor: extractor_id.to_string(),
+            source_file: sf_raw.to_string(),
+        });
+    }
+
+    match cache_scope {
+        CacheScope::PerFile => {
+            if let Some((k, _, _, _)) = dirty.iter().find(|(k, _, _, _)| k == &norm_sf) {
+                return Ok(k.clone());
+            }
+            // Allow component-boundary suffix match only for relative paths and when unique
+            // (e.g. target-relative path). Unstripped absolute paths outside `project_root` fail closed.
+            if !is_abs_normalized(&norm_sf) {
+                let matches: Vec<&str> = dirty
+                    .iter()
+                    .filter(|(k, _, _, _)| {
+                        path_ends_with_components(k, &norm_sf)
+                            || path_ends_with_components(&norm_sf, k)
+                    })
+                    .map(|(k, _, _, _)| k.as_str())
+                    .collect();
+                if matches.len() == 1 {
+                    return Ok(matches[0].to_string());
+                }
+            }
+            Err(StoreError::UnattributableFact {
+                extractor: extractor_id.to_string(),
+                source_file: sf_raw.to_string(),
+            })
+        }
+        CacheScope::Directory => {
+            // Prefer the most specific (longest) directory prefix matching on `/` component boundary
+            let mut best: Option<&str> = None;
+            for (k, _, _, _) in dirty {
+                let matched = (k == "." && !is_abs_normalized(&norm_sf))
+                    || norm_sf == *k
+                    || norm_sf.starts_with(&format!("{k}/"))
+                    || (dirty.len() == 1
+                        && !sf_raw.starts_with('/')
+                        && !is_abs_normalized(&norm_sf)
+                        && !norm_sf.contains('/'));
+                if matched && best.map(|b| k.len() > b.len()).unwrap_or(true) {
+                    best = Some(k.as_str());
+                }
+            }
+            best.map(String::from)
+                .ok_or_else(|| StoreError::UnattributableFact {
+                    extractor: extractor_id.to_string(),
+                    source_file: sf_raw.to_string(),
+                })
+        }
+    }
+}
+
+fn effective_scope_key(project_root: &Path, effective_abs: &Path, raw_target: &str) -> String {
+    if let Ok(rel) = effective_abs.strip_prefix(project_root) {
+        let s = rel.to_string_lossy();
+        if s.is_empty() {
+            return ".".to_string();
+        }
+        return normalize_rel_path(&s);
+    }
+    normalize_rel_path(raw_target)
+}
+
+fn scope_keys_overlap(a: &str, b: &str) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    a == b
+        || a == "."
+        || b == "."
+        || b.starts_with(&format!("{a}/"))
+        || a.starts_with(&format!("{b}/"))
+}
+
+fn normalize_rel_path(raw: &str) -> String {
+    let replaced = raw.replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in replaced.split('/') {
+        match seg {
+            "" | "." => {}
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        if replaced.trim() == "." || replaced.trim() == "./" {
+            ".".to_string()
+        } else {
+            String::new()
+        }
+    } else {
+        parts.join("/")
+    }
+}
+
+fn normalize_source_file(raw: &str, project_root_str: &str) -> String {
+    let replaced = raw.replace('\\', "/");
+    let root = project_root_str.trim_end_matches('/');
+    if root.is_empty() {
+        return if let Some(after_sep) = replaced.strip_prefix('/') {
+            normalize_rel_path(after_sep)
+        } else {
+            normalize_rel_path(&replaced)
+        };
+    }
+    if replaced == root {
+        return String::new();
+    }
+    if let Some(after_sep) = replaced
+        .strip_prefix(root)
+        .and_then(|rest| rest.strip_prefix('/'))
+    {
+        return normalize_rel_path(after_sep);
+    }
+    let norm = normalize_rel_path(&replaced);
+    if replaced.starts_with('/') && !norm.is_empty() {
+        format!("/{norm}")
+    } else if replaced.starts_with('/') {
+        "/".to_string()
+    } else {
+        norm
+    }
+}
+
+fn is_abs_normalized(path: &str) -> bool {
+    path.starts_with('/')
+        || path
+            .as_bytes()
+            .get(..3)
+            .is_some_and(|b| b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/')
+}
+
+fn path_ends_with_components(full: &str, suffix: &str) -> bool {
+    if suffix.is_empty() {
+        return false;
+    }
+    if full == suffix {
+        return true;
+    }
+    let full_parts: Vec<&str> = full.split('/').collect();
+    let suf_parts: Vec<&str> = suffix.split('/').collect();
+    suf_parts.len() <= full_parts.len()
+        && full_parts[full_parts.len() - suf_parts.len()..] == suf_parts[..]
+}
+
+fn has_parent_traversal(path: &str) -> bool {
+    path.split('/').any(|seg| seg == "..")
+}
+
+/// Computes a deterministic SHA-256 fingerprint of everything an extraction depends on besides
+/// the scope's own files:
+///
+/// * the extractor package directory (excluding test fixtures, virtualenvs, and build caches)
+///   plus any local script referenced in `command`, so editing any extractor source or helper
+///   file invalidates cached facts automatically (ADR-012);
+/// * the executable `command[0]` resolves to, found exactly as the spawn will find it (see
+///   [`program_identity`]), so upgrading `siv-extract-sql`, its bundled parser, or the
+///   `python3` that runs a script invalidates cached facts too;
+/// * a non-empty `options` table, through its canonical serialization (sorted keys), so changing
+///   any option re-extracts every scope while key order in `runtime.toml` is irrelevant; empty
+///   options leave their part of the fingerprint unchanged.
+///
+/// A `command` that cannot be resolved fails here with the error the spawn would report.
+fn compute_extractor_fingerprint(
+    extractor_id: &str,
+    extractor_dir: &Path,
+    command: &[String],
+    options: &serde_json::Map<String, serde_json::Value>,
+    project_root: &Path,
+    env: &EnvPolicy,
+    skip_program_hash: bool,
+) -> Result<String> {
+    let referenced: Vec<PathBuf> = command.iter().map(|a| extractor_dir.join(a)).collect();
+    let code = fingerprint_package_dir(extractor_dir, &referenced)?;
+    let program = if skip_program_hash {
+        // Only the hash is skipped: a missing program must still fail before SQLite is opened.
+        resolve_extractor_program(extractor_id, &command[0], project_root, env)?;
+        "program\0<uncached>".to_string()
+    } else {
+        program_identity(extractor_id, &command[0], project_root, env)?
+    };
+    let code = combine_hashes(&code, &program);
+    if options.is_empty() {
+        return Ok(code);
+    }
+    let mut canonical = String::new();
+    write_canonical_json(&serde_json::Value::Object(options.clone()), &mut canonical);
+    Ok(combine_hashes(&code, &format!("options\0{canonical}")))
+}
+
+/// Identity of the program an extractor runs: `command[0]` as written plus the SHA-256 of the
+/// bytes of the file it resolves to.
+///
+/// Resolution is [`siv_process::resolve_program`]: the same `PATH` the child receives, relative
+/// entries and relative program names against the project root (the child's working directory),
+/// first executable match, then symlinks are followed to the real file.
+///
+/// The content is hashed rather than `(path, size, mtime)`: package managers and `cp -p`
+/// preserve mtimes, a same-size rebuild (`sqlparser` patch release, a recompiled extractor) keeps
+/// the size, and an upgrade that changes the path (`/usr/bin/python3.12` -> `python3.13`) must
+/// invalidate while a move that keeps the bytes must not. The path is deliberately not part of
+/// the identity, so the same extractor installed elsewhere (another CI runner, a cache restored
+/// to another prefix) keeps its cache. `command[0]` as written is, because a multi-call binary
+/// (busybox `sh`) behaves differently per name. Hashing 10-30 MB costs on the order of 10 ms
+/// (see ADR-012 amendment 8 for measurements).
+///
+/// Not covered, by design: shared libraries and data the executable loads (`libpython`, the
+/// Python standard library, a `#!` interpreter named inside a script). Bump the package version
+/// or an option when only those change.
+fn program_identity(
+    extractor_id: &str,
+    program: &str,
+    project_root: &Path,
+    env: &EnvPolicy,
+) -> Result<String> {
+    let resolved = resolve_extractor_program(extractor_id, program, project_root, env)?;
+    let real = resolved.canonicalize().unwrap_or(resolved);
+    let digest = hash_file_streaming(&real)?;
+    Ok(format!("program\0{program}\0{digest}"))
+}
+
+/// Finds the file the spawn will execute, or fails with the error the spawn would report.
+fn resolve_extractor_program(
+    extractor_id: &str,
+    program: &str,
+    project_root: &Path,
+    env: &EnvPolicy,
+) -> Result<PathBuf> {
+    let spec = SubprocessSpec::new(program, Vec::<std::ffi::OsString>::new())
+        .cwd(project_root)
+        .env(env.clone());
+    resolve_program(&spec).map_err(|e| launch_error(extractor_id, e))
+}
+
+/// SHA-256 of a file's bytes without holding the file in memory (executables are large).
+fn hash_file_streaming(path: &Path) -> Result<String> {
+    use std::io::Read;
+    let io = |source| StoreError::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    let mut file = std::fs::File::open(path).map_err(io)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = file.read(&mut buf).map_err(io)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex_encode(&hasher.finalize()))
+}
+
+/// Deterministic JSON text: object keys sorted, no insignificant whitespace.
+fn write_canonical_json(value: &serde_json::Value, out: &mut String) {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (i, k) in keys.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&serde_json::Value::String(k.clone()).to_string());
+                out.push(':');
+                write_canonical_json(&map[k], out);
+            }
+            out.push('}');
+        }
+        serde_json::Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_canonical_json(item, out);
+            }
+            out.push(']');
+        }
+        scalar => out.push_str(&scalar.to_string()),
+    }
+}
+
+fn combine_hashes(a: &str, b: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(a.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(b.as_bytes());
+    hex_encode(&hasher.finalize())
+}
+
+/// Bind the cache to the explicit `pass_env` names and unconditionally forwarded environment
+/// inputs (`siv_process::BASE_ENV_PREFIXES` such as `SIV_*` / `LC_*`, plus names listed in
+/// `SIV_SUBPROCESS_ENV_PASSTHROUGH`), without storing their values.
+/// Names are a set. Native bytes distinguish non-Unicode values and an empty value
+/// remains distinct from a variable missing from the parent environment.
+fn environment_fingerprint(names: &[String]) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"pass_env/v2");
+    for name in names.iter().collect::<std::collections::BTreeSet<_>>() {
+        hash.update((name.len() as u64).to_le_bytes());
+        hash.update(name.as_bytes());
+        if let Some(value) = std::env::var_os(name) {
+            let bytes = value.as_encoded_bytes();
+            hash.update([1]);
+            hash.update((bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        } else {
+            hash.update([0]);
+        }
+    }
+    let passthrough_raw = std::env::var(siv_process::ENV_PASSTHROUGH).ok();
+    let extra_names: Vec<&str> = passthrough_raw
+        .as_deref()
+        .map(|v| {
+            v.split(',')
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut forwarded: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+    for (k, v) in std::env::vars_os() {
+        let Some(name) = k.to_str() else { continue };
+        let matches_extra = extra_names.iter().any(|cand| {
+            if cfg!(windows) {
+                name.eq_ignore_ascii_case(cand)
+            } else {
+                name == *cand
+            }
+        });
+        let matches_prefix = siv_process::BASE_ENV_PREFIXES.iter().any(|pre| {
+            if cfg!(windows) {
+                name.get(..pre.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(pre))
+            } else {
+                name.starts_with(pre)
+            }
+        });
+        if matches_prefix || matches_extra {
+            forwarded.insert(k.as_encoded_bytes().to_vec(), v.as_encoded_bytes().to_vec());
+        }
+    }
+    hash.update(b"\0forwarded\0");
+    hash.update((forwarded.len() as u64).to_le_bytes());
+    for (k, v) in forwarded {
+        hash.update((k.len() as u64).to_le_bytes());
+        hash.update(&k);
+        hash.update((v.len() as u64).to_le_bytes());
+        hash.update(&v);
+    }
+    hex_encode(&hash.finalize())
+}
+
+// A made-up stale hash would miss even if the host generation were accidentally removed.
+// Reconstruct the 1c4789e key with the same package, executable, environment and file bytes.
+#[test]
+fn prepared_scopes_invalidate_real_pre_generation_keys() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .canonicalize()
+        .unwrap();
+    let ext = root.join("tests");
+    let rt = ExtractorRuntimeConfig {
+        targets: vec!["src".into()],
+        ..Default::default()
+    };
+    let mut manifest: ExtractorManifest = serde_json::from_value(serde_json::json!({
+        "package": {"name": "legacy", "version": "0.1.0"},
+        "extractor": {"cache_scope": "directory", "command": ["python3"],
+                      "file_patterns": ["**/lib.rs"]}
+    }))
+    .unwrap();
+    let code = compute_extractor_fingerprint(
+        &manifest.package.name,
+        &ext,
+        &manifest.extractor.command,
+        &rt.options,
+        &root,
+        &EnvPolicy::default(),
+        false,
+    )
+    .unwrap();
+    let legacy = combine_hashes(&code, &environment_fingerprint(&rt.pass_env));
+    let file = root.join("src/lib.rs");
+    for (kind, key, raw) in [
+        (
+            CacheScope::Directory,
+            "src",
+            hash_scope_files(&[(file.clone(), "lib.rs".into())]).unwrap(),
+        ),
+        (
+            CacheScope::PerFile,
+            "src/lib.rs",
+            compute_file_hash(&file).unwrap(),
+        ),
+    ] {
+        manifest.extractor.cache_scope = kind;
+        let prepared = prepare_cli_extractor(&ext, &manifest, &rt, &root, false).unwrap();
+        assert_eq!(prepared.active_scope_keys(), [key]);
+        assert_eq!(prepared.scopes[0].3.as_slice(), std::slice::from_ref(&file));
+        assert_ne!(prepared.scopes[0].2, combine_hashes(&legacy, &raw), "{key}");
+    }
+}

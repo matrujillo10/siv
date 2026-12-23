@@ -1,0 +1,139 @@
+//! Public report types of L2 certification (`L2Report`, `ExtractorL2Report`, ...) and the
+//! small-scope / sampling constants that bound a run.
+
+use crate::error::Result;
+use serde::{Deserialize, Serialize};
+use siv_ir::verdict::{L2Tier, Regime, VerdictStatus};
+use siv_runner::{CertificationArtifact, CertificationInputs};
+
+/// Maximum number of discrepancy samples reported per class (Back-end discrepancies, and
+/// separately SMT/SQL semantics mismatches). Counters keep counting past the cap.
+pub const MAX_DISCREPANCY_SAMPLES: usize = 10;
+
+/// Differential worlds are synthesized for every solver scope `k` in
+/// `MIN_DIFF_SCOPE..=min(MAX_DIFF_SCOPE, solver scope)` (ADR-007: small-scope `k = 2..5`).
+pub const MIN_DIFF_SCOPE: usize = 2;
+pub const MAX_DIFF_SCOPE: usize = 5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum DiscrepancyKind {
+    Fp,
+    Fn,
+    Error,
+    /// The two halves of the declarative oracle disagree (the Z3 encoding says a synthesized
+    /// world is a model / counter-model of the rule, the SQL evaluation says otherwise). This is
+    /// an internal `siv` error: it fails certification and is never attributed to the Back-end.
+    #[serde(rename = "SEMANTICS_MISMATCH")]
+    SemanticsMismatch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscrepancySample {
+    pub source: String,
+    pub kind: DiscrepancyKind,
+    pub frontend_status: VerdictStatus,
+    pub backend_status: VerdictStatus,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScenarioOutcome {
+    pub name: String,
+    pub bucket: String,
+    pub expected: String,
+    pub actual: VerdictStatus,
+    pub passed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackendL2Summary {
+    pub backend_id: String,
+    pub rule: String,
+    pub regime: Regime,
+    pub tier: L2Tier,
+    pub scenarios_run: usize,
+    pub scenarios_failed: usize,
+    /// Author scenarios not run against this Back-end because no per-rule expectation can be
+    /// derived for it (opaque rule, ambiguous package-level `expect fail`).
+    #[serde(default)]
+    pub scenarios_skipped: usize,
+    /// Distinct observable worlds (Z3 positive/negative worlds and oracle-checked mutants) on
+    /// which the Back-end was compared against the oracle.
+    pub differential_worlds_tested: usize,
+    /// Of `differential_worlds_tested`: Z3 positive worlds, of which `..._exercising_guard`
+    /// contain at least one tuple of the rule's `for` domain satisfying its `when` guard
+    /// (measured on the SQL oracle's coverage, not assumed from the SMT query).
+    #[serde(default)]
+    pub positive_worlds_tested: usize,
+    #[serde(default)]
+    pub positive_worlds_exercising_guard: usize,
+    #[serde(default)]
+    pub negative_worlds_tested: usize,
+    pub false_positives: usize,
+    pub false_negatives: usize,
+    pub technical_errors: usize,
+    /// SMT/SQL disagreements on a synthesized world (internal `siv` error, not a Back-end bug).
+    #[serde(default)]
+    pub semantics_mismatches: usize,
+    pub discrepancies: Vec<DiscrepancySample>,
+    pub certified: bool,
+    /// Key (`.siv/cache/l2/<key>.json`) of the certification artifact this run entitles the
+    /// Back-end to. `None` unless the whole package certified, this Back-end certified, and it
+    /// ran at least one scenario or differential world (no vacuous certification).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_key: Option<String>,
+    /// What the artifact key is bound to (custom Back-ends whose rule exists in the package).
+    /// Used by `siv test-l2` to write the artifact, or revoke a stale one when certification fails.
+    #[serde(skip)]
+    pub certification: Option<CertificationInputs>,
+}
+
+impl BackendL2Summary {
+    /// Artifact to persist for this Back-end, if this run entitles it to one.
+    pub fn artifact(&self) -> Result<Option<CertificationArtifact>> {
+        match (&self.artifact_key, &self.certification) {
+            (Some(_), Some(inputs)) => {
+                Ok(Some(CertificationArtifact::new(inputs.clone(), self.tier)?))
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct L2Report {
+    pub package: String,
+    pub l0_passed: bool,
+    pub l0_messages: Vec<String>,
+    /// Opaque rules with no executable backend cannot earn L2.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opaque_without_backend: Vec<String>,
+    pub scenarios: Vec<ScenarioOutcome>,
+    pub backends: Vec<BackendL2Summary>,
+    pub certified: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtractorFixtureSummary {
+    pub size: String,
+    pub passed: bool,
+    pub expected_entities: usize,
+    pub actual_entities: usize,
+    pub expected_relations: usize,
+    pub actual_relations: usize,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtractorL2Report {
+    pub package: String,
+    pub schema_checked: bool,
+    pub schema_violations: Vec<String>,
+    pub fixtures: Vec<ExtractorFixtureSummary>,
+    pub incremental_determinism_passed: Option<bool>,
+    /// What the incremental determinism check did, or why it failed (`per_file` extractors).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incremental_determinism_detail: Option<String>,
+    pub certified: bool,
+}

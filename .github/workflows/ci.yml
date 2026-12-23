@@ -1,0 +1,131 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Format, Clippy, Rust & Python Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Z3
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned Rust toolchain (matching rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+          components: rustfmt, clippy
+          targets: wasm32-wasip1
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Run Rust workspace tests
+        run: cargo test --locked --workspace
+
+      - name: Smoke test golden-set example
+        run: |
+          cargo build --locked -p siv-cli -p siv-extract-sql
+          export PATH="$PWD/target/debug:$PATH"
+          siv --project examples/golden-set/project verify --strict --scope 4
+          siv --project examples/golden-set/project run --static --no-cache
+
+      - name: Check timeout coverage and certify the optional WASM checker
+        run: |
+          export PATH="$PWD/target/debug:$PATH"
+          python3 .github/scripts/check_timeout_wasm.py
+
+      - name: Certify the siv-stdlib packages (siv test-l2)
+        # The stdlib extractors resolve their `command` on PATH, so build the binaries and put
+        # target/debug first. test-l2 writes artifacts: run it on copies, never inside the repo.
+        # Also certifies every package under stdlib/rulesets/*.
+        run: |
+          cargo build --locked -p siv-cli -p siv-extract-sql -p siv-extract-k8s -p siv-extract-scip
+          export PATH="$PWD/target/debug:$PATH"
+          work="$(mktemp -d)"
+          packages="stdlib/sql stdlib/k8s stdlib/scip"
+          if [ -d stdlib/rulesets ]; then
+            for dir in stdlib/rulesets/*/; do
+              [ -d "$dir" ] && packages="$packages ${dir%/}"
+            done
+          fi
+          for pkg in $packages; do
+            name="$(echo "$pkg" | tr / _)"
+            cp -R "$pkg" "$work/$name"
+            echo "::group::siv test-l2 $pkg"
+            siv test-l2 "$work/$name"
+            echo "::endgroup::"
+          done
+
+      - name: Certify the no-io-in-tx example packages (siv test-l2)
+        run: |
+          export PATH="$PWD/target/debug:$PATH"
+          work="$(mktemp -d)"
+          for pkg in examples/no-io-in-tx examples/no-io-in-tx/extractors/python-transactions; do
+            name="$(echo "$pkg" | tr / _)"
+            cp -R "$pkg" "$work/$name"
+            echo "::group::siv test-l2 $pkg"
+            siv test-l2 --project "$work/$name" "$work/$name"
+            echo "::endgroup::"
+          done
+
+      - name: Run Python SDK unit & parity tests
+        run: python3 -m unittest discover -s sdk/python -p 'test_*.py' -v
+
+      - name: Run reference extractor unit tests
+        run: |
+          python3 -m unittest discover -s examples/golden-set/extractors/topology-json-extractor/src -v
+          python3 -m unittest discover -s examples/no-io-in-tx/extractors/python-transactions/tests -v
+
+  macos-case-insensitive:
+    name: Case-insensitive Paths (macOS)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain (matching rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run case-variant target tests
+        # REQUIRE_CASE_INSENSITIVE_FS fails the tests on a case-sensitive filesystem. The summary
+        # check fails the job if the filter stops matching exactly these six tests or any is
+        # ignored; update the count when adding one. `shell: bash` enables pipefail.
+        shell: bash
+        env:
+          REQUIRE_CASE_INSENSITIVE_FS: "1"
+        run: |
+          cargo test --locked -p siv-store --test store_tests case_variant_ -- --nocapture --color never | tee case.log
+          grep -q '^test result: ok\. 6 passed; 0 failed; 0 ignored;' case.log

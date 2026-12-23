@@ -1,0 +1,8 @@
+[rulesets]
+siv-stdlib-infra = { path = "../../../rulesets/infra" }
+
+[presets]
+siv-stdlib-infra-k8s = { path = "../../../presets/infra" }
+
+[extractors]
+k8s = { path = "../../../k8s" }

@@ -1,0 +1,10 @@
+rule infra.images_pinned(require_digest: Bool = false) on Infra {
+  summary "Container images must not float on latest (or must be pinned by digest)"
+  docs "./docs/images_pinned.md"
+
+  invariant {
+    for c: Container
+    assert c.image_pinned
+        or (require_digest == false and not c.image_is_latest)
+  }
+}

@@ -1,0 +1,13 @@
+rule timeout_chain.ordered on ServiceBoundary {
+  summary "Timeouts must strictly increase from worker to gateway to ingress"
+  docs "./docs/ordered.md"
+
+  invariant {
+    for worker: Worker,
+        gateway: Gateway,
+        ingress: Ingress
+    when gateway.fronts(worker)
+     and ingress.exposes(gateway)
+    assert worker.timeout_ms < gateway.timeout_ms < ingress.timeout_ms
+  }
+}

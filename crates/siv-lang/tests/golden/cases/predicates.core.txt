@@ -1,0 +1,12 @@
+rule m.single_head
+  core: (count(m: M.Mig where not (exists child: M.Mig. M.Mig.parents(child, m))) == 1)
+
+rule m.isolated_only_once
+  core: forall m: M.Mig. ((not (exists child: M.Mig. M.Mig.parents(child, m)) and not (exists p: M.Mig. M.Mig.parents(m, p))) -> (count(x: M.Mig where (not (exists child: M.Mig. M.Mig.parents(child, x)) and not (exists p: M.Mig. M.Mig.parents(x, p)))) == 1))
+
+rule m.capture_avoidance
+  core: forall u: M.Task. forall p: M.Mig. (((exists u__1: M.Task. (M.Task.blocks(u__1, u) and (u__1.prio > 5))) or not (exists child: M.Mig. M.Mig.parents(child, p))) or not (exists p__2: M.Mig. M.Mig.parents(p, p__2)))
+
+rule m.predicate_in_quantifier
+  core: forall t: M.Task. (not (t.prio > 5) or (exists u: M.Task. (M.Task.blocks(u, t) and (u.prio > 5))))
+

@@ -1,0 +1,11 @@
+<h1 id="siv-core-architecture">How checks fit together</h1>
+<p class="lead">SIV separates the rules you write, the facts it can observe and the evidence behind a verdict.</p>
+<h2 id="1-component-map">Follow a check</h2>
+<p>The loader resolves packages. The binder maps extracted facts into the rule vocabulary. The evaluator checks those facts, and the report shows findings, coverage and declared blind spots.</p>
+<h2 id="consistency-levels">Three different questions</h2>
+<dl>
+<dt>L0</dt><dd>Can the rules in one package hold together?</dd>
+<dt>L1</dt><dd>Can the project’s combined rules hold together after binding, within the checked scope?</dd>
+<dt>L2</dt><dd>What evidence supports the implementation of a rule or the accuracy of an extractor?</dd>
+</dl>
+<p class="note">A consistent rule can still fail on your application. A default <code>run</code> skips L1. Use <code>run --l1</code> to include it with Z3.</p>

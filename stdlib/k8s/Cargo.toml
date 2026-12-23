@@ -1,0 +1,21 @@
+[package]
+name = "siv-extract-k8s"
+description = "siv-stdlib Infra extractor: Kubernetes manifests (saphyr) to Fact IR with canonical k8s:<ns>/<kind>/<name> IDs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "siv_extract_k8s"
+path = "src/lib.rs"
+
+[[bin]]
+name = "siv-extract-k8s"
+path = "src/main.rs"
+
+[dependencies]
+globset = "0.4"
+saphyr = "0.4"
+serde_json.workspace = true
+siv-extractor-sdk.workspace = true

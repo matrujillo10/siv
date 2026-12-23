@@ -1,0 +1,36 @@
+[package]
+name = "siv-stdlib-code"
+version = "0.1.0"
+description = "siv-stdlib starter rules over source-code structure (SCIP indexes): layering, import cycles, forbidden dependencies, ports without adapters"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = [
+    "rules/layer_isolation.siv",
+    "rules/layer_calls.siv",
+    "rules/no_import_cycles.siv",
+    "rules/forbidden_external_imports.siv",
+    "rules/ports_have_implementations.siv",
+]
+
+# Sample parameter values for standalone L0 verification and L2 certification.
+# Consumer projects must pass their own repository namespace prefixes explicitly.
+[l2.params."arch.layer_isolation"]
+layer = "domain"
+forbidden_1 = "adapters"
+forbidden_2 = "infrastructure"
+
+[l2.params."arch.layer_calls"]
+layer = "domain"
+forbidden_1 = "adapters"
+forbidden_2 = "infrastructure"
+
+[l2.params."arch.forbidden_external_imports"]
+layer = "domain"
+forbidden_1 = "requests"
+forbidden_2 = "boto3"
+forbidden_3 = "SQLAlchemy"
+
+[l2.params."arch.ports_have_implementations"]
+ports = "ports"

@@ -1,0 +1,11 @@
+scenario port_without_implementation on CodeGraph expect fail {
+  // ports_have_implementations: AuditLog is declared in the ports layer and nothing implements it.
+  Namespace ns_domain { name: "domain", language: "python", package: "shop" }
+  Namespace ns_ports { name: "ports", language: "python", package: "shop" }
+  Module core { name: "domain.core", language: "python", package: "shop" }
+  Module audit_port { name: "ports.audit", language: "python", package: "shop" }
+  Type audit { name: "AuditLog", qualified_name: "shop:AuditLog", language: "python", kind: "interface" }
+  ns_domain.contains(core)
+  ns_ports.contains(audit_port)
+  audit_port.defines_type(audit)
+}

@@ -1,0 +1,10 @@
+scenario post_commit_io on Execution expect pass {
+  CallNode place_order_tx { name: "place_order (django transaction)", module: "app.orders", kind: "tx_scope" }
+  AsyncBoundary on_commit_hook { name: "django.db.transaction.on_commit", module: "app.orders", kind: "post_commit_hook" }
+  CallNode send_event { name: "send_event", module: "app.orders", kind: "function" }
+  CallNode http_post { name: "requests.post", module: "requests", kind: "external_io" }
+
+  place_order_tx.calls(on_commit_hook)
+  on_commit_hook.calls(send_event)
+  send_event.calls(http_post)
+}

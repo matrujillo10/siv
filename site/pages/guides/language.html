@@ -1,0 +1,13 @@
+<h1 id="siv-language-specification-v0-implemented--v1-deltas-annotated">Read a .siv rule</h1>
+<p class="lead">Can a transaction reach external I/O before commit? This is the invariant from <a href="repo:examples/no-io-in-tx/rules/no_io_in_tx.siv"><code>reliability.no_io_in_tx</code></a>.</p>
+{{lines:examples/no-io-in-tx/rules/no_io_in_tx.siv:5-9|Invariant from no_io_in_tx.siv}}
+<dl>
+<dt><code>for</code></dt><dd>Consider every pair of call nodes. Name them <code>tx</code> and <code>io</code>.</dd>
+<dt><code>when</code></dt><dd>Keep only pairs where the first node is a transaction and the second is external I/O.</dd>
+<dt><code>forbid</code></dt><dd>Follow the calls. If any path reaches the I/O without crossing an <code>AsyncBoundary</code>, the rule fails.</dd>
+</dl>
+<h2 id="1-core-examples">Why does the upload count?</h2>
+<p>In the <a href="overview.html#fixture">audit fixture</a>, the transaction reaches <code>put_object()</code> through three helpers. A recognized post-commit hook would exclude that route. Any other unguarded route would still count.</p>
+<h2 id="project-composition-ruleset-binder-exceptions">Where do the names come from?</h2>
+<p>The <a href="repo:examples/no-io-in-tx/metamodel.siv">metamodel</a> defines <code>CallNode</code> and its <code>calls</code> relation. The <a href="repo:examples/no-io-in-tx/example-project/siv/binder.siv">binder</a> maps post-commit hooks to <code>AsyncBoundary</code>. The <a href="repo:examples/no-io-in-tx/example-project/siv/ruleset.siv">ruleset</a> selects the rule.</p>
+<p class="note">A missing call can also break the path. Keep related modules in one extractor target and test the failing case first.</p>

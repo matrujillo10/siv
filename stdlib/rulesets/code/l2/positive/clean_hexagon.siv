@@ -1,0 +1,30 @@
+scenario clean_hexagon on CodeGraph expect pass {
+  // domain -> ports only; adapters depend on domain and ports and may use third-party packages.
+  Namespace ns_domain { name: "domain", language: "python", package: "shop" }
+  Namespace ns_ports { name: "ports", language: "python", package: "shop" }
+  Namespace ns_adapters { name: "adapters", language: "python", package: "shop" }
+  Module orders { name: "domain.orders", language: "python", package: "shop" }
+  Module repo_port { name: "ports.repo", language: "python", package: "shop" }
+  Module sql { name: "adapters.sql", language: "python", package: "shop" }
+  ExternalModule requests_ext { name: "requests", language: "python", package: "requests" }
+  Type repo_iface { name: "Repo", qualified_name: "shop:Repo", language: "python", kind: "interface" }
+  Type sql_repo { name: "SqlRepo", qualified_name: "shop:SqlRepo", language: "python", kind: "class" }
+  Function place { name: "place", qualified_name: "shop:place", language: "python", kind: "function", abstract: false }
+  Function save { name: "save", qualified_name: "shop:save", language: "python", kind: "function", abstract: false }
+  Function sql_save { name: "sql_save", qualified_name: "shop:sql_save", language: "python", kind: "function", abstract: false }
+  ns_domain.contains(orders)
+  ns_ports.contains(repo_port)
+  ns_adapters.contains(sql)
+  orders.imports(repo_port)
+  sql.imports(orders)
+  sql.imports(repo_port)
+  sql.imports_external(requests_ext)
+  repo_port.defines_type(repo_iface)
+  sql.defines_type(sql_repo)
+  sql_repo.implements(repo_iface)
+  orders.defines_function(place)
+  repo_port.defines_function(save)
+  sql.defines_function(sql_save)
+  place.calls(save)
+  sql_save.calls(place)
+}

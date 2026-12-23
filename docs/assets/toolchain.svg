@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="107" height="26" role="img" aria-label="Rust 1.95.0">
+  <title>Rust 1.95.0</title>
+  <rect width="107" height="26" rx="5" fill="#262437"/>
+  <path d="M58 0h44q5 0 5 5v16q0 5-5 5h-44Z" fill="#b9a6ff"/>
+  <path transform="translate(7 5) scale(0.9)" d="M2 4l-4 4 4 4M9 4l4 4-4 4M7 2L4 14" fill="none" stroke="#b9a6ff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <g font-family="Arial, sans-serif" font-weight="bold" font-size="12">
+    <text x="24" y="18" fill="#f5f4fc">Rust</text>
+    <text x="82.5" y="18" fill="#0c0d12" text-anchor="middle">1.95.0</text>
+  </g>
+</svg>

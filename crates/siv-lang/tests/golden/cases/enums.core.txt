@@ -1,0 +1,15 @@
+rule m.enum_rhs
+  core: forall i: M.Item. (i.color == M.Color.Red)
+
+rule m.enum_lhs
+  core: forall i: M.Item. (M.Color.Red != i.color)
+
+rule m.enum_in
+  core: forall i: M.Item. (or((i.size == M.Size.Large)) -> (((i.color == M.Color.Red) or (i.color == M.Color.Green)) or ((i.name == "a") or (i.name == "b"))))
+
+rule m.enum_vars
+  core: forall p: M.Pair. (((p.left != p.right) and (p.left == M.Color.Blue)) and (M.Color.Green == p.right))
+
+rule m.enum_negated
+  core: forall i: M.Item. (not or((i.color == M.Color.Blue)) and not (i.size == M.Size.Small))
+

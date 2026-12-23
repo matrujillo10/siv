@@ -1,0 +1,58 @@
+# storefront: the web front end nobody finished hardening. Intentional violations, all on container "web":
+#   infra.no_privileged_containers (allowPrivilegeEscalation is not set, and Kubernetes defaults it to true),
+#   infra.images_pinned (a tag, not a digest: the example requires digests),
+#   infra.resources_set (no requests or limits),
+#   infra.serving_workloads_have_readiness_probe (selected by the storefront Service, no probe).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: storefront
+  namespace: shop
+  labels:
+    app: storefront
+    team: web
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: storefront
+  template:
+    metadata:
+      labels:
+        app: storefront
+        team: web
+    spec:
+      serviceAccountName: storefront
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+      containers:
+        - name: web
+          image: registry.example.com/shop/storefront:2.8.1
+          ports:
+            - containerPort: 8080
+          securityContext:
+            readOnlyRootFilesystem: true
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8080}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: storefront
+  namespace: shop
+spec:
+  type: ClusterIP
+  selector:
+    app: storefront
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: storefront
+  namespace: shop
+automountServiceAccountToken: false

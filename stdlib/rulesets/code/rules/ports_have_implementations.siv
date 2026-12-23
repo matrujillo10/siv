@@ -1,0 +1,12 @@
+rule arch.ports_have_implementations(ports: String) on CodeGraph {
+  summary "Every interface declared in the ports layer has at least one implementation"
+  docs "./docs/ports_have_implementations.md"
+
+  invariant {
+    for port: Type
+    when port.kind == "interface"
+         and exists m: Module, ns: Namespace
+             where m.defines_type(port) and ns.contains(m) and ns.name == ports
+    assert exists impl: Type where impl.implements(port)
+  }
+}

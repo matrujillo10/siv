@@ -1,0 +1,35 @@
+// `forbid`: the lowered body is negated; with `when` the guard stays an implication premise.
+metamodel M {
+  enum Kind { Read, Write }
+  entity Op { name: String kind: Kind }
+  entity Row { id: Int }
+  relation Op.touches(Row)
+}
+
+rule m.no_write_touch on M {
+  summary "Writes must not touch rows"
+  docs "d.md"
+  invariant {
+    for op: Op, r: Row
+    forbid op.touches(r) and op.kind == Kind.Write
+  }
+}
+
+rule m.forbid_with_when on M {
+  summary "Forbid under a guard"
+  docs "d.md"
+  invariant {
+    for op: Op
+    when op.kind == Kind.Write
+    forbid exists r: Row where op.touches(r) and r.id < 0
+  }
+}
+
+rule m.forbid_or on M {
+  summary "Forbid a disjunction"
+  docs "d.md"
+  invariant {
+    for op: Op
+    forbid op.name == "drop" or op.name == "truncate"
+  }
+}

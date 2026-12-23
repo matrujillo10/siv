@@ -1,0 +1,66 @@
+// Raw schema of `siv-extract-sql` (siv-stdlib, Data surface). See README.md for the semantics
+// of every attribute and relation, and for the entity ID scheme.
+//
+// Lists are comma-joined strings (the schema language has no list type); relations carry the
+// same information as entity references.
+metamodel sql {
+  entity Table {
+    schema: String
+    name: String
+    rls_enabled: Bool
+    rls_forced: Bool
+    has_primary_key: Bool
+  }
+
+  entity Column {
+    name: String
+    data_type: String
+    nullable: Bool
+    has_default: Bool
+    primary_key: Bool
+    unique: Bool
+    indexed: Bool
+  }
+
+  // Every index, including the ones PRIMARY KEY / UNIQUE / EXCLUDE constraints create
+  // (`origin` tells them apart).
+  entity Index {
+    name: String
+    unique: Bool
+    origin: String
+    method: String
+    partial: Bool
+    has_expressions: Bool
+    columns: String
+  }
+
+  entity ForeignKey {
+    name: String
+    columns: String
+    ref_schema: String
+    ref_table: String
+    ref_columns: String
+    on_delete: String
+    on_update: String
+    // A non-partial index of the table starts with exactly this key's columns (any order).
+    indexed: Bool
+  }
+
+  entity Policy {
+    name: String
+    command: String
+    roles: String
+    permissive: Bool
+    using_expr?: String
+    check_expr?: String
+  }
+
+  relation Table.columns(Column)
+  relation Table.indexes(Index)
+  relation Table.foreign_keys(ForeignKey)
+  relation Table.policies(Policy)
+  relation Index.columns(Column)
+  relation ForeignKey.columns(Column)
+  relation ForeignKey.referenced_columns(Column)
+  relation ForeignKey.references(Table)
+}

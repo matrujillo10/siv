@@ -1,0 +1,8 @@
+[package]
+name = "siv-stdlib-data-preset"
+version = "0.1.0"
+description = "Binder preset mapping the raw facts of siv-extract-sql (stdlib/sql) onto the siv-stdlib Data metamodel (stdlib/rulesets/data)"
+license = "Apache-2.0"
+
+[preset]
+entry = "preset.siv"

@@ -1,0 +1,57 @@
+<main id="main" class="listing docs-home reader-home" tabindex="-1">
+  <header class="reading-head">
+    <h1>Docs</h1>
+    <div class="search big">
+      <label for="q">Search guides and references</label>
+      <input id="q" type="search" autocomplete="off" placeholder="Try “binder” or “exit codes”" disabled>
+      <p id="q-status" class="sr" role="status"></p>
+      <ul id="q-results" hidden></ul>
+    </div>
+  </header>
+  <a class="first-read" href="overview.html">
+    <div>
+      <span class="kicker">Python · No I/O in a transaction</span>
+      <h2>Why does checkout reach S3?</h2>
+      <p>Follow the audit upload one call at a time. Then check a different S3 call in the shop project.</p>
+      <strong>Follow the calls <span aria-hidden="true">→</span></strong>
+    </div>
+    <div class="call-trace" aria-hidden="true">
+      <b>Extractor fixture</b>
+      <div><span>begin()</span><small>orders.py:15</small></div>
+      <div><span>finalize()</span><small>orders.py:17</small></div>
+      <div><span>audit()</span><small>orders.py:20</small></div>
+      <div><span>upload()</span><small>base.py:7</small></div>
+      <div><span>put_object()</span><small>storage.py:6</small></div>
+    </div>
+  </a>
+  <nav class="paths" aria-label="Guides">
+    <section><h2>Understand a check</h2>
+      <a href="extract-python.html">How Python calls are traced</a>
+      <a href="language.html">Read a .siv rule</a>
+      <a href="glossary.html">Look up a term</a>
+    </section>
+    <section><h2>Check a project</h2>
+      <a href="apply-a-rule.html">Apply the transaction rule</a>
+      <a href="cli.html">Commands and exit codes</a>
+      <a href="baselines.html">Handle existing violations</a>
+    </section>
+    <section><h2>Choose starter rules</h2>
+      <a href="rules-data.html">SQL schemas</a>
+      <a href="rules-infra.html">Kubernetes manifests</a>
+      <a href="rules-code.html">Code structure</a>
+    </section>
+  </nav>
+  <section class="lookup">
+    <h2>Reference</h2>
+    <details><summary>Full technical references</summary><div>{{references}}</div></details>
+    <details><summary>Extractors and Python SDK</summary>
+      <div><a href="extract-python.html">Python transactions</a><a href="extract-sql.html">SQL</a><a href="extract-k8s.html">Kubernetes</a><a href="extract-scip.html">SCIP</a><a href="python-sdk.html">Python SDK</a><a href="extractor-contract.html">Extractor contract</a></div>
+    </details>
+    <details><summary>More examples and project design</summary>
+      <div><a href="tutorial.html">Transaction tutorial · S3, inventory and shop</a><a href="../examples/index.html">Examples</a><a href="architecture.html">Architecture</a><a href="roadmap.html">Roadmap</a></div>
+    </details>
+    <details><summary>Design decisions</summary>
+      <div><a href="adr-001.html">Core language</a><a href="adr-002.html">Rule language</a><a href="adr-003.html">Solver</a><a href="adr-004.html">Fact store</a><a href="adr-005.html">Back-end runner</a><a href="adr-006.html">Dynamic probes (v2)</a><a href="adr-007.html">L2 certifier</a><a href="adr-008.html">Merger and analyzer</a><a href="adr-009.html">Packages and projects</a><a href="adr-010.html">Verdicts</a></div>
+    </details>
+  </section>
+</main>

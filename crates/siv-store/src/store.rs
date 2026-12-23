@@ -1,0 +1,1032 @@
+use crate::error::{Result, StoreError};
+use crate::fingerprint::hex_encode;
+use crate::walk::{FilePatterns, walk_scope_files_with_patterns};
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use siv_ir::fact::FactRecord;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// On-disk schema version of the Fact Store, stored in `PRAGMA user_version`.
+///
+/// Policy (the cache is derived data, so a stale one is rebuilt rather than migrated, but never
+/// silently misread):
+/// * equal: used as is;
+/// * older siv-written store (including the unversioned v0 layout): the cache tables are dropped
+///   and recreated under a `notice:` on stderr. Extractor facts are re-extracted by the next
+///   `siv run`; facts added with `siv ingest` live only here and must be ingested again;
+/// * newer than this binary: refused with [`StoreError::IncompatibleSchema`], never downgraded
+///   in place (another, newer `siv` may still be using the file);
+/// * not a siv store (`application_id` of another application, or an unrelated database that
+///   only happens to carry a `user_version`): refused with [`StoreError::IncompatibleSchema`].
+pub const CACHE_SCHEMA_VERSION: i32 = 2;
+
+/// `PRAGMA application_id` stamped on every Fact Store (`"SIVF"`), so a foreign SQLite file that
+/// merely carries a `user_version` is never mistaken for one.
+const SIV_APPLICATION_ID: i32 = 0x5349_5646;
+
+/// How long a connection waits for a lock held by another connection before failing with
+/// `SQLITE_BUSY` (two `siv` processes on the same project, an editor plugin, ...).
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FactStoreStats {
+    pub total_entities: usize,
+    pub total_relations: usize,
+    pub entities_by_type: BTreeMap<String, usize>,
+    pub entities_by_extractor: BTreeMap<String, usize>,
+    pub relations_by_name: BTreeMap<String, usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawEntity {
+    pub extractor_id: String,
+    pub scope_key: String,
+    pub id: String,
+    pub fact_type: String,
+    pub attrs: BTreeMap<String, serde_json::Value>,
+    pub source_file: String,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawRelation {
+    pub extractor_id: String,
+    pub scope_key: String,
+    pub name: String,
+    pub from_id: String,
+    pub to_ids: Vec<String>,
+    pub source_file: String,
+    pub line: usize,
+}
+
+/// Embedded SQLite incremental Fact Store (`.siv/cache/facts.db`, ADR-004).
+pub struct FactStore {
+    conn: Connection,
+}
+
+impl FactStore {
+    pub fn open(db_path: &Path) -> Result<Self> {
+        if let Some(parent) = db_path.parent() {
+            fs::create_dir_all(parent).map_err(|source| StoreError::Io {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        let conn = Connection::open(db_path)?;
+        let store = Self { conn };
+        store.init_schema(&db_path.display().to_string())?;
+        Ok(store)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        let store = Self { conn };
+        store.init_schema("<in-memory>")?;
+        Ok(store)
+    }
+
+    pub fn default_db_path(project_root: &Path) -> PathBuf {
+        project_root.join(".siv/cache/facts.db")
+    }
+
+    pub fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub fn connection_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
+    fn init_schema(&self, location: &str) -> Result<()> {
+        // First thing on every connection: contending connections wait instead of failing.
+        self.conn.busy_timeout(BUSY_TIMEOUT)?;
+
+        // The version check and any rebuild run in one write transaction, so two processes that
+        // open the same store concurrently serialize instead of racing (second one waits on
+        // `busy_timeout`, then sees the finished schema).
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        match self.check_and_create_schema(location) {
+            Ok(()) => self.conn.execute_batch("COMMIT")?,
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                return Err(e);
+            }
+        }
+        // Only once the file is known to be a (now current) siv store: switching the journal mode
+        // rewrites the database header, which must never happen to a file that is refused above.
+        self.conn
+            .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+        Ok(())
+    }
+
+    fn check_and_create_schema(&self, location: &str) -> Result<()> {
+        let current_ver: i32 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let app_id: i32 = self
+            .conn
+            .query_row("PRAGMA application_id", [], |row| row.get(0))?;
+        let has_cache_table: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cache_entries')",
+            [],
+            |row| row.get(0),
+        )?;
+        let has_any_table: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table')",
+            [],
+            |row| row.get(0),
+        )?;
+
+        let incompatible = |reason: String| StoreError::IncompatibleSchema {
+            location: location.to_string(),
+            found: current_ver,
+            supported: CACHE_SCHEMA_VERSION,
+            reason,
+        };
+
+        // Stores written before `application_id` was stamped carry 0; they are recognised by
+        // their `cache_entries` table. Anything else with another application id is foreign.
+        if app_id != 0 && app_id != SIV_APPLICATION_ID {
+            return Err(incompatible(format!(
+                "it belongs to another application (application_id {app_id:#x}), not a siv Fact Store"
+            )));
+        }
+        let is_siv_store = app_id == SIV_APPLICATION_ID || has_cache_table;
+        if !is_siv_store && (current_ver != 0 || has_any_table) {
+            return Err(incompatible(
+                "it is an existing SQLite database that is not a siv Fact Store".to_string(),
+            ));
+        }
+
+        if current_ver > CACHE_SCHEMA_VERSION {
+            return Err(incompatible(
+                "it was written by a newer siv; upgrade siv, or delete the file to rebuild the cache (facts added with `siv ingest` are lost)".to_string(),
+            ));
+        }
+        if current_ver != CACHE_SCHEMA_VERSION && is_siv_store {
+            // Cache tables are rebuilt cleanly on upgrade (e.g. v0 PK -> v2 scope-keyed PK):
+            // extractor facts are re-extracted on the next run, `siv ingest` facts are not.
+            eprintln!(
+                "notice: rebuilding Fact Store cache schema from v{current_ver} to v{CACHE_SCHEMA_VERSION} in {location} (re-run extractors; facts added with `siv ingest` must be ingested again)"
+            );
+            self.conn.execute_batch(
+                r#"
+                DROP TABLE IF EXISTS cache_entries;
+                DROP TABLE IF EXISTS raw_entities;
+                DROP TABLE IF EXISTS raw_relations;
+                "#,
+            )?;
+        }
+
+        self.conn.execute_batch(&format!(
+            r#"
+            CREATE TABLE IF NOT EXISTS cache_entries (
+                extractor_id TEXT NOT NULL,
+                extractor_version TEXT NOT NULL,
+                scope_key TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                PRIMARY KEY (extractor_id, extractor_version, scope_key)
+            );
+
+            CREATE TABLE IF NOT EXISTS raw_entities (
+                extractor_id TEXT NOT NULL,
+                scope_key TEXT NOT NULL,
+                id TEXT NOT NULL,
+                fact_type TEXT NOT NULL,
+                attrs_json TEXT NOT NULL,
+                source_file TEXT NOT NULL,
+                line INTEGER NOT NULL,
+                PRIMARY KEY (extractor_id, scope_key, id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_raw_entities_type ON raw_entities (fact_type);
+            CREATE INDEX IF NOT EXISTS idx_raw_entities_scope ON raw_entities (extractor_id, scope_key);
+            CREATE INDEX IF NOT EXISTS idx_raw_entities_extractor_id ON raw_entities (extractor_id, id);
+
+            CREATE TABLE IF NOT EXISTS raw_relations (
+                extractor_id TEXT NOT NULL,
+                scope_key TEXT NOT NULL,
+                name TEXT NOT NULL,
+                from_id TEXT NOT NULL,
+                to_json TEXT NOT NULL,
+                source_file TEXT NOT NULL,
+                line INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_raw_relations_name ON raw_relations (name, from_id);
+            CREATE INDEX IF NOT EXISTS idx_raw_relations_scope ON raw_relations (extractor_id, scope_key);
+
+            PRAGMA application_id = {SIV_APPLICATION_ID};
+            PRAGMA user_version = {CACHE_SCHEMA_VERSION};
+            "#
+        ))?;
+        Ok(())
+    }
+
+    pub fn clear_all(&mut self) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM cache_entries", [])?;
+        tx.execute("DELETE FROM raw_entities", [])?;
+        tx.execute("DELETE FROM raw_relations", [])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn clear_extractor(&mut self, extractor_id: &str) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM cache_entries WHERE extractor_id = ?1",
+            params![extractor_id],
+        )?;
+        tx.execute(
+            "DELETE FROM raw_entities WHERE extractor_id = ?1",
+            params![extractor_id],
+        )?;
+        tx.execute(
+            "DELETE FROM raw_relations WHERE extractor_id = ?1",
+            params![extractor_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Removes only non-manual cached scopes for `extractor_id`, preserving any `manual`
+    /// `siv ingest` scopes on distinct `scope_key`s even if they share the same `extractor_id`.
+    /// Fails closed with [`StoreError::ManualScopeCollision`] without modifying SQLite if any
+    /// non-manual scope shares an exact `(extractor_id, scope_key)` with a `manual` entry.
+    pub fn clear_non_manual_extractor(&mut self, extractor_id: &str) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        clear_non_manual_extractor_in_tx(&tx, extractor_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Checks (read-only) whether any unconfigured extractor (an extractor with non-manual cached
+    /// scopes that is not in `active_extractors`) has a historical exact `(extractor_id, scope_key)`
+    /// collision with a `manual` (`siv ingest`) entry.
+    pub fn check_unconfigured_manual_collisions(&self, active_extractors: &[&str]) -> Result<()> {
+        let active: HashSet<&str> = active_extractors.iter().copied().collect();
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT m.extractor_id, m.scope_key
+             FROM cache_entries m
+             JOIN cache_entries a
+               ON m.extractor_id = a.extractor_id
+              AND m.scope_key = a.scope_key
+             WHERE m.extractor_version = 'manual'
+               AND a.extractor_version != 'manual'
+             ORDER BY m.extractor_id, m.scope_key",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for r in rows {
+            let (ext_id, scope) = r?;
+            if !active.contains(ext_id.as_str()) {
+                return Err(StoreError::ManualScopeCollision {
+                    extractor: ext_id,
+                    scope,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes cached facts from CLI extractors that are no longer configured in `runtime.toml`
+    /// in a single ACID transaction. Manual `siv ingest` records (`extractor_version = 'manual'`)
+    /// are preserved unless explicitly cleared; any exact `(extractor_id, scope_key)` collision
+    /// between a removed automatic extractor and a `manual` scope fails closed without deleting
+    /// any rows.
+    pub fn prune_unconfigured_extractors(&mut self, active_extractors: &[&str]) -> Result<()> {
+        let active: HashSet<&str> = active_extractors.iter().copied().collect();
+        let tx = self.conn.transaction()?;
+        let stored: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT extractor_id FROM cache_entries \
+                 WHERE extractor_version != 'manual' \
+                 ORDER BY extractor_id",
+            )?;
+            let rows = stmt.query_map([], |row| row.get(0))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+
+        for ext_id in stored {
+            if !active.contains(ext_id.as_str()) {
+                clear_non_manual_extractor_in_tx(&tx, &ext_id)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn stats(&self) -> Result<FactStoreStats> {
+        let mut entities_by_type: BTreeMap<String, usize> = BTreeMap::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT fact_type, COUNT(*)
+                 FROM (
+                     SELECT MIN(fact_type) AS fact_type
+                     FROM raw_entities
+                     GROUP BY extractor_id, id
+                 )
+                 GROUP BY fact_type",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?.max(0) as usize,
+                ))
+            })?;
+            for r in rows {
+                let (ty, count) = r?;
+                entities_by_type.insert(ty, count);
+            }
+        }
+
+        let mut entities_by_extractor: BTreeMap<String, usize> = BTreeMap::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT extractor_id, COUNT(DISTINCT id)
+                 FROM raw_entities
+                 GROUP BY extractor_id",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?.max(0) as usize,
+                ))
+            })?;
+            for r in rows {
+                let (ext, count) = r?;
+                entities_by_extractor.insert(ext, count);
+            }
+        }
+
+        let mut relations_by_name: BTreeMap<String, usize> = BTreeMap::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT name, COUNT(*) FROM raw_relations GROUP BY name")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?.max(0) as usize,
+                ))
+            })?;
+            for r in rows {
+                let (name, count) = r?;
+                relations_by_name.insert(name, count);
+            }
+        }
+
+        Ok(FactStoreStats {
+            total_entities: entities_by_extractor.values().sum(),
+            total_relations: relations_by_name.values().sum(),
+            entities_by_type,
+            entities_by_extractor,
+            relations_by_name,
+        })
+    }
+
+    /// Checks the exact cache entry. Automatic extraction also checks for historical
+    /// competing versions of this scope, because raw facts have no version column.
+    pub fn is_cached(
+        &self,
+        extractor_id: &str,
+        extractor_version: &str,
+        scope_key: &str,
+        content_hash: &str,
+    ) -> Result<bool> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT content_hash FROM cache_entries WHERE extractor_id = ?1 AND extractor_version = ?2 AND scope_key = ?3",
+        )?;
+        let mut rows = stmt.query(params![extractor_id, extractor_version, scope_key])?;
+        if let Some(row) = rows.next()? {
+            let stored: String = row.get(0)?;
+            Ok(stored == content_hash)
+        } else {
+            Ok(false)
+        }
+    }
+
+    pub(crate) fn automatic_scope_versions(
+        &self,
+        extractor_id: &str,
+        version: &str,
+    ) -> Result<Vec<(String, bool)>> {
+        automatic_scope_versions(&self.conn, extractor_id, version)
+    }
+
+    /// Returns the distinct `scope_key` values currently cached for `extractor_id`, excluding
+    /// manual `siv ingest` scopes (`extractor_version = 'manual'`).
+    pub fn non_manual_scope_keys(&self, extractor_id: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT scope_key FROM cache_entries \
+             WHERE extractor_id = ?1 AND extractor_version != 'manual' \
+             ORDER BY scope_key",
+        )?;
+        let rows = stmt.query_map(params![extractor_id], |row| row.get(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Returns the distinct `scope_key` values stored by manual `siv ingest` for `extractor_id`.
+    pub fn manual_scope_keys(&self, extractor_id: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT scope_key FROM cache_entries \
+             WHERE extractor_id = ?1 AND extractor_version = 'manual' \
+             ORDER BY scope_key",
+        )?;
+        let rows = stmt.query_map(params![extractor_id], |row| row.get(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Checks (read-only) that no active automatic scope in `active_scopes` collides with a
+    /// `manual` (`siv ingest`) scope for `extractor_id`, and that no pre-existing historical
+    /// cache row shares the exact `(extractor_id, scope_key)` between `manual` and non-manual
+    /// entries.
+    pub fn check_automatic_manual_collisions(
+        &self,
+        extractor_id: &str,
+        active_scopes: &[&str],
+    ) -> Result<()> {
+        let manual = self.manual_scope_keys(extractor_id)?;
+        if manual.is_empty() {
+            return Ok(());
+        }
+        let manual_set: HashSet<&str> = manual.iter().map(String::as_str).collect();
+        let mut sorted_active: Vec<&str> = active_scopes.to_vec();
+        sorted_active.sort_unstable();
+        for scope in sorted_active {
+            if manual_set.contains(scope) {
+                return Err(StoreError::ManualScopeCollision {
+                    extractor: extractor_id.to_string(),
+                    scope: scope.to_string(),
+                });
+            }
+        }
+        for scope in self.non_manual_scope_keys(extractor_id)? {
+            if manual_set.contains(scope.as_str()) {
+                return Err(StoreError::ManualScopeCollision {
+                    extractor: extractor_id.to_string(),
+                    scope,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Surgically replaces all facts belonging to `(extractor_id, scope_key)` inside one ACID transaction.
+    pub fn replace_scope_facts(
+        &mut self,
+        extractor_id: &str,
+        extractor_version: &str,
+        scope_key: &str,
+        content_hash: &str,
+        records: &[FactRecord],
+    ) -> Result<(usize, usize)> {
+        self.replace_scopes_batch(
+            extractor_id,
+            extractor_version,
+            &[(scope_key, content_hash, records)],
+        )
+    }
+
+    /// Atomically replaces all dirty scopes for `extractor_id` in one ACID transaction:
+    /// clears every dirty scope first (so moving an entity between two files never collides with
+    /// stale rows), inserts all new facts (rejecting conflicting duplicates within a scope), and
+    /// validates cross-scope payload consistency once at the end via a single set-based query.
+    pub fn replace_scopes_batch(
+        &mut self,
+        extractor_id: &str,
+        extractor_version: &str,
+        batches: &[(&str, &str, &[FactRecord])],
+    ) -> Result<(usize, usize)> {
+        self.replace_scopes_batch_inner(extractor_id, extractor_version, batches, None)
+    }
+
+    /// Atomically prunes missing/stale-version non-manual scopes for `extractor_id` and replaces
+    /// all dirty scopes in a single ACID transaction, so a failed or colliding extraction never
+    /// wipes previously cached facts.
+    pub fn replace_scopes_and_prune(
+        &mut self,
+        extractor_id: &str,
+        extractor_version: &str,
+        batches: &[(&str, &str, &[FactRecord])],
+        active_scopes: &[String],
+    ) -> Result<(usize, usize)> {
+        self.replace_scopes_batch_inner(
+            extractor_id,
+            extractor_version,
+            batches,
+            Some(active_scopes),
+        )
+    }
+
+    fn replace_scopes_batch_inner(
+        &mut self,
+        extractor_id: &str,
+        extractor_version: &str,
+        batches: &[(&str, &str, &[FactRecord])],
+        active_scopes: Option<&[String]>,
+    ) -> Result<(usize, usize)> {
+        let tx = self.conn.transaction()?;
+
+        // 0. When committing a full extractor run, prune stale versions and deleted scopes inside
+        //    the same transaction so collision checks never see dead rows and failures roll back cleanly.
+        if let Some(active) = active_scopes {
+            prune_missing_scopes_in_tx(&tx, extractor_id, extractor_version, active)?;
+        }
+
+        // 0b. Guard against exact `(extractor_id, scope_key)` collisions between manual
+        //     (`siv ingest`) and automatic extractor scopes. Because `raw_entities` and
+        //     `raw_relations` are keyed by `(extractor_id, scope_key)` without `extractor_version`,
+        //     writing across the manual/automatic boundary would silently overwrite or later prune
+        //     the other side's facts.
+        {
+            let check_sql = if extractor_version == "manual" {
+                "SELECT EXISTS(
+                     SELECT 1 FROM cache_entries
+                     WHERE extractor_id = ?1 AND scope_key = ?2 AND extractor_version != 'manual'
+                 )"
+            } else {
+                "SELECT EXISTS(
+                     SELECT 1 FROM cache_entries
+                     WHERE extractor_id = ?1 AND scope_key = ?2 AND extractor_version = 'manual'
+                 )"
+            };
+            let mut chk_collision = tx.prepare_cached(check_sql)?;
+            for (scope_key, _, _) in batches {
+                let collides: i64 =
+                    chk_collision.query_row(params![extractor_id, scope_key], |r| r.get(0))?;
+                if collides != 0 {
+                    return Err(StoreError::ManualScopeCollision {
+                        extractor: extractor_id.to_string(),
+                        scope: (*scope_key).to_string(),
+                    });
+                }
+            }
+        }
+
+        // 1. Clear all dirty scopes up front so moved entities never collide with stale rows
+        {
+            let mut del_ent = tx.prepare_cached(
+                "DELETE FROM raw_entities WHERE extractor_id = ?1 AND scope_key = ?2",
+            )?;
+            let mut del_rel = tx.prepare_cached(
+                "DELETE FROM raw_relations WHERE extractor_id = ?1 AND scope_key = ?2",
+            )?;
+            // Partial API writes replace unversioned facts too. A prior version's
+            // hash must never survive that replacement. Full runs already pruned it.
+            let mut del_old = tx.prepare_cached(
+                "DELETE FROM cache_entries WHERE extractor_id = ?1 AND scope_key = ?2
+                 AND extractor_version != 'manual' AND extractor_version != ?3",
+            )?;
+            for (scope_key, _, _) in batches {
+                if active_scopes.is_none() && extractor_version != "manual" {
+                    del_old.execute(params![extractor_id, scope_key, extractor_version])?;
+                }
+                del_ent.execute(params![extractor_id, scope_key])?;
+                del_rel.execute(params![extractor_id, scope_key])?;
+            }
+        }
+
+        // 2. Insert all new entities/relations and update cache entries
+        let mut entities_count = 0usize;
+        let mut relations_count = 0usize;
+        {
+            let mut ins_ent = tx.prepare_cached(
+                "INSERT OR REPLACE INTO raw_entities (extractor_id, scope_key, id, fact_type, attrs_json, source_file, line)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+            let mut ins_rel = tx.prepare_cached(
+                "INSERT INTO raw_relations (extractor_id, scope_key, name, from_id, to_json, source_file, line)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+            let mut ins_cache = tx.prepare_cached(
+                "INSERT OR REPLACE INTO cache_entries (extractor_id, extractor_version, scope_key, content_hash)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
+
+            for (scope_key, content_hash, records) in batches {
+                let mut seen_in_scope: BTreeMap<&str, (&str, String, String)> = BTreeMap::new();
+                for rec in *records {
+                    match rec {
+                        FactRecord::Header { .. } => {}
+                        FactRecord::Entity {
+                            id,
+                            fact_type,
+                            attrs,
+                            source_file,
+                            line,
+                        } => {
+                            let attrs_json =
+                                serde_json::to_string(attrs).unwrap_or_else(|_| "{}".into());
+                            let loc = format!("{source_file}:{line}");
+                            if let Some((prev_ty, prev_attrs, prev_loc)) =
+                                seen_in_scope.get(id.as_str())
+                            {
+                                if *prev_ty != fact_type.as_str() || prev_attrs != &attrs_json {
+                                    return Err(StoreError::DuplicateEntityInScope {
+                                        extractor: extractor_id.to_string(),
+                                        id: id.clone(),
+                                        scope: (*scope_key).to_string(),
+                                        first_loc: prev_loc.clone(),
+                                        second_loc: loc,
+                                    });
+                                }
+                                continue;
+                            }
+                            seen_in_scope
+                                .insert(id.as_str(), (fact_type.as_str(), attrs_json.clone(), loc));
+                            ins_ent.execute(params![
+                                extractor_id,
+                                scope_key,
+                                id,
+                                fact_type,
+                                attrs_json,
+                                source_file,
+                                *line as i64
+                            ])?;
+                            entities_count += 1;
+                        }
+                        FactRecord::Relation {
+                            name,
+                            from,
+                            to,
+                            source_file,
+                            line,
+                        } => {
+                            let to_json = serde_json::to_string(to).unwrap_or_else(|_| "[]".into());
+                            ins_rel.execute(params![
+                                extractor_id,
+                                scope_key,
+                                name,
+                                from,
+                                to_json,
+                                source_file,
+                                *line as i64
+                            ])?;
+                            relations_count += 1;
+                        }
+                    }
+                }
+                ins_cache.execute(params![
+                    extractor_id,
+                    extractor_version,
+                    scope_key,
+                    content_hash
+                ])?;
+            }
+        }
+
+        // 3. Validate cross-scope payload consistency once over the consolidated extractor state (O(N))
+        {
+            let mut chk = tx.prepare_cached(
+                "SELECT id
+                 FROM raw_entities
+                 WHERE extractor_id = ?1
+                 GROUP BY id
+                 HAVING COUNT(DISTINCT fact_type || char(0) || attrs_json) > 1
+                 LIMIT 1",
+            )?;
+            let mut rows = chk.query(params![extractor_id])?;
+            if let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                drop(rows);
+                // Fetch the exact pair of scopes whose payloads actually differ (accurate even with 3+ scopes)
+                let mut pair_stmt = tx.prepare_cached(
+                    "SELECT scope_key, fact_type || char(0) || attrs_json
+                     FROM raw_entities
+                     WHERE extractor_id = ?1 AND id = ?2
+                     ORDER BY scope_key",
+                )?;
+                let mut pair_rows = pair_stmt.query(params![extractor_id, &id])?;
+                let mut first: Option<(String, String)> = None;
+                let mut scope_a = String::new();
+                let mut scope_b = String::new();
+                while let Some(pr) = pair_rows.next()? {
+                    let sk: String = pr.get(0)?;
+                    let payload: String = pr.get(1)?;
+                    match &first {
+                        None => first = Some((sk, payload)),
+                        Some((fa, fp)) if fp != &payload => {
+                            scope_a = fa.clone();
+                            scope_b = sk;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                return Err(StoreError::EntityIdCollision {
+                    extractor: extractor_id.to_string(),
+                    id,
+                    scope_a,
+                    scope_b,
+                });
+            }
+        }
+
+        tx.commit()?;
+        Ok((entities_count, relations_count))
+    }
+
+    /// Removes retired automatic scopes and those carrying a different version,
+    /// retaining active scopes that belong exclusively to the current version (ADR-012).
+    pub fn prune_missing_scopes(
+        &mut self,
+        extractor_id: &str,
+        extractor_version: &str,
+        active_scopes: &[String],
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        prune_missing_scopes_in_tx(&tx, extractor_id, extractor_version, active_scopes)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn load_all_entities(&self) -> Result<Vec<RawEntity>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT extractor_id, scope_key, id, fact_type, attrs_json, source_file, line
+             FROM raw_entities ORDER BY extractor_id, id, scope_key",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let attrs_str: String = row.get(4)?;
+            let attrs: BTreeMap<String, serde_json::Value> =
+                serde_json::from_str(&attrs_str).unwrap_or_default();
+            Ok((
+                RawEntity {
+                    extractor_id: row.get(0)?,
+                    scope_key: row.get(1)?,
+                    id: row.get(2)?,
+                    fact_type: row.get(3)?,
+                    attrs,
+                    source_file: row.get(5)?,
+                    line: row.get::<_, i64>(6)?.max(0) as usize,
+                },
+                attrs_str,
+            ))
+        })?;
+        // Detect cross-scope ID collisions within the same extractor (ADR-012):
+        // identical (fact_type, attrs) are deduplicated; differing payloads fail closed.
+        let mut seen: HashMap<(String, String), (String, String, String)> = HashMap::new();
+        let mut out = Vec::new();
+        for r in rows {
+            let (ent, attrs_str) = r?;
+            let key = (ent.extractor_id.clone(), ent.id.clone());
+            if let Some((prev_scope, prev_type, prev_attrs)) = seen.get(&key) {
+                if *prev_type != ent.fact_type || *prev_attrs != attrs_str {
+                    return Err(StoreError::EntityIdCollision {
+                        extractor: ent.extractor_id,
+                        id: ent.id,
+                        scope_a: prev_scope.clone(),
+                        scope_b: ent.scope_key,
+                    });
+                }
+                continue;
+            }
+            seen.insert(
+                key,
+                (ent.scope_key.clone(), ent.fact_type.clone(), attrs_str),
+            );
+            out.push(ent);
+        }
+        Ok(out)
+    }
+
+    pub fn load_all_relations(&self) -> Result<Vec<RawRelation>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT extractor_id, scope_key, name, from_id, to_json, source_file, line
+             FROM raw_relations ORDER BY name, from_id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let to_str: String = row.get(4)?;
+            let to_ids: Vec<String> = serde_json::from_str(&to_str).unwrap_or_default();
+            Ok(RawRelation {
+                extractor_id: row.get(0)?,
+                scope_key: row.get(1)?,
+                name: row.get(2)?,
+                from_id: row.get(3)?,
+                to_ids,
+                source_file: row.get(5)?,
+                line: row.get::<_, i64>(6)?.max(0) as usize,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+}
+
+pub fn compute_file_hash(path: &Path) -> Result<String> {
+    let bytes = fs::read(path).map_err(|source| StoreError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    Ok(hex_encode(&hasher.finalize()))
+}
+
+pub fn compute_dir_hash(dir: &Path) -> Result<String> {
+    compute_dir_hash_filtered(dir, &[])
+}
+
+/// The files that make up a `directory`-scoped extractor scope: the regular files of
+/// [`walk_scope_files`](crate::walk_scope_files)`(dir)` matching `patterns` (all regular files
+/// when `patterns` is empty), sorted, as `(absolute path, path relative to `dir` with `/`
+/// separators)`. Patterns are matched against the relative path (the file name when `dir` is
+/// itself a file).
+///
+/// This is the single host-side definition of the scope's file set: [`hash_scope_files`] hashes
+/// exactly this list and the extractor host (ADR-012 payload v1) hands exactly this list to the
+/// extractor as `targets[].files`. Cache soundness relies on the extractor reading only
+/// `targets[].files` (v1 CLI extractors are not filesystem-sandboxed).
+///
+/// Symlink containment is checked against `dir`; the extractor host calls
+/// [`scope_files_filtered_in_project`] to check containment against `project_root`.
+pub fn scope_files_filtered(dir: &Path, patterns: &[String]) -> Result<Vec<(PathBuf, String)>> {
+    scope_files_filtered_in_project(dir, dir, patterns)
+}
+
+/// Like [`scope_files_filtered`], checking symlink containment against `project_root` instead
+/// of `dir`. Directly targeted broken symlinks and broken symlinks below the target root that
+/// match non-empty `patterns` fail closed; when `patterns` is empty, all regular files match
+/// while stray broken symlinks below the target root are ignored (as are non-matching broken
+/// symlinks when `patterns` is non-empty).
+pub fn scope_files_filtered_in_project(
+    dir: &Path,
+    project_root: &Path,
+    patterns: &[String],
+) -> Result<Vec<(PathBuf, String)>> {
+    let matcher = FilePatterns::new(patterns)?;
+    let mut out = Vec::new();
+    let (walk_dir, walked) = walk_scope_files_with_patterns(dir, project_root, &matcher)?;
+    let dir_is_file = walk_dir.is_file();
+    for f in walked {
+        let rel = if dir_is_file {
+            f.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        } else {
+            f.strip_prefix(&walk_dir)
+                .unwrap_or(&f)
+                .to_string_lossy()
+                .replace('\\', "/")
+        };
+        if matcher.is_match(&rel) {
+            out.push((f, rel));
+        }
+    }
+    Ok(out)
+}
+
+/// Deterministic SHA-256 over `(relative path, bytes)` of `files` (see [`scope_files_filtered`]).
+pub fn hash_scope_files(files: &[(PathBuf, String)]) -> Result<String> {
+    let mut hasher = Sha256::new();
+    for (f, rel) in files {
+        let bytes = fs::read(f).map_err(|source| StoreError::Io {
+            path: f.clone(),
+            source,
+        })?;
+        hasher.update(rel.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(&bytes);
+        hasher.update(b"\0");
+    }
+    Ok(hex_encode(&hasher.finalize()))
+}
+
+fn has_manual_scope_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    extractor_id: &str,
+    scope_key: &str,
+) -> Result<bool> {
+    let exists: i64 = tx
+        .prepare_cached(
+            "SELECT EXISTS(
+             SELECT 1 FROM cache_entries
+             WHERE extractor_id = ?1 AND extractor_version = 'manual' AND scope_key = ?2
+         )",
+        )?
+        .query_row(params![extractor_id, scope_key], |r| r.get(0))?;
+    Ok(exists != 0)
+}
+
+fn clear_non_manual_extractor_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    extractor_id: &str,
+) -> Result<()> {
+    let scopes: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT DISTINCT scope_key FROM cache_entries \
+             WHERE extractor_id = ?1 AND extractor_version != 'manual' \
+             ORDER BY scope_key",
+        )?;
+        let rows = stmt.query_map(params![extractor_id], |row| row.get(0))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    for s in &scopes {
+        if has_manual_scope_in_tx(tx, extractor_id, s)? {
+            return Err(StoreError::ManualScopeCollision {
+                extractor: extractor_id.to_string(),
+                scope: s.clone(),
+            });
+        }
+    }
+    for s in scopes {
+        tx.prepare_cached(
+            "DELETE FROM cache_entries WHERE extractor_id = ?1 AND extractor_version != 'manual' AND scope_key = ?2",
+        )?
+        .execute(params![extractor_id, s])?;
+        tx.prepare_cached("DELETE FROM raw_entities WHERE extractor_id = ?1 AND scope_key = ?2")?
+            .execute(params![extractor_id, s])?;
+        tx.prepare_cached("DELETE FROM raw_relations WHERE extractor_id = ?1 AND scope_key = ?2")?
+            .execute(params![extractor_id, s])?;
+    }
+    Ok(())
+}
+
+/// One row per automatic scope. The flag is true when *any* entry is stale:
+/// two versions of one key share raw rows, so neither can be trusted as a hit.
+fn automatic_scope_versions(
+    conn: &Connection,
+    extractor_id: &str,
+    version: &str,
+) -> Result<Vec<(String, bool)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT scope_key, MAX(extractor_version != ?2) FROM cache_entries
+         WHERE extractor_id = ?1 AND extractor_version != 'manual'
+         GROUP BY scope_key ORDER BY scope_key",
+    )?;
+    let rows = stmt.query_map(params![extractor_id, version], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Deletes non-manual cached scopes for `extractor_id` whose version changed or whose
+/// `scope_key` is no longer in `active_scopes`, inside the caller's SQLite transaction.
+/// Fails closed with [`StoreError::ManualScopeCollision`] if any scope being pruned also has a
+/// `manual` (`siv ingest`) entry on the exact same `(extractor_id, scope_key)`.
+fn prune_missing_scopes_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    extractor_id: &str,
+    extractor_version: &str,
+    active_scopes: &[String],
+) -> Result<()> {
+    if extractor_version == "manual" {
+        return Err(StoreError::ReservedExtractorVersion {
+            extractor: extractor_id.into(),
+        });
+    }
+    let active: HashSet<&str> = active_scopes.iter().map(String::as_str).collect();
+    let to_prune: Vec<String> = automatic_scope_versions(tx, extractor_id, extractor_version)?
+        .into_iter()
+        .filter_map(|(scope, stale)| (stale || !active.contains(scope.as_str())).then_some(scope))
+        .collect();
+    for s in &to_prune {
+        if has_manual_scope_in_tx(tx, extractor_id, s)? {
+            return Err(StoreError::ManualScopeCollision {
+                extractor: extractor_id.to_string(),
+                scope: s.clone(),
+            });
+        }
+    }
+    for s in to_prune {
+        tx.prepare_cached(
+            "DELETE FROM cache_entries WHERE extractor_id = ?1 AND extractor_version != 'manual' AND scope_key = ?2",
+        )?
+        .execute(params![extractor_id, s])?;
+        tx.prepare_cached("DELETE FROM raw_entities WHERE extractor_id = ?1 AND scope_key = ?2")?
+            .execute(params![extractor_id, s])?;
+        tx.prepare_cached("DELETE FROM raw_relations WHERE extractor_id = ?1 AND scope_key = ?2")?
+            .execute(params![extractor_id, s])?;
+    }
+    Ok(())
+}
+
+/// Computes a deterministic SHA-256 hash over regular files in `dir` matching `patterns`
+/// (excluding unmatched files such as READMEs when `patterns` is non-empty, or hashing all
+/// regular files when `patterns` is empty; ADR-012).
+///
+/// This is the single-directory helper over [`scope_files_filtered`] (sorted, `.gitignore` not
+/// honoured, `.siv` skipped at `depth > 0` to preserve `v1` historical selection and single-scope
+/// grouping, symlinks contained within `dir`, directly targeted broken symlinks and broken
+/// symlinks matching non-empty `patterns` fail closed while stray non-matching/empty-pattern
+/// broken symlinks below `dir` are ignored). The extractor host hashes
+/// [`scope_files_filtered_in_project`] against `project_root`; cache soundness assumes the
+/// extractor reads only `targets[].files`. Patterns are matched against paths relative to `dir`.
+pub fn compute_dir_hash_filtered(dir: &Path, patterns: &[String]) -> Result<String> {
+    hash_scope_files(&scope_files_filtered(dir, patterns)?)
+}

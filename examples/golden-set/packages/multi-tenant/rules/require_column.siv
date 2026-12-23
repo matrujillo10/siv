@@ -1,0 +1,9 @@
+rule multi_tenant.require_column(column_name: String = "tenant_id") on DataModel {
+  summary "Every tenant-scoped table must have the tenant identifier column"
+  docs "./docs/require_column.md"
+
+  invariant {
+    for table: TenantScoped
+    assert exists col: Column where table.has(col) and col.name == column_name
+  }
+}

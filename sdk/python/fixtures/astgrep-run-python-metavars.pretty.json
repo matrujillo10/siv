@@ -1,0 +1,69 @@
+[
+  {
+    "text": "requests.get(atlas, params=sector)",
+    "range": {
+      "byteOffset": {
+        "start": 231,
+        "end": 265
+      },
+      "start": {
+        "line": 10,
+        "column": 14
+      },
+      "end": {
+        "line": 10,
+        "column": 48
+      }
+    },
+    "file": "app/api.py",
+    "lines": "    preview = requests.get(atlas, params=sector)",
+    "charCount": {
+      "leading": 14,
+      "trailing": 0
+    },
+    "language": "Python",
+    "metaVariables": {
+      "single": {
+        "URL": {
+          "text": "atlas",
+          "range": {
+            "byteOffset": {
+              "start": 244,
+              "end": 249
+            },
+            "start": {
+              "line": 10,
+              "column": 27
+            },
+            "end": {
+              "line": 10,
+              "column": 32
+            }
+          }
+        }
+      },
+      "multi": {
+        "REST": [
+          {
+            "text": "params=sector",
+            "range": {
+              "byteOffset": {
+                "start": 251,
+                "end": 264
+              },
+              "start": {
+                "line": 10,
+                "column": 34
+              },
+              "end": {
+                "line": 10,
+                "column": 47
+              }
+            }
+          }
+        ]
+      },
+      "transformed": {}
+    }
+  }
+]

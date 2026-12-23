@@ -1,0 +1,18 @@
+[
+  {
+    "kind": "Deployment",
+    "name": "w1",
+    "tier": "worker",
+    "timeout_ms": 500
+  },
+  {
+    "kind": "ConfigMap",
+    "name": "not-in-schema"
+  },
+  {
+    "kind": "Deployment",
+    "name": "w2",
+    "tier": "worker",
+    "timeout_ms": 800
+  }
+]

@@ -1,0 +1,8 @@
+[package]
+name = "postgres-multi-tenant"
+version = "1.2.0"
+description = "Standard Binder preset mapping Postgres public tables to multi-tenant DataModel subsets"
+license = "Apache-2.0"
+
+[preset]
+entry = "preset.siv"

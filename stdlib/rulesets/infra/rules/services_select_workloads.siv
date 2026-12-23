@@ -1,0 +1,10 @@
+rule infra.services_select_workloads on Infra {
+  summary "Every Service with a selector must select at least one workload"
+  docs "./docs/services_select_workloads.md"
+
+  invariant {
+    for s: Service
+    when s.has_selector
+    assert exists w: Workload where s.selects(w)
+  }
+}

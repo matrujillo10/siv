@@ -1,0 +1,5 @@
+scenario policy_missing on Data expect fail {
+  TenantScoped audit { name: "audit", schema: "public", rls_enabled: true, rls_forced: true, has_primary_key: true }
+  Column tenant { name: "tenant_id", nullable: false }
+  audit.has_column(tenant)
+}

@@ -1,0 +1,35 @@
+{
+  "name": "siv-lang",
+  "displayName": "siv (System Invariant Verifier)",
+  "description": "Syntax highlighting and bracket/comment support for .siv files",
+  "version": "0.1.0",
+  "publisher": "siv",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "siv",
+        "aliases": [
+          "siv",
+          "SIV"
+        ],
+        "extensions": [
+          ".siv"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "siv",
+        "scopeName": "source.siv",
+        "path": "./syntaxes/siv.tmLanguage.json"
+      }
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+scenario domain_imports_forbidden_package on CodeGraph expect fail {
+  // forbidden_external_imports: a domain module imports `requests`.
+  Namespace ns_domain { name: "domain", language: "python", package: "shop" }
+  Module orders { name: "domain.orders", language: "python", package: "shop" }
+  ExternalModule requests_ext { name: "requests", language: "python", package: "requests" }
+  ns_domain.contains(orders)
+  orders.imports_external(requests_ext)
+}

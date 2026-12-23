@@ -1,0 +1,27 @@
+[package]
+name = "siv-extract-sql"
+version = "0.1.0"
+description = "siv-stdlib Data extractor: replays SQL DDL/migration directories (sqlparser) into the final schema: tables, columns, indexes, foreign keys and row-level-security policies"
+license = "Apache-2.0"
+
+[extractor]
+schema = "schema.siv"
+cache_scope = "directory"
+file_patterns = ["**/*.sql"]
+# A Rust companion binary resolved on PATH (`cargo install --path stdlib/sql`).
+command = ["siv-extract-sql"]
+blind_spots = [
+    "Only statements sqlparser parses are replayed: a statement it cannot parse (for example pg_dump's COPY ... FROM stdin data, ALTER COLUMN SET STATISTICS, CREATE PUBLICATION) fails the extraction with file:line rather than being skipped",
+    "Dynamic DDL is not replayed: DO blocks are skipped without being parsed, and function, procedure and trigger bodies are opaque, so DDL they execute (EXECUTE 'CREATE TABLE ...') is invisible",
+    "Views, materialized views, sequences, types, domains, extensions, functions, triggers and rules are not extracted; GRANT/REVOKE, COMMENT, DML and SET of settings other than search_path are skipped",
+    "Fails closed on schema changes it does not model: CREATE TABLE ... LIKE / AS SELECT / INHERITS / PARTITION OF / CLONE, SELECT ... INTO a permanent table, CREATE FOREIGN/VIRTUAL TABLE, ALTER TABLE ATTACH/DETACH PARTITION and other unlisted ALTER operations, ROLLBACK, standalone EXECUTE/IF/CASE/WHILE",
+    "Temporary tables are ignored (never emitted) and clear at the start of every file; catalog-qualified names (db.schema.table) are rejected",
+    "Schemas are not tracked as objects: CREATE SCHEMA is skipped, creating a table in an unknown schema is accepted, DROP SCHEMA only removes the tables the replay knows",
+    "search_path is modelled for Postgres (SET [SESSION|LOCAL], RESET, set_config('search_path', ...)); it resets at the start of every file and a `$user` entry is ignored. MySQL `USE db` selects the schema; other dialects ignore search_path",
+    "Index and constraint names the SQL leaves out are synthesized (Postgres convention: t_pkey, t_a_b_key, t_a_idx, t_a_fkey, numbered on collision) without Postgres' 63-byte truncation; an expression index element is named `expr`",
+    "`indexed` means the column leads a non-partial index (any PRIMARY KEY/UNIQUE constraint included) and a foreign key's `indexed` means a non-partial index starts with exactly its columns (any order); partial indexes, expression-led indexes and non-leading positions do not count, and index method is not considered",
+    "Policy expressions are kept as sqlparser renders them (normalized SQL text), not evaluated; CHECK constraints produce no entity; a DROP CONSTRAINT of an unknown name is accepted while the table has unnamed CHECK/other constraints",
+    "Column types are the sqlparser rendering, lower-cased; no alias normalization (int vs integer vs int4 stay distinct)",
+    "Identifier case: Postgres folds unquoted identifiers to lower case (ASCII only); MySQL compares tables and schemas exactly and columns/indexes case-insensitively; SQLite and generic compare everything case-insensitively",
+    "Files replay in the order the host lists them (byte-wise on the project-relative path) unless options.file_order = \"natural\"; files that only sort correctly by another rule (timestamps with different widths) must be named accordingly. Use options.exclude (globs matched against project-relative paths) to skip undo/down migrations or seed scripts",
+]

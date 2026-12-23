@@ -1,0 +1,230 @@
+//! `siv baseline freeze | prune | migrate | check` (ADR-013).
+
+use super::{OutputFormat, emit_cli_error};
+use clap::Subcommand;
+use serde_json::json;
+use siv_ir::verdict::ExitCode;
+use siv_runner::{
+    BaselineCommand, BaselinePlan, PlanAction, PlanError, RunOptions, apply_plan, check_against,
+    describe_entry, load_baselines, plan_baseline, plan_migrate, run_project_detailed,
+};
+use std::path::Path;
+
+#[derive(Debug, Subcommand)]
+pub enum BaselineAction {
+    /// Record the current violations of a rule as its baseline, or tighten an existing baseline
+    /// by dropping its stale entries. Adding violations to an existing baseline needs --allow-grow.
+    Freeze {
+        /// Only this rule (default: every rule)
+        #[arg(long)]
+        rule: Option<String>,
+        /// Allow adding new violations to an existing baseline (an explicit, reviewable waiver)
+        #[arg(long)]
+        allow_grow: bool,
+    },
+    /// Remove stale entries (violations that no longer occur); never adds any
+    Prune {
+        /// Only this rule (default: every rule)
+        #[arg(long)]
+        rule: Option<String>,
+    },
+    /// Convert legacy schema_version 1 baseline files to schema_version 2 without running
+    /// extractors or changing recorded debt (preserves rules, tuples, source_hint, extra metadata,
+    /// and historical params_hash; idempotent)
+    Migrate {
+        /// Only this rule (default: every committed baseline file)
+        #[arg(long)]
+        rule: Option<String>,
+    },
+    /// Fail if a baseline file gained violations (or a new file appeared) relative to a git ref
+    Check {
+        /// Git ref to compare against, e.g. origin/main
+        #[arg(long)]
+        against: String,
+    },
+}
+
+pub fn cmd_baseline(project_root: &Path, format: OutputFormat, action: BaselineAction) -> ExitCode {
+    match action {
+        BaselineAction::Freeze { rule, allow_grow } => modify(
+            project_root,
+            format,
+            BaselineCommand::Freeze { allow_grow },
+            rule.as_deref(),
+        ),
+        BaselineAction::Prune { rule } => modify(
+            project_root,
+            format,
+            BaselineCommand::Prune,
+            rule.as_deref(),
+        ),
+        BaselineAction::Migrate { rule } => migrate(project_root, format, rule.as_deref()),
+        BaselineAction::Check { against } => check(project_root, format, &against),
+    }
+}
+
+fn modify(
+    project_root: &Path,
+    format: OutputFormat,
+    command: BaselineCommand,
+    rule: Option<&str>,
+) -> ExitCode {
+    // Stale entries are what these commands act on, so they must not change the statuses.
+    let opts = RunOptions {
+        allow_stale: true,
+        ..RunOptions::new(project_root)
+    };
+    let (report, state) = match run_project_detailed(&opts) {
+        Ok(r) => r,
+        Err(err) => {
+            emit_cli_error(format, err.exit_code, &err.message);
+            return err.exit_code;
+        }
+    };
+    let plan = match plan_baseline(command, rule, &report, &state) {
+        Ok(p) => p,
+        Err(err) => {
+            let code = match err {
+                PlanError::Growth(_) => ExitCode::Fail,
+                PlanError::UnknownRule(_) | PlanError::Refused(_) => ExitCode::Error,
+            };
+            emit_cli_error(format, code, &err.to_string());
+            return code;
+        }
+    };
+    if let Err(err) = apply_plan(project_root, &plan) {
+        emit_cli_error(format, ExitCode::Error, &err.to_string());
+        return ExitCode::Error;
+    }
+    print_plan(&plan, format);
+    ExitCode::Pass
+}
+
+fn migrate(project_root: &Path, format: OutputFormat, rule: Option<&str>) -> ExitCode {
+    let files = match load_baselines(project_root) {
+        Ok(f) => f,
+        Err(err) => {
+            emit_cli_error(format, ExitCode::Error, &err.to_string());
+            return ExitCode::Error;
+        }
+    };
+    let plan = match plan_migrate(&files, rule) {
+        Ok(p) => p,
+        Err(err) => {
+            emit_cli_error(format, ExitCode::Error, &err.to_string());
+            return ExitCode::Error;
+        }
+    };
+    if let Err(err) = apply_plan(project_root, &plan) {
+        emit_cli_error(format, ExitCode::Error, &err.to_string());
+        return ExitCode::Error;
+    }
+    if matches!(format, OutputFormat::Human) && plan.rules.is_empty() {
+        println!("no baseline files to migrate");
+    } else {
+        print_plan(&plan, format);
+    }
+    ExitCode::Pass
+}
+
+fn print_plan(plan: &BaselinePlan, format: OutputFormat) {
+    match format {
+        OutputFormat::Json => {
+            let rules: Vec<_> = plan
+                .rules
+                .iter()
+                .map(|r| {
+                    json!({
+                        "rule": r.rule,
+                        "action": match r.action {
+                            PlanAction::Unchanged => "unchanged",
+                            PlanAction::Write if r.existed => "updated",
+                            PlanAction::Write => "created",
+                            PlanAction::Delete => "deleted",
+                        },
+                        "added": r.added.len(),
+                        "removed": r.removed.len(),
+                        "kept": r.kept,
+                    })
+                })
+                .collect();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({ "status": "OK", "rules": rules })).unwrap()
+            );
+        }
+        OutputFormat::Human => {
+            for r in &plan.rules {
+                let what = match r.action {
+                    PlanAction::Unchanged => format!("unchanged ({} entries)", r.kept),
+                    PlanAction::Write if r.existed => format!(
+                        "updated (+{} -{}, {} kept)",
+                        r.added.len(),
+                        r.removed.len(),
+                        r.kept
+                    ),
+                    PlanAction::Write => format!("created ({} entries)", r.added.len()),
+                    PlanAction::Delete => format!("deleted (-{} entries)", r.removed.len()),
+                };
+                println!("{}: {what}", r.rule);
+            }
+        }
+    }
+}
+
+fn check(project_root: &Path, format: OutputFormat, git_ref: &str) -> ExitCode {
+    let growth = match check_against(project_root, git_ref) {
+        Ok(g) => g,
+        Err(err) => {
+            emit_cli_error(format, ExitCode::Error, &err.to_string());
+            return ExitCode::Error;
+        }
+    };
+    let code = if growth.is_empty() {
+        ExitCode::Pass
+    } else {
+        ExitCode::Fail
+    };
+    match format {
+        OutputFormat::Json => {
+            let grown: Vec<_> = growth
+                .iter()
+                .map(|g| {
+                    json!({
+                        "rule": g.rule,
+                        "new_file": g.new_file,
+                        "added": g.added,
+                    })
+                })
+                .collect();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "status": if growth.is_empty() { "OK" } else { "FAIL" },
+                    "against": git_ref,
+                    "exit_code": code.as_i32(),
+                    "grown": grown,
+                }))
+                .unwrap()
+            );
+        }
+        OutputFormat::Human => {
+            if growth.is_empty() {
+                println!("baselines did not grow relative to {git_ref}");
+            } else {
+                println!("baselines grew relative to {git_ref}:");
+                for g in &growth {
+                    let kind = if g.new_file {
+                        " (new baseline file)"
+                    } else {
+                        ""
+                    };
+                    for e in &g.added {
+                        println!("  {}{kind}: {}", g.rule, describe_entry(e));
+                    }
+                }
+            }
+        }
+    }
+    code
+}

@@ -1,0 +1,10 @@
+scenario transitive_io_in_tx on Execution expect fail {
+  CallNode charge_tx { name: "charge (django transaction)", module: "app.billing", kind: "tx_scope" }
+  CallNode announce { name: "Billing.announce", module: "app.billing", kind: "function" }
+  CallNode send_mail { name: "send_mail", module: "app.notifications", kind: "function" }
+  CallNode smtp { name: "smtplib.SMTP.sendmail", module: "smtplib", kind: "external_io" }
+
+  charge_tx.calls(announce)
+  announce.calls(send_mail)
+  send_mail.calls(smtp)
+}

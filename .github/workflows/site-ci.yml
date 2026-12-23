@@ -1,0 +1,25 @@
+name: Site CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Site tests and strict build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the site generator
+        run: python3 site/test_build.py
+      - name: Build and check the site
+        run: python3 site/build.py --check
+      - name: Test search against the built site
+        run: node site/test_search.cjs

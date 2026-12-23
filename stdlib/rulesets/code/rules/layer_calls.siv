@@ -1,0 +1,24 @@
+rule arch.layer_calls(
+  layer: String,
+  forbidden_1: String,
+  forbidden_2: String = "",
+  forbidden_3: String = "",
+  forbidden_4: String = ""
+) on CodeGraph {
+  summary "Functions of a layer must not reference functions of the forbidden layers"
+  docs "./docs/layer_calls.md"
+
+  invariant {
+    for caller: Function, callee: Function
+    when caller.calls(callee)
+         and exists from_module: Module, inner: Namespace
+             where from_module.defines_function(caller) and inner.contains(from_module)
+               and inner.name == layer
+    forbid exists to_module: Module, outer: Namespace
+      where to_module.defines_function(callee) and outer.contains(to_module)
+        and ((forbidden_1 != "" and outer.name == forbidden_1)
+             or (forbidden_2 != "" and outer.name == forbidden_2)
+             or (forbidden_3 != "" and outer.name == forbidden_3)
+             or (forbidden_4 != "" and outer.name == forbidden_4))
+  }
+}

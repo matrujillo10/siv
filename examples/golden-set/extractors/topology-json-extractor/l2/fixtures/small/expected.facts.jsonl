@@ -1,0 +1,2 @@
+{"kind":"header","schema_version":1}
+{"attrs":{"name":"billing-worker","tier":"worker","timeout_ms":1000},"id":"topology:billing-worker","kind":"entity","line":1,"source_file":"worker.json","type":"topology.Deployment"}

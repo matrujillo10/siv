@@ -1,0 +1,13 @@
+binder inventory {
+  // Technology facts (`py_tx.Callable`, from the python-transactions extractor) -> the rule's
+  // vocabulary. The node `kind` ("function", "tx_scope", "external_io") is copied as is.
+  bind call_nodes: py_tx.Callable where kind != "post_commit_hook"
+    as Execution.CallNode
+
+  // Deferral points: paths through them do not count (`avoiding: AsyncBoundary`).
+  bind post_commit_hooks: py_tx.Callable where kind == "post_commit_hook"
+    as Execution.AsyncBoundary
+
+  bind relation py_tx.Callable.calls
+    as Execution.CallNode.calls
+}

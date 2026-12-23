@@ -1,0 +1,7 @@
+id = "wasm-timeout-checker"
+rule = "timeout_chain.ordered"
+kind = "programmatic"
+regime = "exact_static"
+entry = "checker.wasm"
+timeout_ms = 2000
+blind_spots = []

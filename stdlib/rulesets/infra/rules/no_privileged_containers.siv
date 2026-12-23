@@ -1,0 +1,10 @@
+rule infra.no_privileged_containers(forbid_privilege_escalation: Bool = true) on Infra {
+  summary "Containers must not run privileged or be allowed to gain privileges"
+  docs "./docs/no_privileged_containers.md"
+
+  invariant {
+    for c: Container
+    assert not c.privileged
+       and (forbid_privilege_escalation == false or not c.allow_privilege_escalation)
+  }
+}

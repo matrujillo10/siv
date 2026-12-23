@@ -1,0 +1,7 @@
+scenario valid_timeouts on ServiceBoundary expect pass {
+  Worker billing_worker { name: "billing", timeout_ms: 1000 }
+  Gateway billing_gateway { name: "api-gw", timeout_ms: 3000 }
+  Ingress billing_ingress { name: "edge", timeout_ms: 10000 }
+  billing_gateway.fronts(billing_worker)
+  billing_ingress.exposes(billing_gateway)
+}

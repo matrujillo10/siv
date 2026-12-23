@@ -1,0 +1,47 @@
+// Rule parameters: defaults, `use` overrides in a ruleset (each use is lowered separately),
+// boolean parameters used as formulas, and parameters under quantifiers.
+metamodel M {
+  entity Table { name: String schema: String rows: Int }
+  entity Col { name: String }
+  relation Table.has(Col)
+}
+
+rule m.require_column(column_name: String = "tenant_id", min_cols: Int = 1) on M {
+  summary "Tables have a column"
+  docs "d.md"
+  invariant {
+    for t: Table
+    assert exists c: Col where t.has(c) and c.name == column_name
+      and count(k: Col where t.has(k)) >= min_cols
+  }
+}
+
+rule m.strict(enabled: Bool = true, limit: Int = -5) on M {
+  summary "Boolean and negative parameters"
+  docs "d.md"
+  invariant {
+    for t: Table
+    when enabled
+    assert t.rows > limit and t.rows < limit + 100
+  }
+}
+
+rule m.no_default(schema_name: String) on M {
+  summary "A parameter without default is only lowered through a use"
+  docs "d.md"
+  invariant {
+    for t: Table
+    assert t.schema == schema_name
+  }
+}
+
+ruleset project {
+  use m.require_column(column_name: "org_id", min_cols: 2)
+  use m.strict(enabled: false, limit: 10)
+  use m.no_default(schema_name: "public")
+}
+
+// A rule may be used once per ruleset; a second project can use it with its defaults.
+ruleset other_project {
+  use m.require_column
+}

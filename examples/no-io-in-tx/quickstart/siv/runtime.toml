@@ -1,0 +1,5 @@
+[extractors.python-transactions]
+# Keep both modules in one target so the extractor can follow the import.
+targets = ["app"]
+# This runs the bundled extractor outside quickstart/. Review it before reuse.
+trusted = true

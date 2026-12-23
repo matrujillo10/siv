@@ -1,0 +1,9 @@
+rule multi_tenant.no_physical_delete on DataModel {
+  summary "Data records must never be physically deleted"
+  docs "./docs/no_physical_delete.md"
+
+  invariant {
+    for op: Operation, rec: DataRecord
+    forbid op.deletes(rec)
+  }
+}

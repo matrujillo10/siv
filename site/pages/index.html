@@ -1,0 +1,161 @@
+<main id="main" tabindex="-1">
+<section class="challenge" aria-labelledby="h-hero">
+  <h1 id="h-hero">What would you <em>change</em> here?</h1>
+
+  <div class="trace-panel">
+    <div class="trace-meta">
+      <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 3l-4 18"/></svg><a href="repo:examples/no-io-in-tx/extractors/python-transactions/l2/fixtures/large/input/app/billing/orders.py">OrderService.place()</a></span>
+    </div>
+    <fieldset class="path-picker">
+      <legend class="sr">Checkout call path · Python fixture</legend>
+      <input class="sr" type="radio" name="step" id="begin" aria-describedby="begin-line" checked>
+      <label for="begin">
+        <svg viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M10 15v34c0 14 44 14 44 0V15Z"/>
+          <path d="M10 26c0 14 44 14 44 0M10 38c0 14 44 14 44 0"/>
+          <ellipse cx="32" cy="15" rx="22" ry="10"/>
+          <path d="m44 30 4-2m-4 14 4-2m-4 14 4-2"/>
+        </svg>
+        <b>begin()</b><small>orders.py:15</small>
+      </label>
+      <div id="begin-line" class="source-line"><code><strong>with</strong> SessionLocal.begin() <strong>as</strong> session:</code></div>
+
+      <input class="sr" type="radio" name="step" id="finalize" aria-describedby="finalize-line">
+      <label for="finalize">
+        <svg viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M11 9h29l12 12v35H11z"/><path d="M40 9v13h12M20 22h11M20 31h21M20 40h9"/>
+          <circle cx="46" cy="46" r="13"/><path d="m40 46 4 4 8-9"/>
+        </svg>
+        <b>finalize()</b><small>orders.py:17</small>
+      </label>
+      <div id="finalize-line" class="source-line"><code>self.finalize(order)</code></div>
+
+      <input class="sr" type="radio" name="step" id="audit" aria-describedby="audit-line">
+      <label for="audit">
+        <svg viewBox="0 0 64 64" aria-hidden="true">
+          <rect x="10" y="10" width="38" height="45" rx="4"/><rect x="20" y="6" width="18" height="9" rx="3"/>
+          <path d="M18 24h21M18 33h12M18 42h6"/><circle cx="41" cy="40" r="11"/><path d="m49 48 10 10"/>
+        </svg>
+        <b>audit()</b><small>orders.py:20</small>
+      </label>
+      <div id="audit-line" class="source-line"><code>super().audit(order)</code></div>
+
+      <input class="sr" type="radio" name="step" id="upload" aria-describedby="upload-line">
+      <label for="upload">
+        <svg viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M20 46h-2a14 14 0 0 1-2-28 18 18 0 0 1 34 5 12 12 0 0 1-1 23h-5"/>
+          <path d="M32 57V26m-11 11 11-11 11 11"/>
+        </svg>
+        <b>upload()</b><small>base.py:7</small>
+      </label>
+      <div id="upload-line" class="source-line"><code>storage.upload(<strong>f"audit/{order.id}"</strong>, b"")</code></div>
+
+      <input class="sr" type="radio" name="step" id="put-object" aria-describedby="storage-line">
+      <label for="put-object">
+        <svg viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M6 14 13 51C15 62 49 62 51 51L58 14Z"/>
+          <ellipse cx="32" cy="14" rx="26" ry="9"/><path d="M10 33C18 42 46 42 54 33M15 20l4 29"/>
+        </svg>
+        <b>put_object()</b><small>storage.py:6</small>
+      </label>
+      <div id="storage-line" class="source-line"><code>client.put_object(Bucket=<strong>"orders"</strong>, Key=key, Body=data)</code></div>
+    </fieldset>
+  </div>
+
+  <details class="solution">
+    <summary><span>Check what your agent did poorly</span><span>Hide details</span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 7 6 6 6-6"/></svg></summary>
+    <div class="explanation">
+      <div>
+        <h2>S3 before commit</h2>
+        <p><code>audit()</code> reaches <code>put_object()</code> without a recognized barrier. Defer the upload until after commit.</p>
+        <a href="repo:examples/no-io-in-tx/rules/no_io_in_tx.siv"><code>reliability.no_io_in_tx</code></a>
+        <a href="docs/overview.html">Call path</a>
+      </div>
+      <div>
+        <h2>Potential connection exhaustion</h2>
+        <p>If the transaction already holds a database connection, a slow upload delays its release. Under load, those delays can exhaust the pool.</p>
+      </div>
+    </div>
+    <div class="review">
+      <a href="#quickstart">CLI example →</a>
+    </div>
+  </details>
+</section>
+
+<section class="ideas" id="ideas" tabindex="-1" aria-labelledby="h-ideas">
+  <div class="ideas-head">
+    <h2 id="h-ideas">Other invariants</h2>
+    <div class="idea-controls" hidden>
+      <button type="button" aria-label="Previous idea" aria-controls="idea-list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button>
+      <span aria-hidden="true"></span>
+      <button type="button" aria-label="Next idea" aria-controls="idea-list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+    </div>
+  </div>
+  <div id="idea-list" aria-live="polite" aria-atomic="true">
+    <article>
+      <svg viewBox="0 0 200 86" aria-hidden="true">
+        <path style="fill:none" d="M45 43H82Q94 43 94 31V20Q94 10 106 10H153M94 43H153M82 43Q94 43 94 55V66Q94 76 106 76H153"/>
+        <rect x="17" y="29" width="28" height="28" rx="6"/><circle cx="163" cy="10" r="9"/><circle cx="163" cy="43" r="9"/><circle cx="163" cy="76" r="9"/>
+      </svg>
+      <div><h3>N+1 queries</h3><p>One query for the list, then one per order?</p></div>
+      <a href="docs/adr-006.html">Proposed for V2</a>
+    </article>
+    <article>
+      <svg viewBox="0 0 200 86" aria-hidden="true">
+        <path d="m34 58 66 25 66-25-66-25Z"/><path d="m34 43 66 25 66-25-66-25Z"/><path d="m34 28 66 25 66-25-66-25Z"/>
+      </svg>
+      <div><h3>Architecture layers</h3><p>Can domain code import a SQL adapter?</p></div>
+      <a href="docs/rules-code.html">V1 · Configurable SCIP rule</a>
+    </article>
+    <article>
+      <svg viewBox="0 0 200 86" aria-hidden="true">
+        <path d="M22 13H83M22 43H122M22 73H168"/><circle cx="88" cy="13" r="7"/><circle cx="127" cy="43" r="7"/><circle cx="173" cy="73" r="7"/>
+      </svg>
+      <div><h3>Timeouts</h3><p>Is the gateway timeout shorter than the worker’s?</p></div>
+      <a href="examples/index.html#timeouts">V1 · Timeout ordering example</a>
+    </article>
+    <article id="network-iac">
+      <svg viewBox="0 0 200 86" aria-hidden="true">
+        <rect x="73" y="17" width="54" height="52" rx="9"/>
+        <circle cx="17" cy="32" r="9"/><circle cx="183" cy="54" r="9"/>
+        <path style="fill:none" d="M26 32h34m-8-8 8 8-8 8m75 14h35m-8-8 8 8-8 8M85 34h30M85 44h17M85 54h23"/>
+      </svg>
+      <div>
+        <span class="kicker">Future idea</span>
+        <h3>Network boundaries in IaC</h3>
+        <p>Will your agent honor this service’s ban on outbound calls? What about inbound calls?</p>
+      </div>
+      <a href="docs/extract-k8s-reference.html#raw-types-and-attributes-schemasiv-metamodel-k8s">V1 · NetworkPolicy facts</a>
+    </article>
+  </div>
+</section>
+
+<section class="band inset" id="quickstart" tabindex="-1" aria-labelledby="h-quick">
+  <div class="quick">
+    <div class="quick-head">
+      <h2 id="h-quick">Run SIV locally</h2>
+      <p>From the repo root with Rust, Cargo, a linker and Python 3.10+.</p>
+      <p><a href="docs/apply-a-rule.html">Configure your project →</a></p>
+    </div>
+    <ol class="steps">
+      <li><h3>Build the CLI</h3>
+{{code:bash}}
+cargo build --locked -p siv-cli
+{{/code}}
+        <p>Offline builds require a cached toolchain and dependencies.</p></li>
+      <li><h3>Test the Python extractor</h3>
+{{code:bash}}
+./target/debug/siv test-l2 examples/no-io-in-tx/extractors/python-transactions
+{{/code}}
+        <p><a href="repo:examples/no-io-in-tx/extractors/python-transactions/l2/fixtures/large">Checkout fixture</a> · <a href="repo:examples/no-io-in-tx/extractors/python-transactions/l2/fixtures/large/expected.facts.jsonl">Expected facts</a></p></li>
+      <li><h3>Check the shop project</h3>
+{{code:bash}}
+./target/debug/siv --project examples/no-io-in-tx/example-project run --strict-coverage
+{{/code}}
+        <p>Expected exit <code>1</code> · 7 findings across 3 transactions.</p>
+        <p><a href="repo:examples/no-io-in-tx/example-project">Shop source</a> · <a href="repo:examples/no-io-in-tx/example-project/app/exports.py">Invoice export</a> · <a href="docs/tutorial.html#try-the-three-case-shop">Fixes</a></p></li>
+    </ol>
+  </div>
+</section>
+
+</main>

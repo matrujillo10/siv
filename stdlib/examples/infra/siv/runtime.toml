@@ -1,0 +1,9 @@
+[solver]
+default_scope = 4
+timeout_ms = 10000
+
+# One target = one environment: Service selectors and the other references are resolved inside it.
+[extractors.k8s]
+targets = ["deploy/k8s"]
+# The extractor lives outside this project (path dependency), so it needs explicit consent.
+trusted = true

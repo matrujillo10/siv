@@ -1,0 +1,8 @@
+// A policy exists but row-level security was never enabled: the policy is not enforced.
+scenario rls_disabled on Data expect fail {
+  TenantScoped invoices { name: "invoices", schema: "public", rls_enabled: false, rls_forced: false, has_primary_key: true }
+  Column tenant { name: "tenant_id", nullable: false }
+  Policy p { name: "tenant_isolation" }
+  invoices.has_column(tenant)
+  invoices.has_policy(p)
+}

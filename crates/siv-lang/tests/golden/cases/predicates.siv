@@ -1,0 +1,48 @@
+// Predicates are inlined at their call sites, with argument renaming and capture avoidance.
+metamodel M {
+  entity Mig { name: String }
+  entity Task { prio: Int }
+  relation Mig.parents(Mig)
+  relation Task.blocks(Task)
+}
+
+predicate is_head(m: Mig) = not exists child: Mig where child.parents(m)
+predicate is_root(m: Mig) = not exists p: Mig where m.parents(p)
+predicate is_isolated(m: Mig) = is_head(m) and is_root(m)
+predicate urgent(t: Task) = t.prio > 5
+predicate blocked_by_urgent(t: Task) = exists u: Task where u.blocks(t) and urgent(u)
+
+rule m.single_head on M {
+  summary "Exactly one head"
+  docs "d.md"
+  invariant {
+    assert count(m: Mig where is_head(m)) == 1
+  }
+}
+
+rule m.isolated_only_once on M {
+  summary "Nested predicate calls"
+  docs "d.md"
+  invariant {
+    for m: Mig
+    when is_isolated(m)
+    assert count(x: Mig where is_isolated(x)) == 1
+  }
+}
+
+rule m.capture_avoidance on M {
+  summary "Predicate quantifier names clash with the caller's variables"
+  docs "d.md"
+  invariant {
+    for u: Task, p: Mig
+    assert blocked_by_urgent(u) or is_head(p) or is_root(p)
+  }
+}
+
+rule m.predicate_in_quantifier on M {
+  summary "Predicate calls under quantifiers with other arguments"
+  docs "d.md"
+  invariant {
+    assert forall t: Task where not urgent(t) or blocked_by_urgent(t)
+  }
+}

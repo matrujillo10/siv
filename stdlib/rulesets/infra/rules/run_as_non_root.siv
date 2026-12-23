@@ -1,0 +1,10 @@
+rule infra.run_as_non_root on Infra {
+  summary "Containers must be declared to run as a non-root user"
+  docs "./docs/run_as_non_root.md"
+
+  invariant {
+    for c: Container
+    assert (c.run_as_non_root == true and not (c.run_as_user == 0))
+        or c.run_as_user > 0
+  }
+}

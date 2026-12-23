@@ -1,0 +1,16 @@
+[package]
+name = "siv-stdlib-infra"
+version = "0.1.0"
+description = "siv-stdlib Infra rules: hardening and availability invariants over Kubernetes workloads"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = [
+    "rules/no_privileged_containers.siv",
+    "rules/run_as_non_root.siv",
+    "rules/images_pinned.siv",
+    "rules/resources_set.siv",
+    "rules/serving_workloads_have_readiness_probe.siv",
+    "rules/services_select_workloads.siv",
+]

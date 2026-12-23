@@ -1,0 +1,271 @@
+---
+name: create-extractor
+description: >-
+  Design, implement, and L2-certify an external `siv` extractor (`siv.extractor.toml`,
+  `schema.siv`, deterministic `Fact IR` v1 emitter, and multi-size L2 fixtures) by
+  selecting the right program analysis technique and tool for the target technology or
+  repository.
+---
+
+# Create a `siv` Extractor
+
+This skill guides any engineer or AI coding agent through building a trustworthy,
+L2-certified `siv` extractor following `ADR-004` and `ADR-012`.
+
+An extractor is a **structural observer** (part of `siv`'s Trusted Computing Base):
+it reads repository artifacts and emits deterministic `Fact IR` (JSONL) describing
+what exists—**never** pass/fail rule verdicts.
+
+---
+
+## Step 1: Probe Toolset (`siv doctor`) & Choose the Right Analysis Rung
+
+First run `siv doctor --format json` to inspect the target repo's stacks and which
+canonical tools are installed.
+
+**Check `stdlib_recommendations` before writing anything.** `siv doctor` lists the first-party
+`siv-stdlib` extractors that already cover SQL (`siv-extract-sql`), Kubernetes manifests
+(`siv-extract-k8s`) and Python/TypeScript/Go code through SCIP indexes (`siv-extract-scip`),
+whether their binaries are on `PATH`, the install command and a `deps_toml` / `runtime_toml`
+snippet that loads as written. If one covers the surface, use it (and its starter ruleset
+`siv-stdlib-data`, `siv-stdlib-infra` or `siv-stdlib-code`) instead of authoring a new extractor;
+write one only for what they declare as blind spots or for a repo-specific format.
+
+Do **not** default to regexes, and do **not** hand-roll a type checker, CFG engine, or
+taint analyzer. Pick the simplest rung that soundly captures the required facts:
+
+| Rung | Context / Property to Extract | Canonical Toolset | SDK Adapter (`sdk/python/`) | `cache_scope` | What It Captures / Limits |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **1. Format Parser** | Declarative & structured formats (SQL migrations, K8s YAML, Terraform/HCL, OpenAPI, Protobuf, TOML/JSON) | Native parsers (`sqlglot`/`sqlparser-rs`, `PyYAML`, `tomllib`, `hcl2`) | `siv_extractor.py` | `directory` (cumulative SQL) or `per_file` (YAML/TF) | Near-100% accuracy. Always prefer the real parser over regex. |
+| **2. Local AST / CST** | Single-file code structure & framework patterns (modules, classes, decorators, imports, timeouts, loop-local queries) | **`ast-grep`** (20+ languages via Tree-sitter) or native AST (Python `ast`, `go/ast`, `syn`) | `siv_astgrep.py` + `siv_extractor.py` | `per_file` | Fast (ms), incremental. **Blind spot:** no cross-file types or dynamic dispatch. |
+| **3. Native AST + SCIP** | Cross-file call graphs, types, inheritance & interface/`Protocol` implementations (`reaches` / `avoiding` across modules) | Native AST + **SCIP** (`scip-python`, `scip-typescript`, `scip-go`, `rust-analyzer scip`, `scip-java`) | `siv_scip.py` + `siv_extractor.py` | `directory` | Compiler-grade cross-file symbols without hand-rolling a type checker; native AST handles local scopes (`for`, `with`, callbacks). **Blind spot:** no branch-dominance ordering. |
+| **4. CFG (Dominance)** | Mandatory ordering across all branches (`if/else`, early `return`, `try/finally`) | **Semgrep OSS** (or CodeQL) | `siv_sarif.py` + `siv_extractor.py` | `per_file` or `directory` | Captures control-flow dominance. |
+| **5. Dataflow / Taint** | Value propagation `Source -> Sink` without `Sanitizer` (PII in logs, unsanitized SQL/command inputs) | **Semgrep OSS** (taint mode) or **CodeQL** (whole-program Datalog) | `siv_sarif.py` + `siv_extractor.py` | `per_file` (Semgrep) or `directory` (CodeQL) | Models variable/taint flow. **License note:** CodeQL CLI requires GHAS for private commercial repos; `siv` Core remains strictly independent. |
+| **6. Dynamic Probe** | Runtime-dependent behavior (live Postgres RLS, reflection, dynamic DI, live ORM query counts) | Test-runner / DB catalog hook emitting `Fact IR` / `Event IR` (`siv ingest`) | `siv_extractor.py` | N/A (dynamic) | Zero false positives regardless of coding style. |
+
+**Install-First, Degrade-Only-On-Refusal policy:**
+- If the canonical tool for the required rung is missing (`installed: false` in `siv doctor`), **ask the user for approval to install it** using the exact `install_hint` reported by `siv doctor`.
+- **Only if the user declines installation** may you degrade one rung (when still meaningful) and explicitly list the resulting gaps in `blind_spots` inside `siv.extractor.toml`.
+
+**Hard rules on tool choice:**
+- **Never use regex** to parse general-purpose programming languages, nested SQL, YAML, JSON, or HCL.
+- **Keep granularity architectural:** extract coarse-grained symbols (`Module`, `Class`, `Callable`, `TxBlock`, `Table`, `Column`, `Service`, `Route`, `DataFlow`), intensional metadata (`dir`, `schema`, `namespace`, `owner_type`), and graph relations (`imports`, `calls`, `has_column`, `flows_to`). Do **not** dump low-level micro-AST statements into the Fact Store.
+- If a static limitation cannot be solved cleanly at your chosen level, **document it explicitly in `blind_spots`** rather than adding fragile heuristics.
+
+---
+
+## Step 2: Choose Where the Extractor Lives (Distribution Mode)
+
+All three locations use the **exact same self-contained package format**:
+
+1. **Standalone package** (`<repo>/siv.extractor.toml`, imported via `siv/deps.toml` `[extractors]`):
+   Use for reusable technology extractors serving many rules (`postgres`, `k8s`, `terraform`, `scip`).
+2. **Bundled inside a ruleset** (`<ruleset>/extractors/<stack>/siv.extractor.toml`):
+   Use when authoring a rule for your stack so consumers get immediate out-of-the-box value (and can opt-in via `[extractors."<ruleset>/<stack>"]` in `siv/runtime.toml`, or even import just this subfolder standalone via `subdir`).
+3. **Project-local** (`siv/extractors/<name>/siv.extractor.toml`):
+   Use for repo-specific conventions unique to one codebase (activated via `[extractors.<name>]` in `siv/runtime.toml`).
+
+---
+
+## Step 3: Design `schema.siv` First (Schema-First)
+
+Before writing extraction code, define the extractor's output contract in `schema.siv` using standard `.siv` `metamodel` syntax:
+
+```siv
+metamodel py_sqlalchemy {
+  entity Function {
+    name: String
+    module: String
+    dir: String
+  }
+
+  entity TxBlock {
+    enclosing_fn: String
+    module: String
+  }
+
+  relation Function.calls(Function)
+  relation TxBlock.calls(Function)
+}
+```
+
+**Design checklist for `schema.siv`:**
+- **Pure technology vocabulary** (avoid hardcoding rule concepts like `TenantScoped` or `PiiStorage` unless this is explicitly a repo-local specialized adapter).
+- **Intensional attributes:** include `dir`/`path`/`module`/`schema`/`namespace` and native tags/decorators so Binders can classify sets of artifacts globally (`where schema == "public"`) instead of hand-listing names.
+- **No verdicts:** never emit fields like `is_compliant` or `has_violation`.
+- **Stable canonical IDs:** pick deterministic, human-readable IDs (`postgres:public.invoices`, `py:billing.api.create_invoice`, `k8s:default/Service/api-gw`) independent of filesystem walk order.
+
+---
+
+## Step 4: Scaffold the Package Layout
+
+```text
+<extractor-dir>/
+├── siv.extractor.toml
+├── schema.siv
+├── README.md
+├── src/
+│   └── extract.py          # (or TS / Rust / Go binary)
+└── l2/
+    └── fixtures/
+        ├── small/
+        │   ├── input/
+        │   └── expected.facts.jsonl
+        ├── medium/
+        │   ├── input/
+        │   └── expected.facts.jsonl
+        └── large/
+            ├── input/
+            └── expected.facts.jsonl
+```
+
+Write `siv.extractor.toml` (note `[package]` and `[extractor]` sections):
+
+```toml
+[package]
+name = "<extractor-name>"
+version = "0.1.0"
+description = "<one-line summary of what artifacts and facts this extractor covers>"
+license = "Apache-2.0"
+
+[extractor]
+schema = "schema.siv"
+cache_scope = "per_file"             # or "directory" for cumulative/cross-file extractors
+file_patterns = ["**/*.py"]          # globs scoping both discovery and cache hashing
+command = ["python3", "src/extract.py"]
+blind_spots = [
+    "<explicit limitation 1>",
+    "<explicit limitation 2>",
+]
+```
+
+---
+
+## Step 5: Implement the Extractor Using the Wire Protocol (or Mini-SDK)
+
+### Protocol Contract (`stdin` → `stdout`)
+- **`stdin` JSON payload v1** sent by `siv` (ADR-012 amendment 5):
+  ```json
+  {
+    "project_root": "/abs/path/to/repo",
+    "cache_scope": "per_file",
+    "options": { "io_calls": ["mycorp.http.*"] },
+    "targets": [
+      {
+        "scope_key": "src/api.py",
+        "path": "/abs/path/to/repo/src/api.py",
+        "files": ["/abs/path/to/repo/src/api.py"]
+      }
+    ]
+  }
+  ```
+  - **`files`** lists, sorted and absolute, exactly the files `siv` hashed for that scope's cache key (`per_file`: the one file; `directory`: every file under `path` matching `file_patterns`). **Read only `files`**: never walk `path` yourself, or the facts can depend on files the cache does not track (stale results).
+  - **`options`** is always present (`{}` when unset). It is the project's `[extractors.<name>.options]` table from `siv/runtime.toml`, passed through as JSON, and it is part of the cache key: changing an option re-extracts. Validate it strictly (unknown keys and wrong types are errors, not silently ignored).
+- **Failure contract:** if any input cannot be understood, write nothing to `stdout`, print `error: <rel_file>:<line>: <message>` to `stderr` and exit non-zero. Never emit partial facts: a missing fact is a silent false negative.
+- **`stdout` `Fact IR` v1 JSONL**:
+  1. First line: `{"kind":"header","schema_version":1}`
+  2. Entity lines: `{"kind":"entity","id":"...","type":"<Metamodel>.<Entity>","attrs":{...},"source_file":"rel/path","line":1}`
+  3. Relation lines: `{"kind":"relation","name":"<Metamodel>.<Receiver>.<rel>","from":"<id>","to":"<id>","source_file":"rel/path","line":1}`
+- **Determinism requirements:**
+  - Always normalize `source_file` relative to `project_root` using `/` separators.
+  - Sort all emitted entities and relations deterministically (never depend on `os.walk` or hash-map iteration order).
+  - Never print debug logs to `stdout` (write diagnostics to `stderr` only).
+
+### Python Mini-SDK (`sdk/python/siv_extractor.py`)
+When writing in Python, reuse (or vendor) `sdk/python/siv_extractor.py`:
+
+```python
+import sys
+
+from siv_extractor import ExtractionError, ExtractorContext, run_extractor
+
+def extract_target(ctx: ExtractorContext, abs_path: str, rel_path: str) -> None:
+    # Called once per file in the payload's `files`; `ctx.options` holds the validated options.
+    # Parse with a real parser (ast, ast-grep, sqlglot, PyYAML, SCIP, etc.); on input you
+    # cannot handle: raise ExtractionError("unsupported syntax", file=rel_path, line=n)
+    ctx.entity(
+        id=f"...",
+        type="MyTech.MyEntity",
+        attrs={"name": "..."},
+        source_file=rel_path,
+        line=1,
+    )
+    ctx.relation(
+        name="MyTech.MyEntity.rel",
+        from_id="...",
+        to_id="...",
+        source_file=rel_path,
+        line=1,
+    )
+
+if __name__ == "__main__":
+    sys.exit(run_extractor(extract_target))  # returns the exit code: never drop it
+```
+
+`run_extractor` validates the payload strictly (`PayloadError`), validates every fact like the host does, sorts the output deterministically and implements the failure contract above. For whole-program analyses (call graphs across files) use `read_payload()` / `Payload.files()` and `ExtractorContext.from_payload()` directly, analyse after reading every file, then `ctx.flush()`. See `sdk/python/README.md`.
+
+**Prefer established parsers.** Use the language's own parser or a well-known library (Python `ast`, sqlglot, PyYAML, tree-sitter via ast-grep, SCIP indexers) instead of regexes or hand-written parsers. Pin third-party Python dependencies in a `requirements.txt` next to `siv.extractor.toml`, document the `pip install -r` step in the README, and exit non-zero with that command when the import fails. The SDK files themselves stay zero-dependency so they can be vendored.
+
+### Native AST + SCIP Reader (`sdk/python/siv_scip.py`)
+Do **not** hand-roll a cross-file type checker for call-graph extractors. Reuse (or vendor) `sdk/python/siv_scip.py` (zero-dependency binary SCIP Protobuf reader compatible with `scip-python`, `scip-typescript`, `scip-go`, `rust-analyzer scip`, and `scip-java`):
+
+```python
+from siv_scip import ScipIndex, find_scip_index, parse_scip_symbol
+
+scip = ScipIndex.load(find_scip_index(project_root))
+# Walk native AST for local syntax (loops, `with`, callbacks, decorators),
+# and ask SCIP for compiler-grade cross-file symbol resolution:
+sym = scip.symbol_in_span(rel_path, end_line, start_char_col, end_char_col)
+if sym:
+    parsed = parse_scip_symbol(sym)
+    impls = scip.implementations_of(sym)  # subclasses / interface implementations
+```
+
+*(Note: `ScipIndex` reads each document's `position_encoding` and converts columns to UTF-8 bytes by default, the unit of Python `ast` `col_offset`/`end_col_offset`; pass `source_root=` so it can read the source lines it needs, or `column_unit=None` for raw columns. Always verify cached `.siv/index.scip` freshness against `.py` mtimes and fail-closed or auto-refresh so edits never produce silent false negatives.)*
+
+### Polyglot AST-Grep & SARIF/Semgrep Adapters (`sdk/python/siv_astgrep.py`, `sdk/python/siv_sarif.py`)
+- **Rung 2 (`siv_astgrep.py`):** wraps `ast-grep --json` (`run_pattern`, `run_rule_file`, `parse_astgrep_json`) returning sorted `AstGrepMatch(file, line, col, text, metavars)` across 20+ languages.
+- **Rungs 4–5 (`siv_sarif.py`):** parses **SARIF 2.1.0** (Semgrep `--sarif`, CodeQL `database analyze --format=sarif-latest`) and **`semgrep --json`** (`run_semgrep`, `parse_sarif`, `parse_semgrep_json`) including `code_flow` taint traces (`source -> intermediate -> sink`).
+
+---
+
+## Step 6: Build Multi-Size L2 Fixtures & Certify (`siv test-l2`)
+
+Create three realistic fixtures under `l2/fixtures/`:
+- **`small/`:** minimal happy-path file (1–3 entities).
+- **`medium/`:** edge cases (e.g., `ALTER`/`DROP`, nested scopes, multiple documents, comments, ignored files that do not match `file_patterns`).
+- **`large/`:** multi-file / multi-namespace input exercising cross-entity relations and deterministic ordering.
+
+If the extractor's behaviour depends on `options`, give a fixture an `options.json` (a JSON object next to `input/`); `siv test-l2` sends it as the payload's `options` for that fixture.
+
+Run certification and iterate until it passes with zero violations:
+
+```bash
+siv test-l2 <path/to/extractor-dir>
+```
+
+`siv test-l2` automatically verifies:
+1. **`[schema conformance] PASS`:** every emitted entity type, attribute name/type, and relation endpoint matches `schema.siv`.
+2. **`[fixture PASS]`** on `small`, `medium`, and `large` against `expected.facts.jsonl`.
+3. **`[incremental determinism] PASS`** for `per_file` extractors (cached incremental run == clean `--no-cache` run).
+
+---
+
+## Step 7: Wire Into a Project (Opt-In)
+
+1. Declare the extractor in `siv/deps.toml` (only needed for standalone extractors or `subdir` imports; omit for bundled or `siv/extractors/` local extractors).
+2. Activate it explicitly in `siv/runtime.toml`:
+   ```toml
+   [extractors."<name-or-ruleset/stack>"]
+   targets = ["src"]
+   trusted = true
+
+   [extractors."<name-or-ruleset/stack>".options]   # optional, extractor-specific
+   io_calls = ["mycorp.http.*"]
+   ```
+   Options must be representable as JSON: TOML datetimes, `nan` and `inf` are rejected when the project loads.
+3. Map its technology types and relations in `siv/binder.siv` (or a reusable Preset), then run:
+   ```bash
+   siv verify --strict && siv run --static && siv emit-rules --check
+   siv facts --stats   # non-vacuity: every entity/relation type you expect has a plausible count
+   ```

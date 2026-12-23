@@ -1,0 +1,9 @@
+rule net.host_peers
+  core: forall h: Net.Host. forall o: Net.Host. (not Net.Host.peers(h, o) or (h.port > 0))
+
+rule net.edge_peers
+  core: forall e: Net.Edge. forall h: Net.Host. (not Net.Edge.peers(e, h) or (e.port > 0))
+
+rule net.dmz_peers
+  core: forall d: Net.Dmz. forall h: Net.Host. (not Net.Edge.peers(d, h) or Net.Host.owns(d, h))
+

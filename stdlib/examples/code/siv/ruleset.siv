@@ -1,0 +1,8 @@
+ruleset orderdesk {
+  // The domain depends on nothing outside itself: no adapters, no API layer.
+  use arch.layer_isolation(layer: "orderdesk.domain", forbidden_1: "orderdesk.adapters", forbidden_2: "orderdesk.api")
+  use arch.layer_calls(layer: "orderdesk.domain", forbidden_1: "orderdesk.adapters", forbidden_2: "orderdesk.api")
+  use arch.no_import_cycles
+  use arch.forbidden_external_imports(layer: "orderdesk.domain", forbidden_1: "requests", forbidden_2: "SQLAlchemy", forbidden_3: "boto3")
+  use arch.ports_have_implementations(ports: "orderdesk.domain.ports")
+}

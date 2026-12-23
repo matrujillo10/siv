@@ -1,0 +1,9 @@
+rule data.foreign_key_indexed on Data {
+  summary "Every foreign key is backed by an index that starts with its columns"
+  docs "./docs/foreign_key_indexed.md"
+
+  invariant {
+    for fk: ForeignKey
+    assert fk.indexed == true
+  }
+}

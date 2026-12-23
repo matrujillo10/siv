@@ -1,0 +1,54 @@
+# payments-api: the well-behaved service of the example. Every rule passes here.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payments-api
+  namespace: shop
+  labels:
+    app: payments-api
+    team: payments
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: payments-api
+  template:
+    metadata:
+      labels:
+        app: payments-api
+        team: payments
+    spec:
+      serviceAccountName: payments-api
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # Init containers are checked by the hardening rules but are not "serving": no probe needed.
+        - name: migrate
+          image: registry.example.com/shop/payments-migrate@sha256:1f0c6b3d9a5e47c2b8d1e6f3a09c4d7b52e8a1f6c3d0b9e7a4f2c5d8e1b3a6f9
+          args: ["migrate", "up"]
+          securityContext:
+            allowPrivilegeEscalation: false
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 256Mi}
+      containers:
+        - name: api
+          image: registry.example.com/shop/payments-api@sha256:7a2e9d4c1b6f03e8d5a7c2b9f4e1d6a03c8b5f2e7d9a1c4b6e0f3d8a5c2b7e19
+          ports:
+            - containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            httpGet: {path: /ready, port: 8080}
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8080}
+          resources:
+            requests: {cpu: 250m, memory: 256Mi}
+            limits: {cpu: "1", memory: 512Mi}

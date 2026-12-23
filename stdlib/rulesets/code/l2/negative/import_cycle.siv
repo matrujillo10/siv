@@ -1,0 +1,10 @@
+scenario import_cycle on CodeGraph expect fail {
+  // no_import_cycles: pricing <-> discounts.
+  Namespace ns_domain { name: "domain", language: "python", package: "shop" }
+  Module pricing { name: "domain.pricing", language: "python", package: "shop" }
+  Module discounts { name: "domain.discounts", language: "python", package: "shop" }
+  ns_domain.contains(pricing)
+  ns_domain.contains(discounts)
+  pricing.imports(discounts)
+  discounts.imports(pricing)
+}

@@ -1,0 +1,20 @@
+// Maps `siv-extract-sql` (metamodel `sql`) onto the `Data` metamodel of siv-stdlib-data.
+//
+// `tenant_tables` starts from EVERY table outside the system schemas: a project opts tables out (shared catalogs, the tenant
+// root itself) with an `override siv_stdlib_data.tenant_tables { exclude where ... because "..." }`,
+// so each exclusion is written down and reviewed. Tables excluded there are still checked by the
+// rules that apply to every table (`data.primary_key`).
+binder siv_stdlib_data {
+  bind tables: sql.Table as Data.Table
+  bind tenant_tables: sql.Table where not (schema in ["pg_catalog", "information_schema"])
+    as Data.TenantScoped
+  bind columns: sql.Column as Data.Column
+  bind policies: sql.Policy as Data.Policy
+  bind foreign_keys: sql.ForeignKey as Data.ForeignKey
+
+  bind relation sql.Table.columns as Data.Table.has_column
+  bind relation sql.Table.policies as Data.Table.has_policy
+
+  // A table the project excluded from every binding would be invisible to all rules.
+  unclassified sql.Table => fail
+}

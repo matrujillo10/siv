@@ -1,0 +1,12 @@
+rule boundary.ordered
+  core: forall w: Boundary.Worker. forall g: Boundary.Gateway. forall i: Boundary.Ingress. ((Boundary.Gateway.fronts(g, w) and Boundary.Ingress.exposes(i, g)) -> ((w.timeout_ms < g.timeout_ms) and (g.timeout_ms < i.timeout_ms)))
+
+rule boundary.no_guard
+  core: forall g: Boundary.Gateway. ((g.timeout_ms >= 1) and (g.timeout_ms <= 60000))
+
+rule boundary.guard_or_not
+  core: forall g: Boundary.Gateway. forall w: Boundary.Worker. ((not Boundary.Gateway.fronts(g, w) or (w.name == "legacy")) -> (g.timeout_ms != w.timeout_ms))
+
+rule boundary.no_for
+  core: exists g: Boundary.Gateway. (g.timeout_ms > 0)
+

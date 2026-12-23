@@ -1,0 +1,11 @@
+[package]
+name = "retention"
+version = "0.1.0"
+description = "Data retention lifecycle and expired-file purge invariants"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = [
+    "rules/purge_expired.siv",
+]

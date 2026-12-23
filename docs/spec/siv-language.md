@@ -1,0 +1,397 @@
+# `.siv` Language Specification (`v0` Implemented · `v1` Deltas Annotated)
+
+> **Status note:** Everything documented here is implemented by the current parser/typechecker; items tagged `v1` were added after `v0` ([ADR-002](../adr/002-frontend-binder-language.md)). A not-yet-implemented amendment would be marked **`[Planned: …]`**; none is outstanding at the moment.
+
+`.siv` is a small, strongly typed, declarative language for defining **Metamodels**, **Rule Front-ends**, and **project composition (`ruleset`, `binder`, `exceptions`)**. It is restricted by construction to a decidable logical fragment so **L0/L1** consistency analysis and **L2** differential synthesis always terminate deterministically.
+
+> **Note:** Dependency lists (`siv/deps.toml`), local runtime settings (`siv/runtime.toml`), and package manifests (`siv.<kind>.toml`) use **TOML**. Verification `regime` and `blind_spots` are declared per **Back-end**, not on the `.siv` Front-end.
+
+---
+
+## 1. Core Examples
+
+### Metamodel (`enum`, `entity`, `subset`, `relation`)
+```text
+metamodel DataModel {
+  enum DeletePolicy { Soft, Physical }
+
+  entity Table {
+    name: String
+    schema: String
+    delete_policy: DeletePolicy
+  }
+
+  entity Column {
+    name: String
+    indexed: Bool
+  }
+
+  entity Operation {
+    name: String
+  }
+
+  // Typed subsets of an entity (an entity may belong to multiple subsets)
+  subset TenantScoped of Table
+  subset DataRecord of Table
+
+  relation Table.has(Column)
+  relation Operation.deletes(DataRecord)
+}
+```
+
+### Parameterized Rule & Prohibition
+```text
+rule multi_tenant.require_column(column_name: String = "tenant_id") on DataModel {
+  summary "Every tenant-scoped table must have the tenant identifier column"
+  docs "./rules/require_column.md"
+
+  invariant {
+    for table: TenantScoped
+    assert exists col: Column where table.has(col) and col.name == column_name
+  }
+}
+
+rule multi_tenant.no_physical_delete on DataModel {
+  summary "Data records must never be physically deleted"
+  docs "./rules/no_physical_delete.md"
+
+  invariant {
+    for op: Operation,
+        rec: DataRecord
+    forbid op.deletes(rec)
+  }
+}
+```
+
+### Cross-Layer Arithmetic & Multi-Metamodel Rules
+```text
+rule timeout_chain.ordered on ServiceBoundary {
+  summary "Timeouts must strictly increase from worker to gateway to ingress"
+  docs "./rules/timeout_chain.md"
+
+  invariant {
+    for worker: Worker,
+        gateway: Gateway,
+        ingress: Ingress
+    when gateway.fronts(worker)
+     and ingress.exposes(gateway)
+    assert worker.timeout_ms < gateway.timeout_ms < ingress.timeout_ms
+  }
+}
+
+rule deploy.safe_rolling_migrations on DataModel, DeployModel {
+  summary "Rolling deployments require backward-compatible schema migrations"
+  docs "./rules/safe_rolling_migrations.md"
+
+  invariant {
+    for dep: DeployModel.Deployment,
+        mig: DeployModel.Migration,
+        tbl: DataModel.Table
+    when dep.strategy == Strategy.Rolling
+     and dep.deploys(tbl)
+     and mig.migrates(tbl)
+    assert mig.backward_compatible == true
+  }
+}
+```
+
+### Guarded Properties (`implies`)
+```text
+rule data.physical_delete_requires_archive on DataModel {
+  summary "Tables that are physically deleted must live in the archive schema"
+  docs "./rules/physical_delete_requires_archive.md"
+
+  invariant {
+    assert forall t: Table
+      where t.delete_policy == DeletePolicy.Physical implies t.schema == "archive"
+  }
+}
+```
+
+### Graphs (`acyclic`, `reaches`), Predicates, Aggregates & Opaque Rules
+```text
+rule arch.no_import_cycles on CodeGraph {
+  summary "Modules must not have circular imports"
+  docs "./rules/no_import_cycles.md"
+
+  invariant {
+    assert acyclic(imports)
+  }
+}
+
+rule security.no_unauthenticated_pii on SystemGraph {
+  summary "No public endpoint may reach PII storage without passing through an auth guard"
+  docs "./rules/no_unauthenticated_pii.md"
+
+  invariant {
+    for ep: PublicEndpoint,
+        store: PiiStorage
+    forbid ep.reaches(store, via: calls, avoiding: AuthGuard)
+  }
+}
+
+predicate is_head(m: Migration) =
+  not exists child: Migration where child.parents(m)
+
+rule schema.single_migration_head on MigrationGraph {
+  summary "Migration history must have exactly one head"
+  docs "./rules/single_migration_head.md"
+
+  invariant {
+    assert count(m: Migration where is_head(m)) == 1
+  }
+}
+
+opaque rule quality.no_copy_paste on CodeGraph {
+  summary "No duplicated code blocks exceeding 30 tokens"
+  reason "Token similarity heuristics fall outside decidable L0/L1 logic"
+  docs "./rules/no_copy_paste.md"
+}
+```
+
+### Project Composition (`ruleset`, `binder`, `exceptions`)
+```text
+ruleset acme_billing {
+  use multi_tenant.require_column(column_name: "org_id")
+  use multi_tenant.no_physical_delete
+  use retention.purge_expired
+  use timeout_chain.ordered
+}
+
+binder acme_billing {
+  import preset "postgres-multi-tenant@1.2"
+  import preset "python-k8s-timeout-chain@1.0"
+  import "../services/*/siv.binder.siv"
+
+  override postgres_multi_tenant.default_tables {
+    exclude where name in ["global_currencies", "country_codes"]
+    because "Shared read-only reference catalogs"
+  }
+
+  bind invoice_pdfs: storage.BucketObject where prefix == "invoices/"
+    as DataModel.DataRecord, StorageAsset.StoredFile
+
+  bind relation StorageAsset.PurgeJob.purges
+    as DataModel.Operation.deletes
+
+  unclassified postgres.Table => fail
+  unclassified python.HttpClientCall => fail
+}
+
+exceptions acme_billing {
+  except multi_tenant.no_physical_delete
+    for storage.BucketObject where prefix == "invoices/"
+    when status == Lifecycle.ExpiredRetention
+    because "Required by retention.purge_expired policy"
+}
+```
+
+### L2 Test Scenario (`scenario` — stack-agnostic, human-auditable)
+```text
+scenario invalid_timeout_chain on ServiceBoundary expect fail {
+  Worker billing_worker { timeout_ms: 5000 }
+  Gateway billing_gateway { timeout_ms: 3000 }
+  Ingress billing_ingress { timeout_ms: 10000 }
+  billing_gateway.fronts(billing_worker)
+  billing_ingress.exposes(billing_gateway)
+}
+```
+
+---
+
+## 2. Minimal Semantic Core (`siv-ir`) & Desugaring
+
+Every `.siv` formula lowers deterministically to a minimal decidable core over finite domains:
+- **Types:** `Bool`, `Int`, `String`, `Enum`, `Entity`, `Subset ⊆ Entity` (no `Float`, no regex in L0/L1).
+- **Atoms:** `attr(var, field)`, `rel(name, receiver, args...)`, `reaches(from, to, via_rel, avoiding_subset?)`.
+- **Linear Integer Arithmetic & Aggregates:** `+`, `-`, `const * expr`, `==`, `!=`, `<`, `<=`, `>`, `>=`, and finite `count`, `sum`, `min`, `max` (nonlinear `var * var` is disallowed by grammar). `Int` is a mathematical integer for static analysis and an exact `i64` at run time; see "Integer semantics" in §4.8.
+- **Logic:** `not`, `and`, `or`, `implies`, finite `forall(var: Type, Formula)`, finite `exists(var: Type, Formula)`.
+
+| `.siv` Surface Syntax | Lowered `siv-ir` Core |
+|---|---|
+| `for x: A when P assert Q` | `forall(x: A, implies(P, Q))` |
+| `for x: A assert Q` | `forall(x: A, Q)` |
+| `for x: A when P forbid Q` | `forall(x: A, implies(P, not(Q)))` |
+| `for x: A forbid Q` | `forall(x: A, not(Q))` |
+| `P implies Q` | `implies(P, Q)` |
+| `forall x: A where P implies Q` | `forall(x: A, implies(P, Q))` (the `where` clause *is* the body, not a filter) |
+| `a.rel(b, c)` | `rel("rel", a, b, c)` |
+| `acyclic(rel)` | `forall(x, not(reaches(x, x, via: rel)))` |
+| `predicate p(x: T) = E` | Compile-time inlining at each call, resolved in the *caller's* scope (recursion forbidden; see Semantics rule 14) |
+| `a < b < c` | `and(a < b, b < c)` |
+| `x in [v1, v2]` | `or(x == v1, x == v2)` |
+| `except R for S when C` | Model Merger rewrites `R` to `forall(x, implies(not(x in S and C), Body_R(x)))` |
+
+---
+
+## 3. Formal Grammar (EBNF)
+
+```ebnf
+file            = { declaration } ;
+declaration     = metamodel_decl
+                | predicate_decl
+                | rule_decl
+                | opaque_rule_decl
+                | ruleset_decl
+                | binder_decl
+                | exceptions_decl
+                | scenario_decl ;
+
+(* --- Metamodel --- *)
+metamodel_decl  = "metamodel" IDENT "{" { mm_member } "}" ;
+mm_member       = enum_decl | entity_decl | subset_decl | relation_decl ;
+enum_decl       = "enum" IDENT "{" IDENT { "," IDENT } [ "," ] "}" ;
+entity_decl     = "entity" IDENT "{" { field_decl } "}" ;
+field_decl      = IDENT [ "?" ] ":" type_ref ;                       (* `?` marks optional fields *)
+subset_decl     = "subset" IDENT "of" qual_ident ;
+relation_decl   = "relation" qual_ident "." IDENT "(" qual_ident ")" ; (* binary relations only; arity != 1 rejected in v1 *)
+
+(* --- Named Predicate (non-recursive macro) --- *)
+predicate_decl  = "predicate" IDENT "(" [ var_decl { "," var_decl } ] ")" "=" expr ;
+
+(* --- Rules --- *)
+rule_decl       = "rule" qual_ident [ param_list ] "on" qual_ident { "," qual_ident } "{"
+                    "summary" STRING
+                    "docs" STRING
+                    invariant_blk
+                  "}" ;
+opaque_rule_decl = "opaque" "rule" qual_ident "on" qual_ident { "," qual_ident } "{"
+                    "summary" STRING
+                    "reason" STRING
+                    "docs" STRING
+                  "}" ;
+param_list      = "(" param { "," param } ")" ;
+param           = IDENT ":" prim_type [ "=" literal ] ;
+
+invariant_blk   = "invariant" "{"
+                    [ "for" var_decl { "," var_decl } ]
+                    [ "when" expr ]
+                    ( "assert" | "forbid" ) expr
+                  "}" ;
+var_decl        = IDENT ":" qual_ident ;
+
+(* --- Expressions (Precedence: implies < or < and < not < cmp < arith < primary) --- *)
+expr            = implies_expr ;
+implies_expr    = or_expr [ "implies" implies_expr ] ;               (* right-associative *)
+or_expr         = and_expr { "or" and_expr } ;
+and_expr        = not_expr { "and" not_expr } ;
+not_expr        = "not" not_expr | quant_expr | cmp_expr ;
+quant_expr      = ( "exists" | "forall" ) var_decl { "," var_decl } "where" expr ;
+cmp_expr        = arith_expr { cmp_op arith_expr } ;          (* supports chaining: a < b < c *)
+cmp_op          = "==" | "!=" | "<" | "<=" | ">" | ">=" | "in" ;
+arith_expr      = term { ( "+" | "-" ) term } ;
+term            = [ INT "*" ] primary ;                       (* linear arithmetic only *)
+
+primary         = acyclic_expr
+                | has_expr
+                | count_expr
+                | agg_expr
+                | method_or_field
+                | call_expr
+                | list_literal
+                | literal
+                | "(" expr ")" ;
+
+acyclic_expr    = "acyclic" "(" qual_ident ")" ;
+has_expr        = "has" "(" IDENT "." IDENT ")" ;
+count_expr      = "count" "(" var_decl [ "where" expr ] ")" ;
+agg_expr        = ( "sum" | "min" | "max" ) "(" arith_expr "for" var_decl [ "where" expr ] ")" ;
+method_or_field = IDENT "." IDENT [ "(" [ arg_list ] ")" ] ;
+call_expr       = qual_ident "(" [ arg_list ] ")" ;
+arg_list        = arg { "," arg } ;
+arg             = [ IDENT ":" ] expr ;
+list_literal    = "[" [ literal { "," literal } ] "]" ;
+
+(* --- Composition: Ruleset, Binder, Exceptions --- *)
+ruleset_decl    = "ruleset" IDENT "{" { use_item } "}" ;
+use_item        = "use" qual_ident [ "(" arg_assign { "," arg_assign } ")" ] ;
+arg_assign      = IDENT ":" literal ;
+
+(* Reusable binder presets in `siv.preset.toml` packages reuse `binder_decl` *)
+binder_decl     = "binder" IDENT "{" { binder_item } "}" ;
+binder_item     = import_item | override_item | bind_item | bind_rel_item | unclassified_item ;
+import_item     = "import" [ "preset" ] STRING ;
+override_item   = "override" qual_ident "{" "exclude" "where" expr "because" STRING "}" ;
+bind_item       = "bind" [ IDENT ":" ] qual_ident [ "where" expr ] "as" qual_ident { "," qual_ident } ;
+bind_rel_item   = "bind" "relation" qual_ident "as" qual_ident { "," qual_ident } ;
+unclassified_item = "unclassified" qual_ident "=>" ( "fail" | "warn" | "allow" ) ;
+
+exceptions_decl = "exceptions" IDENT "{" { except_item } "}" ;
+except_item     = "except" qual_ident
+                  "for" qual_ident [ "where" expr ]
+                  [ "when" expr ]
+                  "because" STRING ;
+
+(* --- L2 Test Scenario --- *)
+scenario_decl   = "scenario" IDENT "on" qual_ident { "," qual_ident }
+                  "expect" ( "pass" | "fail" ) "{" { scenario_item } "}" ;
+scenario_item   = instance_decl | rel_fact ;
+instance_decl   = qual_ident IDENT "{" [ field_init { "," field_init } [ "," ] ] "}" ;
+field_init      = IDENT ":" literal ;
+rel_fact        = IDENT "." IDENT "(" [ IDENT { "," IDENT } ] ")" ;
+
+(* --- Lexicals --- *)
+qual_ident      = IDENT { "." IDENT } ;
+prim_type       = "String" | "Int" | "Bool" ;
+type_ref        = prim_type | qual_ident ;
+literal         = STRING | INT | "true" | "false" | qual_ident ;
+```
+
+---
+
+## 4. Type & Scoping Rules
+
+1. **No undeclared variables:** every variable must be introduced by `for`, `exists`, `forall`, `count`/`sum`/`min`/`max`, or rule parameters.
+2. **Non-recursive predicates:** a `predicate` may invoke another `predicate`, never itself (directly or indirectly); all predicates inline prior to L0/L1.
+3. **Strict typing:** no implicit coercions (`Enum` values never compare against `String`; `Int` only compares against `Int`). Nonlinear multiplication is rejected at parse time.
+4. **Subset subtyping:** `subset TenantScoped of Table` inherits all fields and relations of `Table` and is accepted wherever `Table` is expected.
+5. **Exact receiver & argument typing:** `relation Gateway.fronts(Worker)` rejects reversed receiver/arguments at type-check time.
+6. **Qualified disambiguation:** if a rule spans `on M1, M2` and both metamodels declare an entity with the same name, explicit qualification (`M1.Service` vs. `M2.Service`) is required. A qualifier only disambiguates *among the metamodels listed in `on`*: `M3.Service` in a rule that is not `on M3` is an error (it does not silently reach a metamodel the rule did not declare). Inside a metamodel's own declarations unqualified names see that metamodel only, while a qualified name may name another metamodel (`relation Deployment.deploys(DataModel.Table)`).
+7. **Static validation of composition:** `ruleset`, `binder`, and `exceptions` are type-checked at compile time, in the scope of the rules and bindings they refer to:
+   - **`ruleset`:** every `use` names a declared rule (or opaque rule) and appears at most once per ruleset. Arguments must name declared parameters of that rule, may not repeat, and must be literals of the parameter's type; a parameter without a default must be supplied. (Opaque rules take no parameters.)
+   - **`binder`:** `bind` targets and `bind relation` targets must resolve to declared entities, subsets, and relations; enum references in `where` / `exclude where` filters must resolve, and a field compared with an enum must have that enum type when the field's type is known. Filters are matched against raw extractor attributes by a dedicated evaluator and are a strict sublanguage of rule formulas; anything outside it is a type error (see item 16).
+   - **`exceptions`:** `except R ...` must name a declared, non-opaque rule (opaque rules have no formula to except). The `for` target must resolve to a binding in the checked binders: its label (`for pdfs`), its qualified name (`for app.pdfs`), the source type of an unfiltered binding, or the source type together with the binding's exact `where` filter (compared structurally). The binding's targets must match one of the rule's `for` variables. The `where` filter is checked like a binder filter. The `when` guard must be `Bool` and is checked in the scope of the excepted object: bare names (`status`) are fields of the matching `for` variable (qualified `rec.status` also works), enum literals resolve against the binding's metamodels, and rule parameters are not in scope. `implies` is accepted in `when`; it is not accepted in the `where` filter, which is a binder filter in the sense of item 16 (write `not A or B` there). An exception on a rule that a project's `ruleset` does not enable is still checked but has no effect on the model; it stays accepted and `siv verify` reports it as a warning (`InactiveException`, which fails `--strict`) so the dead waiver is visible rather than silently ignored.
+8. **Optional fields & strict bivalued semantics (`v1`):**
+   - Fields without `?` are **required**: a missing value or wrong runtime type produces a grouped, bounded data-quality `ERROR` (`ErrorKind::DataQuality`, `backend_id = "projection:<rule>"`) on affected rules (and is rejected in `scenario` declarations at type-check time). In `v1`, attribution is conservative at **metamodel granularity** (a bad entity in metamodel `M` marks active rules declared `on M` as `ERROR`, leaving rules on other metamodels to evaluate normally; bad entities in metamodels with no active rules are surfaced in `GuaranteeReport.data_quality_unattributed` and force exit `3` after emitting the report).
+   - Fields with `?` (`timeout_ms?: Int`) may be absent (`has(x.timeout_ms) == false`). `has(x.f)` requires `x` to be a bound entity variable and `f` to be an optional field declared with `?` (calling `has()` on a required field or non-entity variable is a type error).
+   - Every comparison atom referencing an absent optional field evaluates to **`false`** in both SMT and SQL (no 3-valued `NULL` propagation into `not`, `and`, `or`, `implies`, `forall`, or `exists`). Chained comparisons (`0 < x.f < 10`) desugar into conjoined atoms (`0 < x.f and x.f < 10`) where each atom is guarded individually. Consequently, for an optional field `f`, `x.f != v` means `has(x.f) and x.f != v`, which is intentionally distinct from `not (x.f == v)`.
+   - **Cross-engine conformance matrix.** The same rule semantics is evaluated in three places: SMT (`--can-exist` scenarios, Z3), SQL (declarative evaluation over projected facts) and the Rust evaluator for binder `where` / `override ... exclude where` filters (comparisons, `and`/`or`/`not`, `in`, `has()`, literals). `crates/siv-cli/tests/semantics_matrix.rs` drives one table of cases, written as `.siv` source text and JSON facts, through every engine that can express each case and asserts that they agree with each other and with the expected truth value: absent optional fields, strings with dots/quotes/empty, enums on either side of `==`/`!=`/`in`, `not`/`forbid`/nested quantifiers, aggregates over empty sets, `reaches` with and without `avoiding`, chained comparisons and negative/zero `Int`. `--can-exist` is existential (it asks whether a world *containing* the scenario can exist), so for rules that extra facts could repair (`exists`, positive `reaches`, lower-bound counts) it may say "can exist" where SQL fails the literal fact set; the matrix marks those cases explicitly. `sum`, `min` and `max` over an empty set are `0` in every engine, as item 17 specifies. An engine disagreement that is not yet fixed is pinned in the test file (`Known` entries) until it is; none remains: `D1`, `D2` and `D4` are fixed, and `D3` (integer overflow) is resolved by the integer semantics below, the matrix asserting `ERROR` for the runner engines where Z3 answers the mathematical truth.
+   - **Integer semantics (`v1`).** `siv`'s principle is *never a silently wrong verdict*: an outcome that cannot be decided is `ERROR`, never `PASS`/`FAIL`.
+     - *Fact values.* The value of an `Int` attribute in a fact is a 64-bit signed integer. A JSON number outside `[-9223372036854775808, 9223372036854775807]`, a non-integer (`1.5`, and the float spellings `2.0` / `1e3` too), or a non-number is the same data-quality `ERROR` as any other mistyped attribute. Integer literals in `.siv` source are `i64` as well (the exact minimum `-9223372036854775808` cannot be written as a literal).
+     - *Rule evaluation is exact over `i64`.* The runner evaluates `+`, `-`, scalar `*` and `sum` exactly. If the exact result of any of them does not fit in `i64`, the rule's verdict is `ERROR` (`ErrorKind::IntegerOverflow`, `integer_overflow`; the message names the rule and the overflowing operation) for the SQL back-end; it is never a REAL-coerced comparison, a panic or a wrap-around. Results that land exactly on `i64::MIN` / `i64::MAX` are representable and evaluate normally (`f + 1 - 1 == f` holds for `f = i64::MAX - 1`; `sum` of two values totalling `i64::MAX` is fine). `sum` is order-independent: only the exact total matters, not a partial sum. `min`/`max`/`count` cannot overflow. An absent optional operand is not an overflow (the comparison is `false`, as above). Whether a sub-term whose value cannot affect the outcome (e.g. the right side of an already-decided `and`) is evaluated is unspecified, so an overflow only there may or may not be reported; the verdict is never wrong either way.
+     - *Binder filters.* `where` / `exclude where` arithmetic uses the same exact `i64` rule. An overflow makes the filter undecidable *for that entity*: the entity is not classified through that binding and is reported as a data-quality `ERROR` (`canonical_type` = the binding's target, `field` = `binder filter <binding>`, `expected_ty` = `exact i64 arithmetic`), so rules over the target metamodel are `ERROR` (and the report fails closed with exit `3` when no active rule covers it), exactly like a mistyped attribute.
+     - *Static analysis (Z3) keeps mathematical integers, bounded at the facts.* Every `Int` attribute symbol is constrained to `[i64::MIN, i64::MAX]` (`(assert (and (>= attr (- 9223372036854775808)) (<= attr 9223372036854775807)))`), so L0/L1 and `--can-exist` never invent a world the runner can never see (`can exist` of `t.f > 9223372036854775807` is unsatisfiable). Intermediate arithmetic (`f + 1`, `2 * f`, aggregates) is *not* bounded in SMT. **This is the one intentional difference between static analysis and the runner:** for a world in which an intermediate result leaves `i64`, Z3 answers the mathematical truth while the runner answers `ERROR`; the runner errs on the side of `ERROR`, never a wrong `PASS`/`FAIL`. L2 certification skips Z3 worlds on which the runner reports `integer_overflow` (they cannot judge a Back-end) and fails closed on overflow in scenario files.
+   - In `v1`, emitting the same entity `id` from two different extractors fails closed during projection with `EntityIdCollision` (cross-extractor enrichment of one entity ID is not supported in `v1`).
+9. **Binder imports (`v1`; breaking change from `v0`):**
+   - **File-relative paths.** A relative `import "<path>"` resolves against the directory containing the *importing* `.siv` file, not the project root (in `v0` it resolved against the project root). For the root binder `siv/binder.siv` that directory is `siv/`, so a project-root layout is imported as `import "../services/*/siv.binder.siv"`; a sub-binder `services/x/siv.binder.siv` imports its sibling with `import "./extra.siv"`. Paths may use `.` and `..` segments and `*` path-segment globs (matched in sorted order). There is no fallback to project-root resolution.
+   - **Errors.** A pattern matching zero files is an `EmptyImport` error naming the importing file and the directory searched; when the same pattern *would* match relative to the project root (the `v0` meaning), the error adds a migration hint suggesting the equivalent file-relative path. Absolute paths are rejected (`AbsoluteImport`).
+   - **Presets.** `import preset "<name>[@<req>]"` is unaffected. A preset's binder may import other presets but not local files (`PresetLocalImport`): presets are distributed packages and must not read project files.
+   - **Diamond imports.** Each binder *unit* is flattened exactly once: a unit is a whole `.siv` file (all of its `binder` declarations) or a whole preset, identified by canonical path / preset name. A unit reachable through several import paths (`A -> B -> D`, `A -> C -> D`, or the same preset imported twice) contributes its bindings once and does not conflict with itself. A unit that (transitively) imports itself is an `ImportCycle` error showing the project-relative chain.
+10. **Relation arity (`v1`):** Only binary relations (`relation Recv.name(Target)`, arity 1) are accepted; 0-ary and n-ary relations are rejected at type-check time.
+11. **`implies` (`v1`):** `A implies B` is a first-class boolean operator; both operands must be `Bool`. It has the lowest precedence of the boolean operators and is right-associative (`a implies b implies c` is `a implies (b implies c)`; `a or b implies c` is `(a or b) implies c`). It lowers to the core `implies`, so it is evaluated identically by the SMT and SQL back-ends. In `forall x: T where cond implies prop` the `where` clause is the quantifier **body**, not a filter on the domain; write `cond implies prop` to restrict a property to the entities satisfying `cond` (writing `forall x: T where cond and prop` instead asserts `cond` for every entity). `implies` is a contextual keyword, like `and`, `or`, and `not`: the lexer treats it as an identifier and the parser recognizes it between operands.
+12. **Unique declarations (`v1`):** a repeated name is a type error reported at the later declaration, which also names the location of the first. Names are unique per kind: metamodels, predicates, rules (rules and opaque rules share one namespace), rulesets, binders, `exceptions` blocks, and scenarios, across all checked files. Inside a metamodel, enums, entities, and subsets share one type namespace (so `entity T` after `subset T`, or an enum and an entity with the same name, are errors), relations are unique per receiver and name, entity fields are unique per entity, and enum variants are unique per enum. Rule and predicate parameters, a rule's parameters together with its `for` variables, the variables bound by one `exists`/`forall`, `use` items in one ruleset, and the fields set on one scenario instance may not repeat. Re-binding a name in a *nested* quantifier remains legal. Note that the parser itself accepts multiple declarations per `.siv` file (for example, several `rule` declarations in a ruleset file or several `binder` blocks with distinct names in an imported local sub-binder file, see item 11), while the package loader (`siv-pkg`, ADR-009) additionally enforces single-block cardinality on project and preset entry files (`siv/ruleset.siv`, `siv/binder.siv`, `siv/exceptions.siv`, and `preset.siv`) so no entry block can be silently ignored.
+13. **Variables and field types in diagnostics (`v1`):** referring to a name that is neither a variable in scope nor an enum (`m.x` with no `m`) reports `unknown variable 'm'`, with a did-you-mean when an in-scope variable is a close spelling. Entity fields hold `String`, `Int`, `Bool`, or an enum; a field whose type is an entity or subset is rejected with a hint to declare a `relation` instead.
+14. **One name-resolution pass (`v1`):** the typechecker resolves every name once, and lowering only consumes the result; there is no second resolution and no fallback, so a name the typechecker did not resolve is an internal error, never a silently different formula. Resolution produces canonical names: variables are identified by binding site, entity/subset/relation names by their canonical `Metamodel.Name`, and enum literals by `(canonical enum, variant)`. Consequences specified here:
+    - *Predicates are resolved in the caller's scope.* A predicate body is checked and inlined once per call, in the `on` metamodels of the rule that calls it, with the declared parameter types resolved there. The same predicate may therefore be used from rules over different (even homonymous-type) metamodels, and an ambiguity or a type error inside a body is reported at the call that causes it (`... (in predicate 'p' called at <span>)`). A predicate no checked rule calls is accepted if it is valid against all declared metamodels together, or against any single metamodel.
+    - *Relation identity.* A relation is keyed by its receiver's canonical name, `{receiver canonical}.{name}` (`DataModel.Table.has_column`), so two metamodels that both declare `Node` and `Node.next` no longer collide. Declaring the same receiver and relation name twice, in the same or in different metamodels, is an error naming the first declaration. When a call `x.r(y)` matches relations declared on both a type and one of its subsets, the declaration on the most specific receiver wins. A bare `via: r` / `acyclic(r)` / `bind relation r` that matches several declarations is ambiguous and must be qualified.
+    - *Enum literals* (`Color.Red` or `M.Color.Red`) are canonical in the core: `Metamodel.Enum.Variant`, printed fully qualified. They carry no source span, so the core formula is a pure function of the rule's meaning and the certification key needs no span stripping. Back-ends accept an enum literal on either side of `==` / `!=`.
+    - *Boolean equality.* `==` / `!=` between two `Bool` operands works for formulas as well as required attributes (`has(x.f) == p(x)`, `a.r(b) != c.r(d)`). Comparing an optional `Bool` field (`b?: Bool`) directly with a compound boolean formula (`not ...`, `pred(...)`, `a and b`, `a or b`, `x.n > 0`, `has(...)`, `exists ...`, `forall ...`) via `==` or `!=` is a **type error**: guard with `has(x.b)` or compare against a `Bool` literal (`x.b == false`, `x.b == true`), a `Bool` parameter, or another `Bool` field (those follow strict bivalued semantics where absent evaluates to `false`). Using a bare optional `Bool` field directly as a formula (`when x.b`, `assert x.b`, `not x.b`, `x.b and y.b`) remains allowed (absent evaluates to `false`).
+15. **Relation bindings and exceptions in the merger (`v1`):** a `bind relation <source> as <targets>` whose source starts with a declared metamodel (`StorageAsset.PurgeJob.purges`) must resolve to a declared relation; an unresolved one is a hard error rather than being skipped. Any other source (`k8s.Service.fronts`) is a raw extractor relation, projected at run time, and implies no L1 constraint. Exception `when` guards are resolved by the same pass as rule bodies (bare field names, quantifiers included), and metamodel names are read from canonical names structurally, never by splitting on `.`.
+16. **Binder and exception `where` filters (`v1`):** the condition of `bind ... where`, `override ... exclude where` and `except ... for <type> where` is matched against the *raw attributes of one extractor entity* by a dedicated evaluator (`siv_runner::eval_attr_filter`), so it is a strict sublanguage of rule formulas. There is no other entity to quantify over and no relation to follow. A filter may contain exactly:
+    - the boolean connectives `and`, `or`, `not`, and the literals `true` / `false`;
+    - `has(x.f)` (the field is present and not `null`; the variable name `x` is ignored, attributes are the entity's own);
+    - comparison chains with `==`, `!=`, `<`, `<=`, `>`, `>=` (`1 < n < 10` means `1 < n and n < 10`), and membership `a in [v1, v2, ...]` with a **non-empty** literal list (the same rule as in rules; `in []` is rejected, and `in [..]` must end its chain);
+    - as comparison operands: attribute names (bare `f` or qualified `x.f`), `String` / `Int` / `Bool` literals, enum references (`Status.Active`, `M.Status.Active`), `+` / `-` and integer scaling `k * e` over `Int` operands, and any boolean expression above, so `has(x.f) == false` and `(a > 1) == (b > 1)` behave as they do in rules (`==` / `!=` only; a boolean cannot be an operand of ordering, `+`, `-` or scaling). As in rules (item 14), comparing a known optional `Bool` field directly against a compound boolean formula via `==` / `!=` is a type error (guard with `has(...)` or compare against a `Bool` literal). For required `Bool` attributes or untyped `eval_attr_filter` calls with a boolean formula on either side of `==` / `!=`, an absent `Bool` attribute counts as `false`.
+
+    Everything else is a **type error** naming the construct: `forall` / `exists`, `count`, `sum` / `min` / `max`, `acyclic`, relation atoms (`x.link(y)`), `reaches`, predicate calls, `implies`, a bare attribute used as a condition (write `f == true`), and a list literal anywhere but the right-hand side of `in`. Comparisons over absent attributes are `false` exactly as in rules (item 8). The evaluator re-checks this on every filter it runs and fails with an error rather than answering `false`, so a construct it cannot run can never make `not <construct>` match every entity.
+
+    *Enum-typed attributes have one canonical spelling.* Facts may spell an enum value `Active`, `Status.Active` or `M.Status.Active`; all denote the same variant, and any other spelling (unknown variant, a qualifier naming another enum) is a data-quality error as for any mistyped attribute. Projection rewrites enum-typed attributes to the bare variant, so `t.e == t.e2` holds for `e = "Active"`, `e2 = "Status.Active"`. It does so in two separate steps, which know different types:
+    - *Classification.* While a binding's `where` / `exclude where` filter is evaluated, a field is enum-typed according to the entity's own type and that binding's targets only. Types given by other bindings or, later, by `bind relation` are not visible to the filter, and classification is not repeated once they are known. The rewritten value is used for that filter alone.
+    - *Final normalization.* The stored value, which SQL rules and back-ends read, is computed once per entity after every entity and relation binding has been applied, from the raw value and all the types the entity ended up with. An edge that is dropped (for example because an endpoint is excluded) adds no type and so changes no value.
+
+    In both steps a field that any of the types considered declares with a non-enum type (`String`) keeps its raw text. An attribute is stored once per entity, so when its final types declare a field both as an enum and as a non-enum type, a value spelled `Status.Active` would mean different things to each: it is a data-quality `ERROR` on the fields of both types. The bare `Active` is accepted only when it is a valid value for every type involved: it is for an enum with that variant and a `String`, but not for an `Int` or `Bool` field, nor for another enum without that variant. *Compatibility:* values that were previously accepted with one of the two readings now fail. As with any data-quality error, the `ERROR` (`data_quality`) applies to every active rule whose `on` list names the metamodel of an affected type, even if the rule never reads the conflicting attribute. Scenarios and the counterexample synthesizer already emit the bare variant.
+17. **Aggregates (`v1`):** `count`, `sum`, `min` and `max` are total: they are defined over every set of entities, including an empty one.
+    - `count(x: T [where P])` is the number of entities of type `T` satisfying `P` (`0` when there are none).
+    - `sum(e for x: T [where P])`, `min(...)` and `max(...)` range over the entities of type `T` satisfying `P` for which `e` is defined. An entity whose term `e` mentions an optional field that is absent is **skipped** (it contributes nothing to the sum and is not a candidate for the minimum or maximum).
+    - When no entity remains (the type has no instance, `P` excludes all of them, or `e` is absent on all of them) `sum`, `min` and `max` are all **`0`**. The value `0` for an empty `min` / `max` is a convention, not an identity element: `max(u.n for u: U) < 1` holds on an empty set, and so does `min(u.n for u: U) > -1`. Write `count(u: U) > 0 and ...` when emptiness must not satisfy the property.
+    - SMT, SQL and every other engine agree on this (cases `sum_of_nothing_is_zero`, `min_of_nothing_is_zero`, `max_of_nothing_is_zero`, `aggregates_over_all_absent_optional_are_zero`, `sum_skips_entity_when_any_operand_is_absent` of the conformance matrix).

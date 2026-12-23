@@ -1,0 +1,10 @@
+[solver]
+binary = "z3"
+default_scope = 4
+timeout_ms = 10000
+
+# The extractor lives outside this project (the siv-stdlib checkout), so the host requires an
+# explicit `trusted = true` (ADR-012). The binary `siv-extract-scip` must be on PATH.
+[extractors.siv-extract-scip]
+targets = ["services/orderdesk"]
+trusted = true

@@ -1,0 +1,6 @@
+ruleset acme_billing {
+  use multi_tenant.require_column(column_name: "org_id")
+  use multi_tenant.no_physical_delete
+  use retention.purge_expired
+  use timeout_chain.ordered
+}

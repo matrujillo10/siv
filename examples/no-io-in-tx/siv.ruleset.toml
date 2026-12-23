@@ -1,0 +1,11 @@
+[package]
+name = "no-io-in-tx"
+version = "0.2.0"
+description = "Prevents external I/O (HTTP, e-mail, object storage, subprocesses, ...) from executing inside database transactions"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = [
+    "rules/no_io_in_tx.siv",
+]

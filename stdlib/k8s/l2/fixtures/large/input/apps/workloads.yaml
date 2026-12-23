@@ -1,0 +1,87 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: db
+  namespace: data
+  labels: {app: db}
+spec:
+  serviceName: db
+  replicas: 3
+  selector:
+    matchLabels: {app: db}
+  template:
+    metadata:
+      labels: {app: db, role: primary}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16.2
+          securityContext:
+            runAsUser: 999
+            runAsNonRoot: true
+          ports:
+            - {containerPort: 5432, hostPort: 5432}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-agent
+  namespace: kube-system
+spec:
+  selector:
+    matchLabels: {name: node-agent}
+  template:
+    metadata:
+      labels: {name: node-agent}
+    spec:
+      hostNetwork: true
+      hostPID: true
+      containers:
+        - name: agent
+          image: registry.example.com/agent
+          imagePullPolicy: Always
+          securityContext:
+            privileged: true
+            capabilities:
+              add: [SYS_ADMIN, NET_ADMIN]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: nightly-report
+spec:
+  schedule: "0 3 * * *"
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels: {job: report}
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: report
+              image: registry.example.com/report@sha256:9a8b7c6d5e4f
+              envFrom:
+                - secretRef: {name: report-credentials}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: seed
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - {name: seed, image: "registry.example.com/seed:2"}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: debug
+  labels: {role: debug}
+spec:
+  containers:
+    - name: shell
+      image: busybox
+      command: ["sleep", "3600"]

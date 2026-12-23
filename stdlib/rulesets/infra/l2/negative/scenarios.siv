@@ -1,0 +1,215 @@
+// securityContext.privileged: true (which also forces escalation).
+scenario privileged_container on Infra expect fail {
+  Workload api { name: "shop-api", kind: "Deployment", namespace: "shop" }
+  Container app {
+    name: "app",
+    init: false,
+    privileged: true,
+    allow_privilege_escalation: true,
+    run_as_non_root: true,
+    run_as_user: 10001,
+    image_pinned: true,
+    image_is_latest: false,
+    has_cpu_request: true,
+    has_memory_request: true,
+    has_cpu_limit: true,
+    has_memory_limit: true,
+    has_readiness_probe: true
+  }
+  api.has_container(app)
+}
+
+// privileged is false but allowPrivilegeEscalation is true (the Kubernetes default when unset).
+scenario privilege_escalation_allowed on Infra expect fail {
+  Workload api { name: "shop-api", kind: "Deployment", namespace: "shop" }
+  Container app {
+    name: "app",
+    init: false,
+    privileged: false,
+    allow_privilege_escalation: true,
+    run_as_non_root: true,
+    run_as_user: 10001,
+    image_pinned: true,
+    image_is_latest: false,
+    has_cpu_request: true,
+    has_memory_request: true,
+    has_cpu_limit: true,
+    has_memory_limit: true,
+    has_readiness_probe: true
+  }
+  api.has_container(app)
+}
+
+// No runAsNonRoot and no runAsUser: the image decides.
+scenario runs_as_root_by_default on Infra expect fail {
+  Workload api { name: "shop-api", kind: "Deployment", namespace: "shop" }
+  Container app {
+    name: "app",
+    init: false,
+    privileged: false,
+    allow_privilege_escalation: false,
+    run_as_non_root: false,
+    image_pinned: true,
+    image_is_latest: false,
+    has_cpu_request: true,
+    has_memory_request: true,
+    has_cpu_limit: true,
+    has_memory_limit: true,
+    has_readiness_probe: true
+  }
+  api.has_container(app)
+}
+
+// runAsNonRoot: true with runAsUser: 0 cannot start; it is not accepted as non-root.
+scenario uid_zero_contradicts_run_as_non_root on Infra expect fail {
+  Workload api { name: "shop-api", kind: "Deployment", namespace: "shop" }
+  Container app {
+    name: "app",
+    init: false,
+    privileged: false,
+    allow_privilege_escalation: false,
+    run_as_non_root: true,
+    run_as_user: 0,
+    image_pinned: true,
+    image_is_latest: false,
+    has_cpu_request: true,
+    has_memory_request: true,
+    has_cpu_limit: true,
+    has_memory_limit: true,
+    has_readiness_probe: true
+  }
+  api.has_container(app)
+}
+
+// runAsUser: 0 and runAsNonRoot unset.
+scenario root_user_without_flag on Infra expect fail {
+  Workload api { name: "shop-api", kind: "Deployment", namespace: "shop" }
+  Container app {
+    name: "app",
+    init: false,
+    privileged: false,
+    allow_privilege_escalation: false,
+    run_as_non_root: false,
+    run_as_user: 0,
+    image_pinned: true,
+    image_is_latest: false,
+    has_cpu_request: true,
+    has_memory_request: true,
+    has_cpu_limit: true,
+    has_memory_limit: true,
+    has_readiness_probe: true
+  }
+  api.has_container(app)
+}
+
+// Image has no digest and floats on latest (or has no tag).
+scenario latest_image on Infra expect fail {
+  Workload api { name: "shop-api", kind: "Deployment", namespace: "shop" }
+  Container app {
+    name: "app",
+    init: false,
+    privileged: false,
+    allow_privilege_escalation: false,
+    run_as_non_root: true,
+    run_as_user: 10001,
+    image_pinned: false,
+    image_is_latest: true,
+    has_cpu_request: true,
+    has_memory_request: true,
+    has_cpu_limit: true,
+    has_memory_limit: true,
+    has_readiness_probe: true
+  }
+  api.has_container(app)
+}
+
+// No memory limit.
+scenario missing_memory_limit on Infra expect fail {
+  Workload api { name: "shop-api", kind: "Deployment", namespace: "shop" }
+  Container app {
+    name: "app",
+    init: false,
+    privileged: false,
+    allow_privilege_escalation: false,
+    run_as_non_root: true,
+    run_as_user: 10001,
+    image_pinned: true,
+    image_is_latest: false,
+    has_cpu_request: true,
+    has_memory_request: true,
+    has_cpu_limit: true,
+    has_memory_limit: false,
+    has_readiness_probe: true
+  }
+  api.has_container(app)
+}
+
+// No CPU request.
+scenario missing_cpu_request on Infra expect fail {
+  Workload api { name: "shop-api", kind: "Deployment", namespace: "shop" }
+  Container app {
+    name: "app",
+    init: false,
+    privileged: false,
+    allow_privilege_escalation: false,
+    run_as_non_root: true,
+    run_as_user: 10001,
+    image_pinned: true,
+    image_is_latest: false,
+    has_cpu_request: false,
+    has_memory_request: true,
+    has_cpu_limit: true,
+    has_memory_limit: true,
+    has_readiness_probe: true
+  }
+  api.has_container(app)
+}
+
+// No memory request.
+scenario missing_memory_request on Infra expect fail {
+  Workload api { name: "shop-api", kind: "Deployment", namespace: "shop" }
+  Container app {
+    name: "app",
+    init: false,
+    privileged: false,
+    allow_privilege_escalation: false,
+    run_as_non_root: true,
+    run_as_user: 10001,
+    image_pinned: true,
+    image_is_latest: false,
+    has_cpu_request: true,
+    has_memory_request: false,
+    has_cpu_limit: true,
+    has_memory_limit: true,
+    has_readiness_probe: true
+  }
+  api.has_container(app)
+}
+
+// A Service selects the workload but its container has no readiness probe.
+scenario serving_container_without_readiness_probe on Infra expect fail {
+  Workload api { name: "shop-api", kind: "Deployment", namespace: "shop" }
+  Container app {
+    name: "app",
+    init: false,
+    privileged: false,
+    allow_privilege_escalation: false,
+    run_as_non_root: true,
+    run_as_user: 10001,
+    image_pinned: true,
+    image_is_latest: false,
+    has_cpu_request: true,
+    has_memory_request: true,
+    has_cpu_limit: true,
+    has_memory_limit: true,
+    has_readiness_probe: false
+  }
+  Service api_svc { name: "api_svc", namespace: "shop", has_selector: true }
+  api.has_container(app)
+  api_svc.selects(api)
+}
+
+// A Service with a selector that matches no workload (a label typo, a deleted Deployment).
+scenario service_selects_nothing on Infra expect fail {
+  Service orphan { name: "orphan", namespace: "shop", has_selector: true }
+}

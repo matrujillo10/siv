@@ -1,0 +1,6 @@
+<h1 id="siv-extract-sql">Replay SQL migrations</h1>
+<p class="lead">Each target directory produces a final schema. Intermediate states disappear from the result.</p>
+<h2 id="replay-semantics">Check the order</h2>
+<p>By default the extractor replays files in the host’s bytewise path order. Use equal-width prefixes like <code>001_</code> and <code>002_</code>. Set the dialect to match your project. PostgreSQL is the default.</p>
+<h2 id="blind-spots">What can it miss?</h2>
+<p>DDL inside function bodies or PostgreSQL <code>DO</code> blocks is skipped. An unparseable statement stops extraction. Policy text alone cannot show what a policy allows.</p>

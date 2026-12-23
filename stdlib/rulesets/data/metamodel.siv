@@ -1,0 +1,33 @@
+// Metamodel of the siv-stdlib Data rules. The preset `siv-stdlib-data-preset` (stdlib/presets/data)
+// maps the raw `sql` facts of `siv-extract-sql` onto it; any other extractor can do the same.
+metamodel Data {
+  entity Table {
+    name: String
+    schema: String
+    rls_enabled: Bool
+    rls_forced: Bool
+    has_primary_key: Bool
+  }
+
+  entity Column {
+    name: String
+    nullable: Bool
+  }
+
+  entity ForeignKey {
+    name: String
+    // A non-partial index of the table starts with exactly this key's columns.
+    indexed: Bool
+  }
+
+  entity Policy {
+    name: String
+  }
+
+  // The tables that hold tenant data. Which tables these are is decided by the binder, not by a
+  // rule parameter: the preset starts from every table and the project excludes the exceptions.
+  subset TenantScoped of Table
+
+  relation Table.has_column(Column)
+  relation Table.has_policy(Policy)
+}

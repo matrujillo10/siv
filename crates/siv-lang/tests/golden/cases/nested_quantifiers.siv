@@ -1,0 +1,59 @@
+// Nested quantifiers with `where`, multi-variable quantifiers, quantifier operands of
+// and/or/not, and alpha-renaming when an inner variable reuses an outer name.
+metamodel M {
+  entity Group { name: String }
+  entity Worker { name: String timeout_ms: Int }
+  entity Task { name: String prio: Int }
+  relation Group.members(Worker)
+  relation Worker.runs(Task)
+  relation Task.after(Task)
+}
+
+rule m.each_group_has_busy_worker on M {
+  summary "Every group has a worker that runs only high priority tasks"
+  docs "d.md"
+  invariant {
+    for g: Group
+    assert exists w: Worker where g.members(w)
+      and forall t: Task where not w.runs(t) or t.prio > 5
+  }
+}
+
+rule m.two_vars on M {
+  summary "Multi-variable quantifiers"
+  docs "d.md"
+  invariant {
+    assert forall a: Worker, b: Worker where a.name != b.name or a.timeout_ms == b.timeout_ms
+  }
+}
+
+rule m.quant_operands on M {
+  summary "Quantifiers as operands of and/or/not"
+  docs "d.md"
+  invariant {
+    assert (exists w: Worker where w.timeout_ms > 10)
+      and not (forall t: Task where t.prio > 0)
+      or exists t: Task where t.prio == 0
+  }
+}
+
+rule m.shadowing on M {
+  summary "Inner binders reusing outer names are alpha-renamed"
+  docs "d.md"
+  invariant {
+    for w: Worker
+    assert exists w: Worker where w.timeout_ms > 0
+      and forall w: Worker where w.timeout_ms >= 0
+  }
+}
+
+rule m.deep on M {
+  summary "Three levels of nesting"
+  docs "d.md"
+  invariant {
+    for g: Group
+    assert forall w: Worker where not g.members(w)
+      or exists t: Task where w.runs(t)
+        and forall u: Task where not t.after(u) or u.prio <= t.prio
+  }
+}

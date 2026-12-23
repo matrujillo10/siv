@@ -1,0 +1,22 @@
+rule arch.layer_isolation(
+  layer: String,
+  forbidden_1: String,
+  forbidden_2: String = "",
+  forbidden_3: String = "",
+  forbidden_4: String = ""
+) on CodeGraph {
+  summary "Modules of a layer must not import modules of the forbidden layers"
+  docs "./docs/layer_isolation.md"
+
+  invariant {
+    for src: Module, dst: Module
+    when src.imports(dst)
+         and exists inner: Namespace where inner.contains(src) and inner.name == layer
+    forbid exists outer: Namespace
+      where outer.contains(dst)
+        and ((forbidden_1 != "" and outer.name == forbidden_1)
+             or (forbidden_2 != "" and outer.name == forbidden_2)
+             or (forbidden_3 != "" and outer.name == forbidden_3)
+             or (forbidden_4 != "" and outer.name == forbidden_4))
+  }
+}

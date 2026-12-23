@@ -1,0 +1,31 @@
+# nightly-report: a batch job nobody serves traffic to. Intentional violations on container "report":
+#   infra.run_as_non_root (no securityContext, runs as the image user) and
+#   infra.images_pinned (a tag, not a digest; the example enforces digests).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: nightly-report
+  namespace: shop
+  labels:
+    app: nightly-report
+    team: payments
+spec:
+  schedule: "0 2 * * *"
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app: nightly-report
+            team: payments
+        spec:
+          restartPolicy: OnFailure
+          serviceAccountName: payments-api
+          containers:
+            - name: report
+              image: registry.example.com/shop/report-tool:1.4.0
+              securityContext:
+                allowPrivilegeEscalation: false
+              resources:
+                requests: {cpu: 200m, memory: 256Mi}
+                limits: {memory: 512Mi}

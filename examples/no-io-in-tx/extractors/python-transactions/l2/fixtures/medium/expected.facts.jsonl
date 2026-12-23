@@ -1,0 +1,44 @@
+{"kind": "header", "schema_version": 1}
+{"attrs": {"framework": "", "kind": "function", "module": "billing", "name": "archive"}, "id": "billing.archive", "kind": "entity", "line": 30, "source_file": "billing.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "", "kind": "post_commit_hook", "module": "billing", "name": "django.db.transaction.on_commit"}, "id": "billing.archive#hook@33", "kind": "entity", "line": 33, "source_file": "billing.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "django", "kind": "tx_scope", "module": "billing", "name": "archive (django transaction, line 31)"}, "id": "billing.archive#tx@31", "kind": "entity", "line": 31, "source_file": "billing.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "", "kind": "function", "module": "billing", "name": "charge"}, "id": "billing.charge", "kind": "entity", "line": 13, "source_file": "billing.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "django", "kind": "tx_scope", "module": "billing", "name": "charge (django transaction, line 12)"}, "id": "billing.charge#tx@12", "kind": "entity", "line": 12, "source_file": "billing.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "", "kind": "function", "module": "billing", "name": "refresh"}, "id": "billing.refresh", "kind": "entity", "line": 19, "source_file": "billing.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "django", "kind": "tx_scope", "module": "billing", "name": "refresh (django transaction, line 18)"}, "id": "billing.refresh#tx@18", "kind": "entity", "line": 18, "source_file": "billing.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "", "kind": "function", "module": "billing", "name": "send_event"}, "id": "billing.send_event", "kind": "entity", "line": 8, "source_file": "billing.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "", "kind": "function", "module": "billing", "name": "settle"}, "id": "billing.settle", "kind": "entity", "line": 25, "source_file": "billing.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "", "kind": "post_commit_hook", "module": "billing", "name": "django.db.transaction.on_commit"}, "id": "billing.settle#hook@27", "kind": "entity", "line": 27, "source_file": "billing.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "django", "kind": "tx_scope", "module": "billing", "name": "settle (django transaction, line 24)"}, "id": "billing.settle#tx@24", "kind": "entity", "line": 24, "source_file": "billing.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "", "kind": "function", "module": "custom", "name": "cancel"}, "id": "custom.cancel", "kind": "entity", "line": 24, "source_file": "custom.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "configured", "kind": "tx_scope", "module": "custom", "name": "cancel (configured transaction, line 23)"}, "id": "custom.cancel#tx@23", "kind": "entity", "line": 23, "source_file": "custom.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "", "kind": "function", "module": "custom", "name": "checkout"}, "id": "custom.checkout", "kind": "entity", "line": 11, "source_file": "custom.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "configured", "kind": "tx_scope", "module": "custom", "name": "checkout (configured transaction, line 12)"}, "id": "custom.checkout#tx@12", "kind": "entity", "line": 12, "source_file": "custom.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "", "kind": "function", "module": "custom", "name": "checkout_deferred"}, "id": "custom.checkout_deferred", "kind": "entity", "line": 17, "source_file": "custom.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "", "kind": "post_commit_hook", "module": "custom", "name": "uow.after_commit"}, "id": "custom.checkout_deferred#hook@20", "kind": "entity", "line": 20, "source_file": "custom.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "configured", "kind": "tx_scope", "module": "custom", "name": "checkout_deferred (configured transaction, line 18)"}, "id": "custom.checkout_deferred#tx@18", "kind": "entity", "line": 18, "source_file": "custom.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "", "kind": "function", "module": "custom", "name": "push_all"}, "id": "custom.push_all", "kind": "entity", "line": 7, "source_file": "custom.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "", "kind": "external_io", "module": "httpx", "name": "httpx.get"}, "id": "io:.:httpx.get", "kind": "entity", "line": 21, "source_file": "billing.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "", "kind": "external_io", "module": "notifier", "name": "notifier.push"}, "id": "io:.:notifier.push", "kind": "entity", "line": 8, "source_file": "custom.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "", "kind": "external_io", "module": "requests", "name": "requests.get"}, "id": "io:.:requests.get", "kind": "entity", "line": 34, "source_file": "billing.py", "type": "py_tx.Callable"}
+{"attrs": {"framework": "", "kind": "external_io", "module": "requests", "name": "requests.post"}, "id": "io:.:requests.post", "kind": "entity", "line": 9, "source_file": "billing.py", "type": "py_tx.Callable"}
+{"from": "billing.archive", "kind": "relation", "line": 33, "name": "py_tx.Callable.calls", "source_file": "billing.py", "to": "billing.archive#hook@33"}
+{"from": "billing.archive", "kind": "relation", "line": 34, "name": "py_tx.Callable.calls", "source_file": "billing.py", "to": "io:.:requests.get"}
+{"from": "billing.archive#hook@33", "kind": "relation", "line": 33, "name": "py_tx.Callable.calls", "source_file": "billing.py", "to": "billing.send_event"}
+{"from": "billing.archive#tx@31", "kind": "relation", "line": 33, "name": "py_tx.Callable.calls", "source_file": "billing.py", "to": "billing.archive#hook@33"}
+{"from": "billing.charge", "kind": "relation", "line": 15, "name": "py_tx.Callable.calls", "source_file": "billing.py", "to": "io:.:requests.post"}
+{"from": "billing.charge#tx@12", "kind": "relation", "line": 12, "name": "py_tx.Callable.calls", "source_file": "billing.py", "to": "billing.charge"}
+{"from": "billing.refresh", "kind": "relation", "line": 21, "name": "py_tx.Callable.calls", "source_file": "billing.py", "to": "io:.:httpx.get"}
+{"from": "billing.refresh#tx@18", "kind": "relation", "line": 18, "name": "py_tx.Callable.calls", "source_file": "billing.py", "to": "billing.refresh"}
+{"from": "billing.send_event", "kind": "relation", "line": 9, "name": "py_tx.Callable.calls", "source_file": "billing.py", "to": "io:.:requests.post"}
+{"from": "billing.settle", "kind": "relation", "line": 27, "name": "py_tx.Callable.calls", "source_file": "billing.py", "to": "billing.settle#hook@27"}
+{"from": "billing.settle#hook@27", "kind": "relation", "line": 27, "name": "py_tx.Callable.calls", "source_file": "billing.py", "to": "billing.send_event"}
+{"from": "billing.settle#tx@24", "kind": "relation", "line": 24, "name": "py_tx.Callable.calls", "source_file": "billing.py", "to": "billing.settle"}
+{"from": "custom.cancel", "kind": "relation", "line": 26, "name": "py_tx.Callable.calls", "source_file": "custom.py", "to": "io:.:notifier.push"}
+{"from": "custom.cancel#tx@23", "kind": "relation", "line": 23, "name": "py_tx.Callable.calls", "source_file": "custom.py", "to": "custom.cancel"}
+{"from": "custom.checkout", "kind": "relation", "line": 14, "name": "py_tx.Callable.calls", "source_file": "custom.py", "to": "custom.push_all"}
+{"from": "custom.checkout#tx@12", "kind": "relation", "line": 14, "name": "py_tx.Callable.calls", "source_file": "custom.py", "to": "custom.push_all"}
+{"from": "custom.checkout_deferred", "kind": "relation", "line": 20, "name": "py_tx.Callable.calls", "source_file": "custom.py", "to": "custom.checkout_deferred#hook@20"}
+{"from": "custom.checkout_deferred#hook@20", "kind": "relation", "line": 20, "name": "py_tx.Callable.calls", "source_file": "custom.py", "to": "io:.:notifier.push"}
+{"from": "custom.checkout_deferred#tx@18", "kind": "relation", "line": 20, "name": "py_tx.Callable.calls", "source_file": "custom.py", "to": "custom.checkout_deferred#hook@20"}
+{"from": "custom.push_all", "kind": "relation", "line": 8, "name": "py_tx.Callable.calls", "source_file": "custom.py", "to": "io:.:notifier.push"}

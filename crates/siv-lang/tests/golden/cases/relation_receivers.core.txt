@@ -1,0 +1,9 @@
+rule links.a_chain
+  core: forall x: A.Node. forall y: A.Node. (not A.Node.r(x, y) or (x.n < y.n))
+
+rule links.b_chain
+  core: forall x: B.Node. forall y: B.Node. (not B.Node.r(x, y) or (x.n < y.n))
+
+rule links.cross
+  core: forall x: A.Node. forall y: B.Node. (not A.Node.to_b(x, y) or (x.n == y.n))
+

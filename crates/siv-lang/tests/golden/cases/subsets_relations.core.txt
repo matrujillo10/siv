@@ -1,0 +1,12 @@
+rule net.dmz_ports
+  core: forall d: Net.Dmz. ((d.port > 1024) and (exists h: Net.Host. (Net.Host.peers(d, h) and (h.port != d.port))))
+
+rule net.link_ends
+  core: forall a: Net.Host. forall l: Net.Link. forall b: Net.Host. ((Net.Host.uses(a, l) and Net.Link.ends(l, b)) -> ((l.cost > 0) and Net.Host.peers(a, b)))
+
+rule net.edge_guards
+  core: forall e: Net.Edge. forall h: Net.Host. not (Net.Edge.guards(e, h) and Net.Host.peers(e, h))
+
+rule net.subset_quantifier
+  core: forall h: Net.Host. exists d: Net.Dmz. (Net.Host.peers(d, h) or (count(e: Net.Edge where Net.Edge.guards(e, h)) == 0))
+

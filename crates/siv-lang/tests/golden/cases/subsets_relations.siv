@@ -1,0 +1,49 @@
+// Subsets (including inherited fields and subsets of subsets), relations over a
+// third entity, relations declared on subsets, and relation calls through subset receivers.
+metamodel Net {
+  entity Host { name: String port: Int }
+  subset Edge of Host
+  subset Dmz of Edge
+  entity Link { cost: Int }
+  relation Host.peers(Host)
+  relation Host.uses(Link)
+  relation Link.ends(Host)
+  relation Edge.guards(Host)
+}
+
+rule net.dmz_ports on Net {
+  summary "Subset receivers and inherited fields"
+  docs "d.md"
+  invariant {
+    for d: Dmz
+    assert d.port > 1024 and exists h: Host where d.peers(h) and h.port != d.port
+  }
+}
+
+rule net.link_ends on Net {
+  summary "Relations through an intermediate entity"
+  docs "d.md"
+  invariant {
+    for a: Host, l: Link, b: Host
+    when a.uses(l) and l.ends(b)
+    assert l.cost > 0 and a.peers(b)
+  }
+}
+
+rule net.edge_guards on Net {
+  summary "Relation declared on a subset"
+  docs "d.md"
+  invariant {
+    for e: Edge, h: Host
+    forbid e.guards(h) and e.peers(h)
+  }
+}
+
+rule net.subset_quantifier on Net {
+  summary "Quantifying over a subset"
+  docs "d.md"
+  invariant {
+    for h: Host
+    assert exists d: Dmz where d.peers(h) or count(e: Edge where e.guards(h)) == 0
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "transaction_context_managers": ["uow.start"],
+  "transaction_decorators": ["unit_of_work.transactional"],
+  "io_calls": ["notifier.push"],
+  "post_commit_hooks": ["uow.after_commit"]
+}

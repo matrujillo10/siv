@@ -1,0 +1,27 @@
+metamodel DataModel {
+  enum DeletePolicy { Soft, Physical }
+
+  entity Table {
+    name: String
+    schema: String
+    delete_policy?: DeletePolicy
+  }
+
+  entity DataRecord {
+    delete_policy?: DeletePolicy
+  }
+
+  entity Column {
+    name: String
+    indexed: Bool
+  }
+
+  entity Operation {
+    name: String
+  }
+
+  subset TenantScoped of Table
+
+  relation Table.has(Column)
+  relation Operation.deletes(DataRecord)
+}

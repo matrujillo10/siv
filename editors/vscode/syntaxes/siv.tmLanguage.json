@@ -1,0 +1,110 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "siv",
+  "scopeName": "source.siv",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#booleans" },
+    { "include": "#declaration-keywords" },
+    { "include": "#control-keywords" },
+    { "include": "#builtin-functions" },
+    { "include": "#primitive-types" },
+    { "include": "#operators" },
+    { "include": "#type-names" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.siv",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.siv",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.siv",
+          "match": "\\\\[\"\\\\ntr]"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.integer.siv",
+          "match": "\\b[0-9]+\\b"
+        }
+      ]
+    },
+    "booleans": {
+      "patterns": [
+        {
+          "name": "constant.language.boolean.siv",
+          "match": "\\b(true|false)\\b"
+        }
+      ]
+    },
+    "declaration-keywords": {
+      "patterns": [
+        {
+          "name": "storage.type.siv",
+          "match": "\\b(metamodel|enum|entity|subset|relation|predicate|rule|opaque|ruleset|binder|exceptions|scenario)\\b"
+        },
+        {
+          "name": "keyword.other.metadata.siv",
+          "match": "\\b(summary|docs|reason|because|invariant)\\b"
+        }
+      ]
+    },
+    "control-keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.siv",
+          "match": "\\b(for|when|where|assert|forbid|exists|forall|on|of|as|use|import|preset|override|exclude|bind|unclassified|except|expect|pass|fail|warn|allow)\\b"
+        },
+        {
+          "name": "keyword.operator.logical.siv",
+          "match": "\\b(and|or|not|implies|in)\\b"
+        }
+      ]
+    },
+    "builtin-functions": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.siv",
+          "match": "\\b(acyclic|reaches|count|sum|min|max)\\b(?=\\s*\\()"
+        }
+      ]
+    },
+    "primitive-types": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.siv",
+          "match": "\\b(String|Int|Bool)\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.siv",
+          "match": "(=>|==|!=|<=|>=|<|>|\\+|-|\\*|=)"
+        }
+      ]
+    },
+    "type-names": {
+      "patterns": [
+        {
+          "name": "entity.name.type.siv",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        }
+      ]
+    }
+  }
+}

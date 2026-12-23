@@ -1,0 +1,8 @@
+[rulesets]
+siv-stdlib-code = { path = "../../../rulesets/code" }
+
+[presets]
+siv-stdlib-code-preset = { path = "../../../presets/code" }
+
+[extractors]
+siv-extract-scip = { path = "../../../scip" }

@@ -1,0 +1,3 @@
+scenario primary_key_missing on Data expect fail {
+  Table events { name: "events", schema: "public", rls_enabled: false, rls_forced: false, has_primary_key: false }
+}

@@ -1,0 +1,7 @@
+{
+  "kind": "Service",
+  "name": "billing-gateway",
+  "tier": "gateway",
+  "timeout_ms": 3000,
+  "fronts": "billing-worker"
+}

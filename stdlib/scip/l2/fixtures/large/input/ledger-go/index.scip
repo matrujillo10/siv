@@ -1,0 +1,73 @@
+
+`'
+scip-go0.2.10--output
+index.scip3file:///tmp/siv-scip-fixtures/large/input/ledger-go ž
+cmd/ledgerd/main.goNDscip-go gomod example.com/ledger . `example.com/ledger/cmd/ledgerd`/B>2scip-go gomod github.com/golang/go/src go1.24 fmt/BK?scip-go gomod example.com/ledger . `example.com/ledger/ledger`/BJ>scip-go gomod example.com/ledger . `example.com/ledger/store`/B_Kscip-go gomod example.com/ledger . `example.com/ledger/cmd/ledgerd`/main().B		Z	 local 0B
+J>scip-go gomod example.com/ledger . `example.com/ledger/store`/B
+VJscip-go gomod example.com/ledger . `example.com/ledger/store`/NewMemory().B
+K?scip-go gomod example.com/ledger . `example.com/ledger/ledger`/BRFscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Post().Blocal 0BK?scip-go gomod example.com/ledger . `example.com/ledger/ledger`/BQEscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Entry#B YMscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Entry#Account.B!(WKscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Entry#Cents.B27>2scip-go gomod github.com/golang/go/src go1.24 fmt/BH<scip-go gomod github.com/golang/go/src go1.24 fmt/Println().BK?scip-go gomod example.com/ledger . `example.com/ledger/ledger`/BUIscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Balance().Blocal 0Bb
+Dscip-go gomod example.com/ledger . `example.com/ledger/cmd/ledgerd`/(#2main:"go*package mainh
+Kscip-go gomod example.com/ledger . `example.com/ledger/cmd/ledgerd`/main().(2main:"go*func main()#
+local 0(=2s:"go*var s *Memory"go0ÿ
+ledger/ledger.goI?scip-go gomod example.com/ledger . `example.com/ledger/ledger`/B>2scip-go gomod github.com/golang/go/src go1.24 fmt/BYEscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Entry#B
+Z aMscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Entry#Account.BR_Kscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Entry#Cents.BRYEscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Store#B
+Z
+ `Lscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Store#Append.BRlocal 0B	QEscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Entry#B
+aMscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Store#Entries.BR local 1B	QEscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Entry#B ]Iscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Balance().BZ local 2BQEscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Store#Blocal 3Blocal 4Blocal 5B	local 2BYMscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Store#Entries.Blocal 3B$local 4Blocal 5B	
+WKscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Entry#Cents.Blocal 4BZFscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Post().B	Z local 6B
+QEscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Store#Blocal 7BQEscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Entry#Blocal 7BYMscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Entry#Account.B>2scip-go gomod github.com/golang/go/src go1.24 fmt/B	G;scip-go gomod github.com/golang/go/src go1.24 fmt/Errorf().Blocal 6B	XLscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Store#Append.B
+local 7B}
+Mscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Entry#Account.(2Account:!"go*struct field Account stringv
+Kscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Entry#Cents.(2Cents:"go*struct field Cents int64Ç
+Escip-go gomod example.com/ledger . `example.com/ledger/ledger`/Store#Store persists entries.(2Store:\"go*Vtype Store interface {
+    Append(e Entry) error
+    Entries(account string) []Entry
+}‚
+Lscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Store#Append.(C2Append:("go*"func (Store).Append(e Entry) errorŽ
+Mscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Store#Entries.(C2Entries:2"go*,func (Store).Entries(account string) []Entry²
+Iscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Balance().'Balance sums the entries of an account.(2Balance:1"go*+func Balance(s Store, account string) int64a
+?scip-go gomod example.com/ledger . `example.com/ledger/ledger`/(#2ledger:"go*package ledger·
+Escip-go gomod example.com/ledger . `example.com/ledger/ledger`/Entry##Entry is one posting in the ledger.(12Entry:@"go*:type Entry struct {
+    Account string
+    Cents   int64
+}Ÿ
+Fscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Post().$Post validates and appends an entry.(2Post:'"go*!func Post(s Store, e Entry) error!
+local 6(=2s:"go*var s Store!
+local 7(=2e:"go*var e Entry!
+local 0(=2e:"go*var e Entry.
+local 1(=2account:"go*var account string!
+local 2(=2s:"go*var s Store.
+local 3(=2account:"go*var account string%
+local 4(=2sum:"go*var sum int64!
+local 5(=2e:"go*var e Entry"go0¹
+store/memory.goH>scip-go gomod example.com/ledger . `example.com/ledger/store`/B?3scip-go gomod github.com/golang/go/src go1.24 sync/BK?scip-go gomod example.com/ledger . `example.com/ledger/ledger`/BYEscip-go gomod example.com/ledger . `example.com/ledger/store`/Memory#B	Z \Hscip-go gomod example.com/ledger . `example.com/ledger/store`/Memory#mu.B
+R
+?3scip-go gomod github.com/golang/go/src go1.24 sync/B
+	E9scip-go gomod github.com/golang/go/src go1.24 sync/Mutex#B
+aMscip-go gomod example.com/ledger . `example.com/ledger/store`/Memory#entries.BRK?scip-go gomod example.com/ledger . `example.com/ledger/ledger`/BQEscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Entry#B^Jscip-go gomod example.com/ledger . `example.com/ledger/store`/NewMemory().BZ QEscip-go gomod example.com/ledger . `example.com/ledger/store`/Memory#BQEscip-go gomod example.com/ledger . `example.com/ledger/store`/Memory#B	local 0BQEscip-go gomod example.com/ledger . `example.com/ledger/store`/Memory#B	bNscip-go gomod example.com/ledger . `example.com/ledger/store`/Memory#Append().BZ local 1BK?scip-go gomod example.com/ledger . `example.com/ledger/ledger`/B QEscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Entry#B!&local 0BTHscip-go gomod example.com/ledger . `example.com/ledger/store`/Memory#mu.BL@scip-go gomod github.com/golang/go/src go1.24 sync/Mutex#Lock().B
+local 0BTHscip-go gomod example.com/ledger . `example.com/ledger/store`/Memory#mu.B	NBscip-go gomod github.com/golang/go/src go1.24 sync/Mutex#Unlock().Blocal 0BYMscip-go gomod example.com/ledger . `example.com/ledger/store`/Memory#entries.B
+local 0BYMscip-go gomod example.com/ledger . `example.com/ledger/store`/Memory#entries.Blocal 1B …
+Mscip-go gomod example.com/ledger . `example.com/ledger/store`/Memory#entries.(2entries:)"go*#struct field entries []ledger.Entryy
+Jscip-go gomod example.com/ledger . `example.com/ledger/store`/NewMemory().(2	NewMemory:"go*func NewMemory() *Memoryß
+Nscip-go gomod example.com/ledger . `example.com/ledger/store`/Memory#Append()."P
+Lscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Store#Append.(2Append:1"go*+func (*Memory).Append(e ledger.Entry) error^
+>scip-go gomod example.com/ledger . `example.com/ledger/store`/(#2store:"go*package store’
+Escip-go gomod example.com/ledger . `example.com/ledger/store`/Memory#$Memory is an in-memory ledger.Store."I
+Escip-go gomod example.com/ledger . `example.com/ledger/ledger`/Store#(12Memory:N"go*Htype Memory struct {
+    mu      sync.Mutex
+    entries []ledger.Entry
+}r
+Hscip-go gomod example.com/ledger . `example.com/ledger/store`/Memory#mu.(2mu: "go*struct field mu sync.Mutex!
+local 1(=2e:"go*var e Entry#
+local 0(=2m:"go*var m *Memory"go0Æ
+store/query.goH>scip-go gomod example.com/ledger . `example.com/ledger/store`/BK?scip-go gomod example.com/ledger . `example.com/ledger/ledger`/B!local 0BQEscip-go gomod example.com/ledger . `example.com/ledger/store`/Memory#B	cOscip-go gomod example.com/ledger . `example.com/ledger/store`/Memory#Entries().BZ local 1B K?scip-go gomod example.com/ledger . `example.com/ledger/ledger`/B+1QEscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Entry#B27local 0BTHscip-go gomod example.com/ledger . `example.com/ledger/store`/Memory#mu.BL@scip-go gomod github.com/golang/go/src go1.24 sync/Mutex#Lock().B
+local 0BTHscip-go gomod example.com/ledger . `example.com/ledger/store`/Memory#mu.B	NBscip-go gomod github.com/golang/go/src go1.24 sync/Mutex#Unlock().Blocal 2BK?scip-go gomod example.com/ledger . `example.com/ledger/ledger`/BQEscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Entry#Blocal 3B	local 0BYMscip-go gomod example.com/ledger . `example.com/ledger/store`/Memory#entries.Blocal 3B	YMscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Entry#Account.B	local 1B	local 2B
+local 2B
+local 3B
+local 2Bì
+Oscip-go gomod example.com/ledger . `example.com/ledger/store`/Memory#Entries()."Q
+Mscip-go gomod example.com/ledger . `example.com/ledger/ledger`/Store#Entries.(2Entries:;"go*5func (*Memory).Entries(account string) []ledger.Entry#
+local 0(=2m:"go*var m *Memory.
+local 1(=2account:"go*var account string'
+local 2(=2out:"go*var out []Entry!
+local 3(=2e:"go*var e Entry"go0

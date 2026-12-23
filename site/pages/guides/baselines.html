@@ -1,0 +1,9 @@
+<h1 id="adr-013-monotonic-baselines-and-stable-violation-fingerprints">Adopt a rule in stages</h1>
+<p class="lead">A baseline records known violations so a new one can still block a change.</p>
+<h2 id="workflow">From the project root</h2>
+<dl>
+<dt><code>siv baseline freeze</code></dt><dd>Review current findings first. This writes the baseline. Growing an existing one requires an explicit <code>--allow-grow</code>.</dd>
+<dt><code>siv run</code></dt><dd>Known matches appear as <code>BASELINED</code>. A new violation fails. By default a stale entry also fails after a fix.</dd>
+<dt><code>siv baseline prune</code></dt><dd>Remove stale entries, review the changed files in <code>siv/baselines/</code> and rerun the check.</dd>
+</dl>
+<p class="note">A line move alone does not change a match. SIV uses the rule name and the ordered IDs of the entities involved. Active exceptions apply before baseline matching.</p>

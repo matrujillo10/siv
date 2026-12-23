@@ -1,0 +1,83 @@
+# `siv` Roadmap (`v1` → `v1.x` → `v2`)
+
+This roadmap tracks planned technical milestones for `siv`. Every feature exposed in the CLI, manifests, and ADRs is implemented and tested in CI; deferred capabilities are staged here rather than shipped as silent stubs.
+
+---
+
+## `v1` — Core Hardening, Single Semantics & `siv-stdlib`
+
+### 1. CI, Verifier Honesty & Strict Configuration
+**Status:** done. CI, verifier honesty and strict projection landed in PRs #1–#5; the clean `v1` surface, binder import fixes, the mandatory `done` record, blocking `NO_EVIDENCE` for opaque rules and real L2 tiers landed in the follow-up that closes this milestone.
+
+- **CI & Test Hygiene:** GitHub Actions workflow (`cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` with `SIV_REQUIRE_Z3=1`, `.wat` WASM test fixtures requiring no `wasm32-wasip1` target, Python SDK `unittest` + vendorized SDK parity check).
+- **Language Safety:** Stop subset-cycle hangs, prevent rule parameters from capturing bound variables or leaking into inlined predicates, turn silent lowering fallbacks into hard errors, and reject relation arity $\neq 1$ until n-ary relations are supported.
+- **L0/L1 Solver Honesty:** Non-vacuity probes for every rule and quantified entity/subset type, `unknown` reported as `Inconclusive` (exit code `3`), span-free structural exception matching with no silent fallback plus `except <rule> for <binding_name>`, and dead-exception detection replacing noisy unnecessary-exception warnings.
+- **Strict Projection, Optional Fields (`field?: Type`), & Cache Integrity:**
+  - Strict manifest validation (struct-based `DepSpec`, `deny_unknown_fields` on local manifests, error on extractor declared in `deps.toml` without `runtime.toml` config, `entities_evaluated` per invariant, `--strict-coverage`, `siv facts --stats`).
+  - Vertical `field?: Type` + `has(x.f)` support across parser, typechecker, projector, SQL, and SMT with strict bivalued semantics (data-quality `ERROR` for missing required fields or type mismatches; comparison atoms over absent optional fields evaluate to `false`).
+  - Cache PK `(extractor_id, scope_key, id)` with payload-collision detection, version-independent pruning, extractor source/manifest hashing in cache keys, normalized `per_file` attribution, extractor timeouts, `siv cache clear`, and passing rule parameters to custom backends.
+- **Clean `v1` Surface, Security & Real L2 Tiers:**
+  - Remove unimplemented `v2` stubs (`--dynamic`, `--diff`, `--formal`, `DynamicProbeConfig`, `TemplateManifest`, `DepSpec::Version`, `ExtractorConfig.wasm`) from `v1` CLI/manifests.
+  - Pass `--` to `git clone`/`checkout` with argument validation, key git cache by URL hash, canonicalize `subdir`, fix UTF-8 boundary slicing in `truncate_stderr`.
+  - Fix diamond binder imports and resolve relative binder imports against the importing file.
+  - Mandatory closing protocol record `{"kind":"done","status":"pass|fail"}` for programmatic/formal backends, blocking `NO_EVIDENCE` on active opaque rules without a backend, real L2 certification cache (`.siv/cache/l2/<sha256>.json`, defaulting to `uncertified`), and minimum-tier aggregation.
+
+### 2. Single Semantics & SMT ↔ SQL Cross-Check
+**Status:** done. Pretty-printer and goldens, `implies` and duplicate-declaration checks, SMT fidelity, one name-resolution pass with span-free `CoreLit`, the L2 SQL ↔ Z3 cross-check with non-vacuous worlds, and the shared semantics matrix landed; every divergence the matrix found (boolean operands and unsupported constructs in binder filters, enum spellings, `i64` overflow) is fixed and no longer pinned.
+
+- **Unified Name Resolution:** Typechecker emits canonical resolutions consumed directly by `lower.rs` and `merger.rs`; canonical `CoreLit` without `Span`.
+- **Pretty-Printer & Golden Tests:** `Display` for `Expr` and `CoreFormula` in `siv-ir` (replacing `<expr>` placeholders in `rules.siv.md`) and `.siv → CoreFormula` golden tests.
+- **Language Completeness:** Add `implies`, statically typecheck composition/exceptions and `--can-exist` scenarios, detect duplicate declarations, and use canonical receiver names in relation keys.
+- **SMT Fidelity & Cross-Check Oracle:** Equate shared-name attributes across bound classes in SMT, type relation endpoints in SMT, expand string pool domain to `[0, n_literals + scope)`, deterministic `BTreeMap` SMT output with injective `sanitize` and minimized unsat cores.
+- **L2 Differential Hardening:** Non-vacuous positive Z3 worlds with observable-projection blocking, **SQL oracle ↔ Z3 world cross-check** in `certifier.rs`, per-rule Tier 1 expectations, real-file mutation incremental determinism, and a **shared semantics test matrix** exercised identically across SMT, SQL, and Rust binder filters.
+
+### 3. Robustness, Isolation & Performance
+**Status:** done. One `siv-process` subprocess runner (extractors, formal Back-ends, `git`, `doctor`) with process-group teardown, env whitelist and `RLIMIT_AS`; WASM memory budgets, deterministic WASI and an on-disk module cache; least-privilege `BackendInput` shared by `siv run` and L2; enforced `trusted = true`; per-query Z3 timeouts with a host watchdog, bounded buffers, `let`-bound `min`/`max` and selective `get-value`; a versioned, application-stamped Fact Store; `siv_runner::run_project`; the split certifier; seeded `reaches`, Tarjan `acyclic` and `mm_rels`-driven `exists`. Measured: golden set warm-cache `siv run` 10 ms median (release); `reaches` / `acyclic` / `exists` at 10k nodes in 193 ms / 7.7 ms / 3.0 ms on a chain (ADR-005 amendment 6).
+- **Unified Subprocess Runner:** Single `run_subprocess` helper with concurrent stdin/stdout/stderr draining, process-group teardown, reliable timeouts, `env_clear` whitelist, and `RLIMIT_AS`.
+- **WASM & Least-Privilege Isolation:** `wasmtime` `StoreLimitsBuilder` memory budgets, deterministic WASI (no clock/random), `Trap`-based timeout detection, native Wasmtime module cache, strict least-privilege `BackendInput`, and enforced `trusted = true` for external package extractors.
+- **Z3 Hardening & Performance:** Per-query `(set-option :timeout ms)`, bounded error buffers, `let`-bound `min`/`max`, selective `(get-value ...)` in model synthesis.
+- **Query & Store Performance:** Seeded `reaches` CTE + Tarjan SCC for `acyclic`, `mm_rels`-driven `exists`, `prepare_cached`, `globset` + `ignore`, SQLite `busy_timeout` + `PRAGMA user_version`, `siv_runner::run_project` library entry point, and `certifier.rs` split.
+- **Targets:** Golden set warm-cache `siv run < 100 ms`; benchmarks for `reaches` and `exists` at 10k nodes.
+
+### 4. Python SDK, Reference Extractors & Skills
+**Status:** done. Extractor payload v1 (`options` from `siv/runtime.toml`, hashed into the cache key, and the exact `files` of each scope, ADR-012 amendment 5) with L2 `options.json` fixtures; a strict, fail-closed `siv_extractor.py` with per-file dispatch and fact validation; bounds-checked `siv_scip.py` with `position_encoding` conversion (about 2.5x faster load); `siv_astgrep.py` / `siv_sarif.py` tested with synthetic ast-grep, Ruff and Semgrep records; a generic stdlib-`ast` `examples/no-io-in-tx` with a consumer project and CLI tests; skills synced. (`examples/golden-set` later migrated in Milestone 5 from its temporary Python sqlglot/PyYAML extractors to `stdlib/sql` + the zero-dependency `topology-json-extractor`.) Also synthetic: the Python SDK's own SCIP tests (hand-encoded protobuf; real `scip-python`/`scip-typescript`/`scip-go` indexes are covered by `stdlib/scip`, milestone 5) and Semgrep taint traces.
+
+- **Extractor Payload Enhancements:** `options` table from `siv/runtime.toml` passed on stdin and hashed into cache keys; matched file list passed explicitly from host.
+- **Python SDK (`sdk/python/`, zero dependencies):** Unit tests for `siv_extractor.py`, hardened `siv_scip.py` (bounds checks, `.removeprefix`, `position_encoding`, fast varint), and synthetic fixtures in CI for `siv_astgrep.py` and `siv_sarif.py`.
+- **Reference Examples:** Generic Python `examples/no-io-in-tx` (SQLAlchemy, Django `transaction.atomic`, context managers + `options`, generic AST walk, covered by `cli_tests.rs`) and `examples/golden-set` (now backed by `stdlib/sql` and the zero-dependency `topology-json-extractor`).
+- **Agent-Agnostic Skills:** Sync `skills/apply-rule` and `skills/create-extractor` with `siv facts --stats`, `siv cache clear`, `options`, and `v1` commands.
+
+### 5. `siv-stdlib`, Monotonic Baselines & Reporting
+- **`siv-stdlib` (`v1` core surfaces as reproducible Rust companion binaries speaking `Fact IR` JSONL):**
+  - **`Code` (`siv-extract-scip`):** Rust SCIP reader supporting **Python, TypeScript, and Go** (`Module`, `Function`, `Type`, `calls`, `imports`, `implements`). **Done** (`stdlib/scip`, on the `scip` crate; also `uses_type`, `overrides`, `defines_*`, `has_method` and `ExternalModule` import targets): certified by `siv test-l2` on real scip-python 0.6.8, scip-typescript 0.6.2 and scip-go 0.2.10 indexes; see [`stdlib/scip/README.md`](../stdlib/scip/README.md).
+  - **`Data` (`siv-extract-sql`):** Rust SQL DDL/migration parser (`sqlparser`) emitting `Table`, `Column`, `Index`, `Policy`, `ForeignKey`. **Done** (`stdlib/sql`): migrations replayed to the final schema per target (Postgres, MySQL, SQLite, generic dialects); see [`stdlib/sql/README.md`](../stdlib/sql/README.md).
+  - **`Infra` (`siv-extract-k8s`, `stdlib/k8s`):** Rust Kubernetes manifest parser (`saphyr`, YAML 1.2, pure Rust, per-node line numbers; not `serde_yml`, which is unmaintained and carries RUSTSEC-2025-0068) with canonical `k8s:<ns>/<kind>/<name>` IDs (`k8s:_cluster/<kind>/<name>` for cluster-scoped kinds). `cache_scope = "directory"`, because selectors and references are resolved across the files of a target. See `stdlib/k8s/README.md`.
+  - Starter rulesets over `siv-stdlib` and `siv doctor` recommending minimal stdlib extractors per detected stack. **Done:** `stdlib/rulesets/{data,infra,code}` (`siv-stdlib-data`: tenant column, RLS, policies, primary keys, indexed foreign keys; `siv-stdlib-infra`: privileged containers, non-root, pinned images, resources, readiness probes, Service selectors; `siv-stdlib-code`: layer isolation, layer calls, import cycles, forbidden external packages, ports with implementations), each with a binder preset under `stdlib/presets/` and a worked example under `stdlib/examples/`; every stdlib extractor emits qualified relation names (`sql.Table.columns`), and raw relations that bind to nothing are reported (`unbound_relations`). CI certifies all of them with `siv test-l2`. `siv doctor` scans the repository and prints install commands and `deps.toml`/`runtime.toml` snippets per surface. The extractor cache key now covers the executable `command[0]` resolves to.
+- **Monotonic Baselines ([ADR-013](adr/013-monotonic-baselines.md)):** `siv baseline freeze [--allow-grow]`, `siv baseline prune`, and `siv baseline check --against <git-ref>` keyed by stable violation fingerprints `(rule_name, bound_tuple_ids)` independent of `file:line` and rule parameters (`params_hash` is stored in the baseline file header as audit metadata), with enforced stale-entry pruning in CI. **Done** (`crates/siv-runner/src/baseline.rs`, `siv baseline`, `siv run --allow-stale`).
+- **Full Guarantee Report & `--format sarif`:** SARIF 2.1.0 output and complete Guarantee Report surfacing L1 status, `entities_evaluated`, real L2 tiers, opaque rules, and extractor blind spots. **Done** (`siv run --format sarif`, validated against the official schema; `siv run --l1`).
+
+### 6. Meta-Rules & Governance
+Required before the `v1` release: rules governing gate/baseline relaxations, stale exceptions, and approval requirements.
+- **Relaxation detection:** compare the project's rule configuration against a git ref (as `siv baseline check --against <git-ref>` does for baselines) and flag every change that can only let more code through: a rule disabled or removed from `siv/ruleset.siv`, a new or widened exception in `siv/exceptions.siv`, baseline growth, a binder change that excludes entities, a lowered gate or `[solver]` setting.
+- **Stale exceptions:** report exceptions that no longer match any violation (dead exceptions) and, with a new optional expiry date on exceptions in `siv/exceptions.siv`, exceptions past their date.
+- **Approval requirements:** relaxations fail the check unless they carry the approval the project declares (who may approve which kind of relaxation), so a gate cannot be weakened silently in a PR.
+- **Design:** a new ADR before implementation. Classifying arbitrary rule edits as stronger or weaker with Z3 stays with the `v2` Semantic Diff Engine; `v1` detects relaxations structurally.
+
+---
+
+## `v1.x` — Incremental Extensions
+
+- **`siv-stdlib` `Api` surface:** Framework extractors (FastAPI/Flask, Express/NestJS, Gin/`net/http`).
+- **`siv-stdlib` Terraform / HCL extractor:** `hcl-rs` companion binary for `Infra`.
+- **Flow-sensitive `has(x.f)` lint:** Advisory check warning when an optional field is compared without an explicit `has(x.f)` guard.
+
+---
+
+## `v2` — Dynamic Verification, Semantic Diff & Ecosystem
+
+- **Dynamic Probes & Cross-Regime Disagreements ([ADR-006](adr/006-dynamic-probes.md)):** `Event IR` v1 (`header`, `event`, `coverage`, `done`) over `SIV_EVENTS_OUT`, plane adapters (`siv-probe-otel`, `siv-probe-coverage` via `lcov.info`, `siv-probe-http`, `siv-probe-pg`), static-vs-dynamic coverage gating (`NO_EVIDENCE`), and `siv run --dynamic`.
+- **Semantic Diff Engine (`siv verify --diff`):** Compare two rule-set revisions via Z3 to classify changes (stronger, weaker, equivalent, incomparable) with concrete flipping witnesses.
+- **Gate Telemetry:** Track gate and baseline relaxations over time on top of the `v1` meta-rules.
+- **Package Registry:** Versioned packages (`DepSpec::Version`), cryptographic lockfiles, and reproducible package builds.
+- **Sandboxed WASM/WASI Extractors & Formal L2 Verifier Port (`siv test-l2 --formal`).**
+- **Remote Fact Store Cache.**

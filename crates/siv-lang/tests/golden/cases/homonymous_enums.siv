@@ -1,0 +1,38 @@
+// Two metamodels declare the same enum name. Every enum literal lowers to its canonical,
+// fully qualified form, whichever way (and wherever) it was written.
+metamodel A {
+  enum Status { Active, Retired }
+  entity Item { status: Status  name: String }
+}
+metamodel B {
+  enum Status { Active, Archived }
+  entity Item { status: Status  name: String }
+}
+
+rule enums.on_a on A {
+  summary "Unqualified literal under A"
+  docs "d.md"
+  invariant {
+    for i: Item
+    assert i.status == Status.Active or i.status in [Status.Retired]
+  }
+}
+
+rule enums.on_b on B {
+  summary "Unqualified literal under B"
+  docs "d.md"
+  invariant {
+    for i: Item
+    assert i.status != Status.Archived
+  }
+}
+
+rule enums.qualified on A, B {
+  summary "Fully qualified literals across both metamodels"
+  docs "d.md"
+  invariant {
+    for a: A.Item, b: B.Item
+    when a.status == A.Status.Active
+    assert b.status == B.Status.Active and A.Status.Retired != a.status
+  }
+}

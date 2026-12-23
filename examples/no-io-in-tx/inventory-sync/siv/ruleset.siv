@@ -1,0 +1,3 @@
+ruleset inventory {
+  use reliability.no_io_in_tx
+}

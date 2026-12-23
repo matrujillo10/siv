@@ -1,0 +1,12 @@
+binder postgres_multi_tenant {
+  bind default_tables: sql.Table where schema == "public"
+    as DataModel.TenantScoped, DataModel.DataRecord
+
+  bind default_columns: sql.Column
+    as DataModel.Column
+
+  bind relation sql.Table.columns
+    as DataModel.Table.has
+
+  unclassified sql.Table => fail
+}

@@ -1,0 +1,52 @@
+// has(x.f), optional fields, and comparisons mixing has() with booleans.
+metamodel M {
+  enum Policy { Soft, Hard }
+  entity Table {
+    name: String
+    policy?: Policy
+    ttl_days?: Int
+    archived?: Bool
+  }
+  entity Col { name: String nullable?: Bool }
+  relation Table.has(Col)
+}
+
+rule m.policy_required on M {
+  summary "Every table declares a policy"
+  docs "d.md"
+  invariant {
+    for t: Table
+    assert has(t.policy)
+  }
+}
+
+rule m.ttl_with_policy on M {
+  summary "A ttl implies a soft policy"
+  docs "d.md"
+  invariant {
+    for t: Table
+    when has(t.ttl_days)
+    assert has(t.policy) and t.policy == Policy.Soft and t.ttl_days > 0
+  }
+}
+
+rule m.has_comparisons on M {
+  summary "has() compared to booleans and to another has()"
+  docs "d.md"
+  invariant {
+    for t: Table, c: Col
+    assert has(t.policy) == true
+      and has(t.ttl_days) != false
+      and has(t.policy) == has(c.nullable)
+      and has(t.archived) != has(c.nullable)
+  }
+}
+
+rule m.optional_bool on M {
+  summary "Optional boolean attributes used as atoms"
+  docs "d.md"
+  invariant {
+    for t: Table
+    assert t.archived or not has(t.archived)
+  }
+}

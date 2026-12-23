@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<meta name="description" content="{{description}}">
+<meta name="theme-color" content="#0c0d12">
+<link rel="icon" href="{{root}}assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="{{root}}assets/site.css">
+<script>document.documentElement.classList.add("js")</script>
+<script src="{{root}}assets/site.js" defer onerror="document.documentElement.classList.remove('js')"></script>
+</head>
+<body class="{{class}}" data-root="{{root}}">
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <a class="mark" href="{{root}}index.html" aria-label="SIV home — System Invariant Verification">
+    <picture>
+      <source media="(max-width: 799px)" srcset="{{root}}assets/icon.svg">
+      <img src="{{root}}assets/siv-logo.svg" width="1267" height="446" alt="SIV — System Invariant Verification">
+    </picture>
+  </a>
+  <nav aria-label="Main">
+    <a href="{{root}}index.html#quickstart">Quickstart</a>
+    <a href="{{root}}docs/index.html"{{docs_current}}>Docs</a>
+    <a href="{{root}}examples/index.html"{{examples_current}}>Examples</a>
+    <a class="hide-s" href="{{repo}}">GitHub</a>
+  </nav>
+</header>
+{{body}}
+<footer class="foot">
+  <div class="foot-in">
+    <div>
+      <img class="foot-name" src="{{root}}assets/siv-logo.svg" width="1267" height="446" alt="SIV — System Invariant Verification">
+      <p>Version 0.1.0, built from source.</p>
+    </div>
+    <nav aria-label="Learn"><p class="foot-title">Learn</p>
+      <a href="{{root}}docs/tutorial.html">Tutorial</a>
+      <a href="{{root}}docs/overview.html">Overview</a>
+      <a href="{{root}}docs/glossary.html">Glossary</a>
+      <a href="{{root}}examples/index.html">Examples</a></nav>
+    <nav aria-label="Look up"><p class="foot-title">Look up</p>
+      <a href="{{root}}docs/language.html">The .siv language</a>
+      <a href="{{root}}docs/cli.html">Commands and exit codes</a>
+      <a href="{{root}}docs/python-sdk.html">Python extractor SDK</a>
+      <a href="{{root}}docs/index.html">All docs</a></nav>
+    <nav aria-label="Project"><p class="foot-title">Project</p>
+      <a href="{{root}}docs/architecture.html">Architecture</a>
+      <a href="{{root}}docs/roadmap.html">Roadmap</a>
+      <a href="{{repo}}">Source on GitHub</a></nav>
+  </div>
+</footer>
+</body>
+</html>

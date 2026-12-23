@@ -1,0 +1,17 @@
+<h1 id="adr-011-cli-surface-exit-codes-and-output-formats">Commands and exit codes</h1>
+<p class="lead">Choose the question first. These commands assume a configured project and a local <code>siv</code> on your path.</p>
+<h2 id="1-command-surface">What do you need to check?</h2>
+<dl>
+<dt><code>siv run --strict-coverage</code></dt><dd>Check extracted facts. Block a pass if coverage is zero or unknown.</dd>
+<dt><code>siv facts --stats</code></dt><dd>Inspect the size of the extracted graph. Counts alone can miss a broken link.</dd>
+<dt><code>siv verify --strict</code></dt><dd>Check rule consistency with Z3 within the reported scope. Warnings block this check.</dd>
+<dt><code>siv run --l1</code></dt><dd>Include the composed consistency check in the run report. Requires Z3.</dd>
+</dl>
+<h2 id="3-semantic-exit-codes">Read the exit code</h2>
+<dl>
+<dt>0</dt><dd>No blocking failure. Baselined violations may still be present.</dd>
+<dt>1</dt><dd>A rule failed, a baseline has stale entries, or rules conflict. Inspect the findings.</dd>
+<dt>2</dt><dd>Required evidence or classification is missing, or the CLI rejected the command line. Check the message first.</dd>
+<dt>3</dt><dd>A technical error stopped the check. Look for invalid input, a failed extractor or a missing solver.</dd>
+</dl>
+<p><a href="cli-reference.html#2-output-formats---format">Output formats and flags</a></p>

@@ -1,0 +1,6 @@
+exceptions acme_billing {
+  except multi_tenant.no_physical_delete
+    for storage.BucketObject where prefix == "invoices/"
+    when status == Lifecycle.ExpiredRetention
+    because "Required by retention.purge_expired policy"
+}

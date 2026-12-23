@@ -1,0 +1,8 @@
+[package]
+name = "siv-stdlib-code-preset"
+version = "0.1.0"
+description = "Binder preset mapping siv-extract-scip facts (code.*) to the siv-stdlib-code CodeGraph metamodel"
+license = "Apache-2.0"
+
+[preset]
+entry = "preset.siv"

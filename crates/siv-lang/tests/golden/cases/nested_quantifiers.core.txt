@@ -1,0 +1,15 @@
+rule m.each_group_has_busy_worker
+  core: forall g: M.Group. exists w: M.Worker. (M.Group.members(g, w) and (forall t: M.Task. (not M.Worker.runs(w, t) or (t.prio > 5))))
+
+rule m.two_vars
+  core: forall a: M.Worker. forall b: M.Worker. ((a.name != b.name) or (a.timeout_ms == b.timeout_ms))
+
+rule m.quant_operands
+  core: (((exists w: M.Worker. (w.timeout_ms > 10)) and not (forall t: M.Task. (t.prio > 0))) or (exists t: M.Task. (t.prio == 0)))
+
+rule m.shadowing
+  core: forall w: M.Worker. exists w__1: M.Worker. ((w__1.timeout_ms > 0) and (forall w__2: M.Worker. (w__2.timeout_ms >= 0)))
+
+rule m.deep
+  core: forall g: M.Group. forall w: M.Worker. (not M.Group.members(g, w) or (exists t: M.Task. (M.Worker.runs(w, t) and (forall u: M.Task. (not M.Task.after(t, u) or (u.prio <= t.prio))))))
+

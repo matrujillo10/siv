@@ -1,0 +1,100 @@
+<main id="main" class="listing" tabindex="-1">
+<header class="page-head"><h1>Examples</h1>
+<p>Every example ships with SIV. Some contain deliberate violations, so exit 1 is often the right answer. Run the commands from the repository root after <a href="../docs/tutorial.html#1-build-the-cli">building the CLI</a>.</p>
+<nav aria-label="Examples on this page" class="jump"><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
+
+<h2 class="chapter">Follow one rule</h2>
+<article class="ex" id="checkout">
+  <div class="ex-text"><h3>S3 before commit</h3>
+  <p>Try the <a href="../docs/overview.html#fixture">checkout upload</a> in a smaller Django project. Defer the S3 call with <code>on_commit</code> and check both files again.</p>
+  <dl><dt>Needs</dt><dd>Python 3.10 or newer</dd><dt>Expect</dt><dd>Exit 1, two findings at <code>app/checkout.py:6</code></dd></dl>
+{{code:bash}}
+./target/debug/siv --project examples/no-io-in-tx/quickstart run --strict-coverage
+{{/code}}
+  <p class="links"><a href="../docs/tutorial.html#defer-an-s3-upload-until-after-commit">Defer the upload</a><a href="repo:examples/no-io-in-tx/quickstart">Project files</a><a href="repo:examples/no-io-in-tx/rules/no_io_in_tx.siv">Rule</a></p></div>
+  <div class="ex-code">{{file:examples/no-io-in-tx/quickstart/app/checkout.py}}</div>
+</article>
+
+<article class="ex" id="inventory">
+  <div class="ex-text"><h3>Inventory sync waits for HTTP</h3>
+  <p>The update needs the warehouse response. Fetch it before entering the transaction and keep the revision check inside. SIV reads the Python files without sending an HTTP request or running the app.</p>
+  <dl><dt>Needs</dt><dd>Python 3.10 or newer</dd><dt>Expect</dt><dd>Exit 1, one finding at <code>app/inventory.py:16</code></dd></dl>
+{{code:bash}}
+./target/debug/siv --project examples/no-io-in-tx/inventory-sync run --strict-coverage
+{{/code}}
+  <p class="links"><a href="../docs/tutorial.html#move-an-external-http-read-out-of-a-database-transaction">Move the read and check the facts</a><a href="repo:examples/no-io-in-tx/inventory-sync">Project files</a><a href="repo:examples/no-io-in-tx/inventory-sync/app/warehouse.py">HTTP helper</a></p></div>
+  <div class="ex-code">{{lines:examples/no-io-in-tx/inventory-sync/app/inventory.py:15-19}}</div>
+</article>
+
+<article class="ex" id="shop">
+  <div class="ex-text"><h3>Three-case shop</h3>
+  <p>The same rule on a larger project. It catches SMTP, HTTP, object storage and a subprocess inside transactions, and leaves the deferred and clean cases alone.</p>
+  <dl><dt>Needs</dt><dd>Python 3.10 or newer</dd><dt>Expect</dt><dd>Exit 1, seven findings in three transactions</dd></dl>
+{{code:bash}}
+./target/debug/siv --project examples/no-io-in-tx/example-project run --strict-coverage
+{{/code}}
+  <p class="links"><a href="../docs/tutorial.html#try-the-three-case-shop">Fix it step by step</a><a href="repo:examples/no-io-in-tx/example-project">Project files</a></p></div>
+  <div class="ex-code">{{lines:examples/no-io-in-tx/example-project/app/exports.py:8-14}}</div>
+</article>
+
+<h2 class="chapter">Combine rules and layers</h2>
+<article class="ex" id="timeouts">
+  <div class="ex-text"><h3>Timeout chain</h3>
+  <p>Timeouts must grow from worker to gateway to ingress. Two packaged scenarios test the rule itself, without an extractor.</p>
+  <dl><dt>Needs</dt><dd>Z3 on your <code>PATH</code></dd><dt>Expect</dt><dd>Two <code>[scenario PASS]</code> lines. The second passes because the rule rejects inverted timeouts.</dd></dl>
+{{code:bash}}
+./target/debug/siv --project "$(mktemp -d)" test-l2 examples/golden-set/packages/timeout-chain
+{{/code}}
+  <p class="links"><a href="repo:examples/golden-set/packages/timeout-chain/rules/ordered.siv">Rule</a><a href="repo:examples/golden-set/packages/timeout-chain/l2">Scenarios</a></p></div>
+  <div class="ex-code">{{file:examples/golden-set/packages/timeout-chain/l2/negative/inverted_timeouts.siv}}</div>
+</article>
+
+<article class="ex" id="golden-set">
+  <div class="ex-text"><h3>Golden Set</h3>
+  <p>Tenant, retention and timeout packages bound to one project. Includes a reusable preset, a named override and the exception that settles a conflict between two rules.</p>
+  <dl><dt>Needs</dt><dd>Z3 on your <code>PATH</code> for this command</dd><dt>Expect</dt><dd>Exit 0. The four rules are consistent at scope 4.</dd></dl>
+{{code:bash}}
+./target/debug/siv --project examples/golden-set/project verify --strict --scope 4
+{{/code}}
+  <p class="links"><a href="../docs/tutorial.html#explore-the-golden-set">Full setup</a><a href="repo:examples/golden-set/project">Project files</a><a href="repo:examples/golden-set/project/rules.siv.md">Generated agent guide</a></p></div>
+  <div class="ex-code">{{file:examples/golden-set/project/siv/ruleset.siv}}{{file:examples/golden-set/project/siv/exceptions.siv}}</div>
+</article>
+
+<h2 class="chapter">Use the packaged rules</h2>
+<p class="chapter-note">Each of these needs its own extractor on your <code>PATH</code>. The commands build it and use it without installing anything globally.</p>
+<article class="ex" id="data">
+  <div class="ex-text"><h3>Tenant isolation in a SQL schema</h3>
+  <p>Replays the migrations of a small multi-tenant app, then checks tenant columns, row-level security, primary keys and foreign key indexes.</p>
+  <dl><dt>Expect</dt><dd>Exit 1, seven intentional findings</dd></dl>
+{{code:bash}}
+cargo build --locked -p siv-cli -p siv-extract-sql
+PATH="$PWD/target/debug:$PATH" siv --project stdlib/examples/data run --static
+{{/code}}
+  <p class="links"><a href="repo:stdlib/examples/data">Project and findings</a><a href="../docs/rules-data.html">Rules</a></p></div>
+  <div class="ex-code">{{file:stdlib/examples/data/siv/ruleset.siv}}</div>
+</article>
+
+<article class="ex" id="infra">
+  <div class="ex-text"><h3>Kubernetes manifests of a small shop</h3>
+  <p>Checks two services, a node agent and a nightly job for privileges, pinned images, resources, probes and Service selectors. One privileged container has a reviewed exception.</p>
+  <dl><dt>Expect</dt><dd>Exit 1, seven intentional findings</dd></dl>
+{{code:bash}}
+cargo build --locked -p siv-cli -p siv-extract-k8s
+PATH="$PWD/target/debug:$PATH" siv --project stdlib/examples/infra run --static
+{{/code}}
+  <p class="links"><a href="repo:stdlib/examples/infra">Project and findings</a><a href="../docs/rules-infra.html">Rules</a></p></div>
+  <div class="ex-code">{{file:stdlib/examples/infra/siv/exceptions.siv}}</div>
+</article>
+
+<article class="ex" id="code">
+  <div class="ex-text"><h3>Layers in a Python service</h3>
+  <p>Reads a committed SCIP index of a hexagonal service. Finds forbidden imports and calls, an import cycle and a port with no implementation.</p>
+  <dl><dt>Expect</dt><dd>Exit 1, five rules fail</dd></dl>
+{{code:bash}}
+cargo build --locked -p siv-cli -p siv-extract-scip
+PATH="$PWD/target/debug:$PATH" siv --project stdlib/examples/code run --static
+{{/code}}
+  <p class="links"><a href="repo:stdlib/examples/code">Project and findings</a><a href="../docs/rules-code.html">Rules</a></p></div>
+  <div class="ex-code">{{file:stdlib/examples/code/siv/ruleset.siv}}</div>
+</article>
+</main>

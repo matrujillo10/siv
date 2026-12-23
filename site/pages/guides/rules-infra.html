@@ -1,0 +1,8 @@
+<h1 id="siv-stdlib-infra-starter-ruleset-for-kubernetes-manifests-siv-stdlib-infra-surface">Check Kubernetes manifests</h1>
+<p class="lead">Inspect container privileges, user IDs, images, resource settings, probes and Service selectors.</p>
+<h2 id="example">Is the storefront ready for traffic?</h2>
+<p>The Service selects the storefront Deployment. Its web container has a liveness probe but lacks a readiness probe. The rule checks non-init containers on selected workloads.</p>
+<p><a href="repo:stdlib/rulesets/infra/docs/serving_workloads_have_readiness_probe.md">Read the rule and fix</a></p>
+<h2 id="project">Try the example</h2>
+<p><a href="repo:stdlib/examples/infra/README.md">Project walkthrough</a> · <a href="repo:stdlib/examples/infra/siv/ruleset.siv">Active rules</a> · <a href="repo:stdlib/examples/infra/siv/binder.siv">Binder</a></p>
+<p class="note">Keep the Service and workload in the same target. This checks the declared manifests, not the state of a running cluster.</p>

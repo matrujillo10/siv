@@ -1,0 +1,12 @@
+[package]
+name = "multi-tenant"
+version = "0.1.0"
+description = "Multi-tenant data isolation and retention safety invariants"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = [
+    "rules/require_column.siv",
+    "rules/no_physical_delete.siv",
+]

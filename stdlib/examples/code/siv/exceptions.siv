@@ -1,0 +1,9 @@
+exceptions orderdesk {
+  except arch.layer_isolation
+    for legacy_bridge_module
+    because "Temporary bridge to the old reporting job; removed with the v2 repository (ORD-142)"
+
+  except arch.layer_calls
+    for legacy_bridge_export
+    because "Temporary bridge to the old reporting job; removed with the v2 repository (ORD-142)"
+}

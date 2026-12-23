@@ -1,0 +1,11 @@
+scenario interface_outside_ports on CodeGraph expect pass {
+  // Only interfaces declared under the ports layer need an implementation.
+  Namespace ns_domain { name: "domain", language: "python", package: "shop" }
+  Namespace ns_internal { name: "internal", language: "python", package: "shop" }
+  Module core { name: "domain.core", language: "python", package: "shop" }
+  Module hooks { name: "internal.hooks", language: "python", package: "shop" }
+  Type hook { name: "Hook", qualified_name: "shop:Hook", language: "python", kind: "interface" }
+  ns_domain.contains(core)
+  ns_internal.contains(hooks)
+  hooks.defines_type(hook)
+}

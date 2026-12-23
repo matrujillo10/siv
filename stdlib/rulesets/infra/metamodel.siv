@@ -1,0 +1,41 @@
+// Infra metamodel of siv-stdlib-infra. Bind it with the `siv-stdlib-infra-k8s` preset
+// (stdlib/presets/infra), which maps the raw `siv-extract-k8s` facts onto it.
+//
+// Every non-optional field is required on every instance: a raw fact that lacks one is a
+// data-quality ERROR at projection, never a silent default.
+metamodel Infra {
+  // A pod-controlling object: Deployment, StatefulSet, DaemonSet, Job, CronJob or Pod.
+  entity Workload {
+    name: String
+    kind: String
+    namespace?: String
+  }
+
+  // A container or init container of a workload (`init` tells them apart). The security and
+  // resource fields are the extractor's resolved values: container setting, else pod setting,
+  // else the Kubernetes default (see stdlib/k8s/README.md).
+  entity Container {
+    name: String
+    init: Bool
+    privileged: Bool
+    allow_privilege_escalation: Bool
+    run_as_non_root: Bool
+    run_as_user?: Int
+    image_pinned: Bool
+    image_is_latest: Bool
+    has_cpu_request: Bool
+    has_memory_request: Bool
+    has_cpu_limit: Bool
+    has_memory_limit: Bool
+    has_readiness_probe: Bool
+  }
+
+  entity Service {
+    name: String
+    namespace?: String
+    has_selector: Bool
+  }
+
+  relation Workload.has_container(Container)
+  relation Service.selects(Workload)
+}

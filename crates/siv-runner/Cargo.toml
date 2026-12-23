@@ -1,0 +1,23 @@
+[package]
+name = "siv-runner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+siv-ir.workspace = true
+siv-lang.workspace = true
+siv-pkg.workspace = true
+siv-process.workspace = true
+siv-solver.workspace = true
+siv-store.workspace = true
+thiserror.workspace = true
+wasmtime.workspace = true
+wasmtime-wasi.workspace = true
+
+[[bench]]
+name = "declarative_perf"
+harness = false

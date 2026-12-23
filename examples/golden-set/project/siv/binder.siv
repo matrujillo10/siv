@@ -1,0 +1,17 @@
+binder acme_billing {
+  import preset "postgres-multi-tenant@1.2"
+  import "../services/*/siv.binder.siv"
+
+  override postgres_multi_tenant.default_tables {
+    exclude where name in ["global_currencies", "country_codes"]
+    because "Shared read-only reference catalogs"
+  }
+
+  bind invoice_pdfs: storage.BucketObject where prefix == "invoices/"
+    as DataModel.DataRecord, StorageAsset.StoredFile
+
+  bind relation StorageAsset.PurgeJob.purges
+    as DataModel.Operation.deletes
+
+  unclassified python.HttpClientCall => fail
+}

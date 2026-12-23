@@ -1,0 +1,10 @@
+rule retention.purge_expired on StorageAsset {
+  summary "Every expired stored file must be purged by a purge job"
+  docs "./docs/purge_expired.md"
+
+  invariant {
+    for file: StoredFile
+    when file.status == Lifecycle.ExpiredRetention
+    assert exists job: PurgeJob where job.purges(file)
+  }
+}

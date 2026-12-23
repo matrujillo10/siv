@@ -1,0 +1,19 @@
+<h1 id="siv-overview">Trace the S3 upload</h1>
+<p class="lead">Checkout calls a helper. Three calls later, the code reaches S3 with the transaction still open.</p>
+<h2 id="fixture">1. Follow the fixture</h2>
+<p>Start in <code>OrderService.place</code> in the Python extractor’s test files.</p>
+<dl>
+<dt><a href="repo:examples/no-io-in-tx/extractors/python-transactions/l2/fixtures/large/input/app/billing/orders.py">orders.py:15–20</a></dt><dd><code>begin()</code> opens a transaction. Inside it, <code>finalize()</code> calls <code>super().audit(order)</code>.</dd>
+<dt><a href="repo:examples/no-io-in-tx/extractors/python-transactions/l2/fixtures/large/input/app/billing/base.py">base.py:7</a></dt><dd><code>audit()</code> calls <code>storage.upload()</code>.</dd>
+<dt><a href="repo:examples/no-io-in-tx/extractors/python-transactions/l2/fixtures/large/input/app/infra/storage.py">storage.py:5–6</a></dt><dd><code>upload()</code> creates an S3 client and calls <code>put_object()</code>.</dd>
+</dl>
+<p>The <a href="repo:examples/no-io-in-tx/extractors/python-transactions/l2/fixtures/large/expected.facts.jsonl">expected facts</a> record these calls. The <a href="../index.html#quickstart">extractor test</a> checks this graph without evaluating the rule.</p>
+<h2 id="simulation">2. Compare the snippets</h2>
+<p>Select each step in the <a href="../index.html#h-hero">interactive call path</a> to see its source line. Follow the five steps from <code>begin()</code> to <code>put_object()</code>, then expand the explanation below the path.</p>
+<p>The page illustrates one path from the fixture. You can inspect the calls without running SIV or the application. The page does not measure connection use.</p>
+<h2 id="shop">3. Check the shop project</h2>
+<p>The runnable example uses the same rule on a different upload. In <a href="repo:examples/no-io-in-tx/example-project/app/exports.py">exports.py:9</a>, the invoice export opens a transaction around S3 and a subprocess.</p>
+<p>From the repository root, with <a href="../index.html#quickstart">the CLI built</a> and Python 3.10+ available, run the check.</p>
+<div class="code" data-lang="bash"><pre tabindex="0" role="group" aria-label="Run the shop check"><code>./target/debug/siv --project examples/no-io-in-tx/example-project run <span class="flag">--strict-coverage</span></code></pre></div>
+<p><strong class="fail-text">Expected exit 1.</strong> The <a href="repo:crates/siv-cli/tests/cli_tests.rs">CLI test</a> expects seven findings across three transactions. The export reaches <code>boto3.client</code>, <code>put_object</code> and <code>subprocess.run</code>. <a href="tutorial.html#try-the-three-case-shop">See the three fixes</a>.</p>
+<p>Need a response before saving? In the <a href="tutorial.html#move-an-external-http-read-out-of-a-database-transaction">inventory exercise</a>, move an HTTP read before the transaction and compare the extracted calls.</p>

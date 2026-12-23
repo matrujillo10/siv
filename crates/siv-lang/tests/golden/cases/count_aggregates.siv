@@ -1,0 +1,53 @@
+// count / sum / min / max with and without filters, linear scaling and arithmetic.
+metamodel M {
+  entity Node { name: String weight: Int }
+  entity Edge { cost: Int }
+  relation Node.next(Node)
+}
+
+rule m.exactly_one_root on M {
+  summary "Exactly one node without incoming edges"
+  docs "d.md"
+  invariant {
+    assert count(n: Node where not exists p: Node where p.next(n)) == 1
+  }
+}
+
+rule m.count_plain on M {
+  summary "Unfiltered count"
+  docs "d.md"
+  invariant {
+    assert count(n: Node) >= 1 and count(e: Edge) <= 100
+  }
+}
+
+rule m.aggregates on M {
+  summary "Aggregates with and without filters"
+  docs "d.md"
+  invariant {
+    assert sum(n.weight for n: Node) <= 1000
+      and min(n.weight for n: Node where n.name != "sentinel") >= 0
+      and max(e.cost for e: Edge where e.cost > 0) < 50
+  }
+}
+
+rule m.arith_scale on M {
+  summary "Scaling and arithmetic"
+  docs "d.md"
+  invariant {
+    for n: Node
+    assert 2 * n.weight + 3 > n.weight - 1
+      and -1 * n.weight < sum(2 * e.cost - 1 for e: Edge)
+      and count(m: Node where m.weight > n.weight) + 1 == 2 * count(m: Node)
+  }
+}
+
+rule m.count_shadow on M {
+  summary "Count and aggregate variables reuse names"
+  docs "d.md"
+  invariant {
+    for n: Node
+    assert count(n: Node where n.weight > 0) > 0
+      and sum(n.weight for n: Node where count(n: Edge) > 0) >= 0
+  }
+}

@@ -1,0 +1,40 @@
+# node-agent: a cluster agent that needs privileged mode. The no_privileged_containers finding is
+# waived by an exception in siv/exceptions.siv; every other rule still applies and passes.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-agent
+  namespace: shop
+  labels:
+    app: node-agent
+    team: platform
+spec:
+  selector:
+    matchLabels:
+      app: node-agent
+  template:
+    metadata:
+      labels:
+        app: node-agent
+        team: platform
+    spec:
+      serviceAccountName: node-agent
+      automountServiceAccountToken: true
+      hostPID: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+      containers:
+        - name: node-agent
+          image: registry.example.com/platform/node-agent@sha256:c4b8e2a6d0f9317b5e8c1a4d7f2b6e9031a5c8d4f7b0e3a6c9d2f5b8e1a4c7d0
+          securityContext:
+            privileged: true
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 128Mi}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: node-agent
+  namespace: shop

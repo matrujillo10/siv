@@ -1,0 +1,13 @@
+[package]
+name = "siv-extract-scip"
+description = "siv-stdlib Code extractor: reads SCIP indexes (scip-python, scip-typescript, scip-go) into Module/Function/Type Fact IR"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+percent-encoding = "2.3"
+protobuf = "3.7"
+scip = "0.10"
+serde_json.workspace = true
+siv-extractor-sdk.workspace = true

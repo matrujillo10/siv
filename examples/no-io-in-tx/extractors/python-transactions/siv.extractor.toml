@@ -1,0 +1,22 @@
+[package]
+name = "python-transactions"
+version = "0.3.0"
+description = "Python transaction scopes (SQLAlchemy, Django atomic, configurable) and an intra-project call graph, stdlib ast only"
+license = "Apache-2.0"
+
+[extractor]
+schema = "schema.siv"
+# The call graph spans files, so a scope is a whole source directory.
+cache_scope = "directory"
+file_patterns = ["**/*.py"]
+command = ["python3", "src/extract.py"]
+blind_spots = [
+    "Each target is analysed on its own (the host re-extracts and caches targets independently): callees defined in another target or outside the targets (or in third-party packages that are not matched by options.io_calls) are not resolved",
+    "A lambda's body is attributed to the scope that creates it, as if it ran there (an over-approximation): a lambda created inside a transaction but only called after it is reported as running inside it, except when it is a post-commit hook callback",
+    "Calls are resolved syntactically: module-level functions, imported names (aliases, relative imports, package re-exports), Class.method, self/cls/super() methods, nested functions, locals bound to a project-class constructor or annotated with a project class. Calls on other objects (self.repo.save(), return values, container items, getattr) are not resolved, so I/O behind them is not seen",
+    "Dynamic dispatch: overrides in subclasses are not followed (a call resolves to the statically named class and its bases), decorators that wrap functions are ignored, and functions passed as arguments, stored in attributes or dispatched through dicts count as calls only when they are post-commit hook callbacks",
+    "Transaction scopes are recognised only syntactically: `with <x>.begin()` / `.begin_nested()` (any receiver; SQLAlchemy convention), Django atomic (decorator or with), and names configured in options.transaction_context_managers / options.transaction_decorators. Implicit transactions (autobegin sessions, session.commit()-delimited regions, conn.begin() without `with`, ATOMIC_REQUESTS, framework-managed or middleware transactions, transactions inherited from a caller outside the targets) are not seen",
+    "I/O is recognised only by name: a call whose import-resolved or written dotted name matches options.io_calls (defaults: requests, httpx, urllib.request, urllib3, http.client, aiohttp, boto3, smtplib, socket, subprocess), including methods of locals bound to such a call; on a receiver of unknown type (an injected client such as a parameter) only patterns configured in options.io_calls are matched against the call as written. Wrapper libraries, database drivers, file access and I/O performed by unresolved calls are not I/O facts",
+    "Post-commit hooks are recognised by name (options.post_commit_hooks; default Django transaction.on_commit); SQLAlchemy event listeners and other deferral mechanisms are not. Callbacks that are not a lambda, a function reference or functools.partial of one (for example the callback returned by a factory call, whose call itself does count as running inside the transaction) are not followed",
+    "Module names come from file paths relative to the project root (or options.source_roots); modules importable under another name (sys.path changes, namespace packages split across roots) and `from x import *` are not resolved",
+]

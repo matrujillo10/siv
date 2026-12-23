@@ -1,0 +1,10 @@
+scenario domain_imports_adapter on CodeGraph expect fail {
+  // layer_isolation: a domain module imports an adapter.
+  Namespace ns_domain { name: "domain", language: "python", package: "shop" }
+  Namespace ns_adapters { name: "adapters", language: "python", package: "shop" }
+  Module orders { name: "domain.orders", language: "python", package: "shop" }
+  Module sql { name: "adapters.sql", language: "python", package: "shop" }
+  ns_domain.contains(orders)
+  ns_adapters.contains(sql)
+  orders.imports(sql)
+}

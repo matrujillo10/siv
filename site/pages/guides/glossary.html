@@ -1,0 +1,11 @@
+<h1 id="siv-glossary">Words in a SIV report</h1>
+<p class="lead">Start with the facts behind an upload and follow them to the verdict.</p>
+<dl>
+<dt>Extractor</dt><dd>Reads the selected files. The Python extractor can recognize a transaction decorator.</dd>
+<dt>Fact</dt><dd>One observation, such as a function or a call between functions.</dd>
+<dt>Metamodel</dt><dd>The types and relationships a rule understands. Here a <code>CallNode</code> can call another node.</dd>
+<dt>Binder</dt><dd>Translates extracted facts into the metamodel. It identifies post-commit hooks as boundaries.</dd>
+<dt>Invariant</dt><dd>A condition the system must respect. In this example, every route from a transaction to external I/O must cross a boundary.</dd>
+<dt>Verdict</dt><dd>The result for a rule. <code>FAIL</code> means SIV found a violation. <code>NO_EVIDENCE</code> means required evidence is missing.</dd>
+<dt>Blind spot</dt><dd>Something the extractor may miss, such as a call through an object of unknown type.</dd>
+</dl>

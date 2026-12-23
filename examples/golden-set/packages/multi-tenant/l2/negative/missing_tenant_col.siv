@@ -1,0 +1,5 @@
+scenario missing_tenant_col on DataModel expect fail {
+  TenantScoped orders { name: "orders", schema: "public", delete_policy: DeletePolicy.Soft }
+  Column id_col { name: "id", indexed: true }
+  orders.has(id_col)
+}

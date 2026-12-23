@@ -1,0 +1,9 @@
+binder orderdesk {
+  import preset "siv-stdlib-code-preset"
+
+  // Handles for the documented exceptions (siv/exceptions.siv): an exception names a binding.
+  bind legacy_bridge_module: code.Module where name == "orderdesk.domain.legacy_bridge"
+    as CodeGraph.Module
+  bind legacy_bridge_export: code.Function where qualified_name == "orderdesk.domain.legacy_bridge:export_for_reporting"
+    as CodeGraph.Function
+}

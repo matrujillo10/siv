@@ -1,0 +1,8 @@
+<h1 id="siv-stdlib-data-starter-rules-for-sql-schemas">Check a SQL schema</h1>
+<p class="lead">Find tables missing tenant columns, row-level security, policies, primary keys or indexes for foreign keys.</p>
+<h2 id="example">A tenant column can still be wrong</h2>
+<p>In Taskboard, <code>projects.tenant_id</code> exists but allows nulls. The rule requires a non-null column on every tenant-scoped table.</p>
+<p><a href="repo:stdlib/rulesets/data/docs/tenant_column.md">Read the rule and fix</a></p>
+<h2 id="project">Try the example</h2>
+<p><a href="repo:stdlib/examples/data/README.md">Project walkthrough</a> · <a href="repo:stdlib/examples/data/siv/ruleset.siv">Active rules</a> · <a href="repo:stdlib/examples/data/siv/binder.siv">Binder</a></p>
+<p class="note">The preset treats tables outside the system schemas as tenant-scoped by default. Review exclusions. Row-level security checks apply to PostgreSQL.</p>

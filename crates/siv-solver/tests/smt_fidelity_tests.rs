@@ -1,0 +1,757 @@
+//! Regression tests for SMT encoding fidelity (shared attributes across bound metamodels, typed
+//! relations, string domain, injective symbols, deterministic output, minimized cores, scope
+//! validation and scope-qualified messages).
+
+use siv_ir::ast::{Declaration, RuleDecl, SivFile};
+use siv_ir::ir::{ResolvedBinder, ResolvedBinding};
+use siv_lang::{parse_file, typecheck_files};
+use siv_solver::smt::{SmtEncoder, attr_sym, bc_sym, has_sym, in_sym, rel_sym};
+use siv_solver::{
+    AnalysisReport, FindingKind, FindingSeverity, MergedModel, SolverConfig, SolverError,
+    VerificationLevel, analyze_model, check_can_exist, merge_l0_package, merge_l1_project,
+    synthesize_models,
+};
+use std::process::Command;
+
+fn require_z3() -> bool {
+    if std::env::var("SIV_SKIP_Z3").as_deref() == Ok("1") {
+        eprintln!("SKIPPED: SIV_SKIP_Z3=1 set");
+        return false;
+    }
+    let available = Command::new("z3")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !available {
+        panic!(
+            "z3 binary not found in PATH (install z3, or set SIV_SKIP_Z3=1 to explicitly skip solver tests locally)"
+        );
+    }
+    true
+}
+
+fn cfg(scope: usize) -> SolverConfig {
+    SolverConfig {
+        scope,
+        ..Default::default()
+    }
+}
+
+fn rule(name: &str, mm: &str, body: &str) -> String {
+    format!(
+        "rule {name} on {mm} {{\n  summary \"s\"\n  docs \"d.md\"\n  invariant {{ {body} }}\n}}\n"
+    )
+}
+
+fn l0_model(src: &str) -> MergedModel {
+    let file = parse_file("t.siv", src).expect("parse");
+    let env = typecheck_files(std::slice::from_ref(&file)).expect("typecheck");
+    merge_l0_package(&env, &[file]).expect("merge")
+}
+
+/// Builds an L1 model: `bindings` are `(label, source_type, targets)`.
+fn try_l1_model(src: &str, bindings: &[(&str, &str, &[&str])]) -> siv_solver::Result<MergedModel> {
+    let file: SivFile = parse_file("t.siv", src).expect("parse");
+    let env = typecheck_files(std::slice::from_ref(&file)).expect("typecheck");
+    let rules: Vec<RuleDecl> = file
+        .declarations
+        .iter()
+        .filter_map(|d| match d {
+            Declaration::Rule(r) => Some(r.clone()),
+            _ => None,
+        })
+        .collect();
+    let binder = ResolvedBinder {
+        name: "app".into(),
+        bindings: bindings
+            .iter()
+            .map(|(label, src_ty, targets)| ResolvedBinding {
+                qualified_name: Some(format!("app.{label}")),
+                source_type: (*src_ty).to_string(),
+                filter: None,
+                targets: targets.iter().map(|t| (*t).to_string()).collect(),
+                exclusions: vec![],
+                defined_in: siv_ir::Span::new("binder.siv", 1, 1, 0, 0),
+            })
+            .collect(),
+        relation_bindings: vec![],
+        unclassified_policies: vec![],
+    };
+    merge_l1_project(&env, &rules, &[], None, &binder, None)
+}
+
+fn l1_model(src: &str, bindings: &[(&str, &str, &[&str])]) -> MergedModel {
+    try_l1_model(src, bindings).expect("l1 merge")
+}
+
+fn kinds(report: &AnalysisReport) -> Vec<(FindingKind, String)> {
+    report
+        .findings
+        .iter()
+        .map(|f| (f.kind, f.subject.clone()))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// A-SOLV-2: attributes shared by the targets of one bound class are one SMT value
+// ---------------------------------------------------------------------------------------------
+
+fn shared_level_src(level_ty_b: &str) -> String {
+    let low_body = if level_ty_b == "Int" {
+        "for b: B assert b.level < 3"
+    } else {
+        "for b: B assert b.level != \"x\""
+    };
+    format!(
+        "metamodel M1 {{ entity A {{ level: Int }} }}\nmetamodel M2 {{ entity B {{ level: {level_ty_b} }} }}\n{}{}",
+        rule("m1.high", "M1", "for a: A assert a.level > 5"),
+        rule("m2.low", "M2", low_body),
+    )
+}
+
+#[test]
+fn shared_attribute_across_bound_targets_is_one_value_in_smt() {
+    if !require_z3() {
+        return;
+    }
+    let src = shared_level_src("Int");
+    // Without the shared binding each rule is satisfiable on its own: no failure.
+    let model_a = l1_model(&src, &[("only_a", "src.Thing", &["M1.A"])]);
+    let rep_a = analyze_model(&model_a, VerificationLevel::L1, &cfg(3)).unwrap();
+    assert!(!rep_a.has_failures(false), "{rep_a:#?}");
+
+    // A class bound to BOTH types is one object: `level > 5` and `level < 3` cannot both hold.
+    let model = l1_model(&src, &[("both", "src.Thing", &["M1.A", "M2.B"])]);
+    let rep = analyze_model(&model, VerificationLevel::L1, &cfg(3)).unwrap();
+    let dead = rep
+        .findings
+        .iter()
+        .find(|f| f.kind == FindingKind::DeadBoundClass && f.subject == "app.both")
+        .unwrap_or_else(|| panic!("expected dead bound class app.both, got {rep:#?}"));
+    assert_eq!(dead.severity, FindingSeverity::Fail);
+    for needed in ["rule:m1.high", "rule:m2.low", "binder:app.both"] {
+        assert!(
+            dead.unsat_core.iter().any(|c| c == needed),
+            "core should name {needed}: {:?}",
+            dead.unsat_core
+        );
+    }
+    assert!(
+        dead.unsat_core
+            .iter()
+            .any(|c| c == "binder_shared_attrs:app.both"),
+        "core should name the shared-attribute axiom: {:?}",
+        dead.unsat_core
+    );
+}
+
+#[test]
+fn shared_optional_attribute_presence_is_equated_across_bound_targets() {
+    if !require_z3() {
+        return;
+    }
+    // M1.A.x is optional, M2.B.x is required: through one bound class `x` is always present, so a
+    // rule demanding that A's `x` is absent can never be satisfied by a member of the class.
+    let src = format!(
+        "metamodel M1 {{ entity A {{ x?: Int }} }}\nmetamodel M2 {{ entity B {{ x: Int }} }}\n{}{}",
+        rule("m1.absent", "M1", "for a: A assert not has(a.x)"),
+        rule("m2.any", "M2", "for b: B assert b.x > 0"),
+    );
+    let model = l1_model(&src, &[("both", "src.Thing", &["M1.A", "M2.B"])]);
+    let rep = analyze_model(&model, VerificationLevel::L1, &cfg(3)).unwrap();
+    assert!(
+        kinds(&rep).contains(&(FindingKind::DeadBoundClass, "app.both".to_string())),
+        "{rep:#?}"
+    );
+
+    // Both optional: presence is equated, so `has` on one side and `not has` on the other conflict.
+    let src2 = format!(
+        "metamodel M1 {{ entity A {{ x?: Int }} }}\nmetamodel M2 {{ entity B {{ x?: Int }} }}\n{}{}",
+        rule("m1.has", "M1", "for a: A assert has(a.x)"),
+        rule("m2.not_has", "M2", "for b: B assert not has(b.x)"),
+    );
+    let model2 = l1_model(&src2, &[("both", "src.Thing", &["M1.A", "M2.B"])]);
+    let rep2 = analyze_model(&model2, VerificationLevel::L1, &cfg(3)).unwrap();
+    assert!(
+        kinds(&rep2).contains(&(FindingKind::DeadBoundClass, "app.both".to_string())),
+        "{rep2:#?}"
+    );
+}
+
+#[test]
+fn shared_field_with_incompatible_types_is_a_hard_error_naming_class_types_and_field() {
+    let src = shared_level_src("String");
+    let err = try_l1_model(&src, &[("both", "src.Thing", &["M1.A", "M2.B"])])
+        .expect_err("incompatible shared field types must fail closed");
+    let msg = err.to_string();
+    for needle in ["app.both", "M1.A", "M2.B", "level", "int", "string"] {
+        assert!(
+            msg.to_lowercase().contains(&needle.to_lowercase()),
+            "message should mention {needle}: {msg}"
+        );
+    }
+
+    // The encoder re-validates, so a hand-built model cannot bypass the merger check.
+    let ok_model = l1_model(
+        &shared_level_src("Int"),
+        &[("both", "src.Thing", &["M1.A", "M2.B"])],
+    );
+    let mut bad_model = ok_model.clone();
+    let bad_env_src = shared_level_src("String");
+    let bad_file = parse_file("t.siv", &bad_env_src).unwrap();
+    bad_model.env = typecheck_files(std::slice::from_ref(&bad_file)).unwrap();
+    let mut enc = SmtEncoder::new(&bad_model, 2);
+    let err = enc
+        .emit_prelude()
+        .expect_err("encoder must reject incompatible shared field types");
+    assert!(err.to_string().contains("incompatible types"), "{err}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// A-SOLV-3: relations only link members of their receiver/parameter types
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn reaches_cannot_route_through_phantom_slots() {
+    if !require_z3() {
+        return;
+    }
+    let src = format!(
+        "metamodel G {{ entity Node {{ n: Int }} relation Node.e(Node) }}\n{}{}",
+        rule("g.no_edges", "G", "for a: Node, b: Node forbid a.e(b)"),
+        rule(
+            "g.path",
+            "G",
+            "for a: Node, b: Node when a.n == 1 and b.n == 2 assert a.reaches(b, via: e)"
+        ),
+    );
+    let model = l0_model(&src);
+    let rep = analyze_model(&model, VerificationLevel::L0, &cfg(4)).unwrap();
+    assert!(
+        rep.findings
+            .iter()
+            .any(|f| f.kind == FindingKind::DeadAntecedent
+                && f.subject == "g.path"
+                && f.severity == FindingSeverity::Fail),
+        "the guard of g.path is dead (no edges between Nodes exist), got {rep:#?}"
+    );
+}
+
+#[test]
+fn relation_variables_are_guarded_by_endpoint_membership_axioms() {
+    let src = format!(
+        "metamodel G {{ entity Node {{ n: Int }} subset Hub of Node relation Node.e(Hub) }}\n{}",
+        rule("g.any", "G", "for a: Node assert a.n > 0"),
+    );
+    let model = l0_model(&src);
+    let mut enc = SmtEncoder::new(&model, 2);
+    let prelude = enc.emit_prelude().unwrap();
+    let axiom = format!(
+        "(=> {} (and {} {}))",
+        rel_sym("G.Node.e", &[0, 1]),
+        in_sym("G.Node", 0),
+        in_sym("G.Hub", 1)
+    );
+    assert!(
+        prelude.contains(&axiom),
+        "prelude should contain `{axiom}`:\n{prelude}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// M-SOLV-1: string domain
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn distinct_entities_can_hold_distinct_non_literal_strings() {
+    if !require_z3() {
+        return;
+    }
+    // Names must differ whenever `n` differs, and "a" is forbidden. With a single shared sentinel
+    // for every non-literal string the guard of the uniqueness rule used to look dead.
+    let src = format!(
+        "metamodel M {{ entity X {{ n: Int name: String }} }}\n{}{}",
+        rule(
+            "m.unique_names",
+            "M",
+            "for a: X, b: X when a.n != b.n assert a.name != b.name"
+        ),
+        rule("m.not_a", "M", "for x: X assert x.name != \"a\""),
+    );
+    let model = l0_model(&src);
+    let rep = analyze_model(&model, VerificationLevel::L0, &cfg(4)).unwrap();
+    assert!(
+        !rep.has_failures(true),
+        "uniqueness rule is satisfiable with distinct non-literal strings: {rep:#?}"
+    );
+}
+
+#[test]
+fn string_domain_covers_literals_plus_one_fresh_string_per_slot() {
+    let src = format!(
+        "metamodel M {{ entity X {{ name: String }} }}\n{}",
+        rule(
+            "m.lits",
+            "M",
+            "for x: X assert x.name == \"a\" or x.name == \"b\""
+        ),
+    );
+    let model = l0_model(&src);
+    let mut enc = SmtEncoder::new(&model, 3);
+    let prelude = enc.emit_prelude().unwrap();
+    // 2 literals + scope 3 => codes 0..5 (exclusive upper bound 5)
+    assert!(
+        prelude.contains(&format!(
+            "(assert (and (>= {0} 0) (< {0} 5)))",
+            attr_sym("M.X", "name", 0)
+        )),
+        "{prelude}"
+    );
+}
+
+#[test]
+fn synthesized_worlds_decode_distinct_non_literal_codes_to_distinct_strings() {
+    if !require_z3() {
+        return;
+    }
+    let src = format!(
+        "metamodel M {{ entity X {{ n: Int name: String }} }}\n{}",
+        rule(
+            "m.unique_names",
+            "M",
+            "for a: X, b: X when a.n != b.n assert a.name != b.name"
+        ),
+    );
+    let model = l0_model(&src);
+    let models = synthesize_models(&model, 4, false, &cfg(3)).unwrap();
+    assert!(!models.is_empty());
+    let enc = SmtEncoder::new(&model, 3);
+    for m in &models {
+        let mut by_code = std::collections::BTreeMap::new();
+        for i in 0..3 {
+            if let Some(code) = m.assignments.get(&attr_sym("M.X", "name", i)) {
+                by_code.insert(
+                    code.parse::<i64>().unwrap(),
+                    enc.strings.decode(code.parse().unwrap()),
+                );
+            }
+        }
+        let decoded: std::collections::BTreeSet<&String> = by_code.values().collect();
+        assert_eq!(
+            decoded.len(),
+            by_code.len(),
+            "distinct codes must decode to distinct strings: {by_code:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// B-SOLV-1: injective symbols
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn symbols_for_names_that_used_to_collide_are_distinct() {
+    assert_ne!(
+        attr_sym("M.A", "b_c", 0),
+        attr_sym("M.A_b", "c", 0),
+        "root/field boundary must not collide"
+    );
+    assert_ne!(has_sym("M.A", "b_c", 0), has_sym("M.A_b", "c", 0));
+    assert_ne!(in_sym("A.b_c", 0), in_sym("A_b.c", 0));
+    assert_ne!(bc_sym("app.x_y", 1), bc_sym("app_x.y", 1));
+    assert_ne!(rel_sym("M.A.r_1", &[0, 1]), rel_sym("M.A.r", &[1, 0, 1]));
+    assert_ne!(rel_sym("M.A.r", &[1, 0]), rel_sym("M.A.r_1", &[0]));
+}
+
+#[test]
+fn types_with_colliding_legacy_symbols_do_not_alias_in_a_bound_class() {
+    if !require_z3() {
+        return;
+    }
+    // `M.A.b_c` and `M.A_b.c` used to sanitize to the same SMT symbol: the second declaration was
+    // rejected by the solver (or, had it been accepted, would have silently identified the two
+    // attributes of a bound class and reported a false conflict).
+    let src = format!(
+        "metamodel M {{ entity A {{ b_c: Int }} entity A_b {{ c: Int }} }}\n{}{}",
+        rule("m.high", "M", "for a: A assert a.b_c > 5"),
+        rule("m.low", "M", "for b: A_b assert b.c < 3"),
+    );
+    let model = l1_model(&src, &[("both", "src.Thing", &["M.A", "M.A_b"])]);
+    let rep = analyze_model(&model, VerificationLevel::L1, &cfg(3)).unwrap();
+    assert!(
+        !rep.has_failures(true),
+        "unrelated fields must stay independent: {rep:#?}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// B-SOLV-2: deterministic SMT text
+// ---------------------------------------------------------------------------------------------
+
+fn full_smt(src: &str, scope: usize) -> String {
+    let model = l0_model(src);
+    let mut enc = SmtEncoder::new(&model, scope);
+    let mut out = enc.emit_prelude().unwrap();
+    for r in &model.rules {
+        out.push_str(&enc.encode_rule(r).unwrap());
+        out.push('\n');
+    }
+    out.push_str(&enc.take_pending_decls());
+    out
+}
+
+fn many_subsets_src(reverse: bool) -> String {
+    let mut subsets: Vec<String> = (0..9).map(|i| format!("  subset S{i} of Base\n")).collect();
+    let mut fields = ["a: Int", "b: String", "c: Bool", "d?: Int"];
+    let mut rels: Vec<String> = ["calls", "owns", "reads"]
+        .iter()
+        .map(|r| format!("  relation Base.{r}(Base)\n"))
+        .collect();
+    if reverse {
+        subsets.reverse();
+        fields.reverse();
+        rels.reverse();
+    }
+    format!(
+        "metamodel M {{\n  entity Base {{ {} }}\n{}{}}}\n{}{}",
+        fields.join(" "),
+        subsets.concat(),
+        rels.concat(),
+        rule("m.pos", "M", "for x: S3 assert x.a > 0"),
+        rule("m.cycle", "M", "assert acyclic(calls)"),
+    )
+}
+
+#[test]
+fn smt_text_is_byte_identical_across_runs_and_declaration_order() {
+    let a1 = full_smt(&many_subsets_src(false), 3);
+    // Re-typechecking builds fresh hash maps (fresh random hasher keys): text must not change.
+    for _ in 0..4 {
+        assert_eq!(a1, full_smt(&many_subsets_src(false), 3));
+    }
+    // Declaration order of subsets, fields and relations is not semantic.
+    let b = full_smt(&many_subsets_src(true), 3);
+    assert_eq!(a1, b, "SMT text must not depend on declaration order");
+}
+
+// ---------------------------------------------------------------------------------------------
+// B-SOLV-4: core minimization
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn prelude_enables_core_minimization() {
+    let model = l0_model(&format!(
+        "metamodel M {{ entity X {{ v: Int }} }}\n{}",
+        rule("m.r", "M", "for x: X assert x.v > 0")
+    ));
+    let mut enc = SmtEncoder::new(&model, 2);
+    let prelude = enc.emit_prelude().unwrap();
+    assert!(prelude.contains("(set-option :smt.core.minimize true)"));
+    // The option must precede the first assertion/declaration for Z3 to honor it.
+    assert!(prelude.find(":smt.core.minimize").unwrap() < prelude.find("declare-const").unwrap());
+}
+
+#[test]
+fn global_unsat_core_is_minimal_and_exception_toggles_are_not_in_it() {
+    if !require_z3() {
+        return;
+    }
+    // r_a (some X has v > 5) and r_b (every X has v < 3) conflict; r_c/r_d are satisfiable noise.
+    let src = format!(
+        "metamodel M {{ entity X {{ v: Int w: Int }} }}\n{}{}{}{}",
+        rule("m.r_a", "M", "assert exists x: X where x.v > 5"),
+        rule("m.r_b", "M", "for x: X assert x.v < 3"),
+        rule("m.r_c", "M", "for x: X assert x.w >= 0"),
+        rule("m.r_d", "M", "for x: X assert x.w < 100"),
+    );
+    let model = l0_model(&src);
+    let rep = analyze_model(&model, VerificationLevel::L0, &cfg(3)).unwrap();
+    let global = rep
+        .findings
+        .iter()
+        .find(|f| f.kind == FindingKind::GlobalUnsat)
+        .unwrap_or_else(|| panic!("expected global unsat: {rep:#?}"));
+    let mut core = global.unsat_core.clone();
+    core.sort();
+    assert_eq!(
+        core,
+        vec!["rule:m.r_a".to_string(), "rule:m.r_b".to_string()],
+        "core must be exactly the two conflicting rules"
+    );
+    assert!(
+        global.message.contains("within scope 3"),
+        "message must be scope-qualified: {}",
+        global.message
+    );
+}
+
+#[test]
+fn unsat_core_names_binder_axioms_and_has_no_exception_labels() {
+    if !require_z3() {
+        return;
+    }
+    let src = shared_level_src("Int");
+    let model = l1_model(&src, &[("both", "src.Thing", &["M1.A", "M2.B"])]);
+    let rep = analyze_model(&model, VerificationLevel::L1, &cfg(2)).unwrap();
+    for f in &rep.findings {
+        assert!(
+            f.unsat_core.iter().all(|c| !c.starts_with("exception:")),
+            "{f:?}"
+        );
+    }
+    let dead = rep
+        .findings
+        .iter()
+        .find(|f| f.kind == FindingKind::DeadBoundClass)
+        .expect("dead bound class");
+    assert!(dead.unsat_core.iter().any(|c| c == "binder:app.both"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// B-SOLV-3: scope validation
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn scope_zero_is_rejected_with_a_clear_error_everywhere() {
+    let model = l0_model(&format!(
+        "metamodel M {{ entity X {{ v: Int }} }}\n{}",
+        rule("m.r", "M", "for x: X assert x.v > 0")
+    ));
+    let bad = cfg(0);
+    for err in [
+        analyze_model(&model, VerificationLevel::L0, &bad).unwrap_err(),
+        synthesize_models(&model, 1, false, &bad).unwrap_err(),
+    ] {
+        assert!(matches!(
+            err,
+            SolverError::InvalidScope { scope: 0, min: 1 }
+        ));
+        assert!(err.to_string().contains("scope 0"), "{err}");
+        assert!(err.to_string().contains("at least 1"), "{err}");
+    }
+    let sc_file = parse_file("s.siv", "scenario s on M expect pass { X x1 { v: 1 } }").unwrap();
+    let Declaration::Scenario(sc) = &sc_file.declarations[0] else {
+        panic!("scenario");
+    };
+    let err = check_can_exist(&model, sc, &bad).unwrap_err();
+    assert!(matches!(err, SolverError::InvalidScope { .. }));
+}
+
+#[test]
+fn scope_one_is_valid_and_produces_well_formed_smt() {
+    if !require_z3() {
+        return;
+    }
+    let src = format!(
+        "metamodel G {{ entity Node {{ n: Int }} relation Node.e(Node) }}\n{}{}",
+        rule("g.acyclic", "G", "assert acyclic(e)"),
+        rule("g.count", "G", "assert count(x: Node) <= 1"),
+    );
+    let model = l0_model(&src);
+    let rep = analyze_model(&model, VerificationLevel::L0, &cfg(1)).unwrap();
+    assert!(!rep.has_errors(), "{rep:#?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// M-SOLV-2 (cheap part): findings state the scope they were established within
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn failure_messages_mention_the_scope() {
+    if !require_z3() {
+        return;
+    }
+    let src = format!(
+        "metamodel M {{ entity Item {{ n: Int }} }}\n{}",
+        rule(
+            "m.bad_guard",
+            "M",
+            "for i: Item when i.n > 5 and i.n < 3 assert i.n == 0"
+        )
+    );
+    let model = l0_model(&src);
+    let rep = analyze_model(&model, VerificationLevel::L0, &cfg(5)).unwrap();
+    assert!(!rep.findings.is_empty());
+    for f in rep
+        .findings
+        .iter()
+        .filter(|f| f.kind != FindingKind::Inconclusive)
+    {
+        assert!(
+            f.message.contains("scope 5"),
+            "finding should state its scope: {}",
+            f.message
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// M3: `let`-bound min/max folds (linear SMT text)
+// ---------------------------------------------------------------------------------------------
+
+fn rule_smt_len(src: &str, scope: usize) -> usize {
+    let model = l0_model(src);
+    let mut enc = SmtEncoder::new(&model, scope);
+    enc.emit_prelude().unwrap();
+    model
+        .rules
+        .iter()
+        .map(|r| enc.encode_rule(r).unwrap().len())
+        .sum()
+}
+
+#[test]
+fn min_max_encoding_is_linear_in_scope() {
+    // Before the `let` threading, the accumulator was substituted textually (twice per slot), so
+    // the text doubled with every slot: 2^scope.
+    let src = format!(
+        "metamodel M {{ entity U {{ n: Int }} }}\n{}",
+        rule(
+            "m.mm",
+            "M",
+            "assert min(u.n for u: U) < max(u.n for u: U where u.n > 0)"
+        )
+    );
+    // Checked one doubling at a time so a regression fails fast instead of exhausting memory.
+    let mut prev = (2, rule_smt_len(&src, 2));
+    for k in [4, 8, 16, 32] {
+        let size = rule_smt_len(&src, k);
+        assert!(
+            size < 3 * prev.1,
+            "doubling the scope ({} -> {k}) must roughly double the text, got {} -> {size} bytes",
+            prev.0,
+            prev.1
+        );
+        prev = (k, size);
+    }
+    assert!(
+        prev.1 < 40_000,
+        "scope 32 min/max fold must stay small, got {} bytes",
+        prev.1
+    );
+}
+
+#[test]
+fn nested_min_max_is_at_most_polynomial_in_scope() {
+    // An aggregate inside the value of another is instantiated once per outer slot (quadratic),
+    // but never exponential.
+    let src = format!(
+        "metamodel M {{ entity U {{ n: Int }} }}\n{}",
+        rule(
+            "m.nested",
+            "M",
+            "assert max(u.n - min(w.n for w: U) for u: U) < 100"
+        )
+    );
+    // Checked step by step so a regression fails fast instead of exhausting memory.
+    let mut prev = (4usize, rule_smt_len(&src, 4));
+    for k in [6usize, 8, 12, 16] {
+        let size = rule_smt_len(&src, k);
+        let quadratic = (k * k) as f64 / (prev.0 * prev.0) as f64;
+        assert!(
+            (size as f64) < prev.1 as f64 * quadratic * 1.3,
+            "nested folds must grow at most quadratically: scope {} -> {k}: {} -> {size} bytes",
+            prev.0,
+            prev.1
+        );
+        prev = (k, size);
+    }
+}
+
+#[test]
+fn let_bound_names_never_collide_between_folds() {
+    let src = format!(
+        "metamodel M {{ entity U {{ n: Int }} }}\n{}",
+        rule(
+            "m.two",
+            "M",
+            "assert min(u.n for u: U) == 1 and min(u.n for u: U) == 1 and max(u.n - min(w.n for w: U) for u: U) < 100"
+        )
+    );
+    let model = l0_model(&src);
+    let mut enc = SmtEncoder::new(&model, 3);
+    enc.emit_prelude().unwrap();
+    let text = enc.encode_rule(&model.rules[0]).unwrap();
+    // Every fold has its own numbered `let` names: `(let ((mm<N>_c0 ...` occurs once per fold.
+    let mut opens: Vec<&str> = text
+        .split("(let ((mm")
+        .skip(1)
+        .filter_map(|s| s.split('_').next())
+        .collect();
+    let total = opens.len();
+    opens.sort_unstable();
+    opens.dedup();
+    assert!(
+        opens.len() >= 3,
+        "expected >= 3 distinct folds, got {opens:?}"
+    );
+    assert!(
+        total >= opens.len() * 3,
+        "each fold binds one name per slot"
+    );
+    // The text is balanced.
+    let depth = text.chars().fold(0i64, |d, c| match c {
+        '(' => d + 1,
+        ')' => d - 1,
+        _ => d,
+    });
+    assert_eq!(depth, 0);
+}
+
+#[test]
+fn min_max_results_are_unchanged_by_let_binding() {
+    if !require_z3() {
+        return;
+    }
+    // Models must satisfy the aggregates exactly: min/max of the live values, ignoring dead slots.
+    let src = format!(
+        "metamodel M {{ entity U {{ n: Int }} }}\n{}{}",
+        rule(
+            "m.exact",
+            "M",
+            "assert count(u: U) == 3 and min(u.n for u: U) == 5 and max(u.n for u: U) == 9"
+        ),
+        rule(
+            "m.nested_exact",
+            "M",
+            "assert max(u.n - min(w.n for w: U) for u: U) == 4"
+        )
+    );
+    let model = l0_model(&src);
+    let models = synthesize_models(&model, 3, false, &cfg(5)).unwrap();
+    assert!(!models.is_empty());
+    for m in &models {
+        let live: Vec<i64> = (0..5)
+            .filter(|&i| m.assignments.get(&in_sym("M.U", i)).map(String::as_str) == Some("true"))
+            .map(|i| {
+                m.assignments
+                    .get(&attr_sym("M.U", "n", i))
+                    .and_then(|v| v.parse().ok())
+                    .expect("live attribute value requested via get-value")
+            })
+            .collect();
+        assert_eq!(live.len(), 3, "{live:?}");
+        assert_eq!(*live.iter().min().unwrap(), 5, "{live:?}");
+        assert_eq!(*live.iter().max().unwrap(), 9, "{live:?}");
+    }
+
+    // And contradictions through min/max are still found (min > max over a non-empty set).
+    let bad = format!(
+        "metamodel M {{ entity U {{ n: Int }} }}\n{}{}",
+        rule("m.some", "M", "assert count(u: U) >= 1"),
+        rule(
+            "m.contra",
+            "M",
+            "assert min(u.n for u: U) > max(u.n for u: U)"
+        )
+    );
+    let report = analyze_model(&l0_model(&bad), VerificationLevel::L0, &cfg(4)).unwrap();
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.kind == FindingKind::GlobalUnsat),
+        "{report:#?}"
+    );
+}

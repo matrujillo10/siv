@@ -1,0 +1,24 @@
+[package]
+name = "siv-extract-k8s"
+version = "0.1.0"
+description = "siv-stdlib Infra extractor: Kubernetes manifests (saphyr) into Fact IR with canonical k8s:<namespace>/<kind>/<name> IDs"
+license = "Apache-2.0"
+
+[extractor]
+schema = "schema.siv"
+# `directory`, not `per_file`: Service selectors, Ingress backends, RoleBindings and the other
+# references are resolved across the files of a target, so a change in any file must re-extract
+# the whole target (ADR-012 amendment 1). See README.md.
+cache_scope = "directory"
+file_patterns = ["**/*.yaml", "**/*.yml"]
+command = ["siv-extract-k8s"]
+blind_spots = [
+    "Only plain YAML manifests are read: Helm templates, Jsonnet, CUE and other generated manifests must be rendered first. A template that is not valid YAML, or whose identity, image or reference values still contain `{{`, fails the run; a quoted template action inside a value the extractor does not read (ConfigMap data, annotations, args) is not detected",
+    "Kustomize is not applied: `kustomization.yaml` and `kustomize.config.k8s.io` documents are skipped and counted, but bases, overlays and patches are read as ordinary objects. Strategic-merge patches and overlay copies repeat object IDs, so keep them out of the target or exclude them with the `exclude` option",
+    "Only Deployment, StatefulSet, DaemonSet, Job, CronJob, Pod (k8s.Workload), Service, Ingress, ConfigMap, Secret, NetworkPolicy, ServiceAccount, Role/ClusterRole, RoleBinding/ClusterRoleBinding, HorizontalPodAutoscaler, PodDisruptionBudget and Namespace have typed attributes; every other kind (ReplicaSet, PersistentVolumeClaim, CRD instances, a CRD's own Service in another API group) is a k8s.Object with identity attributes only",
+    "Objects are identified by namespace, kind and name; the API group is not part of the ID, so two kinds with the same name in different groups collide and fail the run as a duplicate",
+    "A namespace comes from metadata.namespace or the `default_namespace` option; a namespace applied outside the manifests (`kubectl -n`, kustomize `namespace:`, Helm release) is not known. A custom kind is namespaced unless a CRD in the same target, or the `cluster_scoped_kinds` option, says otherwise",
+    "References and selectors are resolved only among the objects of one target; an object that lives elsewhere (another target, the cluster, a built-in such as the cluster-admin role or the default ServiceAccount) gets no relation and is counted in `unresolved_refs`",
+    "Annotations, Secret and ConfigMap values, container command, args and env values, volumeClaimTemplates, affinity, tolerations, probes' details and admission-time mutation (defaulting, webhooks, Pod Security Admission) are not modelled",
+    "Only literal label selectors are evaluated (matchLabels and matchExpressions); Service selectors match the labels of a workload's pod template, not live pods",
+]

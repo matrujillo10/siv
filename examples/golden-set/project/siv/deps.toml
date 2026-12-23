@@ -1,0 +1,11 @@
+[rulesets]
+multi-tenant = { path = "../../packages/multi-tenant" }
+retention = { path = "../../packages/retention" }
+timeout-chain = { path = "../../packages/timeout-chain" }
+
+[presets]
+postgres-multi-tenant = { path = "../../packages/postgres-multi-tenant-preset" }
+
+[extractors]
+siv-extract-sql = { path = "../../../../stdlib/sql" }
+topology-json-extractor = { path = "../../extractors/topology-json-extractor" }

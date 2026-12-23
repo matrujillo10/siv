@@ -1,0 +1,9 @@
+rule m.no_write_touch
+  core: forall op: M.Op. forall r: M.Row. not (M.Op.touches(op, r) and (op.kind == M.Kind.Write))
+
+rule m.forbid_with_when
+  core: forall op: M.Op. ((op.kind == M.Kind.Write) -> not (exists r: M.Row. (M.Op.touches(op, r) and (r.id < 0))))
+
+rule m.forbid_or
+  core: forall op: M.Op. not ((op.name == "drop") or (op.name == "truncate"))
+

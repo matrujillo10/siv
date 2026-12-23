@@ -1,0 +1,8 @@
+<h1 id="siv-python-sdk-sdkpython">Write a Python extractor</h1>
+<p class="lead">Use Python 3.10+ and the standard library. Copy the SDK helper you need next to your extractor.</p>
+<h2 id="siv_extractorpy">Handle one file at a time</h2>
+<p><code>siv_extractor.py</code> reads the host payload. In your handler, parse the supplied file and emit facts with <code>ctx.entity</code> and <code>ctx.relation</code>.</p>
+<p>Propagate the return code from your entry point. This excerpt assumes you have imported the helpers and defined <code>handle_file</code>.</p>
+<div class="code" data-lang="python"><pre tabindex="0" role="group" aria-label="Extractor entry point"><code>if __name__ == &quot;__main__&quot;:
+    sys.exit(run_extractor(handle_file))</code></pre></div>
+<p class="note">Read only files in <code>targets[].files</code>. Changes to unlisted files can leave cached facts stale.</p>

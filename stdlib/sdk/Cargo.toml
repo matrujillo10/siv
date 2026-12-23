@@ -1,0 +1,11 @@
+[package]
+name = "siv-extractor-sdk"
+description = "Payload v1 reader and fail-closed Fact IR emitter for siv-stdlib Rust extractors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+siv-ir.workspace = true

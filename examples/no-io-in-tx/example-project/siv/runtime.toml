@@ -1,0 +1,5 @@
+# The extractor comes from a path dependency outside this project's root, so running it
+# requires explicit consent (ADR-012): review extractors/python-transactions, then keep this.
+[extractors.python-transactions]
+targets = ["app"]
+trusted = true

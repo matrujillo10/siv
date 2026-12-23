@@ -1,0 +1,8 @@
+ruleset shop {
+  use infra.no_privileged_containers
+  use infra.run_as_non_root
+  use infra.images_pinned(require_digest: true)
+  use infra.resources_set
+  use infra.serving_workloads_have_readiness_probe
+  use infra.services_select_workloads
+}

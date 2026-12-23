@@ -1,0 +1,9 @@
+rule m.physical_only_in_archive
+  core: forall t: M.Table. ((t.policy == M.Policy.Physical) -> (t.schema == "archive"))
+
+rule m.chained
+  core: forall t: M.Table. ((t.archived == true) -> ((t.policy == M.Policy.Soft) -> (t.schema != "live")))
+
+rule m.or_binds_tighter
+  core: forall t: M.Table. (((t.archived == true) or (t.schema == "archive")) -> (t.policy == M.Policy.Soft))
+

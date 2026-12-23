@@ -1,0 +1,12 @@
+rule m.policy_required
+  core: forall t: M.Table. has(t.policy)
+
+rule m.ttl_with_policy
+  core: forall t: M.Table. (has(t.ttl_days) -> ((has(t.policy) and (t.policy == M.Policy.Soft)) and (t.ttl_days > 0)))
+
+rule m.has_comparisons
+  core: forall t: M.Table. forall c: M.Col. (((has(t.policy) and has(t.ttl_days)) and ((has(t.policy) and has(c.nullable)) or (not has(t.policy) and not has(c.nullable)))) and ((has(t.archived) and not has(c.nullable)) or (not has(t.archived) and has(c.nullable))))
+
+rule m.optional_bool
+  core: forall t: M.Table. ((t.archived == true) or not has(t.archived))
+

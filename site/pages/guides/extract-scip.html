@@ -1,0 +1,6 @@
+<h1 id="siv-extract-scip">Read a SCIP index</h1>
+<p class="lead">Generate indexes for the revision you are checking. The extractor reads the supplied <code>.scip</code> files and never runs an indexer.</p>
+<h2 id="using-it">Match the project layout</h2>
+<p>Use <code>scip-python</code>, <code>scip-typescript</code> or <code>scip-go</code>. Keep each index in the directory where you generated it. Use that directory as a target.</p>
+<h2 id="blind-spots">What counts as a call?</h2>
+<p>A reference to a function inside another function can count as a call even if the code only passes it as an argument. Inspect the source before changing a dependency.</p>

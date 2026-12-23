@@ -1,0 +1,6 @@
+{
+  "kind": "Ingress",
+  "name": "billing-ingress",
+  "timeout_ms": 10000,
+  "exposes": "billing-gateway"
+}

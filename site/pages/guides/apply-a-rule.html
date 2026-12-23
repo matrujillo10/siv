@@ -1,0 +1,15 @@
+<h1 id="no-external-io-inside-database-transactions">Apply the transaction rule</h1>
+<p class="lead">Adapt these four files from the <a href="repo:examples/no-io-in-tx/example-project/siv">shop project</a>.</p>
+<h2 id="applying-it-to-your-project">Connect your Python project</h2>
+<dl>
+<dt><a href="repo:examples/no-io-in-tx/example-project/siv/deps.toml"><code>deps.toml</code></a></dt><dd>Declare the rule package and extractor. Resolve local paths from the directory containing this file.</dd>
+<dt><a href="repo:examples/no-io-in-tx/example-project/siv/runtime.toml"><code>runtime.toml</code></a></dt><dd>Point <code>targets</code> at a directory containing both caller and callee. Review external extractor code before setting <code>trusted = true</code>.</dd>
+<dt><a href="repo:examples/no-io-in-tx/example-project/siv/binder.siv"><code>binder.siv</code></a></dt><dd>Map Python callables, hooks and calls into the Execution model.</dd>
+<dt><a href="repo:examples/no-io-in-tx/example-project/siv/ruleset.siv"><code>ruleset.siv</code></a></dt><dd>Select <code>reliability.no_io_in_tx</code>.</dd>
+</dl>
+<h2 id="tests">Test a known violation first</h2>
+<p>With the CLI on your path, run these commands from your configured project root.</p>
+<div class="code" data-lang="bash"><pre tabindex="0" role="group" aria-label="Check coverage and inspect facts"><code>siv run --strict-coverage
+siv facts --stats</code></pre></div>
+<p>If a known in-transaction upload passes, check your <a href="extract-python.html">targets, wrappers and hooks</a>. A nonzero count alone cannot confirm that the call was resolved.</p>
+<p><a href="apply-a-rule-reference.html#tests">Run the package and extractor tests</a></p>

@@ -1,0 +1,3 @@
+image:
+  repository: registry.example.com/shop
+  tag: "1.0.0"

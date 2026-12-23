@@ -1,0 +1,7 @@
+ruleset taskboard {
+  use data.tenant_column
+  use data.rls_enabled(require_force: true)
+  use data.rls_has_policy
+  use data.primary_key
+  use data.foreign_key_indexed
+}

@@ -1,0 +1,17 @@
+[package]
+name = "topology-json-extractor"
+version = "0.1.0"
+description = "Zero-dependency reference external extractor (stdlib json) parsing service/gateway/ingress JSON topology configs into pure topology Fact IR"
+license = "Apache-2.0"
+
+[extractor]
+schema = "schema.siv"
+cache_scope = "per_file"
+file_patterns = ["**/*.json"]
+command = ["python3", "-B", "src/extract.py"]
+blind_spots = [
+    "Only JSON objects with kind Deployment, Service, or Ingress are mapped (single object or top-level array of objects); other kinds are ignored",
+    "Only name (or metadata.name), tier, timeout_ms, fronts (on Service), and exposes (on Ingress) are read (top level or under spec)",
+    "Cross-file references in fronts/exposes are not validated against declared entities; missing targets remain dangling relation endpoints",
+    "Non-integer timeout_ms scalars are passed through with their JSON type so the host's data-quality check reports them against schema Int",
+]

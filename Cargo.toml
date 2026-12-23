@@ -1,0 +1,50 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/siv-ir",
+    "crates/siv-lang",
+    "crates/siv-pkg",
+    "crates/siv-process",
+    "crates/siv-solver",
+    "crates/siv-store",
+    "crates/siv-runner",
+    "crates/siv-l2",
+    "crates/siv-cli",
+    "stdlib/sdk",
+    "stdlib/k8s",
+    "stdlib/sql",
+    "stdlib/scip",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+repository = "https://github.com/matrujillo10/siv"
+
+[workspace.dependencies]
+clap = { version = "4.5", features = ["derive"] }
+rusqlite = { version = "0.32", features = ["bundled", "functions"] }
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "2.0"
+toml = "0.8"
+wasmtime = "27"
+wasmtime-wasi = "27"
+
+siv-ir = { path = "crates/siv-ir" }
+siv-lang = { path = "crates/siv-lang" }
+siv-pkg = { path = "crates/siv-pkg" }
+siv-process = { path = "crates/siv-process" }
+siv-solver = { path = "crates/siv-solver" }
+siv-store = { path = "crates/siv-store" }
+siv-runner = { path = "crates/siv-runner" }
+siv-l2 = { path = "crates/siv-l2" }
+siv-extractor-sdk = { path = "stdlib/sdk" }
+
+# Hashing the extractor executable (10-30 MB) on every `siv run` is the one hot loop of the host:
+# optimise the digest crate even in dev/test builds so the warm run stays fast there too.
+[profile.dev.package.sha2]
+opt-level = 3

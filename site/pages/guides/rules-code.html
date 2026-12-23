@@ -1,0 +1,8 @@
+<h1 id="siv-stdlib-code">Check code structure</h1>
+<p class="lead">Find forbidden imports and function references, import cycles and ports without implementations in Python, TypeScript or Go indexes.</p>
+<h2 id="example">When the domain imports an adapter</h2>
+<p>Orderdesk forbids imports from <code>orderdesk.domain</code> into <code>orderdesk.adapters</code>. The services module imports the SQL repository directly.</p>
+<p><a href="repo:stdlib/rulesets/code/docs/layer_isolation.md">Read the rule and fix</a></p>
+<h2 id="project">Try the example</h2>
+<p><a href="repo:stdlib/examples/code/README.md">Project walkthrough</a> · <a href="repo:stdlib/examples/code/siv/ruleset.siv">Active rules</a> · <a href="repo:stdlib/examples/code/siv/binder.siv">Binder</a></p>
+<p class="note">Set the actual namespace prefixes for each layer. Regenerate the SCIP index for the revision under review. A stale index describes older code.</p>

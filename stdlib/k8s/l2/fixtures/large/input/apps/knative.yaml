@@ -1,0 +1,11 @@
+# A Knative "Service" is not the core Service: it is modelled as a generic Object.
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: hello
+  namespace: apps
+spec:
+  template:
+    spec:
+      containers:
+        - image: example.com/hello

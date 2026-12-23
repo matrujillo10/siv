@@ -1,0 +1,17 @@
+// Maps the raw facts of `siv-extract-k8s` (metamodel `k8s`, stdlib/k8s) onto the `Infra`
+// metamodel of `siv-stdlib-infra` (stdlib/rulesets/infra).
+//
+// Relation sources are the QUALIFIED raw names the extractor emits (`k8s.Workload.has_container`);
+// a short `Workload.has_container` would not bind.
+//
+// Nothing is `unclassified`-checked: the extractor also emits Ingress, ConfigMap, RBAC objects
+// and so on, which no rule of this ruleset reads. Add an `unclassified k8s.<Type> => ...` line in
+// your own binder if you want a policy for those.
+binder infra_k8s {
+  bind workloads: k8s.Workload as Infra.Workload
+  bind containers: k8s.Container as Infra.Container
+  bind services: k8s.Service as Infra.Service
+
+  bind relation k8s.Workload.has_container as Infra.Workload.has_container
+  bind relation k8s.Service.selects as Infra.Service.selects
+}

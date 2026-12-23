@@ -1,0 +1,7 @@
+scenario tenant_column_missing on Data expect fail {
+  TenantScoped tasks { name: "tasks", schema: "public", rls_enabled: true, rls_forced: true, has_primary_key: true }
+  Column id_col { name: "id", nullable: false }
+  Policy p { name: "tenant_isolation" }
+  tasks.has_column(id_col)
+  tasks.has_policy(p)
+}

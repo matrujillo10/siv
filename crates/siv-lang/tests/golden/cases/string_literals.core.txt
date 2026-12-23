@@ -1,0 +1,12 @@
+rule m.dotted_strings
+  core: forall f: M.File. (((f.path != "M.Mode.A") and (f.path != "a.b.c")) and (f.path != "v1.2"))
+
+rule m.escapes
+  core: forall f: M.File. (((f.path != "say \"hi\"") and (f.path != "back\\slash")) and (f.path != "line\nbreak\ttab"))
+
+rule m.in_lists
+  core: forall f: M.File. ((((f.path == "x.y") or (f.path == "z")) and ((f.size == -1) or (f.size == 0) or (f.size == 1))) and or((f.ro == true)))
+
+rule m.single_in
+  core: forall f: M.File. (or((f.size == 7)) or or((f.path == "only")))
+

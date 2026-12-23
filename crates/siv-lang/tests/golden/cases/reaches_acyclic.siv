@@ -1,0 +1,45 @@
+// reaches with and without avoiding, acyclic (desugared with a generated variable), subsets.
+metamodel Sys {
+  entity Node { name: String }
+  subset PublicEndpoint of Node
+  subset PiiStore of Node
+  subset AuthGuard of Node
+  relation Node.calls(Node)
+  relation Node.depends(Node)
+}
+
+rule sys.no_unauth_pii on Sys {
+  summary "No public endpoint reaches PII storage unguarded"
+  docs "d.md"
+  invariant {
+    for ep: PublicEndpoint, store: PiiStore
+    forbid ep.reaches(store, via: calls, avoiding: AuthGuard)
+  }
+}
+
+rule sys.reachable_plain on Sys {
+  summary "reaches without avoiding"
+  docs "d.md"
+  invariant {
+    for a: Node, b: Node
+    when a.name == "entry" and b.name == "db"
+    assert a.reaches(b, via: depends)
+  }
+}
+
+rule sys.acyclic_calls on Sys {
+  summary "Call graph is acyclic"
+  docs "d.md"
+  invariant {
+    assert acyclic(calls)
+  }
+}
+
+rule sys.acyclic_and_reach on Sys {
+  summary "acyclic combined with other atoms (fresh variable numbering)"
+  docs "d.md"
+  invariant {
+    for n: Node
+    assert acyclic(calls) and acyclic(depends) and not n.reaches(n, via: calls)
+  }
+}

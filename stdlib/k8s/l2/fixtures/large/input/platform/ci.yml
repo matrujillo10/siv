@@ -1,0 +1,4 @@
+# Not Kubernetes: no apiVersion, no kind.
+stages: [build, test]
+build:
+  script: ["make"]

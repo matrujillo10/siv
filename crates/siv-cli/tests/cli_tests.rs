@@ -1,0 +1,3719 @@
+use std::path::PathBuf;
+use std::process::Command;
+
+fn siv_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_siv"))
+}
+
+fn golden_project() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/golden-set/project")
+}
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+/// Directory holding `siv-extract-sql` next to `siv` in the target directory.
+/// `cargo test --workspace` builds it; running only `-p siv-cli` does not, so build it then.
+fn siv_extract_sql_dir() -> PathBuf {
+    let dir = siv_bin().parent().unwrap().to_path_buf();
+    let bin = dir.join(format!("siv-extract-sql{}", std::env::consts::EXE_SUFFIX));
+    if !bin.is_file() {
+        let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+        cmd.args(["build", "--locked", "-p", "siv-extract-sql"]);
+        if !cfg!(debug_assertions) {
+            cmd.arg("--release");
+        }
+        let status = cmd
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .status()
+            .expect("failed to build siv-extract-sql");
+        assert!(status.success(), "cannot build siv-extract-sql");
+    }
+    assert!(
+        bin.is_file(),
+        "siv-extract-sql not found in {}",
+        dir.display()
+    );
+    dir
+}
+
+fn path_with(dir: &std::path::Path) -> std::ffi::OsString {
+    let mut paths = vec![dir.to_path_buf()];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    std::env::join_paths(paths).unwrap()
+}
+
+fn require_z3() -> bool {
+    if std::env::var("SIV_SKIP_Z3").as_deref() == Ok("1") {
+        eprintln!("SKIPPED: SIV_SKIP_Z3=1 set");
+        return false;
+    }
+    let available = Command::new("z3")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !available {
+        panic!(
+            "z3 binary not found in PATH (install z3, or set SIV_SKIP_Z3=1 to explicitly skip solver tests locally)"
+        );
+    }
+    true
+}
+
+#[test]
+fn cli_binder_resolved_human_and_json() {
+    let out = Command::new(siv_bin())
+        .args([
+            "--project",
+            golden_project().to_str().unwrap(),
+            "binder",
+            "--resolved",
+        ])
+        .output()
+        .expect("failed to execute siv");
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("Resolved Binder: acme_billing"));
+    assert!(stdout.contains("postgres_multi_tenant.default_tables"));
+    assert!(stdout.contains("Shared read-only reference catalogs"));
+    assert!(stdout.contains("StorageAsset.PurgeJob.purges  ==>  DataModel.Operation.deletes"));
+
+    let json_out = Command::new(siv_bin())
+        .args([
+            "--project",
+            golden_project().to_str().unwrap(),
+            "--format",
+            "json",
+            "binder",
+            "--resolved",
+        ])
+        .output()
+        .expect("failed to execute siv");
+    assert_eq!(json_out.status.code(), Some(0));
+    let parsed: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    assert_eq!(parsed["name"], "acme_billing");
+    assert_eq!(parsed["bindings"].as_array().unwrap().len(), 6);
+}
+
+#[test]
+fn cli_init_scaffolds_project_and_updates_gitignore() {
+    let tmp = std::env::temp_dir().join(format!("siv_init_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let out = Command::new(siv_bin())
+        .args(["--project", tmp.to_str().unwrap(), "init"])
+        .output()
+        .expect("failed to execute siv init");
+    assert_eq!(out.status.code(), Some(0));
+
+    assert!(tmp.join("siv/deps.toml").is_file());
+    assert!(tmp.join("siv/runtime.toml").is_file());
+    assert!(tmp.join("siv/ruleset.siv").is_file());
+    assert!(tmp.join("siv/binder.siv").is_file());
+    assert!(tmp.join("siv/exceptions.siv").is_file());
+
+    let gitignore = std::fs::read_to_string(tmp.join(".gitignore")).unwrap();
+    assert!(gitignore.contains(".siv/"));
+
+    // Running `siv binder --resolved` on a freshly initialized project succeeds with exit 0
+    let out2 = Command::new(siv_bin())
+        .args(["--project", tmp.to_str().unwrap(), "binder", "--resolved"])
+        .output()
+        .expect("failed to execute siv binder");
+    assert_eq!(out2.status.code(), Some(0));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_missing_project_returns_exit_code_3() {
+    let tmp = std::env::temp_dir().join(format!("siv_missing_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let out = Command::new(siv_bin())
+        .args(["--project", tmp.to_str().unwrap(), "binder", "--resolved"])
+        .output()
+        .expect("failed to execute siv");
+    assert_eq!(out.status.code(), Some(3));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_verify_l1_l0_and_can_exist() {
+    if !require_z3() {
+        return;
+    }
+    // 1. L1 verify on Golden Set project -> exit 0
+    let out = Command::new(siv_bin())
+        .args([
+            "--project",
+            golden_project().to_str().unwrap(),
+            "verify",
+            "--strict",
+            "--scope",
+            "4",
+        ])
+        .output()
+        .expect("failed to execute siv verify");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("[L1 (Composed) PASS]"));
+
+    // 2. L0 verify inside a single ruleset package -> exit 0
+    let pkg = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/golden-set/packages/multi-tenant");
+    let out_l0 = Command::new(siv_bin())
+        .args(["--project", pkg.to_str().unwrap(), "verify", "--scope", "4"])
+        .output()
+        .expect("failed to execute siv verify L0");
+    assert_eq!(out_l0.status.code(), Some(0));
+    let stdout_l0 = String::from_utf8(out_l0.stdout).unwrap();
+    assert!(stdout_l0.contains("[L0 (Intrinsic) PASS]"));
+
+    // 3. --can-exist on inverted_timeouts.siv -> exit 1 with blocking core
+    let bad_sc = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/golden-set/packages/timeout-chain/l2/negative/inverted_timeouts.siv");
+    let out_ce = Command::new(siv_bin())
+        .args([
+            "--project",
+            golden_project().to_str().unwrap(),
+            "verify",
+            "--scope",
+            "4",
+            "--can-exist",
+            bad_sc.to_str().unwrap(),
+        ])
+        .output()
+        .expect("failed to execute siv verify --can-exist");
+    assert_eq!(out_ce.status.code(), Some(1));
+    let stdout_ce = String::from_utf8(out_ce.stdout).unwrap();
+    assert!(stdout_ce.contains("[CAN-EXIST BLOCKED]"));
+    assert!(stdout_ce.contains("rule:timeout_chain.ordered"));
+}
+
+#[test]
+fn cli_ingest_run_and_emit_rules_check_workflow() {
+    // Use an isolated temp copy of the golden-set project so `.siv/cache/facts.db` and `rules.siv.md` stay clean
+    let tmp = std::env::temp_dir().join(format!("siv_slice3_e2e_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let proj_dir = tmp.join("project");
+    std::fs::create_dir_all(proj_dir.join("siv")).unwrap();
+    std::fs::create_dir_all(proj_dir.join("services/billing")).unwrap();
+
+    // Point deps.toml at absolute path of golden-set packages
+    let pkgs_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/golden-set/packages")
+        .canonicalize()
+        .unwrap();
+    let deps_toml = format!(
+        "[rulesets]\nmulti-tenant = {{ path = \"{}/multi-tenant\" }}\nretention = {{ path = \"{}/retention\" }}\ntimeout-chain = {{ path = \"{}/timeout-chain\" }}\n\n[presets]\npostgres-multi-tenant = {{ path = \"{}/postgres-multi-tenant-preset\" }}\n",
+        pkgs_dir.display(),
+        pkgs_dir.display(),
+        pkgs_dir.display(),
+        pkgs_dir.display(),
+    );
+    std::fs::write(proj_dir.join("siv/deps.toml"), deps_toml).unwrap();
+    // Manual-ingest workflow has no CLI extractors configured in runtime.toml
+    std::fs::write(proj_dir.join("siv/runtime.toml"), "").unwrap();
+    for f in ["ruleset.siv", "binder.siv", "exceptions.siv"] {
+        std::fs::copy(
+            golden_project().join("siv").join(f),
+            proj_dir.join("siv").join(f),
+        )
+        .unwrap();
+    }
+    std::fs::copy(
+        golden_project().join("services/billing/siv.binder.siv"),
+        proj_dir.join("services/billing/siv.binder.siv"),
+    )
+    .unwrap();
+
+    // 1. Ingest compliant Fact IR JSONL
+    let facts_path = tmp.join("facts.jsonl");
+    std::fs::write(
+        &facts_path,
+        concat!(
+            "{\"kind\":\"entity\",\"id\":\"sql:public.invoices\",\"type\":\"sql.Table\",\"attrs\":{\"name\":\"invoices\",\"schema\":\"public\",\"rls_enabled\":false,\"rls_forced\":false,\"has_primary_key\":true},\"source_file\":\"db/001.sql\",\"line\":3}\n",
+            "{\"kind\":\"entity\",\"id\":\"sql:public.invoices.org_id\",\"type\":\"sql.Column\",\"attrs\":{\"name\":\"org_id\",\"data_type\":\"text\",\"nullable\":false,\"has_default\":false,\"primary_key\":false,\"unique\":false,\"indexed\":true},\"source_file\":\"db/001.sql\",\"line\":4}\n",
+            "{\"kind\":\"relation\",\"name\":\"sql.Table.columns\",\"from\":\"sql:public.invoices\",\"to\":\"sql:public.invoices.org_id\",\"source_file\":\"db/001.sql\",\"line\":4}\n",
+        ),
+    )
+    .unwrap();
+
+    let ing = Command::new(siv_bin())
+        .args([
+            "--project",
+            proj_dir.to_str().unwrap(),
+            "ingest",
+            facts_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(ing.status.code(), Some(0));
+
+    // 2. `siv run --static` passes (exit 0)
+    let run_ok = Command::new(siv_bin())
+        .args(["--project", proj_dir.to_str().unwrap(), "run", "--static"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        run_ok.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run_ok.stdout),
+        String::from_utf8_lossy(&run_ok.stderr)
+    );
+    let run_stdout = String::from_utf8(run_ok.stdout).unwrap();
+    assert!(run_stdout.contains("pass=4 fail=0"));
+
+    // 3. `siv emit-rules --check` fails before generation (exit 1), succeeds after `siv emit-rules` (exit 0)
+    let check_stale = Command::new(siv_bin())
+        .args([
+            "--project",
+            proj_dir.to_str().unwrap(),
+            "emit-rules",
+            "--check",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(check_stale.status.code(), Some(1));
+
+    let emit = Command::new(siv_bin())
+        .args(["--project", proj_dir.to_str().unwrap(), "emit-rules"])
+        .output()
+        .unwrap();
+    assert_eq!(emit.status.code(), Some(0));
+    let rules_md = std::fs::read_to_string(proj_dir.join("rules.siv.md")).unwrap();
+    assert!(rules_md.contains("`column_name = \"org_id\"`"));
+    assert!(rules_md.contains("Shared read-only reference catalogs"));
+    assert!(rules_md.contains("Required by retention.purge_expired policy"));
+
+    let check_fresh = Command::new(siv_bin())
+        .args([
+            "--project",
+            proj_dir.to_str().unwrap(),
+            "emit-rules",
+            "--check",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(check_fresh.status.code(), Some(0));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_test_l2_certifies_timeout_chain_in_configured_mode() {
+    if !require_z3() {
+        return;
+    }
+    let pkg = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/golden-set/packages/timeout-chain");
+    // `test-l2` persists certification artifacts under `<project>/.siv/cache/l2/`: use a scratch project.
+    let scratch = std::env::temp_dir().join(format!("siv_test_l2_scratch_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let out = Command::new(siv_bin())
+        .args([
+            "--project",
+            scratch.to_str().unwrap(),
+            "test-l2",
+            pkg.to_str().unwrap(),
+        ])
+        .output()
+        .expect("failed to run siv test-l2");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("[L2 CERTIFIED] ruleset='timeout-chain'"));
+    assert!(stdout.contains("positive/valid_timeouts (expected=PASS, actual=PASS)"));
+    assert!(stdout.contains("negative/inverted_timeouts (expected=FAIL, actual=FAIL)"));
+    assert!(stdout.contains("FP=0, FN=0, ERR=0"));
+    if pkg
+        .join("backends/wasm-timeout-checker/backend.toml")
+        .is_file()
+    {
+        assert!(stdout.contains("wasm-timeout-checker"));
+        assert!(stdout.contains("tier=differential"), "{stdout}");
+        assert_eq!(artifact_files(&scratch).len(), 1);
+    } else {
+        assert!(stdout.contains("declarative:timeout_chain.ordered"));
+        assert!(stdout.contains("tier=declarative_exact"), "{stdout}");
+        assert!(!stdout.contains("wasm-timeout-checker"));
+        assert!(artifact_files(&scratch).is_empty());
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn cli_test_l2_certifies_external_reference_extractors() {
+    let root = repo_root();
+    let sql_path = path_with(&siv_extract_sql_dir());
+    let scratch =
+        std::env::temp_dir().join(format!("siv_l2_ext_extractors_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+
+    // 1. stdlib/sql (siv-extract-sql, directory cache_scope, small/medium/large fixtures)
+    let sql_out = Command::new(siv_bin())
+        .env("PATH", &sql_path)
+        .args([
+            "--project",
+            scratch.to_str().unwrap(),
+            "test-l2",
+            root.join("stdlib/sql").to_str().unwrap(),
+        ])
+        .output()
+        .expect("failed running siv test-l2 on stdlib/sql");
+    assert_eq!(
+        sql_out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&sql_out.stdout),
+        String::from_utf8_lossy(&sql_out.stderr)
+    );
+    let sql_stdout = String::from_utf8(sql_out.stdout).unwrap();
+    assert!(sql_stdout.contains("[L2 CERTIFIED] extractor='siv-extract-sql'"));
+    assert!(sql_stdout.contains("[fixture PASS] small"));
+    assert!(sql_stdout.contains("[fixture PASS] medium"));
+    assert!(sql_stdout.contains("[fixture PASS] large"));
+
+    // 2. topology-json-extractor (per_file cache_scope + automatic incremental determinism)
+    let topo_out = Command::new(siv_bin())
+        .args([
+            "--project",
+            scratch.to_str().unwrap(),
+            "test-l2",
+            root.join("examples/golden-set/extractors/topology-json-extractor")
+                .to_str()
+                .unwrap(),
+        ])
+        .output()
+        .expect("failed running siv test-l2 on topology-json-extractor");
+    assert_eq!(
+        topo_out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&topo_out.stdout),
+        String::from_utf8_lossy(&topo_out.stderr)
+    );
+    let topo_stdout = String::from_utf8(topo_out.stdout).unwrap();
+    assert!(topo_stdout.contains("[L2 CERTIFIED] extractor='topology-json-extractor'"));
+    assert!(topo_stdout.contains("[incremental determinism] PASS"));
+
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn cli_full_v0_golden_set_end_to_end_without_manual_jsonl() {
+    let sql_path = path_with(&siv_extract_sql_dir());
+    let tmp = std::env::temp_dir().join(format!("siv_slice5_e2e_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let proj = tmp.join("project");
+    for sub in ["siv", "services/billing", "db/migrations", "topology"] {
+        std::fs::create_dir_all(proj.join(sub)).unwrap();
+    }
+
+    let root = repo_root();
+    let gs_root = root.join("examples/golden-set");
+
+    // Write deps.toml pointing to absolute Golden Set packages & external extractors
+    let deps_toml = format!(
+        "[rulesets]\nmulti-tenant = {{ path = \"{0}/packages/multi-tenant\" }}\nretention = {{ path = \"{0}/packages/retention\" }}\ntimeout-chain = {{ path = \"{0}/packages/timeout-chain\" }}\n\n[presets]\npostgres-multi-tenant = {{ path = \"{0}/packages/postgres-multi-tenant-preset\" }}\n\n[extractors]\nsiv-extract-sql = {{ path = \"{1}/stdlib/sql\" }}\ntopology-json-extractor = {{ path = \"{0}/extractors/topology-json-extractor\" }}\n",
+        gs_root.display(),
+        root.display(),
+    );
+    std::fs::write(proj.join("siv/deps.toml"), deps_toml).unwrap();
+    for rel in [
+        "siv/runtime.toml",
+        "siv/ruleset.siv",
+        "siv/binder.siv",
+        "siv/exceptions.siv",
+        "services/billing/siv.binder.siv",
+        "db/migrations/001_init.sql",
+        "db/migrations/002_customers.sql",
+        "topology/worker.json",
+        "topology/gateway.json",
+        "topology/ingress.json",
+        "rules.siv.md",
+    ] {
+        std::fs::copy(golden_project().join(rel), proj.join(rel)).unwrap();
+    }
+
+    // 1. L1 verify -> exit 0
+    if require_z3() {
+        let ver = Command::new(siv_bin())
+            .args([
+                "--project",
+                proj.to_str().unwrap(),
+                "verify",
+                "--strict",
+                "--scope",
+                "4",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(ver.status.code(), Some(0));
+    }
+
+    // 2. Full `siv run --static` with ZERO manual JSONL -> extracts SQL + JSON topology, runs the configured backends -> exit 0
+    let run1 = Command::new(siv_bin())
+        .env("PATH", &sql_path)
+        .args(["--project", proj.to_str().unwrap(), "run", "--static"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        run1.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run1.stdout),
+        String::from_utf8_lossy(&run1.stderr)
+    );
+    let out1 = String::from_utf8(run1.stdout).unwrap();
+    assert!(out1.contains("pass=4 fail=0"));
+
+    // 2b. The programmatic WASM Back-end is `uncertified` until `siv test-l2` certifies it in this
+    // project; the aggregate tier is the minimum over declarative_exact + the WASM Back-end.
+    if require_z3() {
+        let tier_of = |proj: &std::path::Path| -> String {
+            let out = Command::new(siv_bin())
+                .env("PATH", &sql_path)
+                .args([
+                    "--project",
+                    proj.to_str().unwrap(),
+                    "--format",
+                    "json",
+                    "run",
+                    "--static",
+                ])
+                .output()
+                .unwrap();
+            let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(out.status.code(), Some(0), "{report}");
+            verdict_of(&report, "timeout_chain.ordered")["l2_tier"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let pkg = gs_root.join("packages/timeout-chain");
+        let active = pkg
+            .join("backends/wasm-timeout-checker/backend.toml")
+            .is_file();
+        let (before, after) = if active {
+            ("uncertified", "differential")
+        } else {
+            ("declarative_exact", "declarative_exact")
+        };
+        assert_eq!(tier_of(&proj), before);
+        let (code, out) = test_l2(&proj, &pkg);
+        assert_eq!(code, Some(0), "{out}");
+        assert_eq!(tier_of(&proj), after);
+    }
+
+    // 3. `siv emit-rules --check` -> exit 0
+    let chk = Command::new(siv_bin())
+        .args(["--project", proj.to_str().unwrap(), "emit-rules", "--check"])
+        .output()
+        .unwrap();
+    assert_eq!(chk.status.code(), Some(0));
+
+    // 4. Add an unclassified SQL table (`analytics.raw_events`) -> exit 2 (`unclassified sql.Table => fail`)
+    let extra_sql = proj.join("db/migrations/003_unclassified.sql");
+    std::fs::write(&extra_sql, "CREATE TABLE analytics.raw_events (id INT);\n").unwrap();
+    let run_unclass = Command::new(siv_bin())
+        .env("PATH", &sql_path)
+        .args(["--project", proj.to_str().unwrap(), "run", "--static"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        run_unclass.status.code(),
+        Some(2),
+        "expected exit 2 on unclassified table, stdout: {}",
+        String::from_utf8_lossy(&run_unclass.stdout)
+    );
+    std::fs::remove_file(&extra_sql).unwrap();
+
+    // 5. Break worker timeout (5000ms >= 3000ms gateway) -> exit 1 in either mode
+    std::fs::write(
+        proj.join("topology/worker.json"),
+        "{\n  \"kind\": \"Deployment\",\n  \"name\": \"billing-worker\",\n  \"tier\": \"worker\",\n  \"timeout_ms\": 5000\n}\n",
+    )
+    .unwrap();
+    let run_fail = Command::new(siv_bin())
+        .env("PATH", &sql_path)
+        .args(["--project", proj.to_str().unwrap(), "run", "--static"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        run_fail.status.code(),
+        Some(1),
+        "expected exit 1 on broken timeout chain, stdout: {}",
+        String::from_utf8_lossy(&run_fail.stdout)
+    );
+    let fail_stdout = String::from_utf8(run_fail.stdout).unwrap();
+    assert!(fail_stdout.contains("[FAIL] timeout_chain.ordered"));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_rejects_runtime_typo_and_missing_extractor_and_supports_stats_clear_and_strict_coverage() {
+    let tmp = std::env::temp_dir().join(format!("siv_cfg_honesty_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let proj = tmp.join("project");
+    std::fs::create_dir_all(proj.join("siv")).unwrap();
+    std::fs::create_dir_all(proj.join("services/billing")).unwrap();
+
+    let root = repo_root();
+    let gs_root = root.join("examples/golden-set");
+    let deps_with_ext = format!(
+        "[rulesets]\nmulti-tenant = {{ path = \"{0}/packages/multi-tenant\" }}\n\n[presets]\npostgres-multi-tenant = {{ path = \"{0}/packages/postgres-multi-tenant-preset\" }}\n\n[extractors]\nsiv-extract-sql = {{ path = \"{1}/stdlib/sql\" }}\n",
+        gs_root.display(),
+        root.display(),
+    );
+    std::fs::write(proj.join("siv/deps.toml"), &deps_with_ext).unwrap();
+    std::fs::write(
+        proj.join("siv/ruleset.siv"),
+        "ruleset demo {\n  use multi_tenant.require_column(column_name: \"org_id\")\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("siv/binder.siv"),
+        "binder demo {\n  import preset \"postgres-multi-tenant\"\n}\n",
+    )
+    .unwrap();
+
+    // 1. Typo `[extractor.siv-extract-sql]` in runtime.toml MUST fail with exit 3 (not silent PASS!)
+    std::fs::write(
+        proj.join("siv/runtime.toml"),
+        "[extractor.siv-extract-sql]\ntargets = [\"db\"]\ntrusted = true\n",
+    )
+    .unwrap();
+    let typo_out = Command::new(siv_bin())
+        .args(["--project", proj.to_str().unwrap(), "run", "--static"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        typo_out.status.code(),
+        Some(3),
+        "runtime.toml typo must return exit 3, stdout={}, stderr={}",
+        String::from_utf8_lossy(&typo_out.stdout),
+        String::from_utf8_lossy(&typo_out.stderr)
+    );
+
+    // 2. Extractor in deps.toml omitted from runtime.toml MUST fail with exit 3
+    std::fs::write(proj.join("siv/runtime.toml"), "").unwrap();
+    let missing_rt = Command::new(siv_bin())
+        .args(["--project", proj.to_str().unwrap(), "run", "--static"])
+        .output()
+        .unwrap();
+    assert_eq!(missing_rt.status.code(), Some(3));
+    assert!(
+        String::from_utf8_lossy(&missing_rt.stderr).contains("no [extractors.siv-extract-sql]")
+    );
+
+    // 3. Remove extractor from deps.toml so 0 entities exist:
+    //    - default `siv run` -> PASS annotated with `0 entities`
+    //    - `siv run --strict-coverage` -> exit 2 (blocking NO_EVIDENCE)
+    let deps_no_ext = format!(
+        "[rulesets]\nmulti-tenant = {{ path = \"{0}/packages/multi-tenant\" }}\n\n[presets]\npostgres-multi-tenant = {{ path = \"{0}/packages/postgres-multi-tenant-preset\" }}\n",
+        gs_root.display()
+    );
+    std::fs::write(proj.join("siv/deps.toml"), deps_no_ext).unwrap();
+    let run_zero = Command::new(siv_bin())
+        .args(["--project", proj.to_str().unwrap(), "run", "--static"])
+        .output()
+        .unwrap();
+    assert_eq!(run_zero.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&run_zero.stdout).contains("0 entities"),
+        "expected visible 0-entity annotation: {}",
+        String::from_utf8_lossy(&run_zero.stdout)
+    );
+
+    let run_strict_cov = Command::new(siv_bin())
+        .args([
+            "--project",
+            proj.to_str().unwrap(),
+            "run",
+            "--static",
+            "--strict-coverage",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        run_strict_cov.status.code(),
+        Some(2),
+        "strict-coverage must turn 0-entity PASS into exit 2, stdout={}",
+        String::from_utf8_lossy(&run_strict_cov.stdout)
+    );
+
+    // 4. Ingest a fact, verify `siv facts --stats` reports it, then `siv cache clear` empties it
+    let facts_file = tmp.join("one.jsonl");
+    std::fs::write(
+        &facts_file,
+        "{\"kind\":\"entity\",\"id\":\"tbl:a\",\"type\":\"postgres.Table\",\"attrs\":{\"name\":\"a\",\"schema\":\"public\"},\"source_file\":\"a.sql\",\"line\":1}\n",
+    )
+    .unwrap();
+    assert_eq!(
+        Command::new(siv_bin())
+            .args([
+                "--project",
+                proj.to_str().unwrap(),
+                "ingest",
+                facts_file.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .code(),
+        Some(0)
+    );
+
+    let stats_json = Command::new(siv_bin())
+        .args([
+            "--project",
+            proj.to_str().unwrap(),
+            "--format",
+            "json",
+            "facts",
+            "--stats",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(stats_json.status.code(), Some(0));
+    let parsed: serde_json::Value = serde_json::from_slice(&stats_json.stdout).unwrap();
+    assert_eq!(parsed["total_entities"], 1);
+    assert_eq!(parsed["entities_by_type"]["postgres.Table"], 1);
+
+    let clear_out = Command::new(siv_bin())
+        .args(["--project", proj.to_str().unwrap(), "cache", "clear"])
+        .output()
+        .unwrap();
+    assert_eq!(clear_out.status.code(), Some(0));
+
+    let stats_after = Command::new(siv_bin())
+        .args([
+            "--project",
+            proj.to_str().unwrap(),
+            "--format",
+            "json",
+            "facts",
+            "--stats",
+        ])
+        .output()
+        .unwrap();
+    let parsed_after: serde_json::Value = serde_json::from_slice(&stats_after.stdout).unwrap();
+    assert_eq!(parsed_after["total_entities"], 0);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_passes_resolved_rule_params_to_custom_backend() {
+    let tmp = std::env::temp_dir().join(format!("siv_param_backend_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    let backend_dir = pkg.join("backends/param-echo");
+    let proj = tmp.join("project");
+    std::fs::create_dir_all(pkg.join("rules")).unwrap();
+    std::fs::create_dir_all(&backend_dir).unwrap();
+    std::fs::create_dir_all(proj.join("siv")).unwrap();
+
+    std::fs::write(
+        pkg.join("siv.ruleset.toml"),
+        "[package]\nname = \"param-pkg\"\nversion = \"0.1.0\"\n\n[ruleset]\nmetamodel = \"metamodel.siv\"\nrules = [\"rules/min_val.siv\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("metamodel.siv"),
+        "metamodel M { entity Item { v: Int } }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("rules/min_val.siv"),
+        "rule param_pkg.min_val(floor: Int = 10) on M {\n  summary \"v >= floor\"\n  docs \"d.md\"\n  invariant {\n    for i: Item\n    assert i.v >= floor\n  }\n}\n",
+    )
+    .unwrap();
+    // Formal backend checks that `params.floor` was passed as 42 (overridden in ruleset.siv)
+    std::fs::write(
+        backend_dir.join("backend.toml"),
+        r#"id = "param-checker"
+rule = "param_pkg.min_val"
+kind = "formal"
+regime = "exact_static"
+command = ["python3", "-c", "import json, sys; d = json.load(sys.stdin); assert d['params'].get('floor') == 42, f'got {d[\"params\"]}'; bad = any(e['attrs'].get('v', 0) < 42 for e in d['entities']); print('{\"kind\":\"finding\",\"entity_id\":\"item:1\",\"message\":\"saw floor=42\"}') if bad else None; print('{\"kind\":\"done\",\"status\":\"' + ('fail' if bad else 'pass') + '\"}')"]
+timeout_ms = 5000
+"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        proj.join("siv/deps.toml"),
+        format!(
+            "[rulesets]\nparam-pkg = {{ path = \"{}\" }}\n",
+            pkg.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("siv/runtime.toml"),
+        "[backends.\"param-pkg/param-checker\"]\ntrusted = true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("siv/ruleset.siv"),
+        "ruleset consumer {\n  use param_pkg.min_val(floor: 42)\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("siv/binder.siv"),
+        "binder consumer {\n  bind items: raw.Item as M.Item\n}\n",
+    )
+    .unwrap();
+
+    let facts = tmp.join("facts.jsonl");
+    std::fs::write(
+        &facts,
+        "{\"kind\":\"entity\",\"id\":\"item:1\",\"type\":\"raw.Item\",\"attrs\":{\"v\":20},\"source_file\":\"x.py\",\"line\":1}\n",
+    )
+    .unwrap();
+    assert_eq!(
+        Command::new(siv_bin())
+            .args([
+                "--project",
+                proj.to_str().unwrap(),
+                "ingest",
+                facts.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .code(),
+        Some(0)
+    );
+
+    let run = Command::new(siv_bin())
+        .args(["--project", proj.to_str().unwrap(), "run", "--static"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        run.status.code(),
+        Some(1),
+        "expected FAIL (v=20 < floor=42), stdout={}, stderr={}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let out_str = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        out_str.contains("saw floor=42"),
+        "custom backend must receive overridden param floor=42, got: {out_str}"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_unattributed_data_quality_prints_full_report_and_exits_3() {
+    let sql_path = path_with(&siv_extract_sql_dir());
+    let tmp = std::env::temp_dir().join(format!("siv_unattr_dq_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let proj = tmp.join("project");
+    for sub in ["siv", "services/billing", "db/migrations", "topology"] {
+        std::fs::create_dir_all(proj.join(sub)).unwrap();
+    }
+
+    let root = repo_root();
+    let gs_root = root.join("examples/golden-set");
+
+    let deps_toml = format!(
+        "[rulesets]\nmulti-tenant = {{ path = \"{0}/packages/multi-tenant\" }}\nretention = {{ path = \"{0}/packages/retention\" }}\ntimeout-chain = {{ path = \"{0}/packages/timeout-chain\" }}\n\n[presets]\npostgres-multi-tenant = {{ path = \"{0}/packages/postgres-multi-tenant-preset\" }}\n\n[extractors]\nsiv-extract-sql = {{ path = \"{1}/stdlib/sql\" }}\ntopology-json-extractor = {{ path = \"{0}/extractors/topology-json-extractor\" }}\n",
+        gs_root.display(),
+        root.display(),
+    );
+    std::fs::write(proj.join("siv/deps.toml"), deps_toml).unwrap();
+    // Ruleset WITHOUT `timeout_chain.ordered` -> no active rule on `ServiceBoundary`
+    std::fs::write(
+        proj.join("siv/ruleset.siv"),
+        "ruleset acme_billing {\n  use multi_tenant.require_column(column_name: \"org_id\")\n  use multi_tenant.no_physical_delete\n  use retention.purge_expired\n}\n",
+    )
+    .unwrap();
+    for rel in [
+        "siv/runtime.toml",
+        "siv/binder.siv",
+        "siv/exceptions.siv",
+        "services/billing/siv.binder.siv",
+        "db/migrations/001_init.sql",
+        "db/migrations/002_customers.sql",
+        "topology/worker.json",
+        "topology/ingress.json",
+    ] {
+        std::fs::copy(golden_project().join(rel), proj.join(rel)).unwrap();
+    }
+    // Corrupt `timeout_ms: "30s"` in gateway.json (ServiceBoundary)
+    std::fs::write(
+        proj.join("topology/gateway.json"),
+        "{\n  \"kind\": \"Service\",\n  \"name\": \"billing-gateway\",\n  \"tier\": \"gateway\",\n  \"timeout_ms\": \"30s\",\n  \"fronts\": \"billing-worker\"\n}\n",
+    )
+    .unwrap();
+
+    let out = Command::new(siv_bin())
+        .env("PATH", &sql_path)
+        .args([
+            "--project",
+            proj.to_str().unwrap(),
+            "--format",
+            "json",
+            "run",
+            "--static",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(parsed["passed"], 3, "other 3 rules must still report PASS");
+    assert_eq!(
+        parsed["errors"], 1,
+        "unattributed DQ groups must be reflected in report.errors"
+    );
+    assert_eq!(parsed["exit_code"], 3);
+    let unattr = parsed["data_quality_unattributed"]
+        .as_array()
+        .expect("GuaranteeReport JSON must contain data_quality_unattributed");
+    assert_eq!(unattr.len(), 1);
+    assert_eq!(unattr[0]["canonical_type"], "ServiceBoundary.Gateway");
+    assert_eq!(unattr[0]["field"], "timeout_ms");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_rejects_flags_removed_from_v1_surface() {
+    let cases: [&[&str]; 4] = [
+        &["run", "--dynamic"],
+        &["run", "--static", "--dynamic"],
+        &["verify", "--diff", "main"],
+        &["test-l2", "--formal"],
+    ];
+    for args in cases {
+        let out = Command::new(siv_bin())
+            .args(args)
+            .output()
+            .expect("failed to execute siv");
+        // clap argument errors exit with code 2 before any command runs
+        assert_eq!(out.status.code(), Some(2), "args: {args:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            stderr.contains("unexpected argument"),
+            "args {args:?} stderr: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn cli_help_does_not_advertise_v2_flags() {
+    for sub in ["run", "verify", "test-l2"] {
+        let out = Command::new(siv_bin())
+            .args([sub, "--help"])
+            .output()
+            .expect("failed to execute siv");
+        assert_eq!(out.status.code(), Some(0));
+        let help = String::from_utf8(out.stdout).unwrap();
+        for removed in ["--dynamic", "--diff", "--formal"] {
+            assert!(
+                !help.contains(removed),
+                "`siv {sub} --help` must not list {removed}:\n{help}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cli_reports_v2_manifest_keys_as_unsupported_in_v1() {
+    let tmp = std::env::temp_dir().join(format!("siv_cli_v2_manifest_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("siv")).unwrap();
+    std::fs::write(
+        tmp.join("siv/deps.toml"),
+        "[rulesets]\nstd = { version = \"1.2\" }\n",
+    )
+    .unwrap();
+    std::fs::write(tmp.join("siv/binder.siv"), "binder p {}\n").unwrap();
+    let out = Command::new(siv_bin())
+        .args(["--project", tmp.to_str().unwrap(), "binder", "--resolved"])
+        .output()
+        .expect("failed to execute siv");
+    assert_ne!(out.status.code(), Some(0));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("not supported in v1") && stderr.contains("`path = "),
+        "stderr: {stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// ADR-005 Amendment 1, end to end: a formal backend that exits 0 must close its stdout with a
+/// `done` record; silence or a contradictory `done` is a technical ERROR (exit 3), never PASS.
+#[test]
+fn cli_formal_backend_without_valid_done_record_is_error_exit_3() {
+    let cases: [(&str, &str, i32, &str); 3] = [
+        // (label, shell script printed by the backend, expected exit code, expected stdout fragment)
+        (
+            "done-pass",
+            r#"echo '{"kind":"done","status":"pass"}'"#,
+            0,
+            "",
+        ),
+        ("silent", "true", 3, "missing closing record"),
+        (
+            "fail-without-finding",
+            r#"echo '{"kind":"done","status":"fail"}'"#,
+            3,
+            "says status \"fail\" but no findings",
+        ),
+    ];
+    for (label, script, want_exit, want_fragment) in cases {
+        let tmp =
+            std::env::temp_dir().join(format!("siv_done_proto_{}_{}", std::process::id(), label));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let pkg = tmp.join("pkg");
+        let backend_dir = pkg.join("backends/proto");
+        let proj = tmp.join("project");
+        std::fs::create_dir_all(pkg.join("rules")).unwrap();
+        std::fs::create_dir_all(&backend_dir).unwrap();
+        std::fs::create_dir_all(proj.join("siv")).unwrap();
+
+        std::fs::write(
+            pkg.join("siv.ruleset.toml"),
+            "[package]\nname = \"proto-pkg\"\nversion = \"0.1.0\"\n\n[ruleset]\nmetamodel = \"metamodel.siv\"\nrules = [\"rules/min_val.siv\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg.join("metamodel.siv"),
+            "metamodel M { entity Item { v: Int } }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg.join("rules/min_val.siv"),
+            "rule proto_pkg.min_val(floor: Int = 10) on M {\n  summary \"v >= floor\"\n  docs \"d.md\"\n  invariant {\n    for i: Item\n    assert i.v >= floor\n  }\n}\n",
+        )
+        .unwrap();
+        let backend_toml = format!(
+            "id = \"proto-backend\"\nrule = \"proto_pkg.min_val\"\nkind = \"formal\"\nregime = \"exact_static\"\ncommand = [\"sh\", \"-c\", \"{}\"]\ntimeout_ms = 5000\n",
+            script.replace('\\', "\\\\").replace('"', "\\\"")
+        );
+        std::fs::write(backend_dir.join("backend.toml"), backend_toml).unwrap();
+        std::fs::write(
+            proj.join("siv/deps.toml"),
+            format!(
+                "[rulesets]\nproto-pkg = {{ path = \"{}\" }}\n",
+                pkg.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            proj.join("siv/runtime.toml"),
+            "[backends.\"proto-pkg/proto-backend\"]\ntrusted = true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            proj.join("siv/ruleset.siv"),
+            "ruleset consumer {\n  use proto_pkg.min_val()\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            proj.join("siv/binder.siv"),
+            "binder consumer {\n  bind items: raw.Item as M.Item\n}\n",
+        )
+        .unwrap();
+        let facts = tmp.join("facts.jsonl");
+        std::fs::write(
+            &facts,
+            "{\"kind\":\"entity\",\"id\":\"item:1\",\"type\":\"raw.Item\",\"attrs\":{\"v\":20},\"source_file\":\"x.py\",\"line\":1}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            Command::new(siv_bin())
+                .args([
+                    "--project",
+                    proj.to_str().unwrap(),
+                    "ingest",
+                    facts.to_str().unwrap(),
+                ])
+                .status()
+                .unwrap()
+                .code(),
+            Some(0),
+            "{label}: ingest"
+        );
+
+        let run = Command::new(siv_bin())
+            .args(["--project", proj.to_str().unwrap(), "run", "--static"])
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&run.stdout);
+        assert_eq!(
+            run.status.code(),
+            Some(want_exit),
+            "{label}: stdout={out}, stderr={}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        if !want_fragment.is_empty() {
+            assert!(out.contains("InvalidOutput"), "{label}: {out}");
+            assert!(out.contains(want_fragment), "{label}: {out}");
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// L2 certification tiers (ADR-007 / ADR-010 amendments): real artifacts, minimum-tier
+// aggregation, blocking NO_EVIDENCE for opaque rules without a Back-end.
+// ---------------------------------------------------------------------------
+
+/// Formal Back-end implementing `i.v >= floor` over the least-privilege JSON input.
+/// Closes stdout with the mandatory `{"kind":"done",...}` record (ADR-005 Amendment 1).
+const MIN_CHECKER_PY: &str = r#"import json, sys
+
+data = json.load(sys.stdin)
+floor = data["params"].get("floor", 10)
+failed = False
+for e in data["entities"]:
+    v = e["attrs"].get("v")
+    if v is not None and v < floor:
+        failed = True
+        print(json.dumps({"kind": "finding", "entity_id": e["id"], "message": "v below floor"}))
+print(json.dumps({"kind": "done", "status": "fail" if failed else "pass"}))
+"#;
+
+fn backend_toml(id: &str, rule: &str) -> String {
+    format!(
+        "id = \"{id}\"\nrule = \"{rule}\"\nkind = \"formal\"\nregime = \"exact_static\"\ncommand = [\"python3\", \"check.py\"]\ntimeout_ms = 10000\n"
+    )
+}
+
+fn write_project(proj: &std::path::Path, pkg: &std::path::Path, pkg_name: &str, use_line: &str) {
+    std::fs::create_dir_all(proj.join("siv")).unwrap();
+    std::fs::write(
+        proj.join("siv/deps.toml"),
+        format!(
+            "[rulesets]\n{pkg_name} = {{ path = \"{}\" }}\n",
+            pkg.display()
+        ),
+    )
+    .unwrap();
+    let runtime_toml = if pkg.join("backends/min-checker").is_dir() {
+        format!("[backends.\"{pkg_name}/min-checker\"]\ntrusted = true\n")
+    } else {
+        String::new()
+    };
+    std::fs::write(proj.join("siv/runtime.toml"), runtime_toml).unwrap();
+    std::fs::write(
+        proj.join("siv/ruleset.siv"),
+        format!("ruleset consumer {{\n  {use_line}\n}}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("siv/binder.siv"),
+        "binder consumer {\n  bind items: raw.Item as M.Item\n}\n",
+    )
+    .unwrap();
+}
+
+fn ingest_item(proj: &std::path::Path, tmp: &std::path::Path, v: i64) {
+    let facts = tmp.join("facts.jsonl");
+    std::fs::write(
+        &facts,
+        format!(
+            "{{\"kind\":\"entity\",\"id\":\"item:1\",\"type\":\"raw.Item\",\"attrs\":{{\"v\":{v}}},\"source_file\":\"x.py\",\"line\":1}}\n"
+        ),
+    )
+    .unwrap();
+    let st = Command::new(siv_bin())
+        .args([
+            "--project",
+            proj.to_str().unwrap(),
+            "ingest",
+            facts.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert_eq!(st.code(), Some(0));
+}
+
+/// `siv --project <proj> --format json run --static`, returning (exit code, parsed report, stderr).
+fn run_json(proj: &std::path::Path) -> (Option<i32>, serde_json::Value, String) {
+    let out = Command::new(siv_bin())
+        .args([
+            "--project",
+            proj.to_str().unwrap(),
+            "--format",
+            "json",
+            "run",
+            "--static",
+        ])
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "run did not print JSON ({e}): stdout={}, stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    (
+        out.status.code(),
+        report,
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn verdict_of<'a>(report: &'a serde_json::Value, rule: &str) -> &'a serde_json::Value {
+    report["verdicts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["rule"] == rule)
+        .unwrap_or_else(|| panic!("no verdict for {rule}: {report}"))
+}
+
+fn test_l2(proj: &std::path::Path, pkg: &std::path::Path) -> (Option<i32>, String) {
+    let out = Command::new(siv_bin())
+        .args([
+            "--project",
+            proj.to_str().unwrap(),
+            "test-l2",
+            pkg.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    (
+        out.status.code(),
+        format!(
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+fn artifact_files(proj: &std::path::Path) -> Vec<PathBuf> {
+    let dir = proj.join(".siv/cache/l2");
+    if !dir.is_dir() {
+        return Vec::new();
+    }
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn custom_backend_respects_guarded_exceptions_without_hiding_other_findings() {
+    let tmp = std::env::temp_dir().join(format!("siv_waiver_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    let proj = tmp.join("project");
+    let backend = pkg.join("backends/min-checker");
+    std::fs::create_dir_all(&backend).unwrap();
+    std::fs::write(
+        pkg.join("siv.ruleset.toml"),
+        r#"[package]
+name = "min-pkg"
+version = "0.1.0"
+[ruleset]
+metamodel = "metamodel.siv"
+rules = ["min.siv"]
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("metamodel.siv"),
+        "metamodel M { entity Item { v: Int } }",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("min.siv"),
+        r#"rule check.min on M {
+        summary "Minimum value" docs "d.md"
+        invariant { for i: Item assert i.v >= 10 }
+    }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        backend.join("backend.toml"),
+        backend_toml("min-checker", "check.min"),
+    )
+    .unwrap();
+    std::fs::write(backend.join("check.py"), MIN_CHECKER_PY).unwrap();
+    write_project(&proj, &pkg, "min-pkg", "use check.min");
+    std::fs::write(
+        proj.join("siv/exceptions.siv"),
+        r#"exceptions consumer {
+        except check.min for items when v == 1 because "Legacy"
+    }"#,
+    )
+    .unwrap();
+
+    ingest_item(&proj, &tmp, 1);
+    let (code, report, _) = run_json(&proj);
+    assert_eq!(code, Some(0), "{report}");
+    let verdict = verdict_of(&report, "check.min");
+    assert_eq!(verdict["entities_evaluated"], 0);
+    assert_eq!(verdict["l2_tier"], "uncertified");
+    assert_eq!(verdict["findings"].as_array().unwrap().len(), 0);
+
+    // A waiver is not permission to discard failures the oracle cannot attribute.
+    std::fs::write(backend.join("check.py"), "import sys; sys.exit(1)").unwrap();
+    let (code, report, _) = run_json(&proj);
+    assert_eq!(code, Some(3), "{report}");
+    std::fs::write(backend.join("check.py"), MIN_CHECKER_PY).unwrap();
+    let more = tmp.join("more.jsonl");
+    std::fs::write(
+        &more,
+        r#"{"kind":"entity","id":"other","type":"raw.Item","attrs":{"v":2}}"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new(siv_bin())
+            .arg("--project")
+            .arg(&proj)
+            .arg("ingest")
+            .arg(more)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (code, report, _) = run_json(&proj);
+    assert_eq!(code, Some(1), "{report}");
+    let findings = verdict_of(&report, "check.min")["findings"]
+        .as_array()
+        .unwrap();
+    // The declarative and the custom Back-end report the same violation (tuple `[other]` /
+    // entity `other`): one finding, keeping both explanations.
+    assert_eq!(findings.len(), 1, "{report}");
+    assert_eq!(findings[0]["entity_id"], "other", "{report}");
+    let message = findings[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("Minimum value") && message.contains("v below floor"),
+        "{report}"
+    );
+
+    // Both tuples share the SAME first ID. Exempting only one second
+    // argument must keep the finding for that first ID.
+    std::fs::write(
+        pkg.join("metamodel.siv"),
+        "metamodel M { entity Root {} entity Item { v: Int } }",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("min.siv"),
+        r#"rule check.min on M {
+        summary "Minimum value" docs "d.md"
+        invariant { for r: Root, i: Item assert i.v >= 10 }
+    }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        backend.join("check.py"),
+        MIN_CHECKER_PY.replace("e[\"id\"]", "'root'"),
+    )
+    .unwrap();
+    let root = tmp.join("root.jsonl");
+    std::fs::write(&root, r#"{"kind":"entity","id":"root","type":"M.Root"}"#).unwrap();
+    assert!(
+        Command::new(siv_bin())
+            .arg("--project")
+            .arg(&proj)
+            .arg("ingest")
+            .arg(root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (code, report, _) = run_json(&proj);
+    assert_eq!(code, Some(1), "{report}");
+    let findings = verdict_of(&report, "check.min")["findings"]
+        .as_array()
+        .unwrap();
+    assert!(
+        findings.iter().any(|f| f["message"] == "v below floor"),
+        "{report}"
+    );
+    assert!(
+        findings.iter().all(|f| f["entity_id"] == "root"),
+        "{report}"
+    );
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_l2_tier_formal_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    let backend_dir = pkg.join("backends/min-checker");
+    let proj = tmp.join("project");
+    std::fs::create_dir_all(pkg.join("rules")).unwrap();
+    std::fs::create_dir_all(pkg.join("l2/positive")).unwrap();
+    std::fs::create_dir_all(pkg.join("l2/negative")).unwrap();
+    std::fs::create_dir_all(&backend_dir).unwrap();
+    std::fs::write(
+        pkg.join("siv.ruleset.toml"),
+        "[package]\nname = \"tier-pkg\"\nversion = \"0.1.0\"\n\n[ruleset]\nmetamodel = \"metamodel.siv\"\nrules = [\"rules/min_val.siv\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("metamodel.siv"),
+        "metamodel M { entity Item { v: Int } }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("rules/min_val.siv"),
+        "rule tier_pkg.min_val(floor: Int = 10) on M {\n  summary \"v >= floor\"\n  docs \"d.md\"\n  invariant {\n    for i: Item\n    assert i.v >= floor\n  }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("l2/positive/ok.siv"),
+        "scenario ok on M expect pass {\n  Item a { v: 20 }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("l2/negative/low.siv"),
+        "scenario low on M expect fail {\n  Item a { v: 1 }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        backend_dir.join("backend.toml"),
+        backend_toml("min-checker", "tier_pkg.min_val"),
+    )
+    .unwrap();
+    std::fs::write(backend_dir.join("check.py"), MIN_CHECKER_PY).unwrap();
+
+    write_project(&proj, &pkg, "tier-pkg", "use tier_pkg.min_val");
+    ingest_item(&proj, &tmp, 20);
+
+    // 1. No certification yet -> honest `uncertified` (min over declarative_exact + uncertified).
+    let (code, report, _) = run_json(&proj);
+    assert_eq!(code, Some(0), "{report}");
+    let v = verdict_of(&report, "tier_pkg.min_val");
+    assert_eq!(v["status"], "PASS");
+    assert_eq!(v["l2_tier"], "uncertified", "{v}");
+    assert!(artifact_files(&proj).is_empty());
+
+    // Human output shows the honest tier too.
+    let human = Command::new(siv_bin())
+        .args(["--project", proj.to_str().unwrap(), "run", "--static"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&human.stdout).contains("(L2: uncertified"),
+        "{}",
+        String::from_utf8_lossy(&human.stdout)
+    );
+
+    // 2. `siv test-l2` against the project writes `<project>/.siv/cache/l2/<sha256>.json`.
+    let (code, out) = test_l2(&proj, &pkg);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("[L2 artifact] wrote"), "{out}");
+    let files = artifact_files(&proj);
+    assert_eq!(files.len(), 1, "{files:?}");
+    let artifact: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&files[0]).unwrap()).unwrap();
+    assert_eq!(artifact["tier"], "differential");
+    assert_eq!(artifact["inputs"]["rule"], "tier_pkg.min_val");
+    assert_eq!(artifact["inputs"]["backend_id"], "min-checker");
+    assert_eq!(
+        files[0].file_stem().unwrap().to_str().unwrap(),
+        artifact["key"].as_str().unwrap()
+    );
+
+    // 3. Same project, same backend -> certified tier (min with declarative_exact = differential).
+    let (code, report, stderr) = run_json(&proj);
+    assert_eq!(code, Some(0), "{report}");
+    assert!(stderr.is_empty(), "no warnings expected: {stderr}");
+    assert_eq!(
+        verdict_of(&report, "tier_pkg.min_val")["l2_tier"],
+        "differential"
+    );
+
+    // 4. Editing the backend invalidates the certification.
+    std::fs::write(
+        backend_dir.join("check.py"),
+        format!("{MIN_CHECKER_PY}# edited\n"),
+    )
+    .unwrap();
+    let (code, report, _) = run_json(&proj);
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        verdict_of(&report, "tier_pkg.min_val")["l2_tier"],
+        "uncertified"
+    );
+
+    // 5. Re-certifying the edited backend restores a certified tier (new key, old file stays inert).
+    let (code, out) = test_l2(&proj, &pkg);
+    assert_eq!(code, Some(0), "{out}");
+    let (_, report, _) = run_json(&proj);
+    assert_eq!(
+        verdict_of(&report, "tier_pkg.min_val")["l2_tier"],
+        "differential"
+    );
+
+    // 6. Certification is bound to the rule's parameters: a project override is uncertified.
+    std::fs::write(
+        proj.join("siv/ruleset.siv"),
+        "ruleset consumer {\n  use tier_pkg.min_val(floor: 5)\n}\n",
+    )
+    .unwrap();
+    let (code, report, _) = run_json(&proj);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(
+        verdict_of(&report, "tier_pkg.min_val")["l2_tier"],
+        "uncertified"
+    );
+
+    // 7. A corrupt artifact is never trusted: back to uncertified with a warning.
+    std::fs::write(
+        proj.join("siv/ruleset.siv"),
+        "ruleset consumer {\n  use tier_pkg.min_val\n}\n",
+    )
+    .unwrap();
+    let (_, report, _) = run_json(&proj);
+    assert_eq!(
+        verdict_of(&report, "tier_pkg.min_val")["l2_tier"],
+        "differential"
+    );
+    for f in artifact_files(&proj) {
+        std::fs::write(f, "{ corrupt").unwrap();
+    }
+    let (code, report, stderr) = run_json(&proj);
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        verdict_of(&report, "tier_pkg.min_val")["l2_tier"],
+        "uncertified"
+    );
+    assert!(
+        stderr.contains("invalid L2 certification artifact"),
+        "{stderr}"
+    );
+
+    // 8. Changing the metamodel the rule declares (here: a new optional field) invalidates the
+    //    certification even though the rule's formula is unchanged.
+    let (code, out) = test_l2(&proj, &pkg);
+    assert_eq!(code, Some(0), "{out}");
+    assert_eq!(
+        verdict_of(&run_json(&proj).1, "tier_pkg.min_val")["l2_tier"],
+        "differential"
+    );
+    std::fs::write(
+        pkg.join("metamodel.siv"),
+        "metamodel M {\n  entity Item {\n    v: Int\n    w?: Int\n  }\n}\n",
+    )
+    .unwrap();
+    let (code, report, _) = run_json(&proj);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(
+        verdict_of(&report, "tier_pkg.min_val")["l2_tier"],
+        "uncertified"
+    );
+
+    // 9. If artifacts cannot be persisted, `--format json` prints exactly one JSON document
+    //    (the error), not the report followed by an error object.
+    let _ = std::fs::remove_dir_all(proj.join(".siv/cache/l2"));
+    std::fs::write(proj.join(".siv/cache/l2"), "not a directory").unwrap();
+    let out = Command::new(siv_bin())
+        .args([
+            "--project",
+            proj.to_str().unwrap(),
+            "--format",
+            "json",
+            "test-l2",
+            pkg.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "stdout must be a single JSON document ({e}): {}",
+            String::from_utf8_lossy(&out.stdout)
+        )
+    });
+    assert!(
+        doc.get("verdicts").is_none() && doc.get("backends").is_none(),
+        "{doc}"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+const OPAQUE_RULES: &str = "opaque rule opq_pkg.min_val on M {\n  summary \"v >= 10\"\n  reason \"checked by an external program\"\n  docs \"d.md\"\n}\n";
+
+fn write_opaque_pkg(pkg: &std::path::Path) {
+    std::fs::create_dir_all(pkg.join("rules")).unwrap();
+    std::fs::write(
+        pkg.join("siv.ruleset.toml"),
+        "[package]\nname = \"opq-pkg\"\nversion = \"0.1.0\"\n\n[ruleset]\nmetamodel = \"metamodel.siv\"\nrules = [\"rules/min_val.siv\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("metamodel.siv"),
+        "metamodel M { entity Item { v: Int } }\n",
+    )
+    .unwrap();
+    std::fs::write(pkg.join("rules/min_val.siv"), OPAQUE_RULES).unwrap();
+}
+
+#[test]
+fn cli_opaque_rule_without_backend_is_blocking_no_evidence() {
+    let tmp = std::env::temp_dir().join(format!("siv_opaque_no_backend_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    let proj = tmp.join("project");
+    write_opaque_pkg(&pkg);
+    write_project(&proj, &pkg, "opq-pkg", "use opq_pkg.min_val");
+    ingest_item(&proj, &tmp, 20);
+
+    let (code, report, _) = run_json(&proj);
+    assert_eq!(code, Some(2), "{report}");
+    let v = verdict_of(&report, "opq_pkg.min_val");
+    assert_eq!(v["status"], "NO_EVIDENCE");
+    assert_eq!(v["blocking_no_evidence"], true);
+    assert!(v["l2_tier"].is_null());
+    assert_eq!(report["exit_code"], 2);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios() {
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_opaque_evidence_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    let proj = tmp.join("project");
+    write_opaque_pkg(&pkg);
+    write_project(&proj, &pkg, "opq-pkg", "use opq_pkg.min_val");
+
+    let (code, out) = test_l2(&proj, &pkg);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("NO_EVIDENCE") && out.contains("opq_pkg.min_val"),
+        "{out}"
+    );
+
+    let dir = pkg.join("backends/min-checker");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("backend.toml"),
+        backend_toml("min-checker", "opq_pkg.min_val"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("check.py"), MIN_CHECKER_PY).unwrap();
+    let (code, out) = test_l2(&proj, &pkg);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("NO_EVIDENCE") && out.contains("scenarios=0/0"),
+        "{out}"
+    );
+    assert!(artifact_files(&proj).is_empty());
+
+    let negative = pkg.join("l2/negative");
+    std::fs::create_dir_all(&negative).unwrap();
+    let scenario = negative.join("low.siv");
+    std::fs::write(
+        &scenario,
+        "scenario low on M expect fail { Item a { v: 1 } }",
+    )
+    .unwrap();
+    let (code, out) = test_l2(&proj, &pkg);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("expected=FAIL, actual=FAIL"), "{out}");
+    assert_eq!(artifact_files(&proj).len(), 1);
+
+    // Removing all evidence must revoke the empirical artifact.
+    std::fs::remove_file(&scenario).unwrap();
+    let (code, out) = test_l2(&proj, &pkg);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(artifact_files(&proj).is_empty());
+
+    // A real PASS cannot satisfy an expected failure.
+    std::fs::write(
+        &scenario,
+        "scenario low on M expect fail { Item a { v: 20 } }",
+    )
+    .unwrap();
+    let (code, out) = test_l2(&proj, &pkg);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("expected=FAIL, actual=PASS") && out.contains("FN=1"),
+        "{out}"
+    );
+    assert!(artifact_files(&proj).is_empty());
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn cli_opaque_rule_backend_is_uncertified_until_test_l2_writes_empirical_artifact() {
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_opaque_tier_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    let backend_dir = pkg.join("backends/min-checker");
+    let proj = tmp.join("project");
+    write_opaque_pkg(&pkg);
+    std::fs::create_dir_all(pkg.join("l2/positive")).unwrap();
+    std::fs::write(
+        pkg.join("l2/positive/ok.siv"),
+        "scenario ok on M expect pass {\n  Item a { v: 20 }\n}\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(&backend_dir).unwrap();
+    std::fs::write(
+        backend_dir.join("backend.toml"),
+        backend_toml("min-checker", "opq_pkg.min_val"),
+    )
+    .unwrap();
+    std::fs::write(backend_dir.join("check.py"), MIN_CHECKER_PY).unwrap();
+    write_project(&proj, &pkg, "opq-pkg", "use opq_pkg.min_val");
+    ingest_item(&proj, &tmp, 20);
+
+    let (code, report, _) = run_json(&proj);
+    assert_eq!(code, Some(0), "{report}");
+    let v = verdict_of(&report, "opq_pkg.min_val");
+    assert_eq!(v["status"], "PASS");
+    assert_eq!(v["blocking_no_evidence"], false);
+    assert_eq!(v["l2_tier"], "uncertified");
+
+    let (code, out) = test_l2(&proj, &pkg);
+    assert_eq!(code, Some(0), "{out}");
+    assert_eq!(artifact_files(&proj).len(), 1, "{out}");
+
+    let (code, report, _) = run_json(&proj);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(
+        verdict_of(&report, "opq_pkg.min_val")["l2_tier"],
+        "empirical"
+    );
+
+    // A backend that fails certification must not keep (or earn) a certified tier.
+    std::fs::write(
+        backend_dir.join("check.py"),
+        "import sys\nprint('{\"entity_id\": \"x\", \"message\": \"always fails\"}')\n",
+    )
+    .unwrap();
+    let (code, _) = test_l2(&proj, &pkg);
+    assert_eq!(code, Some(1), "buggy backend must fail L2");
+    let (_, report, _) = run_json(&proj);
+    assert_eq!(
+        verdict_of(&report, "opq_pkg.min_val")["l2_tier"],
+        "uncertified"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Integer semantics: arithmetic is exact over `i64`, so a rule whose arithmetic overflows is an
+/// `ERROR` verdict for THAT rule (exit 3, structured `integer_overflow`), never a silent
+/// PASS/FAIL, a crash of the whole run, or a REAL-coerced comparison. Rules that do not overflow
+/// keep their normal verdicts.
+#[test]
+fn cli_integer_overflow_is_a_per_rule_error_with_exit_3() {
+    let tmp = std::env::temp_dir().join(format!("siv_int_overflow_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    let proj = tmp.join("project");
+    std::fs::create_dir_all(pkg.join("rules")).unwrap();
+    std::fs::write(
+        pkg.join("siv.ruleset.toml"),
+        "[package]\nname = \"ovf-pkg\"\nversion = \"0.1.0\"\n\n[ruleset]\nmetamodel = \"metamodel.siv\"\nrules = [\"rules/r.siv\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("metamodel.siv"),
+        "metamodel M { entity Item { v: Int } }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("rules/r.siv"),
+        "rule ovf_pkg.next_positive on M {\n  summary \"v + 1 > 0\"\n  docs \"d.md\"\n  invariant {\n    for i: Item\n    assert i.v + 1 > 0\n  }\n}\nrule ovf_pkg.positive on M {\n  summary \"v > 0\"\n  docs \"d.md\"\n  invariant {\n    for i: Item\n    assert i.v > 0\n  }\n}\n",
+    )
+    .unwrap();
+    write_project(
+        &proj,
+        &pkg,
+        "ovf-pkg",
+        "use ovf_pkg.next_positive\n  use ovf_pkg.positive",
+    );
+
+    // i64::MAX + 1 does not fit: ERROR for `next_positive`; `positive` is unaffected.
+    ingest_item(&proj, &tmp, i64::MAX);
+    let (code, report, stderr) = run_json(&proj);
+    assert_eq!(code, Some(3), "{report}\n{stderr}");
+    let v = verdict_of(&report, "ovf_pkg.next_positive");
+    assert_eq!(v["status"], "ERROR", "{v}");
+    let text = v.to_string();
+    assert!(text.contains("integer_overflow"), "{text}");
+    assert!(text.contains("integer overflow"), "{text}");
+    assert_eq!(verdict_of(&report, "ovf_pkg.positive")["status"], "PASS");
+    assert_eq!(report["errors"], 1, "{report}");
+
+    // i64::MAX - 1 + 1 is exactly i64::MAX: representable, evaluated normally.
+    ingest_item(&proj, &tmp, i64::MAX - 1);
+    let (code, report, stderr) = run_json(&proj);
+    assert_eq!(code, Some(0), "{report}\n{stderr}");
+    assert_eq!(
+        verdict_of(&report, "ovf_pkg.next_positive")["status"],
+        "PASS"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// ADR-012 amendment 3: an extractor from an external package never runs without `trusted = true`,
+/// while the very same package vendored inside the repository does.
+#[test]
+fn cli_run_refuses_untrusted_external_extractor_but_runs_in_repo_one() {
+    fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            let (src, dst) = (e.path(), to.join(e.file_name()));
+            if src.is_dir() {
+                copy_dir(&src, &dst);
+            } else {
+                std::fs::copy(&src, &dst).unwrap();
+            }
+        }
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_cli_trust_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let proj = tmp.join("project");
+    std::fs::create_dir_all(proj.join("siv")).unwrap();
+    std::fs::create_dir_all(proj.join("db/migrations")).unwrap();
+    std::fs::write(
+        proj.join("db/migrations/001.sql"),
+        "CREATE TABLE a (id INT, org_id TEXT);\n",
+    )
+    .unwrap();
+
+    let sql_path = path_with(&siv_extract_sql_dir());
+    let root = repo_root();
+    let gs_root = root.join("examples/golden-set");
+    let ext_src = root.join("stdlib/sql");
+    // External copy (sibling of the project) and in-repo copy (inside the project root).
+    copy_dir(&ext_src, &tmp.join("shared/siv-extract-sql"));
+    copy_dir(&ext_src, &proj.join("vendor/siv-extract-sql"));
+
+    let common = format!(
+        "[rulesets]\nmulti-tenant = {{ path = \"{0}/packages/multi-tenant\" }}\n\n[presets]\npostgres-multi-tenant = {{ path = \"{0}/packages/postgres-multi-tenant-preset\" }}\n\n[extractors]\n",
+        gs_root.display()
+    );
+    std::fs::write(
+        proj.join("siv/ruleset.siv"),
+        "ruleset demo {\n  use multi_tenant.require_column(column_name: \"org_id\")\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("siv/binder.siv"),
+        "binder demo {\n  import preset \"postgres-multi-tenant\"\n}\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(siv_bin())
+            .env("PATH", &sql_path)
+            .args(["--project", proj.to_str().unwrap()])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    // External extractor, `trusted` omitted: exit 3 with an actionable message, nothing executed.
+    std::fs::write(
+        proj.join("siv/deps.toml"),
+        format!("{common}siv-extract-sql = {{ path = \"../../shared/siv-extract-sql\" }}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("siv/runtime.toml"),
+        "[extractors.siv-extract-sql]\ntargets = [\"db/migrations\"]\n",
+    )
+    .unwrap();
+    let refused = run(&["run", "--static", "--no-cache"]);
+    assert_eq!(
+        refused.status.code(),
+        Some(3),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("siv-extract-sql"), "{stderr}");
+    assert!(stderr.contains("trusted = true"), "{stderr}");
+    assert!(stderr.contains("[extractors.siv-extract-sql]"), "{stderr}");
+
+    // Same extractor with `trusted = true`: runs.
+    std::fs::write(
+        proj.join("siv/runtime.toml"),
+        "[extractors.siv-extract-sql]\ntargets = [\"db/migrations\"]\ntrusted = true\n",
+    )
+    .unwrap();
+    let trusted = run(&["run", "--static", "--no-cache"]);
+    assert_eq!(
+        trusted.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&trusted.stdout),
+        String::from_utf8_lossy(&trusted.stderr)
+    );
+
+    // In-repo copy (path dependency inside the project root): no `trusted` needed.
+    std::fs::write(
+        proj.join("siv/deps.toml"),
+        format!("{common}siv-extract-sql = {{ path = \"../vendor/siv-extract-sql\" }}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("siv/runtime.toml"),
+        "[extractors.siv-extract-sql]\ntargets = [\"db/migrations\"]\n",
+    )
+    .unwrap();
+    let in_repo = run(&["run", "--static", "--no-cache"]);
+    assert_eq!(
+        in_repo.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&in_repo.stdout),
+        String::from_utf8_lossy(&in_repo.stderr)
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+// ---------------------------------------------------------------------------------------------
+// examples/no-io-in-tx: generic Python reference example (ruleset + python-transactions extractor)
+// ---------------------------------------------------------------------------------------------
+
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if e.file_name() == ".siv" || e.file_name() == "__pycache__" {
+            continue;
+        }
+        if src.is_dir() {
+            copy_tree(&src, &dst);
+        } else {
+            std::fs::copy(&src, &dst).unwrap();
+        }
+    }
+}
+
+/// Temp copy of the whole example package (the consumer project's `deps.toml` points at `../..`
+/// and `../../extractors/python-transactions`, so the relative layout is preserved).
+fn no_io_in_tx_copy(tag: &str) -> (PathBuf, PathBuf) {
+    let tmp = std::env::temp_dir().join(format!("siv_cli_no_io_{tag}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/no-io-in-tx");
+    copy_tree(&src, &tmp);
+    let proj = tmp.join("example-project");
+    (tmp, proj)
+}
+
+/// `siv run --static [--no-cache] --format json` on `proj`: (exit code, report, stderr).
+fn run_example(proj: &std::path::Path, no_cache: bool) -> (Option<i32>, serde_json::Value, String) {
+    let mut cmd = Command::new(siv_bin());
+    cmd.args(["--project", proj.to_str().unwrap(), "run", "--static"]);
+    if no_cache {
+        cmd.arg("--no-cache");
+    }
+    let out = cmd.args(["--format", "json"]).output().unwrap();
+    let report = serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null);
+    (
+        out.status.code(),
+        report,
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// `(entity_id, source_file, line)` of the violating transaction scopes of the rule, sorted. A rule
+/// reports one finding per `(transaction, external call)` tuple (ADR-013), so a scope that reaches
+/// several external calls appears once here; see `no_io_tuples` for the tuples themselves.
+fn no_io_findings(report: &serde_json::Value) -> Vec<(String, String, u64)> {
+    let verdict = &report["verdicts"][0];
+    assert_eq!(verdict["rule"], "reliability.no_io_in_tx", "{report}");
+    let mut v: Vec<(String, String, u64)> = verdict["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            assert_eq!(f["rule"], "reliability.no_io_in_tx");
+            assert_eq!(
+                f["message"],
+                format!(
+                    "Code running inside a database transaction must not reach external I/O without crossing a post-commit or async boundary (violating entity: {}; tuple: {})",
+                    f["entity_id"].as_str().unwrap(),
+                    f["tuple"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|x| x.as_str().unwrap())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            );
+            (
+                f["entity_id"].as_str().unwrap().to_string(),
+                f["source_file"].as_str().unwrap().to_string(),
+                f["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// The `[transaction, external call]` tuple of every finding of the rule, sorted.
+fn no_io_tuples(report: &serde_json::Value) -> Vec<Vec<String>> {
+    let mut tuples: Vec<Vec<String>> = report["verdicts"][0]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            f["tuple"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_str().unwrap().to_string())
+                .collect()
+        })
+        .collect();
+    tuples.sort();
+    tuples
+}
+
+/// Keep the first-run tutorial reproducible, including a green check with no applicable pairs.
+#[test]
+fn cli_no_io_in_tx_quickstart_fails_then_passes_with_coverage() {
+    let (tmp, _) = no_io_in_tx_copy("quickstart");
+    let project = tmp.join("quickstart");
+    // The walkthrough uses the exact S3 helper shown in the checkout fixture.
+    assert_eq!(
+        std::fs::read(project.join("app/storage.py")).unwrap(),
+        std::fs::read(
+            tmp.join("extractors/python-transactions/l2/fixtures/large/input/app/infra/storage.py")
+        )
+        .unwrap()
+    );
+    check_checkout(
+        &project,
+        r#"upload(f"audit/{order.id}", b"")"#,
+        "app.storage.upload",
+        ["io:app:boto3.client", "io:app:boto3.client.put_object"],
+    );
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+/// Preserve coverage of a context-managed SMTP client behind a cross-module call.
+#[test]
+fn cli_no_io_in_tx_smtp_context_manager_and_callback() {
+    let (tmp, _) = no_io_in_tx_copy("smtp_context");
+    let project = tmp.join("quickstart");
+    let app = project.join("app");
+    std::fs::rename(app.join("storage.py"), app.join("mail.py")).unwrap();
+    std::fs::write(
+        app.join("mail.py"),
+        r#"import smtplib
+
+
+def send_mail(address):
+    with smtplib.SMTP("localhost") as server:
+        server.sendmail("shop@example.com", [address], "hello")
+"#,
+    )
+    .unwrap();
+    let file = app.join("checkout.py");
+    let direct = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace(
+            "from app.storage import upload",
+            "from app.mail import send_mail",
+        )
+        .replace(
+            r#"upload(f"audit/{order.id}", b"")"#,
+            "send_mail(order.email)",
+        );
+    std::fs::write(&file, &direct).unwrap();
+    check_checkout(
+        &project,
+        "send_mail(order.email)",
+        "app.mail.send_mail",
+        ["io:app:smtplib.SMTP", "io:app:smtplib.SMTP.sendmail"],
+    );
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+fn check_checkout(project: &std::path::Path, call: &str, callback: &str, io: [&str; 2]) {
+    use siv_store::FactStore;
+    let check = |strict: bool, code: i32, status: &str, pairs: u64| {
+        let mut cmd = Command::new(siv_bin());
+        cmd.arg("--project").arg(project).arg("run");
+        if strict {
+            cmd.arg("--strict-coverage");
+        }
+        let out = cmd.args(["--format", "json"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["total_invariants"], 1, "{report}");
+        assert_eq!(report["verdicts"][0]["status"], status, "{report}");
+        assert_eq!(
+            report["verdicts"][0]["entities_evaluated"], pairs,
+            "{report}"
+        );
+        if status == "FAIL" {
+            let tx = "app.checkout.place#tx@6";
+            assert_eq!(
+                no_io_tuples(&report),
+                vec![vec![tx, io[0]], vec![tx, io[1]]]
+            );
+        }
+        no_io_findings(&report)
+    };
+
+    assert_eq!(
+        check(true, 1, "FAIL", 2),
+        vec![(
+            "app.checkout.place#tx@6".into(),
+            "app/checkout.py".into(),
+            6
+        )]
+    );
+
+    let file = project.join("app/checkout.py");
+    let fixed = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace(call, &format!("transaction.on_commit(lambda: {call})"));
+    std::fs::write(&file, &fixed).unwrap();
+    assert!(check(true, 0, "PASS", 2).is_empty());
+
+    // Losing the callback also gives PASS with two pairs. Check the deferred path itself.
+    let relations = FactStore::open(&FactStore::default_db_path(project))
+        .unwrap()
+        .load_all_relations()
+        .unwrap();
+    let hook = "app.checkout.place#hook@9";
+    for (from, to) in [("app.checkout.place", hook), (hook, callback)] {
+        assert!(
+            relations
+                .iter()
+                .any(|r| r.name == "py_tx.Callable.calls" && r.from_id == from && r.to_ids == [to]),
+            "missing deferred call {from} -> {to}: {relations:#?}"
+        );
+    }
+
+    std::fs::write(&file, fixed.replace("@transaction.atomic\n", "")).unwrap();
+    assert!(check(false, 0, "PASS", 0).is_empty());
+    assert!(check(true, 2, "NO_EVIDENCE", 0).is_empty());
+}
+
+/// Keep the inventory-sync tutorial reproducible: FAIL -> move read before atomic -> PASS,
+/// verifying the extracted call edges and vacuous-pass / strict-coverage behavior.
+#[test]
+fn cli_no_io_in_tx_inventory_sync_fails_then_passes_with_coverage() {
+    use siv_store::FactStore;
+
+    let (tmp, _) = no_io_in_tx_copy("inventory_sync");
+    let project = tmp.join("inventory-sync");
+    let check = |strict: bool, code: i32, status: &str, pairs: u64| {
+        let mut cmd = Command::new(siv_bin());
+        cmd.arg("--project").arg(&project).arg("run");
+        if strict {
+            cmd.arg("--strict-coverage");
+        }
+        let out = cmd.args(["--format", "json"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["total_invariants"], 1, "{report}");
+        assert_eq!(report["verdicts"][0]["status"], status, "{report}");
+        assert_eq!(
+            report["verdicts"][0]["entities_evaluated"], pairs,
+            "{report}"
+        );
+        if status == "FAIL" {
+            let tx = "app.inventory.sync_stock#tx@16";
+            assert_eq!(no_io_tuples(&report), vec![vec![tx, "io:app:requests.get"]]);
+        }
+        no_io_findings(&report)
+    };
+
+    assert_eq!(
+        check(true, 1, "FAIL", 1),
+        vec![(
+            "app.inventory.sync_stock#tx@16".into(),
+            "app/inventory.py".into(),
+            16
+        )]
+    );
+
+    let file = project.join("app/inventory.py");
+    let orig = std::fs::read_to_string(&file).unwrap();
+    let fixed = orig.replace(
+        "    with transaction.atomic():\n        item = items.select_for_update().get(sku=sku)\n        snapshot = fetch_stock(sku)\n",
+        "    snapshot = fetch_stock(sku)\n    with transaction.atomic():\n        item = items.select_for_update().get(sku=sku)\n",
+    );
+    assert_ne!(orig, fixed, "expected inventory-sync snippet to match");
+    std::fs::write(&file, &fixed).unwrap();
+    assert!(check(true, 0, "PASS", 1).is_empty());
+
+    // Confirm the transaction scope shifted to line 17, still calls apply_snapshot, no longer
+    // reaches fetch_stock, and sync_stock still reaches io:app:requests.get outside the tx.
+    let relations = FactStore::open(&FactStore::default_db_path(&project))
+        .unwrap()
+        .load_all_relations()
+        .unwrap();
+    for (from, to) in [
+        (
+            "app.inventory.sync_stock#tx@17",
+            "app.inventory.apply_snapshot",
+        ),
+        ("app.inventory.sync_stock", "app.warehouse.fetch_stock"),
+        ("app.warehouse.fetch_stock", "io:app:requests.get"),
+    ] {
+        assert!(
+            relations
+                .iter()
+                .any(|r| r.name == "py_tx.Callable.calls" && r.from_id == from && r.to_ids == [to]),
+            "missing call edge {from} -> {to}: {relations:#?}"
+        );
+    }
+    assert!(
+        !relations.iter().any(|r| {
+            r.name == "py_tx.Callable.calls"
+                && r.from_id == "app.inventory.sync_stock#tx@17"
+                && r.to_ids == ["app.warehouse.fetch_stock"]
+        }),
+        "tx_scope must no longer call fetch_stock after moving the read before atomic: {relations:#?}"
+    );
+
+    let no_tx = fixed.replace(
+        "    with transaction.atomic():\n        item = items.select_for_update().get(sku=sku)\n        return apply_snapshot(item, snapshot)\n",
+        "    item = items.select_for_update().get(sku=sku)\n    return apply_snapshot(item, snapshot)\n",
+    );
+    assert_ne!(fixed, no_tx);
+    std::fs::write(&file, &no_tx).unwrap();
+    assert!(check(false, 0, "PASS", 0).is_empty());
+    assert!(check(true, 2, "NO_EVIDENCE", 0).is_empty());
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn cli_no_io_in_tx_example_reports_exact_violations_and_verifies() {
+    if !require_z3() {
+        return;
+    }
+    let (tmp, proj) = no_io_in_tx_copy("exact");
+
+    let verify = Command::new(siv_bin())
+        .args(["--project", proj.to_str().unwrap(), "verify", "--strict"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        verify.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&verify.stdout),
+        String::from_utf8_lossy(&verify.stderr)
+    );
+
+    let (code, report, stderr) = run_example(&proj, true);
+    assert_eq!(code, Some(1), "report={report} stderr={stderr}");
+    assert_eq!(report["failed"], 1);
+    assert_eq!(report["verdicts"][0]["status"], "FAIL");
+    // One finding per violating `(transaction scope, external call)` tuple, none for the clean
+    // module or for the post-commit variant in billing.py (`charge_deferred`):
+    //   orders.py   direct HTTP call inside `with session.begin()`
+    //   billing.py  `@transaction.atomic` method -> self.announce -> notifications -> smtplib
+    //   exports.py  boto3 + subprocess inside `with transaction.atomic()`
+    assert_eq!(
+        no_io_findings(&report),
+        vec![
+            (
+                "app.billing.Billing.charge#tx@10".to_string(),
+                "app/billing.py".to_string(),
+                10
+            ),
+            (
+                "app.exports.export_invoices#tx@9".to_string(),
+                "app/exports.py".to_string(),
+                9
+            ),
+            (
+                "app.orders.place_order#tx@8".to_string(),
+                "app/orders.py".to_string(),
+                8
+            ),
+        ]
+    );
+    let tuples: Vec<(String, String)> = no_io_tuples(&report)
+        .into_iter()
+        .map(|t| {
+            assert_eq!(t.len(), 2, "{t:?}");
+            (t[0].clone(), t[1].clone())
+        })
+        .collect();
+    let expected = [
+        ("app.billing.Billing.charge#tx@10", "io:app:smtplib.SMTP"),
+        (
+            "app.billing.Billing.charge#tx@10",
+            "io:app:smtplib.SMTP.quit",
+        ),
+        (
+            "app.billing.Billing.charge#tx@10",
+            "io:app:smtplib.SMTP.sendmail",
+        ),
+        ("app.exports.export_invoices#tx@9", "io:app:boto3.client"),
+        (
+            "app.exports.export_invoices#tx@9",
+            "io:app:boto3.client.put_object",
+        ),
+        ("app.exports.export_invoices#tx@9", "io:app:subprocess.run"),
+        ("app.orders.place_order#tx@8", "io:app:requests.post"),
+    ];
+    assert_eq!(
+        tuples,
+        expected
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect::<Vec<_>>(),
+        "every finding carries the full [transaction, external call] tuple"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_no_io_in_tx_example_clean_module_passes() {
+    if !require_z3() {
+        return;
+    }
+    let (tmp, proj) = no_io_in_tx_copy("clean");
+    std::fs::write(
+        proj.join("siv/runtime.toml"),
+        "[extractors.python-transactions]\ntargets = [\"app/clean.py\"]\ntrusted = true\n",
+    )
+    .unwrap();
+    let (code, report, stderr) = run_example(&proj, true);
+    assert_eq!(code, Some(0), "report={report} stderr={stderr}");
+    assert_eq!(report["passed"], 1, "{report}");
+    assert_eq!(report["verdicts"][0]["status"], "PASS");
+    assert!(no_io_findings(&report).is_empty());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// `[extractors.<name>.options]` configures the extractor and is part of its cache key: the same
+/// project, run with the cache, reports a new violation once the options teach the extractor a
+/// project-specific unit of work and I/O client.
+#[test]
+fn cli_no_io_in_tx_example_options_are_applied_and_invalidate_the_cache() {
+    if !require_z3() {
+        return;
+    }
+    let (tmp, proj) = no_io_in_tx_copy("options");
+    std::fs::write(
+        proj.join("app/unit.py"),
+        "import notifier\nimport uow\n\n\ndef checkout(order):\n    with uow.start() as unit:\n        unit.save(order)\n        notifier.push(order.id)\n",
+    )
+    .unwrap();
+
+    // Defaults do not know `uow.start` / `notifier.push`: still the three violations.
+    let (code, report, stderr) = run_example(&proj, false);
+    assert_eq!(code, Some(1), "report={report} stderr={stderr}");
+    assert_eq!(no_io_findings(&report).len(), 3, "{report}");
+
+    // Same cache, new options: the extractor re-runs and the unit of work is now a scope.
+    let runtime = proj.join("siv/runtime.toml");
+    let mut text = std::fs::read_to_string(&runtime).unwrap();
+    text.push_str(
+        "\n[extractors.python-transactions.options]\ntransaction_context_managers = [\"uow.start\"]\nio_calls = [\"notifier.push\"]\n",
+    );
+    std::fs::write(&runtime, text).unwrap();
+    let (code, report, stderr) = run_example(&proj, false);
+    assert_eq!(code, Some(1), "report={report} stderr={stderr}");
+    let findings = no_io_findings(&report);
+    assert_eq!(findings.len(), 4, "{report}");
+    assert!(
+        findings.contains(&(
+            "app.unit.checkout#tx@6".to_string(),
+            "app/unit.py".to_string(),
+            6
+        )),
+        "{findings:?}"
+    );
+
+    // An unknown option is an error, never silently ignored.
+    let mut text = std::fs::read_to_string(&runtime).unwrap();
+    text.push_str("io_call = [\"typo\"]\n");
+    std::fs::write(&runtime, text).unwrap();
+    let (code, report, stderr) = run_example(&proj, false);
+    assert_eq!(code, Some(3), "report={report} stderr={stderr}");
+    let message = report["message"].as_str().unwrap_or_default();
+    assert!(message.contains("unknown option(s) io_call"), "{report}");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Python the extractor cannot parse fails the run with `file:line`; it never emits partial facts.
+#[test]
+fn cli_no_io_in_tx_example_unparseable_python_fails_with_file_and_line() {
+    let (tmp, proj) = no_io_in_tx_copy("syntax");
+    std::fs::write(
+        proj.join("app/broken.py"),
+        "def ok():\n    pass\n\ndef (:\n",
+    )
+    .unwrap();
+    let out = Command::new(siv_bin())
+        .args([
+            "--project",
+            proj.to_str().unwrap(),
+            "run",
+            "--static",
+            "--no-cache",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("app/broken.py:4"), "{stderr}");
+    assert!(stderr.contains("python-transactions"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_no_io_in_tx_preserves_cross_module_call_graph_into_target_subdir() {
+    use siv_store::FactStore;
+
+    let (tmp, proj) = no_io_in_tx_copy("target_subdir");
+    // Replace `app/` with a clean single-target Python package whose transaction calls a helper
+    // inside `app/target/notifier.py` without changing `targets = ["app"]`.
+    let app = proj.join("app");
+    std::fs::remove_dir_all(&app).unwrap();
+    std::fs::create_dir_all(app.join("target")).unwrap();
+    std::fs::write(app.join("__init__.py"), "").unwrap();
+    std::fs::write(app.join("target/__init__.py"), "").unwrap();
+    std::fs::write(
+        app.join("target/notifier.py"),
+        "import requests\n\ndef send_alert(order_id: str) -> None:\n    requests.post(\"https://hooks.example.test\", json={\"id\": order_id})\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("orders.py"),
+        "from sqlalchemy.orm import Session\nfrom app.target.notifier import send_alert\n\ndef complete_order(db: Session, order_id: str) -> None:\n    with db.begin():\n        send_alert(order_id)\n",
+    )
+    .unwrap();
+
+    // 1. Initial cached run, warm cached run, and `--no-cache` run must all keep `app` and
+    //    `app/target` grouped in one scope and detect the cross-module I/O violation.
+    for no_cache in [false, false, true] {
+        let (code, report, stderr) = run_example(&proj, no_cache);
+        assert_eq!(
+            code,
+            Some(1),
+            "no_cache={no_cache} report={report} stderr={stderr}"
+        );
+        assert_eq!(report["verdicts"][0]["status"], "FAIL", "{report}");
+        assert_eq!(
+            no_io_tuples(&report),
+            vec![vec![
+                "app.orders.complete_order#tx@5".to_string(),
+                "io:app:requests.post".to_string(),
+            ]],
+            "no_cache={no_cache}: cross-module call into app/target must not be dropped"
+        );
+    }
+
+    let db_path = FactStore::default_db_path(&proj);
+    let store = FactStore::open(&db_path).unwrap();
+    let full_stats = store.stats().unwrap();
+    let rels: Vec<(String, Vec<String>)> = store
+        .load_all_relations()
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.from_id, r.to_ids))
+        .collect();
+    for (from, to) in [
+        (
+            "app.orders.complete_order#tx@5",
+            "app.target.notifier.send_alert",
+        ),
+        ("app.target.notifier.send_alert", "io:app:requests.post"),
+    ] {
+        assert!(
+            rels.iter().any(|(f, t)| f == from && t == &[to]),
+            "missing call edge {from} -> {to}: {rels:#?}"
+        );
+    }
+    drop(store);
+
+    // 2. A syntax error inside `app/target/notifier.py` fails closed (exit 3) while preserving
+    //    the full prior SQLite state (entities and cross-module call edges).
+    std::fs::write(app.join("target/notifier.py"), "def broken(:\n").unwrap();
+    let failed = Command::new(siv_bin())
+        .args(["--project", proj.to_str().unwrap(), "run", "--static"])
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(3), "{failed:?}");
+    let after_fail_stats = FactStore::open(&db_path).unwrap().stats().unwrap();
+    assert_eq!(after_fail_stats, full_stats);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Monotonic baselines (ADR-013)
+// ---------------------------------------------------------------------------------------------
+
+/// A throw-away project with rules `base.min(floor)` (single `for` variable) and `base.pair`
+/// (two `for` variables), facts ingested from `(id, v, g, source_file, line)` items.
+struct BaselineFx {
+    tmp: PathBuf,
+    proj: PathBuf,
+}
+
+impl BaselineFx {
+    fn new(tag: &str, use_lines: &str) -> Self {
+        let tmp = std::env::temp_dir().join(format!("siv_baseline_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let pkg = tmp.join("pkg");
+        let proj = tmp.join("project");
+        std::fs::create_dir_all(pkg.join("rules")).unwrap();
+        std::fs::write(
+            pkg.join("siv.ruleset.toml"),
+            "[package]\nname = \"base-pkg\"\nversion = \"0.1.0\"\n\n[ruleset]\nmetamodel = \"metamodel.siv\"\nrules = [\"rules/min.siv\", \"rules/pair.siv\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg.join("metamodel.siv"),
+            "metamodel M {\n  entity Item {\n    v: Int\n    g: Int\n  }\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg.join("rules/min.siv"),
+            "rule base.min(floor: Int = 10) on M {\n  summary \"v >= floor\"\n  docs \"d.md\"\n  invariant {\n    for i: Item\n    assert i.v >= floor\n  }\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg.join("rules/pair.siv"),
+            "rule base.pair on M {\n  summary \"within a group v must not increase\"\n  docs \"d.md\"\n  invariant {\n    for a: Item, b: Item\n    when a.g == b.g\n    assert a.v >= b.v\n  }\n}\n",
+        )
+        .unwrap();
+        write_project(&proj, &pkg, "base-pkg", use_lines);
+        // `write_project` binds `raw.Item` as `M.Item`; the facts must carry both attributes.
+        Self { tmp, proj }
+    }
+
+    fn ingest(&self, items: &[(&str, i64, i64, &str, u32)]) {
+        let facts = self.tmp.join("facts.jsonl");
+        let mut text = String::new();
+        for (id, v, g, file, line) in items {
+            text.push_str(&format!(
+                "{{\"kind\":\"entity\",\"id\":\"{id}\",\"type\":\"raw.Item\",\"attrs\":{{\"v\":{v},\"g\":{g}}},\"source_file\":\"{file}\",\"line\":{line}}}\n"
+            ));
+        }
+        std::fs::write(&facts, text).unwrap();
+        let st = Command::new(siv_bin())
+            .args([
+                "--project",
+                self.proj.to_str().unwrap(),
+                "ingest",
+                facts.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert_eq!(st.code(), Some(0));
+    }
+
+    fn siv(&self, args: &[&str]) -> std::process::Output {
+        Command::new(siv_bin())
+            .args(["--project", self.proj.to_str().unwrap()])
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    /// `siv baseline ...` / any command, returning (exit code, stdout, stderr).
+    fn cmd(&self, args: &[&str]) -> (Option<i32>, String, String) {
+        let out = self.siv(args);
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    fn run(&self, extra: &[&str]) -> (Option<i32>, serde_json::Value, String) {
+        let mut args = vec!["--format", "json", "run"];
+        args.extend_from_slice(extra);
+        let (code, stdout, stderr) = self.cmd(&args);
+        let report = serde_json::from_str(&stdout)
+            .unwrap_or_else(|e| panic!("run did not print JSON ({e}): {stdout} / {stderr}"));
+        (code, report, stderr)
+    }
+
+    fn baseline_path(&self, rule: &str) -> PathBuf {
+        self.proj.join("siv/baselines").join(format!("{rule}.json"))
+    }
+
+    fn baseline(&self, rule: &str) -> serde_json::Value {
+        let text = std::fs::read_to_string(self.baseline_path(rule))
+            .unwrap_or_else(|e| panic!("no baseline for {rule}: {e}"));
+        serde_json::from_str(&text).unwrap()
+    }
+}
+
+impl Drop for BaselineFx {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.tmp);
+    }
+}
+
+fn status_of(report: &serde_json::Value, rule: &str) -> String {
+    verdict_of(report, rule)["status"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn len_of(v: &serde_json::Value, key: &str) -> usize {
+    v.get(key).and_then(|x| x.as_array()).map_or(0, Vec::len)
+}
+
+#[test]
+fn baseline_freeze_then_run_reports_baselined_and_a_new_violation_fails() {
+    let fx = BaselineFx::new("freeze", "use base.min(floor: 10)");
+    fx.ingest(&[
+        ("item:a", 1, 0, "db/a.sql", 3),
+        ("item:b", 2, 0, "db/b.sql", 7),
+        ("item:c", 50, 0, "db/c.sql", 1),
+    ]);
+
+    // No baseline yet: two violations block the run.
+    let (code, report, _) = fx.run(&["--static"]);
+    assert_eq!(code, Some(1), "{report}");
+    assert_eq!(report["schema_version"], 2);
+    let fps: Vec<String> = verdict_of(&report, "base.min")["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["fingerprint"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(fps.len(), 2);
+    assert!(
+        fps.iter()
+            .all(|f| f.starts_with("sha256:") && f.len() == 7 + 64)
+    );
+
+    // Freeze records both; the file is deterministic (sorted, schema_version 2, informational hint).
+    let (code, stdout, stderr) = fx.cmd(&["baseline", "freeze"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains("base.min: created (2 entries)"), "{stdout}");
+    let file = fx.baseline("base.min");
+    assert_eq!(file["schema_version"], 2);
+    assert_eq!(file["rule"], "base.min");
+    assert!(file["params_hash"].as_str().unwrap().starts_with("sha256:"));
+    let entries = file["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    let listed: Vec<&str> = entries
+        .iter()
+        .map(|e| e["fingerprint"].as_str().unwrap())
+        .collect();
+    let mut sorted = listed.clone();
+    sorted.sort();
+    assert_eq!(listed, sorted, "entries are sorted by fingerprint");
+    let hints: Vec<&str> = entries
+        .iter()
+        .map(|e| e["source_hint"].as_str().unwrap())
+        .collect();
+    assert!(
+        hints.contains(&"db/a.sql:3") && hints.contains(&"db/b.sql:7"),
+        "{hints:?}"
+    );
+    // base.pair has no violations: no file.
+    assert!(!fx.baseline_path("base.pair").exists());
+    // Freezing again changes nothing, byte for byte.
+    let before = std::fs::read(fx.baseline_path("base.min")).unwrap();
+    let (code, stdout, _) = fx.cmd(&["baseline", "freeze"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        stdout.contains("base.min: unchanged (2 entries)"),
+        "{stdout}"
+    );
+    assert_eq!(std::fs::read(fx.baseline_path("base.min")).unwrap(), before);
+    assert!(
+        std::fs::read_dir(fx.proj.join("siv/baselines"))
+            .unwrap()
+            .all(|e| { e.unwrap().file_name().to_string_lossy().ends_with(".json") }),
+        "no temp file is left behind"
+    );
+
+    // The run now passes: BASELINED, non-blocking, violations still visible.
+    let (code, report, _) = fx.run(&["--static"]);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(status_of(&report, "base.min"), "BASELINED");
+    assert_eq!(report["baselined"], 1);
+    assert_eq!(report["baselined_findings"], 2);
+    assert_eq!(report["failed"], 0);
+    let v = verdict_of(&report, "base.min");
+    assert_eq!(len_of(v, "findings"), 0);
+    assert_eq!(len_of(v, "baselined_findings"), 2);
+    let (code, stdout, _) = fx.cmd(&["run"]);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("[BASELINED] base.min"), "{stdout}");
+    assert!(stdout.contains("~ baselined: db/a.sql:3"), "{stdout}");
+
+    // A new violation is a blocking FAIL; the old ones stay baselined.
+    fx.ingest(&[
+        ("item:a", 1, 0, "db/a.sql", 3),
+        ("item:b", 2, 0, "db/b.sql", 7),
+        ("item:c", 50, 0, "db/c.sql", 1),
+        ("item:d", 3, 0, "db/d.sql", 9),
+    ]);
+    let (code, report, _) = fx.run(&["--static"]);
+    assert_eq!(code, Some(1), "{report}");
+    let v = verdict_of(&report, "base.min");
+    assert_eq!(v["status"], "FAIL");
+    assert_eq!(len_of(v, "findings"), 1);
+    assert_eq!(v["findings"][0]["entity_id"], "item:d");
+    assert_eq!(len_of(v, "baselined_findings"), 2);
+}
+
+#[test]
+fn baseline_fixed_violation_is_stale_until_pruned_and_allow_stale_opts_out() {
+    let fx = BaselineFx::new("stale", "use base.min(floor: 10)");
+    fx.ingest(&[("item:a", 1, 0, "a.sql", 1), ("item:b", 2, 0, "b.sql", 1)]);
+    assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
+
+    // item:a is fixed (v = 99): its entry is stale and fails the run, naming the remedy.
+    fx.ingest(&[("item:a", 99, 0, "a.sql", 1), ("item:b", 2, 0, "b.sql", 1)]);
+    let (code, report, _) = fx.run(&["--static"]);
+    assert_eq!(code, Some(1), "{report}");
+    let v = verdict_of(&report, "base.min");
+    assert_eq!(v["status"], "FAIL");
+    assert_eq!(len_of(v, "stale_baseline_entries"), 1);
+    assert_eq!(v["stale_baseline_entries"][0]["tuple"][0], "item:a");
+    assert_eq!(len_of(v, "findings"), 0);
+    assert_eq!(len_of(v, "baselined_findings"), 1);
+    assert_eq!(report["stale_baseline_entries"], 1);
+    let (code, stdout, _) = fx.cmd(&["run"]);
+    assert_eq!(code, Some(1));
+    assert!(stdout.contains("siv baseline prune"), "{stdout}");
+
+    // `--allow-stale` opts out; the stale entry stays listed.
+    let (code, report, _) = fx.run(&["--static", "--allow-stale"]);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(status_of(&report, "base.min"), "BASELINED");
+    assert_eq!(report["stale_baseline_entries"], 1);
+
+    // Prune only removes: the remaining entry is untouched, nothing is added.
+    let (code, stdout, _) = fx.cmd(&["baseline", "prune"]);
+    assert_eq!(code, Some(0), "{stdout}");
+    assert!(
+        stdout.contains("base.min: updated (+0 -1, 1 kept)"),
+        "{stdout}"
+    );
+    assert_eq!(
+        fx.baseline("base.min")["entries"].as_array().unwrap().len(),
+        1
+    );
+    let (code, report, _) = fx.run(&["--static"]);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(status_of(&report, "base.min"), "BASELINED");
+    assert_eq!(report["stale_baseline_entries"], 0);
+
+    // Fix the last one and prune again: the empty baseline file is deleted, the rule PASSes.
+    fx.ingest(&[("item:a", 99, 0, "a.sql", 1), ("item:b", 98, 0, "b.sql", 1)]);
+    let (code, report, _) = fx.run(&["--static"]);
+    assert_eq!(
+        code,
+        Some(1),
+        "a rule that PASSes with stale entries fails: {report}"
+    );
+    assert_eq!(verdict_of(&report, "base.min")["status"], "FAIL");
+    let (code, stdout, _) = fx.cmd(&["baseline", "prune", "--rule", "base.min"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        stdout.contains("base.min: deleted (-1 entries)"),
+        "{stdout}"
+    );
+    assert!(!fx.baseline_path("base.min").exists());
+    let (code, report, _) = fx.run(&["--static"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(status_of(&report, "base.min"), "PASS");
+}
+
+#[test]
+fn baseline_freeze_refuses_to_grow_an_existing_baseline_without_allow_grow() {
+    let fx = BaselineFx::new("grow", "use base.min(floor: 10)");
+    fx.ingest(&[("item:a", 1, 0, "a.sql", 1)]);
+    assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
+    let before = std::fs::read(fx.baseline_path("base.min")).unwrap();
+
+    fx.ingest(&[("item:a", 1, 0, "a.sql", 1), ("item:z", 2, 0, "z.sql", 4)]);
+    let (code, stdout, stderr) = fx.cmd(&["baseline", "freeze"]);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(stderr.contains("--allow-grow"), "{stderr}");
+    assert!(
+        stderr.contains("base.min") && stderr.contains("item:z") && stderr.contains("z.sql:4"),
+        "{stderr}"
+    );
+    assert_eq!(
+        std::fs::read(fx.baseline_path("base.min")).unwrap(),
+        before,
+        "nothing was written"
+    );
+
+    let (code, stdout, stderr) = fx.cmd(&["baseline", "freeze", "--allow-grow"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("base.min: updated (+1 -0, 1 kept)"),
+        "{stdout}"
+    );
+    assert_eq!(
+        fx.baseline("base.min")["entries"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(fx.run(&["--static"]).0, Some(0));
+
+    // An unknown rule is an error, not a silent no-op.
+    let (code, _, stderr) = fx.cmd(&["baseline", "freeze", "--rule", "no.such"]);
+    assert_eq!(code, Some(3));
+    assert!(stderr.contains("unknown rule 'no.such'"), "{stderr}");
+}
+
+#[test]
+fn baseline_line_shift_and_file_move_keep_the_fingerprint() {
+    let fx = BaselineFx::new("shift", "use base.min(floor: 10)");
+    fx.ingest(&[("item:a", 1, 0, "old/a.sql", 3)]);
+    assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
+    let fp = fx.baseline("base.min")["entries"][0]["fingerprint"].clone();
+
+    // Same entity id, new file and line: still the same baselined violation, nothing stale.
+    fx.ingest(&[("item:a", 1, 0, "moved/renamed/a.sql", 120)]);
+    let (code, report, _) = fx.run(&["--static"]);
+    assert_eq!(code, Some(0), "{report}");
+    let v = verdict_of(&report, "base.min");
+    assert_eq!(v["status"], "BASELINED");
+    assert_eq!(v["baselined_findings"][0]["fingerprint"], fp);
+    assert_eq!(
+        v["baselined_findings"][0]["source_file"],
+        "moved/renamed/a.sql"
+    );
+    assert_eq!(len_of(v, "stale_baseline_entries"), 0);
+}
+
+#[test]
+fn baseline_fingerprints_the_full_tuple_of_a_multi_variable_rule() {
+    let fx = BaselineFx::new("tuple", "use base.pair");
+    // Within group 1, values 1 < 2 < 3: the violating tuples (a, b) are (i1,i2), (i1,i3), (i2,i3).
+    fx.ingest(&[
+        ("i1", 1, 1, "t.sql", 1),
+        ("i2", 2, 1, "t.sql", 2),
+        ("i3", 3, 1, "t.sql", 3),
+    ]);
+    let (code, report, _) = fx.run(&["--static"]);
+    assert_eq!(code, Some(1), "{report}");
+    let v = verdict_of(&report, "base.pair");
+    let findings = v["findings"].as_array().unwrap();
+    assert_eq!(
+        findings.len(),
+        3,
+        "one finding per violating tuple, not per first entity"
+    );
+    let tuples: Vec<Vec<&str>> = findings
+        .iter()
+        .map(|f| {
+            f["tuple"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_str().unwrap())
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        tuples,
+        vec![vec!["i1", "i2"], vec!["i1", "i3"], vec!["i2", "i3"]]
+    );
+    assert!(findings.iter().all(|f| f["entity_id"] == f["tuple"][0]));
+    let distinct: std::collections::BTreeSet<&str> = findings
+        .iter()
+        .map(|f| f["fingerprint"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        distinct.len(),
+        3,
+        "tuples sharing a first entity have distinct fingerprints"
+    );
+
+    assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
+    let file = fx.baseline("base.pair");
+    let recorded: Vec<Vec<&str>> = file["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            e["tuple"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_str().unwrap())
+                .collect()
+        })
+        .collect();
+    assert_eq!(recorded.len(), 3);
+    assert!(recorded.iter().all(|t| t.len() == 2));
+    assert_eq!(fx.run(&["--static"]).0, Some(0));
+
+    // A new violating tuple that shares its FIRST entity with baselined ones is still new.
+    fx.ingest(&[
+        ("i1", 1, 1, "t.sql", 1),
+        ("i2", 2, 1, "t.sql", 2),
+        ("i3", 3, 1, "t.sql", 3),
+        ("i4", 4, 1, "t.sql", 4),
+    ]);
+    let (code, report, _) = fx.run(&["--static"]);
+    assert_eq!(code, Some(1), "{report}");
+    let v = verdict_of(&report, "base.pair");
+    let new_tuples: Vec<String> = v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["tuple"].to_string())
+        .collect();
+    assert_eq!(
+        new_tuples,
+        vec![r#"["i1","i4"]"#, r#"["i2","i4"]"#, r#"["i3","i4"]"#]
+    );
+    assert_eq!(len_of(v, "baselined_findings"), 3);
+}
+
+#[test]
+fn baseline_exception_removes_the_entity_from_consideration() {
+    let fx = BaselineFx::new("exception", "use base.min(floor: 10)");
+    fx.ingest(&[("item:a", 1, 0, "a.sql", 1), ("item:b", 2, 0, "b.sql", 1)]);
+    assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
+
+    // An active `except` exempts item:a: it is no violation, so its entry no longer occurs.
+    std::fs::write(
+        fx.proj.join("siv/exceptions.siv"),
+        "exceptions consumer {\n  except base.min for items when v == 1 because \"Legacy\"\n}\n",
+    )
+    .unwrap();
+    let (code, report, _) = fx.run(&["--static"]);
+    assert_eq!(code, Some(1), "{report}");
+    let v = verdict_of(&report, "base.min");
+    assert_eq!(len_of(v, "baselined_findings"), 1);
+    assert_eq!(v["baselined_findings"][0]["entity_id"], "item:b");
+    assert_eq!(len_of(v, "stale_baseline_entries"), 1);
+    assert_eq!(v["stale_baseline_entries"][0]["tuple"][0], "item:a");
+    // ... and freezing against the exception drops it instead of recording it.
+    let (code, stdout, _) = fx.cmd(&["baseline", "freeze"]);
+    assert_eq!(code, Some(0), "{stdout}");
+    assert!(stdout.contains("updated (+0 -1, 1 kept)"), "{stdout}");
+    let entries = fx.baseline("base.min")["entries"].clone();
+    assert_eq!(entries.as_array().unwrap().len(), 1);
+    assert_eq!(entries[0]["tuple"][0], "item:b");
+    assert_eq!(fx.run(&["--static"]).0, Some(0));
+}
+
+#[test]
+fn baseline_invalid_or_unknown_schema_files_are_exit_3_and_inconclusive_rules_are_not_judged() {
+    let fx = BaselineFx::new("invalid", "use base.min(floor: 10)");
+    fx.ingest(&[("item:a", 1, 0, "a.sql", 1)]);
+    let dir = fx.proj.join("siv/baselines");
+    std::fs::create_dir_all(&dir).unwrap();
+
+    std::fs::write(dir.join("base.min.json"), "{ not json").unwrap();
+    let (code, stdout, stderr) = fx.cmd(&["run"]);
+    assert_eq!(code, Some(3), "{stdout}{stderr}");
+    assert!(
+        stderr.contains("base.min.json") && stderr.contains("not valid JSON"),
+        "{stderr}"
+    );
+
+    std::fs::write(
+        dir.join("base.min.json"),
+        r#"{"schema_version":7,"rule":"base.min","params_hash":"sha256:x","entries":[]}"#,
+    )
+    .unwrap();
+    let (code, _, stderr) = fx.cmd(&["run"]);
+    assert_eq!(code, Some(3));
+    assert!(stderr.contains("unsupported schema_version 7"), "{stderr}");
+    // The baseline commands never paper over a broken file either.
+    assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(3));
+    assert_eq!(fx.cmd(&["baseline", "prune"]).0, Some(3));
+    std::fs::remove_file(dir.join("base.min.json")).unwrap();
+
+    // A rule that is in ERROR (data-quality: `v` is not an Int) never makes entries stale.
+    assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
+    let frozen = std::fs::read(fx.baseline_path("base.min")).unwrap();
+    let facts = fx.tmp.join("facts.jsonl");
+    std::fs::write(
+        &facts,
+        "{\"kind\":\"entity\",\"id\":\"item:a\",\"type\":\"raw.Item\",\"attrs\":{\"v\":\"oops\",\"g\":0},\"source_file\":\"a.sql\",\"line\":1}\n",
+    )
+    .unwrap();
+    assert_eq!(fx.cmd(&["ingest", facts.to_str().unwrap()]).0, Some(0));
+    let (code, report, _) = fx.run(&["--static"]);
+    assert_eq!(code, Some(3), "{report}");
+    let v = verdict_of(&report, "base.min");
+    assert_eq!(v["status"], "ERROR");
+    assert_eq!(
+        len_of(v, "stale_baseline_entries"),
+        0,
+        "an ERROR rule is not judged for staleness"
+    );
+    // Neither can it be frozen or pruned.
+    let (code, _, stderr) = fx.cmd(&["baseline", "freeze"]);
+    assert_eq!(code, Some(3));
+    assert!(
+        stderr.contains("base.min") && stderr.contains("not a conclusive PASS/FAIL"),
+        "{stderr}"
+    );
+    assert_eq!(fx.cmd(&["baseline", "prune"]).0, Some(3));
+    assert_eq!(std::fs::read(fx.baseline_path("base.min")).unwrap(), frozen);
+}
+
+#[test]
+fn baseline_changed_rule_params_preserve_fingerprints_warn_and_flag_new_violations() {
+    let fx = BaselineFx::new("params", "use base.min(floor: 10)");
+    fx.ingest(&[("item:a", 1, 0, "a.sql", 1), ("item:b", 15, 0, "b.sql", 1)]);
+    assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
+    assert_eq!(fx.run(&["--static"]).0, Some(0));
+
+    // Tightening `floor` from 10 -> 20 keeps `item:a` BASELINED (same `(rule, tuple)` fingerprint),
+    // warns about header `params_hash` mismatch, and flags newly violating `item:b` as FAIL!
+    std::fs::write(
+        fx.proj.join("siv/ruleset.siv"),
+        "ruleset consumer {\n  use base.min(floor: 20)\n}\n",
+    )
+    .unwrap();
+    let (code, report, stderr) = fx.run(&["--static"]);
+    assert_eq!(code, Some(1), "{report}");
+    let v = verdict_of(&report, "base.min");
+    assert_eq!(len_of(v, "baselined_findings"), 1);
+    assert_eq!(len_of(v, "findings"), 1);
+    assert_eq!(v["findings"][0]["entity_id"], "item:b");
+    assert_eq!(len_of(v, "stale_baseline_entries"), 0);
+    assert!(stderr.contains("params_hash"), "{stderr}");
+
+    // Relaxing `floor` back to 5 leaves `item:a` BASELINED (0 new findings) and `prune` refreshes
+    // the header `params_hash` without needing `--allow-grow`!
+    std::fs::write(
+        fx.proj.join("siv/ruleset.siv"),
+        "ruleset consumer {\n  use base.min(floor: 5)\n}\n",
+    )
+    .unwrap();
+    let (code, report, stderr) = fx.run(&["--static"]);
+    assert_eq!(code, Some(0), "{report}");
+    assert!(stderr.contains("params_hash"), "{stderr}");
+    let (code, stdout, _) = fx.cmd(&["baseline", "prune"]);
+    assert_eq!(code, Some(0), "{stdout}");
+    let (code, report, stderr) = fx.run(&["--static"]);
+    assert_eq!(code, Some(0), "{report}");
+    assert!(
+        !stderr.contains("params_hash"),
+        "prune should refresh header params_hash: {stderr}"
+    );
+}
+
+#[test]
+fn baseline_legacy_v1_from_main_reads_migrates_and_checks_against_without_accepting_new_debt() {
+    let fx = BaselineFx::new("legacy_v1", "use base.min(floor: 10)");
+    let repo = fx.tmp.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let app = repo.join("app");
+    std::fs::rename(&fx.proj, &app).unwrap();
+    let siv = |args: &[&str]| {
+        let out = Command::new(siv_bin())
+            .args(["--project", app.to_str().unwrap()])
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let ingest = |items: &[(&str, i64, &str, usize)]| {
+        let facts = fx.tmp.join("facts.jsonl");
+        let text: String = items
+            .iter()
+            .enumerate()
+            .map(|(i, (id, v, file, line))| {
+                format!(
+                    "{{\"kind\":\"entity\",\"id\":\"{id}\",\"type\":\"raw.Item\",\
+                     \"attrs\":{{\"v\":{v},\"g\":{i}}},\"source_file\":\"{file}\",\"line\":{line}}}\n"
+                )
+            })
+            .collect();
+        std::fs::write(&facts, text).unwrap();
+        let (code, _, stderr) = siv(&["ingest", facts.to_str().unwrap()]);
+        assert_eq!(code, Some(0), "{stderr}");
+    };
+
+    // Write a genuine `main` schema_version=1 baseline using legacy v1 fingerprints (with params_hash).
+    let ph = siv_runner::params_hash(&std::collections::BTreeMap::from([(
+        "floor".to_string(),
+        serde_json::json!(10),
+    )]));
+    let fp_a = siv_runner::fingerprint_v1("base.min", &ph, &["item:a"]);
+    let fp_b = siv_runner::fingerprint_v1("base.min", &ph, &["item:b"]);
+    let mut entries = vec![
+        serde_json::json!({"fingerprint": fp_a, "tuple": ["item:a"], "source_hint": "db/a.sql:3"}),
+        serde_json::json!({"fingerprint": fp_b, "tuple": ["item:b"], "source_hint": "db/b.sql:7"}),
+    ];
+    entries.sort_by(|a, b| a["fingerprint"].as_str().cmp(&b["fingerprint"].as_str()));
+    let v1_doc = serde_json::to_string_pretty(&serde_json::json!({
+        "schema_version": 1,
+        "rule": "base.min",
+        "params_hash": ph,
+        "entries": entries,
+    }))
+    .unwrap()
+        + "\n";
+    let bdir = app.join("siv/baselines");
+    std::fs::create_dir_all(&bdir).unwrap();
+    let bpath = bdir.join("base.min.json");
+    std::fs::write(&bpath, &v1_doc).unwrap();
+
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "main v1 baseline"]);
+
+    // 1. Reading the genuine v1 baseline works: both pre-existing violations are BASELINED (exit 0),
+    // with a migration warning.
+    ingest(&[("item:a", 1, "db/a.sql", 3), ("item:b", 2, "db/b.sql", 7)]);
+    let (code, stdout, stderr) = siv(&["--format", "json", "run", "--static"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(verdict_of(&report, "base.min")["status"], "BASELINED");
+    assert_eq!(
+        len_of(verdict_of(&report, "base.min"), "baselined_findings"),
+        2
+    );
+    assert!(stderr.contains("legacy schema_version 1"), "{stderr}");
+    // `baseline check --against main` passes on the untouched v1 file.
+    let (code, stdout, stderr) = siv(&["baseline", "check", "--against", "main"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+
+    // 2. Adding a new violation fails `siv run` AND is refused by `baseline freeze` without --allow-grow.
+    ingest(&[
+        ("item:a", 1, "db/a.sql", 3),
+        ("item:b", 2, "db/b.sql", 7),
+        ("item:new", 3, "db/c.sql", 9),
+    ]);
+    let (code, stdout, _) = siv(&["--format", "json", "run", "--static"]);
+    assert_eq!(code, Some(1), "{stdout}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        len_of(verdict_of(&report, "base.min"), "baselined_findings"),
+        2
+    );
+    assert_eq!(len_of(verdict_of(&report, "base.min"), "findings"), 1);
+    assert_eq!(
+        verdict_of(&report, "base.min")["findings"][0]["entity_id"],
+        "item:new"
+    );
+
+    let (code, _, stderr) = siv(&["baseline", "freeze"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("--allow-grow"), "{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(&bpath).unwrap(),
+        v1_doc,
+        "refused freeze leaves file intact"
+    );
+
+    // 3. `baseline prune` (while `item:b` is fixed and `item:new` is present) upgrades v1 -> v2,
+    // preserves `item:a` + its `source_hint`, drops `item:b`, and NEVER adds `item:new`.
+    ingest(&[("item:a", 1, "db/a.sql", 3), ("item:new", 3, "db/c.sql", 9)]);
+    let (code, stdout, stderr) = siv(&["baseline", "prune"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let migrated: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&bpath).unwrap()).unwrap();
+    assert_eq!(migrated["schema_version"], 2);
+    assert_eq!(migrated["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        migrated["entries"][0]["tuple"],
+        serde_json::json!(["item:a"])
+    );
+    assert_eq!(migrated["entries"][0]["source_hint"], "db/a.sql:3");
+    assert_eq!(
+        migrated["entries"][0]["fingerprint"],
+        siv_runner::fingerprint("base.min", &["item:a"])
+    );
+
+    // 4. `check --against main` (v1 in git ref vs migrated v2 in working tree) passes with 0 growth!
+    let (code, stdout, stderr) = siv(&["baseline", "check", "--against", "main"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+
+    // 5. Freezing with `--allow-grow` adds `item:new` to v2, and `check --against main` catches it!
+    let (code, stdout, stderr) = siv(&["baseline", "freeze", "--allow-grow"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let (code, stdout, stderr) = siv(&["baseline", "check", "--against", "main"]);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(stdout.contains("item:new"), "{stdout}");
+
+    // 6. A tampered legacy v1 file (e.g. edited tuple) STILL fails closed with exit 3.
+    let tampered = v1_doc.replace("\"item:a\"", "\"item:tampered\"");
+    std::fs::write(&bpath, tampered).unwrap();
+    let (code, _, stderr) = siv(&["run", "--static"]);
+    assert_eq!(code, Some(3), "{stderr}");
+    assert!(stderr.contains("does not match its tuple"), "{stderr}");
+}
+
+#[test]
+fn baseline_interim_ed71b9b_v1_preserves_extra_metadata_and_freeze_is_all_or_nothing() {
+    let fx = BaselineFx::new("ed71b9b_v1", "use base.min(floor: 10)\n  use base.pair");
+    let repo = fx.tmp.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let app = repo.join("app");
+    std::fs::rename(&fx.proj, &app).unwrap();
+    let siv = |args: &[&str]| {
+        let out = Command::new(siv_bin())
+            .args(["--project", app.to_str().unwrap()])
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let ingest = |items: &[(&str, i64, i64, &str, usize)]| {
+        let facts = fx.tmp.join("facts.jsonl");
+        let text: String = items
+            .iter()
+            .map(|(id, v, g, file, line)| {
+                format!(
+                    "{{\"kind\":\"entity\",\"id\":\"{id}\",\"type\":\"raw.Item\",\
+                     \"attrs\":{{\"v\":{v},\"g\":{g}}},\"source_file\":\"{file}\",\"line\":{line}}}\n"
+                )
+            })
+            .collect();
+        std::fs::write(&facts, text).unwrap();
+        let (code, _, stderr) = siv(&["ingest", facts.to_str().unwrap()]);
+        assert_eq!(code, Some(0), "{stderr}");
+    };
+
+    // Genuine interim `ed71b9b` schema_version=1 file (unparameterized `"v1\0..."` preimage)
+    // carrying extra per-entry metadata (`owner`, `reason`).
+    let ph = siv_runner::params_hash(&std::collections::BTreeMap::from([(
+        "floor".to_string(),
+        serde_json::json!(10),
+    )]));
+    let fp_a = siv_runner::fingerprint_v1_unparameterized("base.min", &["item:a"]);
+    let ed_doc = serde_json::to_string_pretty(&serde_json::json!({
+        "schema_version": 1,
+        "rule": "base.min",
+        "params_hash": ph,
+        "entries": [{
+            "fingerprint": fp_a,
+            "tuple": ["item:a"],
+            "source_hint": "db/a.sql:3",
+            "owner": "payments",
+            "reason": "waived legacy row"
+        }],
+    }))
+    .unwrap()
+        + "\n";
+    let bdir = app.join("siv/baselines");
+    std::fs::create_dir_all(&bdir).unwrap();
+    let bmin = bdir.join("base.min.json");
+    std::fs::write(&bmin, &ed_doc).unwrap();
+
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "ed71b9b v1 baseline"]);
+
+    // 1. `run` and `check --against main` accept the genuine ed71b9b v1 file.
+    ingest(&[("item:a", 1, 0, "db/a.sql", 3)]);
+    let (code, stdout, stderr) = siv(&["--format", "json", "run", "--static"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(verdict_of(&report, "base.min")["status"], "BASELINED");
+    assert_eq!(siv(&["baseline", "check", "--against", "main"]).0, Some(0));
+
+    // 2. Multi-file failure: obstruct `base.pair.json` with a directory while both `base.min`
+    //    (migration v1 -> v2) and `base.pair` (new baseline) would be written. `freeze` must fail
+    //    and leave `base.min.json` byte-for-byte intact (no partial write).
+    ingest(&[
+        ("item:a", 1, 7, "db/a.sql", 3),
+        ("item:x", 20, 7, "db/x.sql", 4),
+    ]);
+    let bpair_dir = bdir.join("base.pair.json");
+    std::fs::create_dir_all(&bpair_dir).unwrap();
+    let (code, _, stderr) = siv(&["baseline", "freeze"]);
+    assert_eq!(code, Some(3), "{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(&bmin).unwrap(),
+        ed_doc,
+        "failed multi-file freeze must not partially migrate base.min.json"
+    );
+    std::fs::remove_dir(&bpair_dir).unwrap();
+
+    // 3. Clean migration with `prune --rule base.min`: upgrades v1 -> v2, preserves `source_hint`,
+    //    `owner`, and `reason`, and `check --against main` reports zero growth.
+    let (code, stdout, stderr) = siv(&["baseline", "prune", "--rule", "base.min"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let migrated: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&bmin).unwrap()).unwrap();
+    assert_eq!(migrated["schema_version"], 2);
+    assert_eq!(migrated["entries"][0]["source_hint"], "db/a.sql:3");
+    assert_eq!(migrated["entries"][0]["owner"], "payments");
+    assert_eq!(migrated["entries"][0]["reason"], "waived legacy row");
+    assert_eq!(siv(&["baseline", "check", "--against", "main"]).0, Some(0));
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .expect("git is required for the baseline check tests");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn baseline_check_against_a_git_ref_fails_on_growth_and_passes_on_removal() {
+    let fx = BaselineFx::new("check", "use base.min(floor: 10)\n  use base.pair");
+    // The siv project lives in a sub-directory of the repository.
+    let repo = fx.tmp.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let app = repo.join("app");
+    std::fs::rename(&fx.proj, &app).unwrap();
+    let siv = |args: &[&str]| {
+        let out = Command::new(siv_bin())
+            .args(["--project", app.to_str().unwrap()])
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let ingest = |items: &[(&str, i64)]| {
+        let facts = fx.tmp.join("facts.jsonl");
+        // Every item gets its own group so `base.pair` stays quiet.
+        let text: String = items
+            .iter()
+            .enumerate()
+            .map(|(g, (id, v))| {
+                format!("{{\"kind\":\"entity\",\"id\":\"{id}\",\"type\":\"raw.Item\",\"attrs\":{{\"v\":{v},\"g\":{g}}},\"source_file\":\"x.sql\",\"line\":1}}\n")
+            })
+            .collect();
+        std::fs::write(&facts, text).unwrap();
+        assert_eq!(siv(&["ingest", facts.to_str().unwrap()]).0, Some(0));
+    };
+
+    ingest(&[("item:a", 1), ("item:b", 2)]);
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join(".gitignore"), ".siv/\n").unwrap();
+    assert_eq!(siv(&["baseline", "freeze"]).0, Some(0));
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "baseline"]);
+
+    // Unchanged working tree: ok.
+    let (code, stdout, _) = siv(&["baseline", "check", "--against", "HEAD"]);
+    assert_eq!(code, Some(0), "{stdout}");
+    assert!(stdout.contains("did not grow"), "{stdout}");
+
+    // Growth fails and says what grew.
+    ingest(&[("item:a", 1), ("item:b", 2), ("item:c", 3)]);
+    assert_eq!(siv(&["baseline", "freeze", "--allow-grow"]).0, Some(0));
+    let (code, stdout, _) = siv(&["baseline", "check", "--against", "HEAD"]);
+    assert_eq!(code, Some(1), "{stdout}");
+    assert!(
+        stdout.contains("base.min") && stdout.contains("item:c"),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("item:a"),
+        "only the added entries are listed: {stdout}"
+    );
+    let (code, json, _) = siv(&["--format", "json", "baseline", "check", "--against", "HEAD"]);
+    assert_eq!(code, Some(1));
+    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed["grown"][0]["rule"], "base.min");
+    assert_eq!(parsed["grown"][0]["added"].as_array().unwrap().len(), 1);
+
+    // A new baseline file is growth too: freeze `base.pair` on a violating dataset.
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "grow"]);
+    let facts = fx.tmp.join("facts.jsonl");
+    std::fs::write(
+        &facts,
+        "{\"kind\":\"entity\",\"id\":\"p1\",\"type\":\"raw.Item\",\"attrs\":{\"v\":20,\"g\":9},\"source_file\":\"x.sql\",\"line\":1}\n{\"kind\":\"entity\",\"id\":\"p2\",\"type\":\"raw.Item\",\"attrs\":{\"v\":30,\"g\":9},\"source_file\":\"x.sql\",\"line\":2}\n",
+    )
+    .unwrap();
+    assert_eq!(siv(&["ingest", facts.to_str().unwrap()]).0, Some(0));
+    assert_eq!(
+        siv(&["baseline", "freeze", "--rule", "base.pair"]).0,
+        Some(0)
+    );
+    let (code, stdout, _) = siv(&["baseline", "check", "--against", "HEAD"]);
+    assert_eq!(code, Some(1), "{stdout}");
+    assert!(
+        stdout.contains("base.pair") && stdout.contains("new baseline file"),
+        "{stdout}"
+    );
+
+    // Removal (pruning an entry, deleting a file) is always fine.
+    std::fs::remove_file(app.join("siv/baselines/base.pair.json")).unwrap();
+    ingest(&[("item:a", 1)]);
+    assert_eq!(siv(&["baseline", "prune"]).0, Some(0));
+    assert_eq!(
+        fx.baseline_in(&app, "base.min")["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let (code, stdout, _) = siv(&["baseline", "check", "--against", "HEAD"]);
+    assert_eq!(code, Some(0), "{stdout}");
+    let (code, stdout, _) = siv(&["baseline", "check", "--against", "HEAD~1"]);
+    assert_eq!(code, Some(0), "shrinking vs the first commit: {stdout}");
+
+    // An unknown ref is a tooling error.
+    let (code, _, stderr) = siv(&["baseline", "check", "--against", "no-such-ref"]);
+    assert_eq!(code, Some(3));
+    assert!(stderr.contains("no-such-ref"), "{stderr}");
+}
+
+impl BaselineFx {
+    fn baseline_in(&self, proj: &std::path::Path, rule: &str) -> serde_json::Value {
+        serde_json::from_str(
+            &std::fs::read_to_string(proj.join("siv/baselines").join(format!("{rule}.json")))
+                .unwrap(),
+        )
+        .unwrap()
+    }
+}
+
+#[test]
+fn baseline_custom_backend_findings_are_fingerprinted_by_entity_id_and_deduplicated() {
+    let tmp = std::env::temp_dir().join(format!("siv_baseline_custom_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    let proj = tmp.join("project");
+    let backend = pkg.join("backends/min-checker");
+    std::fs::create_dir_all(&backend).unwrap();
+    std::fs::write(
+        pkg.join("siv.ruleset.toml"),
+        "[package]\nname = \"min-pkg\"\nversion = \"0.1.0\"\n[ruleset]\nmetamodel = \"metamodel.siv\"\nrules = [\"min.siv\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("metamodel.siv"),
+        "metamodel M { entity Item { v: Int } }",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("min.siv"),
+        "rule check.min on M {\n summary \"Minimum value\" docs \"d.md\"\n invariant { for i: Item assert i.v >= 10 }\n}",
+    )
+    .unwrap();
+    std::fs::write(
+        backend.join("backend.toml"),
+        backend_toml("min-checker", "check.min"),
+    )
+    .unwrap();
+    std::fs::write(backend.join("check.py"), MIN_CHECKER_PY).unwrap();
+    write_project(&proj, &pkg, "min-pkg", "use check.min");
+    ingest_item(&proj, &tmp, 1);
+
+    // The declarative Back-end reports tuple [item:1]; the custom one only entity_id item:1.
+    // Same fingerprint: the host keeps one finding.
+    let (code, report, _) = run_json(&proj);
+    assert_eq!(code, Some(1), "{report}");
+    let v = verdict_of(&report, "check.min");
+    assert_eq!(v["findings"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["findings"][0]["tuple"], serde_json::json!(["item:1"]));
+
+    let freeze = Command::new(siv_bin())
+        .args(["--project", proj.to_str().unwrap(), "baseline", "freeze"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        freeze.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&freeze.stderr)
+    );
+    let (code, report, _) = run_json(&proj);
+    assert_eq!(code, Some(0), "{report}");
+    let v = verdict_of(&report, "check.min");
+    assert_eq!(v["status"], "BASELINED");
+    assert_eq!(v["baselined_findings"].as_array().unwrap().len(), 1);
+
+    // A custom Back-end that starts to crash must not be hidden by the baselined declarative FAIL.
+    std::fs::write(backend.join("check.py"), "import sys; sys.exit(1)").unwrap();
+    let (code, report, _) = run_json(&proj);
+    assert_eq!(code, Some(3), "{report}");
+    let v = verdict_of(&report, "check.min");
+    assert_eq!(v["status"], "ERROR");
+    assert_eq!(v["baselined_findings"].as_array().unwrap().len(), 1);
+    assert!(
+        v.get("stale_baseline_entries").is_none(),
+        "an ERROR rule is not judged for staleness"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_baseline_migrate_is_pure_idempotent_and_preserves_partially_baselined_projects() {
+    let tmp = std::env::temp_dir().join(format!("siv_cli_migrate_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    let proj = tmp.join("project");
+    std::fs::create_dir_all(pkg.join("rules")).unwrap();
+    std::fs::create_dir_all(proj.join("siv/baselines")).unwrap();
+
+    // Two active rules; both have violations in the ingested facts, but ONLY `base.min` is
+    // baselined (in M-v1 format), plus a second committed N-v1 baseline `base.other_legacy`.
+    std::fs::write(
+        pkg.join("siv.ruleset.toml"),
+        "[package]\nname = \"base-pkg\"\nversion = \"0.1.0\"\n[ruleset]\nmetamodel = \"m.siv\"\nrules = [\"rules/r.siv\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("m.siv"),
+        "metamodel M { entity Item { v: Int } }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("rules/r.siv"),
+        "rule base.min(floor: Int = 10) on M {\n  summary \"min\"\n  docs \"d.md\"\n  invariant { for i: Item assert i.v >= floor }\n}\n\
+         rule base.unbaselined on M {\n  summary \"unbaselined\"\n  docs \"d.md\"\n  invariant { for i: Item assert i.v >= 100 }\n}\n",
+    )
+    .unwrap();
+    write_project(
+        &proj,
+        &pkg,
+        "base-pkg",
+        "use base.min(floor: 20)\n  use base.unbaselined",
+    );
+    ingest_item(&proj, &tmp, 1);
+
+    // Historical M-v1 baseline recorded with a DIFFERENT floor parameter (floor=10) and N-v1 baseline
+    // for a non-active rule `base.other_legacy` — both must be preserved verbatim in `migrate`.
+    let ph_old_floor = siv_runner::params_hash(&std::collections::BTreeMap::from([(
+        "floor".to_string(),
+        serde_json::json!(10),
+    )]));
+    let ph_empty = siv_runner::params_hash(&std::collections::BTreeMap::new());
+    let fp_m = siv_runner::fingerprint_v1("base.min", &ph_old_floor, &["item:1"]);
+    let fp_n = siv_runner::fingerprint_v1_unparameterized("base.other_legacy", &["item:old"]);
+    std::fs::write(
+        proj.join("siv/baselines/base.min.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "rule": "base.min",
+            "params_hash": ph_old_floor,
+            "entries": [{
+                "fingerprint": fp_m,
+                "tuple": ["item:1"],
+                "source_hint": "src/a.py:7",
+                "owner": "core"
+            }]
+        }))
+        .unwrap()
+            + "\n",
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("siv/baselines/base.other_legacy.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "rule": "base.other_legacy",
+            "params_hash": ph_empty,
+            "entries": [{
+                "fingerprint": fp_n,
+                "tuple": ["item:old"],
+                "source_hint": "src/old.py:2",
+                "ticket": "LEGACY-9"
+            }]
+        }))
+        .unwrap()
+            + "\n",
+    )
+    .unwrap();
+
+    // Commit the mixed M-v1 + N-v1 directory on `main`.
+    let git = |args: &[&str]| {
+        let st = Command::new("git")
+            .args(args)
+            .current_dir(&proj)
+            .status()
+            .unwrap();
+        assert!(st.success(), "git {args:?} failed");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "t"]);
+    git(&["add", "siv/baselines"]);
+    git(&["commit", "-q", "-m", "legacy v1 baselines"]);
+
+    // 1. `siv baseline migrate` converts both v1 files to v2 without running evaluation, without
+    //    creating `base.unbaselined.json`, without deleting `base.other_legacy.json`, and preserving
+    //    historical `params_hash`, `source_hint`, and extra metadata.
+    let out = Command::new(siv_bin())
+        .args([
+            "--project",
+            proj.to_str().unwrap(),
+            "--format",
+            "json",
+            "baseline",
+            "migrate",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let summary: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(summary["status"], "OK", "{summary}");
+    assert!(!proj.join("siv/baselines/base.unbaselined.json").exists());
+    assert!(proj.join("siv/baselines/base.other_legacy.json").is_file());
+
+    let min_after: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(proj.join("siv/baselines/base.min.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(min_after["schema_version"], 2);
+    assert_eq!(min_after["params_hash"], ph_old_floor);
+    assert_eq!(
+        min_after["entries"][0]["tuple"],
+        serde_json::json!(["item:1"])
+    );
+    assert_eq!(min_after["entries"][0]["source_hint"], "src/a.py:7");
+    assert_eq!(min_after["entries"][0]["owner"], "core");
+
+    let legacy_after: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(proj.join("siv/baselines/base.other_legacy.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(legacy_after["schema_version"], 2);
+    assert_eq!(legacy_after["params_hash"], ph_empty);
+    assert_eq!(legacy_after["entries"][0]["ticket"], "LEGACY-9");
+
+    // 2. Second run is completely idempotent (`unchanged` for every file).
+    let out2 = Command::new(siv_bin())
+        .args([
+            "--project",
+            proj.to_str().unwrap(),
+            "--format",
+            "json",
+            "baseline",
+            "migrate",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out2.status.code(), Some(0));
+    let summary2: serde_json::Value = serde_json::from_slice(&out2.stdout).unwrap();
+    for r in summary2["rules"].as_array().unwrap() {
+        assert_eq!(r["action"], "unchanged", "{summary2}");
+    }
+
+    // 3. `siv baseline check --against main` passes with 0 growth against the mixed M+N Git ref.
+    let chk = Command::new(siv_bin())
+        .args([
+            "--project",
+            proj.to_str().unwrap(),
+            "baseline",
+            "check",
+            "--against",
+            "main",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        chk.status.code(),
+        Some(0),
+        "{}\n{}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    // 4. An empty legacy v1 file fails closed with exit 3 and an explicit diagnostic.
+    std::fs::write(
+        proj.join("siv/baselines/empty.v1.json"),
+        format!(
+            r#"{{"schema_version":1,"rule":"empty.v1","params_hash":"{ph_empty}","entries":[]}}"#
+        ),
+    )
+    .unwrap();
+    let bad = Command::new(siv_bin())
+        .args(["--project", proj.to_str().unwrap(), "baseline", "migrate"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(stderr.contains("empty legacy schema_version 1"), "{stderr}");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -1,0 +1,13 @@
+scenario import_chain_is_not_a_cycle on CodeGraph expect pass {
+  // a -> b, a -> c, b -> c: a diamond-free DAG.
+  Namespace ns_domain { name: "domain", language: "python", package: "shop" }
+  Module a { name: "domain.a", language: "python", package: "shop" }
+  Module b { name: "domain.b", language: "python", package: "shop" }
+  Module c { name: "domain.c", language: "python", package: "shop" }
+  ns_domain.contains(a)
+  ns_domain.contains(b)
+  ns_domain.contains(c)
+  a.imports(b)
+  a.imports(c)
+  b.imports(c)
+}

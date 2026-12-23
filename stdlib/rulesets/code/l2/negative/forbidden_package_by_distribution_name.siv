@@ -1,0 +1,8 @@
+scenario forbidden_package_by_distribution_name on CodeGraph expect fail {
+  // The indexer names the distribution `SQLAlchemy`; a submodule import is matched by it.
+  Namespace ns_domain { name: "domain", language: "python", package: "shop" }
+  Module orders { name: "domain.orders", language: "python", package: "shop" }
+  ExternalModule orm_ext { name: "sqlalchemy.orm", language: "python", package: "SQLAlchemy" }
+  ns_domain.contains(orders)
+  orders.imports_external(orm_ext)
+}

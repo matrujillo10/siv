@@ -1,0 +1,36 @@
+// A metamodel may declare relations on entities of other metamodels. A relation is identified by
+// its receiver's canonical name, so `A.Node.r` and `B.Node.r` declared in `Links` never collide.
+metamodel A { entity Node { n: Int } }
+metamodel B { entity Node { n: Int } }
+metamodel Links {
+  relation A.Node.r(A.Node)
+  relation B.Node.r(B.Node)
+  relation A.Node.to_b(B.Node)
+}
+
+rule links.a_chain on Links, A, B {
+  summary "Relation on A.Node"
+  docs "d.md"
+  invariant {
+    for x: A.Node, y: A.Node
+    assert not x.r(y) or x.n < y.n
+  }
+}
+
+rule links.b_chain on Links, A, B {
+  summary "Relation on B.Node"
+  docs "d.md"
+  invariant {
+    for x: B.Node, y: B.Node
+    assert not x.r(y) or x.n < y.n
+  }
+}
+
+rule links.cross on Links, A, B {
+  summary "Relation across metamodels"
+  docs "d.md"
+  invariant {
+    for x: A.Node, y: B.Node
+    assert not x.to_b(y) or x.n == y.n
+  }
+}

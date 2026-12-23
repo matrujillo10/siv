@@ -1,0 +1,32 @@
+[package]
+name = "siv-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "siv"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+ignore = "0.4"
+serde.workspace = true
+serde_json.workspace = true
+siv-ir.workspace = true
+siv-l2.workspace = true
+siv-lang.workspace = true
+siv-pkg.workspace = true
+siv-process.workspace = true
+siv-runner.workspace = true
+siv-solver.workspace = true
+siv-store.workspace = true
+serde-sarif = "0.8"
+percent-encoding = "2.3"
+toml.workspace = true
+url = "2.5"
+
+[dev-dependencies]
+sha2.workspace = true
+jsonschema = { version = "0.67", default-features = false }

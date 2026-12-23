@@ -1,0 +1,238 @@
+// Raw fact schema of siv-extract-k8s (siv-stdlib, Infra surface). See README.md.
+//
+// IDs: k8s:<namespace>/<kind>/<name>; cluster-scoped objects use k8s:_cluster/<kind>/<name>.
+// Containers: <workload id>/container/<name> and <workload id>/init/<name>.
+// Labels: <owner id>#label/<key> (object labels) and <workload id>#pod-label/<key> (pod template).
+// Capabilities: <container id>#cap/<add|drop>/<NAME>. Inventory: k8s:_inventory/<scope>.
+metamodel k8s {
+  entity Workload {
+    name: String
+    kind: String
+    api_version: String
+    namespace?: String
+    cluster_scoped: Bool
+    replicas?: Int
+    schedule?: String
+    service_account_name?: String
+    automount_service_account_token?: Bool
+    host_network: Bool
+    host_pid: Bool
+    host_ipc: Bool
+    host_path_volume_count: Int
+    container_count: Int
+    init_container_count: Int
+    unresolved_refs: Int
+  }
+
+  entity Service {
+    name: String
+    kind: String
+    api_version: String
+    namespace?: String
+    cluster_scoped: Bool
+    type: String
+    has_selector: Bool
+    port_count: Int
+    headless: Bool
+    external_name?: String
+  }
+
+  entity Ingress {
+    name: String
+    kind: String
+    api_version: String
+    namespace?: String
+    cluster_scoped: Bool
+    ingress_class_name?: String
+    tls_count: Int
+    rule_count: Int
+    has_default_backend: Bool
+    unresolved_refs: Int
+  }
+
+  entity ConfigMap {
+    name: String
+    kind: String
+    api_version: String
+    namespace?: String
+    cluster_scoped: Bool
+    key_count: Int
+    immutable?: Bool
+  }
+
+  entity Secret {
+    name: String
+    kind: String
+    api_version: String
+    namespace?: String
+    cluster_scoped: Bool
+    type: String
+    key_count: Int
+    immutable?: Bool
+  }
+
+  entity NetworkPolicy {
+    name: String
+    kind: String
+    api_version: String
+    namespace?: String
+    cluster_scoped: Bool
+    selects_all_pods: Bool
+    affects_ingress: Bool
+    affects_egress: Bool
+    ingress_rule_count: Int
+    egress_rule_count: Int
+  }
+
+  entity ServiceAccount {
+    name: String
+    kind: String
+    api_version: String
+    namespace?: String
+    cluster_scoped: Bool
+    automount_service_account_token?: Bool
+  }
+
+  entity Role {
+    name: String
+    kind: String
+    api_version: String
+    namespace?: String
+    cluster_scoped: Bool
+    rule_count: Int
+    wildcard_verbs: Bool
+    wildcard_resources: Bool
+    wildcard_api_groups: Bool
+    aggregated: Bool
+  }
+
+  entity RoleBinding {
+    name: String
+    kind: String
+    api_version: String
+    namespace?: String
+    cluster_scoped: Bool
+    role_ref_kind: String
+    role_ref_name: String
+    subject_count: Int
+    user_subject_count: Int
+    group_subject_count: Int
+    service_account_subject_count: Int
+    unresolved_refs: Int
+  }
+
+  entity HorizontalPodAutoscaler {
+    name: String
+    kind: String
+    api_version: String
+    namespace?: String
+    cluster_scoped: Bool
+    min_replicas?: Int
+    max_replicas: Int
+    target_kind: String
+    target_name: String
+    unresolved_refs: Int
+  }
+
+  entity PodDisruptionBudget {
+    name: String
+    kind: String
+    api_version: String
+    namespace?: String
+    cluster_scoped: Bool
+    min_available?: String
+    max_unavailable?: String
+    has_selector: Bool
+  }
+
+  entity Namespace {
+    name: String
+    kind: String
+    api_version: String
+    namespace?: String
+    cluster_scoped: Bool
+  }
+
+  entity Object {
+    name: String
+    kind: String
+    api_version: String
+    namespace?: String
+    cluster_scoped: Bool
+  }
+
+  entity Container {
+    name: String
+    init: Bool
+    image: String
+    image_tag?: String
+    image_digest?: String
+    image_pinned: Bool
+    image_is_latest: Bool
+    image_pull_policy?: String
+    privileged: Bool
+    allow_privilege_escalation: Bool
+    read_only_root_filesystem: Bool
+    run_as_non_root: Bool
+    run_as_user?: Int
+    seccomp_profile?: String
+    has_cpu_request: Bool
+    has_memory_request: Bool
+    has_cpu_limit: Bool
+    has_memory_limit: Bool
+    has_liveness_probe: Bool
+    has_readiness_probe: Bool
+    has_startup_probe: Bool
+    host_port_count: Int
+    env_count: Int
+  }
+
+  entity Capability {
+    name: String
+    action: String
+  }
+
+  entity Label {
+    key: String
+    value: String
+    on_pod_template: Bool
+  }
+
+  entity Inventory {
+    scope: String
+    files: Int
+    excluded_files: Int
+    documents: Int
+    objects: Int
+    skipped_empty: Int
+    skipped_non_k8s: Int
+    skipped_incomplete: Int
+    skipped_kustomize: Int
+  }
+
+  relation Workload.has_container(Container)
+  relation Workload.uses_service_account(ServiceAccount)
+  relation Workload.uses_config_map(ConfigMap)
+  relation Workload.uses_secret(Secret)
+  relation Container.has_capability(Capability)
+  relation Service.selects(Workload)
+  relation Ingress.routes_to(Service)
+  relation NetworkPolicy.applies_to(Workload)
+  relation RoleBinding.binds_role(Role)
+  relation RoleBinding.binds_service_account(ServiceAccount)
+  relation HorizontalPodAutoscaler.scales(Workload)
+  relation PodDisruptionBudget.protects(Workload)
+  relation Workload.has_label(Label)
+  relation Service.has_label(Label)
+  relation Ingress.has_label(Label)
+  relation ConfigMap.has_label(Label)
+  relation Secret.has_label(Label)
+  relation NetworkPolicy.has_label(Label)
+  relation ServiceAccount.has_label(Label)
+  relation Role.has_label(Label)
+  relation RoleBinding.has_label(Label)
+  relation HorizontalPodAutoscaler.has_label(Label)
+  relation PodDisruptionBudget.has_label(Label)
+  relation Namespace.has_label(Label)
+  relation Object.has_label(Label)
+}

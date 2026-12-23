@@ -1,0 +1,150 @@
+// Every rule holds: hardened container, probe present, Service selects the workload.
+scenario hardened_serving_workload on Infra expect pass {
+  Workload api { name: "shop-api", kind: "Deployment", namespace: "shop" }
+  Container app {
+    name: "app",
+    init: false,
+    privileged: false,
+    allow_privilege_escalation: false,
+    run_as_non_root: true,
+    run_as_user: 10001,
+    image_pinned: true,
+    image_is_latest: false,
+    has_cpu_request: true,
+    has_memory_request: true,
+    has_cpu_limit: true,
+    has_memory_limit: true,
+    has_readiness_probe: true
+  }
+  Service api_svc { name: "api_svc", namespace: "shop", has_selector: true }
+  api.has_container(app)
+  api_svc.selects(api)
+}
+
+// An init container of a served workload is not 'serving': no readiness probe is required of it.
+scenario init_container_needs_no_probe on Infra expect pass {
+  Workload api { name: "shop-api", kind: "Deployment", namespace: "shop" }
+  Container app {
+    name: "app",
+    init: false,
+    privileged: false,
+    allow_privilege_escalation: false,
+    run_as_non_root: true,
+    run_as_user: 10001,
+    image_pinned: true,
+    image_is_latest: false,
+    has_cpu_request: true,
+    has_memory_request: true,
+    has_cpu_limit: true,
+    has_memory_limit: true,
+    has_readiness_probe: true
+  }
+  Container migrate {
+    name: "migrate",
+    init: true,
+    privileged: false,
+    allow_privilege_escalation: false,
+    run_as_non_root: true,
+    run_as_user: 10001,
+    image_pinned: true,
+    image_is_latest: false,
+    has_cpu_request: true,
+    has_memory_request: true,
+    has_cpu_limit: true,
+    has_memory_limit: true,
+    has_readiness_probe: false
+  }
+  Service api_svc { name: "api_svc", namespace: "shop", has_selector: true }
+  api.has_container(app)
+  api.has_container(migrate)
+  api_svc.selects(api)
+}
+
+// No Service selects the workload, so the readiness rule has nothing to check.
+scenario unserved_workload_needs_no_probe on Infra expect pass {
+  Workload job { name: "report", kind: "Deployment", namespace: "shop" }
+  Container runner {
+    name: "app",
+    init: false,
+    privileged: false,
+    allow_privilege_escalation: false,
+    run_as_non_root: true,
+    run_as_user: 10001,
+    image_pinned: true,
+    image_is_latest: false,
+    has_cpu_request: true,
+    has_memory_request: true,
+    has_cpu_limit: true,
+    has_memory_limit: true,
+    has_readiness_probe: false
+  }
+  job.has_container(runner)
+}
+
+// A Service without a selector (ExternalName, manual Endpoints) is not required to select a workload.
+scenario selectorless_service_may_select_nothing on Infra expect pass {
+  Service external { name: "external", namespace: "shop", has_selector: false }
+}
+
+// A positive numeric runAsUser is non-root even when runAsNonRoot is not set.
+scenario numeric_user_without_run_as_non_root on Infra expect pass {
+  Workload api { name: "shop-api", kind: "Deployment", namespace: "shop" }
+  Container app {
+    name: "app",
+    init: false,
+    privileged: false,
+    allow_privilege_escalation: false,
+    run_as_non_root: false,
+    run_as_user: 1000,
+    image_pinned: true,
+    image_is_latest: false,
+    has_cpu_request: true,
+    has_memory_request: true,
+    has_cpu_limit: true,
+    has_memory_limit: true,
+    has_readiness_probe: true
+  }
+  api.has_container(app)
+}
+
+// require_cpu_limit defaults to false: no CPU limit is fine (CPU limits cause throttling).
+scenario cpu_limit_is_optional_by_default on Infra expect pass {
+  Workload api { name: "shop-api", kind: "Deployment", namespace: "shop" }
+  Container app {
+    name: "app",
+    init: false,
+    privileged: false,
+    allow_privilege_escalation: false,
+    run_as_non_root: true,
+    run_as_user: 10001,
+    image_pinned: true,
+    image_is_latest: false,
+    has_cpu_request: true,
+    has_memory_request: true,
+    has_cpu_limit: false,
+    has_memory_limit: true,
+    has_readiness_probe: true
+  }
+  api.has_container(app)
+}
+
+// require_digest defaults to false: a fixed tag that is not latest is accepted.
+scenario non_latest_tag_is_fine_by_default on Infra expect pass {
+  Workload api { name: "shop-api", kind: "Deployment", namespace: "shop" }
+  Container app {
+    name: "app",
+    init: false,
+    privileged: false,
+    allow_privilege_escalation: false,
+    run_as_non_root: true,
+    run_as_user: 10001,
+    image_pinned: false,
+    image_is_latest: false,
+    has_cpu_request: true,
+    has_memory_request: true,
+    has_cpu_limit: true,
+    has_memory_limit: true,
+    has_readiness_probe: true
+  }
+  api.has_container(app)
+}

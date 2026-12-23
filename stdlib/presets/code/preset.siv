@@ -1,0 +1,15 @@
+binder siv_stdlib_code {
+  bind modules: code.Module as CodeGraph.Module
+  bind namespaces: code.Namespace as CodeGraph.Namespace
+  bind external_modules: code.ExternalModule as CodeGraph.ExternalModule
+  bind types: code.Type as CodeGraph.Type
+  bind functions: code.Function as CodeGraph.Function
+
+  bind relation code.Namespace.contains as CodeGraph.Namespace.contains
+  bind relation code.Module.imports as CodeGraph.Module.imports
+  bind relation code.Module.imports_external as CodeGraph.Module.imports_external
+  bind relation code.Module.defines_type as CodeGraph.Module.defines_type
+  bind relation code.Module.defines_function as CodeGraph.Module.defines_function
+  bind relation code.Type.implements as CodeGraph.Type.implements
+  bind relation code.Function.calls as CodeGraph.Function.calls
+}

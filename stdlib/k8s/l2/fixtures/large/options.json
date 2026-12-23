@@ -1,0 +1,1 @@
+{"default_namespace": "apps", "exclude": ["helm/**/templates/**"]}

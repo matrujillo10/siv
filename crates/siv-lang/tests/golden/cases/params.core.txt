@@ -1,0 +1,20 @@
+rule m.require_column
+  params: column_name = "tenant_id", min_cols = 1
+  core: forall t: M.Table. exists c: M.Col. ((M.Table.has(t, c) and (c.name == "tenant_id")) and (count(k: M.Col where M.Table.has(t, k)) >= 1))
+
+rule m.require_column  [use in ruleset project(column_name: "org_id", min_cols: 2)]
+  params: column_name = "org_id", min_cols = 2
+  core: forall t: M.Table. exists c: M.Col. ((M.Table.has(t, c) and (c.name == "org_id")) and (count(k: M.Col where M.Table.has(t, k)) >= 2))
+
+rule m.strict
+  params: enabled = true, limit = -5
+  core: forall t: M.Table. (true -> ((t.rows > -5) and (t.rows < (-5 + 100))))
+
+rule m.strict  [use in ruleset project(enabled: false, limit: 10)]
+  params: enabled = false, limit = 10
+  core: forall t: M.Table. (false -> ((t.rows > 10) and (t.rows < (10 + 100))))
+
+rule m.no_default  [use in ruleset project(schema_name: "public")]
+  params: schema_name = "public"
+  core: forall t: M.Table. (t.schema == "public")
+

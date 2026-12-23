@@ -1,0 +1,8 @@
+[package]
+name = "siv-stdlib-infra-k8s"
+version = "0.1.0"
+description = "Binder preset mapping the raw siv-extract-k8s facts onto the siv-stdlib-infra metamodel"
+license = "Apache-2.0"
+
+[preset]
+entry = "preset.siv"

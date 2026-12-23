@@ -1,0 +1,3 @@
+scenario foreign_key_not_indexed on Data expect fail {
+  ForeignKey tasks_project_fk { name: "tasks_project_id_fkey", indexed: false }
+}

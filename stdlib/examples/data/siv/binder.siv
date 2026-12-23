@@ -1,0 +1,9 @@
+binder taskboard {
+  import preset "siv-stdlib-data-preset@0.1"
+
+  // Everything is tenant-scoped unless it is listed here, with the reason.
+  override siv_stdlib_data.tenant_tables {
+    exclude where name in ["organizations", "countries", "legacy_import"]
+    because "organizations is the tenant root, countries is shared reference data and legacy_import is an import staging table: none of them belongs to a tenant"
+  }
+}

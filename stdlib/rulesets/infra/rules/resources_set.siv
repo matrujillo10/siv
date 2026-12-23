@@ -1,0 +1,12 @@
+rule infra.resources_set(require_cpu_limit: Bool = false) on Infra {
+  summary "Containers must declare CPU and memory requests and a memory limit"
+  docs "./docs/resources_set.md"
+
+  invariant {
+    for c: Container
+    assert c.has_cpu_request
+       and c.has_memory_request
+       and c.has_memory_limit
+       and (require_cpu_limit == false or c.has_cpu_limit)
+  }
+}

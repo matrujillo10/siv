@@ -1,0 +1,10 @@
+rule reliability.no_io_in_tx on Execution {
+  summary "Code running inside a database transaction must not reach external I/O without crossing a post-commit or async boundary"
+  docs "./docs/no_io_in_tx.md"
+
+  invariant {
+    for tx: CallNode, io: CallNode
+    when tx.kind == "tx_scope" and io.kind == "external_io"
+    forbid tx.reaches(io, via: calls, avoiding: AsyncBoundary)
+  }
+}

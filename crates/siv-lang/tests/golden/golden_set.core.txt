@@ -1,0 +1,17 @@
+rule multi_tenant.no_physical_delete
+  core: forall op: DataModel.Operation. forall rec: DataModel.DataRecord. not DataModel.Operation.deletes(op, rec)
+
+rule multi_tenant.require_column
+  params: column_name = "tenant_id"
+  core: forall table: DataModel.TenantScoped. exists col: DataModel.Column. (DataModel.Table.has(table, col) and (col.name == "tenant_id"))
+
+rule multi_tenant.require_column  [use in ruleset acme_billing(column_name: "org_id")]
+  params: column_name = "org_id"
+  core: forall table: DataModel.TenantScoped. exists col: DataModel.Column. (DataModel.Table.has(table, col) and (col.name == "org_id"))
+
+rule retention.purge_expired
+  core: forall file: StorageAsset.StoredFile. ((file.status == StorageAsset.Lifecycle.ExpiredRetention) -> (exists job: StorageAsset.PurgeJob. StorageAsset.PurgeJob.purges(job, file)))
+
+rule timeout_chain.ordered
+  core: forall worker: ServiceBoundary.Worker. forall gateway: ServiceBoundary.Gateway. forall ingress: ServiceBoundary.Ingress. ((ServiceBoundary.Gateway.fronts(gateway, worker) and ServiceBoundary.Ingress.exposes(ingress, gateway)) -> ((worker.timeout_ms < gateway.timeout_ms) and (gateway.timeout_ms < ingress.timeout_ms)))
+

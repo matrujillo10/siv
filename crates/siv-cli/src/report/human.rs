@@ -1,0 +1,539 @@
+//! Human rendering of the Guarantee Report: a header (totals, L1 status, extractors), one block
+//! per rule (status, real L2 tier, coverage, Back-ends, attributed extractors, findings), then
+//! sections for blind spots, unclassified entities, dangling endpoints, unbound relations, data
+//! quality and opaque rules. Only facts computed by this run are printed; what was not computed says so.
+
+use siv_ir::verdict::{
+    BackendSummary, ExitCode, Finding, GuaranteeReport, InvariantVerdict, L1State, L2Tier,
+    VerdictStatus,
+};
+use std::fmt::Write;
+
+/// Renders `report` as the human text printed by `siv run`.
+pub fn render(report: &GuaranteeReport) -> String {
+    let mut out = String::new();
+    header(&mut out, report);
+    for v in &report.verdicts {
+        rule_block(&mut out, report, v);
+    }
+    blind_spots_section(&mut out, report);
+    unclassified_section(&mut out, report);
+    dangling_section(&mut out, report);
+    unbound_section(&mut out, report);
+    baseline_warnings_section(&mut out, report);
+    data_quality_section(&mut out, report);
+    opaque_section(&mut out, report);
+    out
+}
+
+fn header(out: &mut String, report: &GuaranteeReport) {
+    let _ = writeln!(
+        out,
+        "Guarantee Report ({}) — total={} pass={} fail={} error={} no_evidence={} skipped={} unclassified={}",
+        report.project,
+        report.total_invariants,
+        report.passed,
+        report.failed,
+        report.errors,
+        report.no_evidence,
+        report.skipped,
+        report.unclassified.len()
+    );
+    if report.baselined > 0 || report.stale_baseline_entries > 0 {
+        let _ = writeln!(
+            out,
+            "  baselined={} ({} baselined violation(s), {} stale baseline entr{})",
+            report.baselined,
+            report.baselined_findings,
+            report.stale_baseline_entries,
+            if report.stale_baseline_entries == 1 {
+                "y"
+            } else {
+                "ies"
+            }
+        );
+    }
+    // L1 consistency: only a computed status is shown as such.
+    let l1 = &report.l1;
+    match l1.status {
+        L1State::NotRun => {
+            let _ = writeln!(
+                out,
+                "  L1 consistency: NOT RUN ({})",
+                l1.reason.as_deref().unwrap_or("not computed by this run")
+            );
+        }
+        _ => {
+            let scope = l1.scope.map(|s| format!(", scope={s}")).unwrap_or_default();
+            let rules = l1
+                .rules_checked
+                .map(|n| format!(", rules={n}"))
+                .unwrap_or_default();
+            let _ = writeln!(out, "  L1 consistency: {}{scope}{rules}", l1.status);
+            if let Some(reason) = &l1.reason {
+                let _ = writeln!(out, "    ! {reason}");
+            }
+            for f in &l1.findings {
+                let sev = match f.severity {
+                    siv_ir::verdict::L1Severity::Fail => "FAIL",
+                    siv_ir::verdict::L1Severity::Warn => "WARN",
+                    siv_ir::verdict::L1Severity::Error => "INCONCLUSIVE",
+                };
+                let _ = writeln!(out, "    - [{sev}] {}: {}", f.subject, f.message);
+                if !f.unsat_core.is_empty() {
+                    let _ = writeln!(out, "      conflicting core: {}", f.unsat_core.join(", "));
+                }
+            }
+        }
+    }
+    if report.extractors.is_empty() {
+        let _ = writeln!(out, "  Extractors: none ran (facts only from `siv ingest`)");
+    } else {
+        let _ = writeln!(out, "  Extractors ({}):", report.extractors.len());
+        for e in &report.extractors {
+            let _ = writeln!(
+                out,
+                "    - {} {} — {} entities, {} relations, {} declared blind spot(s)",
+                e.name,
+                e.version,
+                e.entities,
+                e.relations,
+                e.blind_spots.len()
+            );
+        }
+    }
+}
+
+fn status_label(v: &InvariantVerdict) -> String {
+    match (v.status, v.entities_evaluated) {
+        (VerdictStatus::Pass, Some(0)) => "PASS (0 entities evaluated)".to_string(),
+        (VerdictStatus::Pass, None) => "PASS (coverage unknown)".to_string(),
+        (status, _) => status.to_string(),
+    }
+}
+
+fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict) {
+    let tier = v
+        .l2_tier
+        .map(|t| t.to_string())
+        .unwrap_or_else(|| "none".to_string());
+    let coverage = match v.entities_evaluated {
+        Some(n) => format!("{n} entities"),
+        None => "coverage unknown".to_string(),
+    };
+    let opaque = if v.opaque { " [opaque]" } else { "" };
+    let _ = writeln!(
+        out,
+        "  [{}] {} (L2: {tier}, {coverage}){opaque}",
+        status_label(v),
+        v.rule
+    );
+    if v.opaque && v.backends.is_empty() {
+        let _ = writeln!(
+            out,
+            "    opaque rule: excluded from L1, and no Back-end is configured, so nothing evaluates it"
+        );
+    }
+    if show_backends(v) {
+        for b in &v.backends {
+            let _ = writeln!(out, "    backend {}", backend_line(b));
+        }
+        if v.opaque {
+            let _ = writeln!(
+                out,
+                "    opaque rule: excluded from L1; the evidence is only what these Back-ends evaluated"
+            );
+        }
+    }
+    if !v.extractors.is_empty() {
+        let blind: usize = v
+            .extractors
+            .iter()
+            .filter_map(|n| report.extractors.iter().find(|e| &e.name == n))
+            .map(|e| e.blind_spots.len())
+            .sum();
+        let _ = writeln!(
+            out,
+            "    extractors: {} ({blind} declared blind spot(s), see Blind spots)",
+            v.extractors.join(", ")
+        );
+    }
+    for f in &v.findings {
+        let _ = writeln!(
+            out,
+            "    - {}: {} (docs: {})",
+            finding_location(f),
+            f.message,
+            v.docs
+        );
+    }
+    for f in &v.baselined_findings {
+        let _ = writeln!(
+            out,
+            "    ~ baselined: {}: {}",
+            finding_location(f),
+            f.message
+        );
+    }
+    if !v.stale_baseline_entries.is_empty() {
+        let n = v.stale_baseline_entries.len();
+        let _ = writeln!(
+            out,
+            "    ! {n} stale baseline entr{} (violation fixed): run `siv baseline prune --rule {}` (or pass --allow-stale)",
+            if n == 1 { "y" } else { "ies" },
+            v.rule
+        );
+    }
+    for err in &v.errors {
+        let _ = writeln!(
+            out,
+            "    ! ERROR ({:?}) [{}]: {}",
+            err.kind, err.backend_id, err.stderr_excerpt
+        );
+    }
+    for d in &v.disagreements {
+        let _ = writeln!(
+            out,
+            "    ! DISAGREEMENT ({:?}): static={} vs dynamic={}",
+            d.kind, d.static_status, d.dynamic_status
+        );
+    }
+}
+
+/// `file:line` when `line > 0`, or `file` alone when the line is unknown (0).
+fn format_file_line(source_file: &str, line: usize) -> String {
+    if line == 0 {
+        source_file.to_string()
+    } else {
+        format!("{source_file}:{line}")
+    }
+}
+
+/// `file:line` of a finding, `file` alone when the line is unknown (0), or the entity id.
+fn finding_location(f: &Finding) -> String {
+    if f.source_file.is_empty() {
+        f.entity_id.clone()
+    } else {
+        format_file_line(&f.source_file, f.line)
+    }
+}
+
+/// The per-Back-end lines add information only when the rule is not just its declarative Back-end.
+fn show_backends(v: &InvariantVerdict) -> bool {
+    !v.backends.is_empty()
+        && (v.backends.len() > 1
+            || v.opaque
+            || v.backends
+                .iter()
+                .any(|b| b.l2_tier != L2Tier::DeclarativeExact))
+}
+
+fn backend_line(b: &BackendSummary) -> String {
+    let cov = match b.entities_evaluated {
+        Some(n) => format!("{n} entities"),
+        None => "coverage unknown".to_string(),
+    };
+    let regime = serde_json::to_value(b.regime)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    format!(
+        "{}: {}, regime={regime}, L2={}, {cov}",
+        b.backend_id, b.status, b.l2_tier
+    )
+}
+
+fn blind_spots_section(out: &mut String, report: &GuaranteeReport) {
+    let backend_blind: Vec<(&InvariantVerdict, &BackendSummary)> = report
+        .verdicts
+        .iter()
+        .flat_map(|v| v.backends.iter().map(move |b| (v, b)))
+        .filter(|(_, b)| !b.blind_spots.is_empty())
+        .collect();
+    let extractor_blind = report.extractors.iter().any(|e| !e.blind_spots.is_empty());
+    if !extractor_blind && backend_blind.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "  Blind spots (what a passing verdict does not cover):"
+    );
+    for e in report
+        .extractors
+        .iter()
+        .filter(|e| !e.blind_spots.is_empty())
+    {
+        let affected: Vec<&str> = report
+            .verdicts
+            .iter()
+            .filter(|v| v.extractors.contains(&e.name))
+            .map(|v| v.rule.as_str())
+            .collect();
+        let scope = if affected.is_empty() {
+            "no evaluated rule reads its facts".to_string()
+        } else {
+            format!("affects: {}", affected.join(", "))
+        };
+        let _ = writeln!(out, "    extractor {} ({scope})", e.name);
+        for bs in &e.blind_spots {
+            let _ = writeln!(out, "      - {bs}");
+        }
+    }
+    for (v, b) in backend_blind {
+        let _ = writeln!(out, "    backend {} (rule {})", b.backend_id, v.rule);
+        for bs in &b.blind_spots {
+            let _ = writeln!(out, "      - {bs}");
+        }
+    }
+}
+
+fn unclassified_section(out: &mut String, report: &GuaranteeReport) {
+    for u in &report.unclassified {
+        let loc = if u.source_file.is_empty() {
+            u.entity_id.clone()
+        } else {
+            format_file_line(&u.source_file, u.line)
+        };
+        let _ = writeln!(
+            out,
+            "  [UNCLASSIFIED => {}] {} ({}) at {}",
+            u.policy, u.source_type, u.entity_id, loc
+        );
+    }
+}
+
+fn dangling_section(out: &mut String, report: &GuaranteeReport) {
+    if report.dangling_endpoints.is_empty() {
+        return;
+    }
+    let label = if report.blocking_dangling_endpoints {
+        "DANGLING ENDPOINT — BLOCKING (--strict-coverage)"
+    } else {
+        "DANGLING ENDPOINT"
+    };
+    for d in &report.dangling_endpoints {
+        let _ = writeln!(
+            out,
+            "  [{label}] relation '{}' ({}) references missing {} endpoint '{}'",
+            d.relation,
+            format_file_line(&d.source_file, d.line),
+            d.role,
+            d.endpoint_id
+        );
+    }
+    if report.blocking_dangling_endpoints {
+        let exit_detail = match report.exit_code {
+            ExitCode::NoEvidence => "block the run (exit 2)".to_string(),
+            other => format!(
+                "are blocking under --strict-coverage (effective exit {} due to higher-precedence findings/errors)",
+                other.as_i32()
+            ),
+        };
+        let _ = writeln!(
+            out,
+            "  ! NO_EVIDENCE (--strict-coverage): {} dangling relation endpoint(s) {exit_detail}",
+            report.dangling_endpoints.len()
+        );
+    }
+}
+
+/// Only dropped relation names a binding or metamodel spells differently are printed: an
+/// extractor emitting more relations than a project binds is normal, a near-miss is a mistake.
+fn unbound_section(out: &mut String, report: &GuaranteeReport) {
+    for u in report
+        .unbound_relations
+        .iter()
+        .filter(|u| u.suggestion.is_some())
+    {
+        let _ = writeln!(
+            out,
+            "  [UNBOUND RELATION] '{}' ({} fact(s), first at {}) reached no relation or `bind relation` source; did you mean '{}'?",
+            u.relation,
+            u.facts,
+            format_file_line(&u.source_file, u.line),
+            u.suggestion.as_deref().unwrap_or_default()
+        );
+    }
+}
+
+fn baseline_warnings_section(out: &mut String, report: &GuaranteeReport) {
+    for w in &report.baseline_warnings {
+        let _ = writeln!(out, "  [BASELINE WARNING] {w}");
+    }
+}
+
+fn data_quality_section(out: &mut String, report: &GuaranteeReport) {
+    for dq in &report.data_quality_unattributed {
+        let _ = writeln!(
+            out,
+            "  [DATA QUALITY] {}",
+            siv_runner::projector::format_dq_groups(std::slice::from_ref(dq))
+        );
+    }
+}
+
+fn opaque_section(out: &mut String, report: &GuaranteeReport) {
+    if !report.opaque_rules.is_empty() {
+        let _ = writeln!(
+            out,
+            "  Opaque rules (excluded from L1): {}",
+            report.opaque_rules.join(", ")
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use siv_ir::verdict::{
+        ExitCode, ExtractorReport, GuaranteeReport, L1Finding, L1Report, L1Severity,
+        REPORT_SCHEMA_VERSION, Regime,
+    };
+
+    fn verdict(rule: &str, status: VerdictStatus, entities: Option<usize>) -> InvariantVerdict {
+        InvariantVerdict {
+            rule: rule.into(),
+            summary: String::new(),
+            docs: "d.md".into(),
+            status,
+            blocking_no_evidence: false,
+            regimes_run: Vec::new(),
+            skipped_regimes: Vec::new(),
+            l2_tier: Some(L2Tier::DeclarativeExact),
+            findings: Vec::new(),
+            baselined_findings: Vec::new(),
+            stale_baseline_entries: Vec::new(),
+            errors: Vec::new(),
+            blind_spots: Vec::new(),
+            disagreements: Vec::new(),
+            entities_evaluated: entities,
+            opaque: false,
+            backends: Vec::new(),
+            extractors: Vec::new(),
+        }
+    }
+
+    fn report(verdicts: Vec<InvariantVerdict>) -> GuaranteeReport {
+        GuaranteeReport {
+            schema_version: REPORT_SCHEMA_VERSION,
+            project: "p".into(),
+            total_invariants: verdicts.len(),
+            passed: 0,
+            failed: 0,
+            errors: 0,
+            no_evidence: 0,
+            skipped: 0,
+            baselined: 0,
+            baselined_findings: 0,
+            stale_baseline_entries: 0,
+            opaque_rules: Vec::new(),
+            l1: L1Report::not_run(),
+            extractors: Vec::new(),
+            unclassified: Vec::new(),
+            dangling_endpoints: Vec::new(),
+            blocking_dangling_endpoints: false,
+            unbound_relations: Vec::new(),
+            baseline_warnings: Vec::new(),
+            data_quality_unattributed: Vec::new(),
+            verdicts,
+            exit_code: ExitCode::Pass,
+        }
+    }
+
+    #[test]
+    fn pass_is_annotated_when_nothing_or_an_unknown_amount_was_evaluated() {
+        let text = render(&report(vec![
+            verdict("a", VerdictStatus::Pass, Some(0)),
+            verdict("b", VerdictStatus::Pass, None),
+            verdict("c", VerdictStatus::Pass, Some(3)),
+        ]));
+        assert!(
+            text.contains("[PASS (0 entities evaluated)] a (L2: declarative_exact, 0 entities)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[PASS (coverage unknown)] b (L2: declarative_exact, coverage unknown)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[PASS] c (L2: declarative_exact, 3 entities)"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn l1_is_never_shown_as_a_status_unless_it_was_computed() {
+        let text = render(&report(Vec::new()));
+        assert!(text.contains("L1 consistency: NOT RUN ("), "{text}");
+        assert!(!text.contains("L1 consistency: PASS"), "{text}");
+
+        let mut r = report(Vec::new());
+        r.l1 = L1Report {
+            status: L1State::Fail,
+            reason: None,
+            scope: Some(4),
+            rules_checked: Some(2),
+            findings: vec![L1Finding {
+                kind: "global_unsat".into(),
+                severity: L1Severity::Fail,
+                subject: "rules".into(),
+                message: "conflict".into(),
+                unsat_core: vec!["rule:a".into(), "rule:b".into()],
+            }],
+        };
+        let text = render(&r);
+        assert!(
+            text.contains("L1 consistency: FAIL, scope=4, rules=2"),
+            "{text}"
+        );
+        assert!(text.contains("[FAIL] rules: conflict"), "{text}");
+        assert!(text.contains("conflicting core: rule:a, rule:b"), "{text}");
+    }
+
+    #[test]
+    fn backend_tiers_blind_spots_and_unreached_extractors_are_listed() {
+        let mut v = verdict("a", VerdictStatus::Pass, Some(1));
+        v.l2_tier = Some(L2Tier::Uncertified);
+        v.backends = vec![
+            BackendSummary {
+                backend_id: "declarative:a".into(),
+                regime: Regime::ExactStatic,
+                l2_tier: L2Tier::DeclarativeExact,
+                status: VerdictStatus::Pass,
+                entities_evaluated: Some(1),
+                blind_spots: Vec::new(),
+            },
+            BackendSummary {
+                backend_id: "wasm-a".into(),
+                regime: Regime::SoundyStatic,
+                l2_tier: L2Tier::Uncertified,
+                status: VerdictStatus::Pass,
+                entities_evaluated: None,
+                blind_spots: vec!["dynamic ORM queries".into()],
+            },
+        ];
+        let mut r = report(vec![v]);
+        r.extractors = vec![ExtractorReport {
+            name: "e".into(),
+            package: "e".into(),
+            version: "1.0.0".into(),
+            entities: 0,
+            relations: 0,
+            blind_spots: vec!["no templates".into()],
+        }];
+        let text = render(&r);
+        assert!(
+            text.contains(
+                "backend wasm-a: PASS, regime=soundy_static, L2=uncertified, coverage unknown"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("backend wasm-a (rule a)"), "{text}");
+        assert!(text.contains("- dynamic ORM queries"), "{text}");
+        assert!(
+            text.contains("extractor e (no evaluated rule reads its facts)"),
+            "{text}"
+        );
+        assert!(text.contains("- no templates"), "{text}");
+    }
+}

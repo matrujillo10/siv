@@ -1,0 +1,5 @@
+scenario valid_tenant_table on DataModel expect pass {
+  TenantScoped invoices { name: "invoices", schema: "public", delete_policy: DeletePolicy.Soft }
+  Column tid { name: "tenant_id", indexed: true }
+  invoices.has(tid)
+}

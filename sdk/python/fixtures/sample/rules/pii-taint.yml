@@ -1,0 +1,10 @@
+rules:
+  - id: badge-on-board
+    languages: [python]
+    mode: taint
+    pattern-sources:
+      - pattern: $DEVICE.member_number()
+    pattern-sinks:
+      - pattern: $DISPLAY.paint(...)
+    severity: ERROR
+    message: A membership number reaches the display

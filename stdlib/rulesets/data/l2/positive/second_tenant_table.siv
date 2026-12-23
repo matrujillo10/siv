@@ -1,0 +1,18 @@
+// Two tenant tables, the second one with several columns and policies; the tenant column is
+// not the first column and a nullable column with another name does not matter.
+scenario second_tenant_table on Data expect pass {
+  TenantScoped a { name: "a", schema: "app", rls_enabled: true, rls_forced: false, has_primary_key: true }
+  TenantScoped b { name: "b", schema: "app", rls_enabled: true, rls_forced: true, has_primary_key: true }
+  Column a_note { name: "note", nullable: true }
+  Column a_tenant { name: "tenant_id", nullable: false }
+  Column b_tenant { name: "tenant_id", nullable: false }
+  Policy a_p1 { name: "select_own" }
+  Policy a_p2 { name: "write_own" }
+  Policy b_p1 { name: "all_own" }
+  a.has_column(a_note)
+  a.has_column(a_tenant)
+  b.has_column(b_tenant)
+  a.has_policy(a_p1)
+  a.has_policy(a_p2)
+  b.has_policy(b_p1)
+}

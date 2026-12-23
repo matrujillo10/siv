@@ -1,0 +1,16 @@
+[package]
+name = "siv-l2"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+siv-ir.workspace = true
+siv-lang.workspace = true
+siv-pkg.workspace = true
+siv-runner.workspace = true
+siv-solver.workspace = true
+siv-store.workspace = true
+thiserror.workspace = true

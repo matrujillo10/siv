@@ -1,0 +1,15 @@
+// A tenant table that satisfies every rule, a shared catalog that is not tenant-scoped, and
+// foreign keys that are indexed.
+scenario compliant_schema on Data expect pass {
+  TenantScoped projects { name: "projects", schema: "public", rls_enabled: true, rls_forced: true, has_primary_key: true }
+  Column projects_tenant { name: "tenant_id", nullable: false }
+  Column projects_id { name: "id", nullable: false }
+  Policy projects_isolation { name: "tenant_isolation" }
+  projects.has_column(projects_tenant)
+  projects.has_column(projects_id)
+  projects.has_policy(projects_isolation)
+
+  Table countries { name: "countries", schema: "public", rls_enabled: false, rls_forced: false, has_primary_key: true }
+
+  ForeignKey projects_tenant_fk { name: "projects_tenant_id_fkey", indexed: true }
+}

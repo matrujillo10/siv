@@ -1,0 +1,2 @@
+# Temporary GitHub syntax highlighting approximation until github-linguist natively supports `.siv`
+*.siv linguist-language=Rust

@@ -1,0 +1,15 @@
+rule m.exactly_one_root
+  core: (count(n: M.Node where not (exists p: M.Node. M.Node.next(p, n))) == 1)
+
+rule m.count_plain
+  core: ((count(n: M.Node) >= 1) and (count(e: M.Edge) <= 100))
+
+rule m.aggregates
+  core: (((sum(n.weight for n: M.Node) <= 1000) and (min(n.weight for n: M.Node where (n.name != "sentinel")) >= 0)) and (max(e.cost for e: M.Edge where (e.cost > 0)) < 50))
+
+rule m.arith_scale
+  core: forall n: M.Node. ((((2 * n.weight + 3) > (n.weight - 1)) and (-1 * n.weight < sum((2 * e.cost - 1) for e: M.Edge))) and ((count(m: M.Node where (m.weight > n.weight)) + 1) == 2 * count(m: M.Node)))
+
+rule m.count_shadow
+  core: forall n: M.Node. ((count(n__1: M.Node where (n__1.weight > 0)) > 0) and (sum(n__2.weight for n__2: M.Node where (count(n__3: M.Edge) > 0)) >= 0))
+

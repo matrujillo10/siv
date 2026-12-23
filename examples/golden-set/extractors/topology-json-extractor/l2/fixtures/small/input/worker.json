@@ -1,0 +1,10 @@
+{
+  "kind": "Deployment",
+  "metadata": {
+    "name": "billing-worker"
+  },
+  "spec": {
+    "tier": "worker",
+    "timeout_ms": 1000
+  }
+}

@@ -1,0 +1,46 @@
+metamodel code {
+  entity Module {
+    name: String
+    language: String
+    package: String
+  }
+
+  entity Namespace {
+    name: String
+    language: String
+    package: String
+  }
+
+  entity Type {
+    name: String
+    qualified_name: String
+    language: String
+    kind: String
+  }
+
+  entity Function {
+    name: String
+    qualified_name: String
+    language: String
+    kind: String
+    abstract: Bool
+    extent: String
+  }
+
+  entity ExternalModule {
+    name: String
+    language: String
+    package: String
+  }
+
+  relation Namespace.contains(Module)
+  relation Module.imports(Module)
+  relation Module.imports_external(ExternalModule)
+  relation Module.defines_type(Type)
+  relation Module.defines_function(Function)
+  relation Type.has_method(Function)
+  relation Type.implements(Type)
+  relation Function.calls(Function)
+  relation Function.overrides(Function)
+  relation Function.uses_type(Type)
+}

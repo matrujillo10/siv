@@ -1,0 +1,21 @@
+metamodel topology {
+  entity Deployment {
+    name: String
+    tier: String
+    timeout_ms: Int
+  }
+
+  entity Service {
+    name: String
+    tier: String
+    timeout_ms: Int
+  }
+
+  entity Ingress {
+    name: String
+    timeout_ms: Int
+  }
+
+  relation Service.fronts(Deployment)
+  relation Ingress.exposes(Service)
+}

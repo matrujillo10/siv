@@ -1,0 +1,20 @@
+rule arch.forbidden_external_imports(
+  layer: String,
+  forbidden_1: String,
+  forbidden_2: String = "",
+  forbidden_3: String = "",
+  forbidden_4: String = ""
+) on CodeGraph {
+  summary "Modules of a layer must not import the forbidden external packages"
+  docs "./docs/forbidden_external_imports.md"
+
+  invariant {
+    for m: Module, ext: ExternalModule
+    when m.imports_external(ext)
+         and exists inner: Namespace where inner.contains(m) and inner.name == layer
+    forbid (forbidden_1 != "" and (ext.package == forbidden_1 or ext.name == forbidden_1))
+        or (forbidden_2 != "" and (ext.package == forbidden_2 or ext.name == forbidden_2))
+        or (forbidden_3 != "" and (ext.package == forbidden_3 or ext.name == forbidden_3))
+        or (forbidden_4 != "" and (ext.package == forbidden_4 or ext.name == forbidden_4))
+  }
+}
