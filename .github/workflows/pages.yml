@@ -60,6 +60,20 @@ jobs:
                       known = ("application/json","text/plain","text/html",
                                "application/octet-stream","application/vnd.github+json")
                       media = actual if actual in known else ("other" if actual else "missing")
+                      if status in (403, 429):
+                          # Observe only the rejected response. No body, retry or new request.
+                          def safe_header(name, pattern=r"[0-9]{1,12}"):
+                              value = r.getheader(name, None)
+                              if value is None:
+                                  return "missing"
+                              return value if re.fullmatch(pattern, value) else "invalid"
+                          limit = safe_header("X-RateLimit-Limit")
+                          left = safe_header("X-RateLimit-Remaining")
+                          reset = safe_header("X-RateLimit-Reset")
+                          delay = safe_header("Retry-After")
+                          request_id = safe_header("X-GitHub-Request-Id", r"[0-9A-Fa-f]{1,12}(?::[0-9A-Fa-f]{1,12}){4}")
+                          print(f"DENIED endpoint={endpoint} status={status} limit={limit} remaining={left} "
+                                f"reset_epoch={reset} retry_seconds={delay} request_id={request_id}", flush=True)
                       require(status==200, "http.status")
                       require(actual==mime, "http.mime")
                       phase = "http.read"
