@@ -3928,3 +3928,167 @@ fn case_variant_before_dotdot_reuses_cached_facts_directory() {
         &["b"],
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn each_host_uses_its_own_companions_even_with_a_conflicting_path() {
+    use siv_store::{execute_prepared_extractor, prepare_cli_extractor};
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::process::Command;
+
+    const CHILD: &str = "TEST_SIV_COMPANION_HOST";
+    const NAMES: [&str; 3] = ["siv-extract-sql", "siv-extract-k8s", "siv-extract-scip"];
+    if let Ok(label) = std::env::var(CHILD) {
+        let (ext, proj, mut manifest) = host_fixture("companions", "");
+        let rt = host_rt(20_000);
+        for name in NAMES {
+            manifest.package.name = name.into();
+            manifest.extractor.command = vec![name.into()];
+            for uncached in [false, true] {
+                let prepared = prepare_cli_extractor(&ext, &manifest, &rt, &proj, uncached);
+                if label == "broken" {
+                    assert!(prepared.is_err(), "{name} must not fall back to PATH");
+                    continue;
+                }
+                let plan = prepared.unwrap();
+                let mut store = FactStore::open_in_memory().unwrap();
+                execute_prepared_extractor(plan, &mut store, uncached).unwrap();
+                let entities = store.load_all_entities().unwrap();
+                assert_eq!(entities[0].attrs["v"], label);
+            }
+        }
+        // An explicit path remains an intentional override, even in a standard package.
+        let local = proj.join("siv-extract-sql");
+        write_program(&local, "explicit", None);
+        manifest.package.name = NAMES[0].into();
+        manifest.extractor.command = vec!["./siv-extract-sql".into()];
+        let mut store = FactStore::open_in_memory().unwrap();
+        let plan = prepare_cli_extractor(&ext, &manifest, &rt, &proj, false).unwrap();
+        execute_prepared_extractor(plan, &mut store, false).unwrap();
+        assert_eq!(store.load_all_entities().unwrap()[0].attrs["v"], "explicit");
+        fs::remove_dir_all(ext.parent().unwrap()).unwrap();
+        return;
+    }
+
+    // Copy the test host into two independent prefixes. Only A has bundle markers.
+    let root = std::env::temp_dir().join(format!("siv concurrent {}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let a = root.join("Cellar A/libexec/bin");
+    let b = root.join("cargo B/bin");
+    for (dir, label) in [(&a, "A"), (&b, "B")] {
+        fs::create_dir_all(dir).unwrap();
+        fs::copy(std::env::current_exe().unwrap(), dir.join("siv")).unwrap();
+        for name in NAMES {
+            write_program(&dir.join(name), label, None);
+        }
+    }
+    for marker in ["BUILD.txt", "FILES.sha256"] {
+        fs::write(a.parent().unwrap().join(marker), "").unwrap();
+    }
+    let public = root.join("public siv");
+    symlink(a.join("siv"), &public).unwrap();
+    let start = |cli: &std::path::Path, other: &std::path::Path, label: &str| {
+        let path = std::env::join_paths([
+            other,
+            std::path::Path::new("/usr/bin"),
+            std::path::Path::new("/bin"),
+        ])
+        .unwrap();
+        Command::new(cli)
+            .args([
+                "--exact",
+                "each_host_uses_its_own_companions_even_with_a_conflicting_path",
+            ])
+            .env(CHILD, label)
+            .env("SIV_HOME", other)
+            .env("PATH", path)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let children = [start(&public, &b, "A"), start(&b.join("siv"), &a, "B")];
+    let check = |child: std::process::Child| {
+        let out = child.wait_with_output().unwrap();
+        let log = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && log.contains("1 passed"), "{out:?}");
+    };
+    for child in children {
+        check(child);
+    }
+    fs::remove_file(a.join(NAMES[0])).unwrap();
+    fs::remove_file(a.join(NAMES[1])).unwrap();
+    symlink(b.join(NAMES[1]), a.join(NAMES[1])).unwrap();
+    fs::set_permissions(a.join(NAMES[2]), fs::Permissions::from_mode(0o644)).unwrap();
+    check(start(&public, &b, "broken"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn prepared_custom_commands_do_not_search_path_twice() {
+    use siv_store::{execute_prepared_extractor, prepare_cli_extractor};
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    const CHILD: &str = "TEST_SIV_PATH_PIN";
+    if std::env::var_os(CHILD).is_none() {
+        let path = std::env::join_paths(["early bin", "late bin", "/usr/bin", "/bin"]).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "prepared_custom_commands_do_not_search_path_twice",
+            ])
+            .env(CHILD, "1")
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && log.contains("1 passed"), "{out:?}");
+        return;
+    }
+    let (ext, proj, manifest) = host_fixture("pinned", "");
+    let early = proj.join("early bin/custom-tool");
+    let late = proj.join("late bin/custom-tool");
+    fs::create_dir(early.parent().unwrap()).unwrap();
+    fs::create_dir(late.parent().unwrap()).unwrap();
+    let rt = host_rt(20_000);
+    let prepare = |cmd: &str, uncached| {
+        let mut m = manifest.clone();
+        m.extractor.command = vec![cmd.into()];
+        prepare_cli_extractor(&ext, &m, &rt, &proj, uncached).unwrap()
+    };
+    for uncached in [false, true] {
+        write_program(&late, "original", None);
+        let plan = prepare("custom-tool", uncached);
+        // A new first match appears after preflight. The selected file is still present.
+        write_program(&early, "other", None);
+        let mut store = FactStore::open_in_memory().unwrap();
+        execute_prepared_extractor(plan, &mut store, uncached).unwrap();
+        assert_eq!(store.load_all_entities().unwrap()[0].attrs["v"], "original");
+        let link = proj.join("explicit tool");
+        symlink(&late, &link).unwrap();
+        let plan = prepare("./explicit tool", uncached);
+        fs::remove_file(&link).unwrap();
+        symlink(&early, &link).unwrap();
+        let mut fresh = FactStore::open_in_memory().unwrap();
+        assert!(execute_prepared_extractor(plan, &mut fresh, uncached).is_err());
+        assert!(fresh.load_all_entities().unwrap().is_empty());
+        fs::remove_file(&link).unwrap();
+        fs::remove_file(&early).unwrap();
+        let plan = prepare("custom-tool", uncached);
+        fs::remove_file(&late).unwrap();
+        write_program(&early, "fallback", None);
+        assert!(execute_prepared_extractor(plan, &mut fresh, uncached).is_err());
+        fs::remove_file(&early).unwrap();
+    }
+    write_program(&late, "v1", None);
+    let plan = prepare("custom-tool", false);
+    write_program(&late, "v2", None);
+    let mut fresh = FactStore::open_in_memory().unwrap();
+    let err = execute_prepared_extractor(plan, &mut fresh, false).unwrap_err();
+    assert!(err.to_string().contains("changed since preflight"), "{err}");
+    assert!(fresh.load_all_entities().unwrap().is_empty());
+    fs::remove_dir_all(ext.parent().unwrap()).unwrap();
+}

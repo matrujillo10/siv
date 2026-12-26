@@ -369,3 +369,35 @@ fn run_wasm_backend_default_options_still_run_a_module() {
     assert_eq!(v.status, VerdictStatus::Pass, "{v:#?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn linear_memory_budget_is_aggregate_at_instantiation_and_growth() {
+    let probe = |extra: &str, code: &str| {
+        let wat = format!(
+            r#"(module {} {extra} (func (export "_start") {code} {EMIT_PASS}))"#,
+            emit_pass_prelude()
+        );
+        run_wat(&wat, 5000, Some(1))
+    };
+    let exact = "(memory 5) (memory 5) (memory 5)";
+    assert_eq!(probe(exact, "").status, VerdictStatus::Pass);
+    assert_error(
+        &probe("(memory 5) (memory 5) (memory 6)", ""),
+        ErrorKind::Crash,
+        "memory limit exceeded",
+    );
+    assert_error(
+        &probe(exact, "(drop (memory.grow 1 (i32.const 1)))"),
+        ErrorKind::Crash,
+        "memory limit exceeded",
+    );
+    // The first grow exceeds its memory's own maximum and fails. No budget is
+    // consumed. A second memory can still use the last page.
+    let mixed = "(memory 5 5) (memory 5) (memory 4)";
+    let code = "(drop (memory.grow 1 (i32.const 1))) (drop (memory.grow 2 (i32.const 1)))";
+    assert_eq!(probe(mixed, code).status, VerdictStatus::Pass);
+    assert_eq!(
+        probe("(memory 1 2 shared)", "").status,
+        VerdictStatus::Error
+    );
+}

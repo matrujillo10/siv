@@ -88,7 +88,7 @@ const CANONICAL_TOOLS: &[ToolSpec] = &[
         ],
         binaries: &["ast-grep", "sg"],
         version_args: &["--version"],
-        install_hint: "brew install ast-grep  # or: cargo install ast-grep / npm i -g @ast-grep/cli",
+        install_hint: "brew install ast-grep  # or: npm i -g @ast-grep/cli",
         notes: Some("Polyglot Tree-sitter structural matcher (`sdk/python/siv_astgrep.py`)"),
     },
     ToolSpec {
@@ -227,7 +227,9 @@ pub fn run_doctor(project_root: &Path) -> DoctorReport {
         if !rec.binary.installed {
             recommended_missing.push(format!(
                 "{} (siv-stdlib {}): {}",
-                rec.extractor, rec.surface, rec.install[1]
+                rec.extractor,
+                rec.surface,
+                rec.install.first().map_or("Check PATH", String::as_str)
             ));
         }
     }
@@ -319,6 +321,12 @@ fn print_stdlib_human(report: &DoctorReport) {
         let b = &r.binary;
         let status = if !b.installed {
             "[MISSING]".to_string()
+        } else if let Some(warning) = &b.warning {
+            format!(
+                "[WARNING] {} ({})",
+                warning,
+                b.path.as_deref().unwrap_or("")
+            )
         } else {
             format!(
                 "[OK] {} ({})",
@@ -332,8 +340,8 @@ fn print_stdlib_human(report: &DoctorReport) {
         for e in &r.evidence {
             println!("      found: {e}");
         }
-        if !b.installed {
-            println!("      install (either):");
+        if !b.installed || b.warning.is_some() {
+            println!("      setup:");
             for cmd in &r.install {
                 println!("        {cmd}");
             }
@@ -348,8 +356,8 @@ fn print_stdlib_human(report: &DoctorReport) {
             println!("        in CI: {}", i.ci_command);
         }
         println!(
-            "      starter ruleset: {} (stdlib/rulesets/{} in the siv repository)",
-            r.starter_ruleset.package, r.surface
+            "      starter ruleset: {} ({})",
+            r.starter_ruleset.package, r.starter_ruleset.path
         );
         println!("      siv/deps.toml:");
         for line in r.deps_toml.lines() {

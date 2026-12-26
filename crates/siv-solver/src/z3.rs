@@ -237,6 +237,7 @@ struct SentCmd {
 /// After any error from a read the session is dead (the process is killed) and further calls fail
 /// with the original reason.
 pub struct Z3Session {
+    binary_label: String,
     child: Child,
     writer: Option<Sender<Vec<u8>>>,
     write_error: Arc<Mutex<Option<String>>>,
@@ -251,9 +252,35 @@ pub struct Z3Session {
     failure: Option<String>,
 }
 
+// Some Linux process launchers return a child that exits 127 even when no
+// candidate exists. Report absence only if every lookup is conclusively missing.
+// Keep spawn's PATH selection, permissions, and error handling for all other cases.
+// The lookup is diagnostic only. It does not establish trust or prevent races.
+#[cfg(target_os = "linux")]
+fn missing_program(binary: &str) -> bool {
+    use std::io::ErrorKind;
+    use std::path::Path;
+    let absent = |path: &Path| {
+        std::fs::metadata(path)
+            .is_err_and(|e| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory))
+    };
+    if binary.contains('/') {
+        return absent(Path::new(binary));
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).all(|dir| absent(&dir.join(binary))))
+}
+
 impl Z3Session {
     pub fn start(cfg: &SolverConfig) -> Result<Self> {
         cfg.validate()?;
+        #[cfg(target_os = "linux")]
+        if missing_program(&cfg.binary) {
+            return Err(SolverError::SolverUnavailable {
+                binary: cfg.binary.clone(),
+                detail: std::io::Error::from_raw_os_error(2).to_string(),
+            });
+        }
         let mut cmd = Command::new(&cfg.binary);
         cmd.args(["-in", "-smt2"])
             .stdin(Stdio::piped())
@@ -277,6 +304,7 @@ impl Z3Session {
         let writer = spawn_stdin_writer(stdin, Arc::clone(&write_error));
         let (done, stderr_done) = mpsc::channel();
         let session = Self {
+            binary_label: truncate_utf8(&format!("{:?}", cfg.binary), EXCERPT_BYTES),
             child,
             writer: Some(writer),
             write_error,
@@ -559,7 +587,8 @@ impl Z3Session {
                 let status = self.exit_detail();
                 let write = self.write_error.lock().ok().and_then(|g| g.clone());
                 let detail = format!(
-                    "{status}{}{}",
+                    "{status}; configured solver: {}{}{}",
+                    self.binary_label,
                     write
                         .map(|w| format!("; stdin write failed: {w}"))
                         .unwrap_or_default(),
