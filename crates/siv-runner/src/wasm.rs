@@ -47,6 +47,9 @@ const DETERMINISTIC_INSECURE_SEED: u128 = 0x5349_565f_5741_5349_5f53_4545_445f_7
 pub const MODULE_CACHE_ENV: &str = "SIV_WASM_CACHE_DIR";
 const CACHE_MAGIC: &str = "SIV-CWASM-v1";
 /// Part of every cache key, next to the engine's own compatibility hash.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const CACHE_KEY_VERSION: &str = "siv-runner/wasmtime-36.0.25/pulley64/v4";
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 const CACHE_KEY_VERSION: &str = "siv-runner/wasmtime-36.0.25/v3";
 
 /// Deterministic randomness: `random_get` returns the bytes `0, 1, 2, ..., 255, 0, 1, ...`, so a
@@ -549,6 +552,10 @@ fn shared_engine() -> Result<&'static SharedEngine, String> {
 
 fn new_engine() -> wasmtime::Result<Engine> {
     let mut cfg = Config::new();
+    // Apple Silicon hardened runtime forbids unsigned native JIT pages.
+    // Compile to interpreted bytecode, with no fallback to native code.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    cfg.target("pulley64")?;
     // Wasmtime 36 does not invoke ResourceLimiter for shared memories.
     cfg.wasm_threads(false);
     cfg.epoch_interruption(true);
@@ -1147,6 +1154,12 @@ mod tests {
         std::fs::write(&blocker, b"x").unwrap();
         assert_eq!(run(&dir, &blocker).status, VerdictStatus::Pass);
         assert_eq!(run(&dir, &blocker.join("sub")).status, VerdictStatus::Pass);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn apple_silicon_engine_is_interpreted() {
+        assert!(new_engine().unwrap().is_pulley());
     }
 
     #[test]

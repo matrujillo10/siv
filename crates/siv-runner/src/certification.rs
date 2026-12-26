@@ -33,7 +33,14 @@ use thiserror::Error;
 /// * `3`: bind the workspace dependency lock as well. In particular, a certification
 ///   from Wasmtime 27 must not transfer to Wasmtime 36 under the same SIV version.
 ///   Still bump this format or SIV's version for semantic changes outside the lock.
-pub const CERTIFICATION_FORMAT_VERSION: u32 = 3;
+/// * `4`: Apple Silicon uses the Pulley interpreter. Keep this boundary even
+///   when both SIV version and dependency lock match a native JIT build.
+pub const CERTIFICATION_FORMAT_VERSION: u32 =
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        4
+    } else {
+        3
+    };
 
 fn lock_digest() -> &'static str {
     static DIGEST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -943,7 +950,7 @@ mod tests {
             CertificationInputs::compute(&d, &manifest(), RuleSubject::Formal(&r), &env()).unwrap();
         let art = CertificationArtifact::new(inputs, L2Tier::Empirical).unwrap();
         let v = serde_json::to_value(&art).unwrap();
-        assert_eq!(v["format_version"], 3);
+        assert_eq!(v["format_version"], CERTIFICATION_FORMAT_VERSION);
         assert_eq!(v["inputs"]["lock_digest"], lock_digest());
         assert_eq!(lock_digest().len(), 64);
         assert_eq!(v["tier"], "empirical");

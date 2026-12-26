@@ -18,6 +18,9 @@ thiserror.workspace = true
 wasmtime.workspace = true
 wasmtime-wasi.workspace = true
 
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+wasmtime = { workspace = true, features = ["pulley"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
