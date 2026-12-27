@@ -306,19 +306,12 @@ body > main { flex: 1; }
 .strands path:nth-child(3n) { stroke: #78dacf; }
 .strands path:nth-child(3n + 2) { stroke: #8a86f9; }
 .strands img { width: 12%; max-width: 11rem; height: auto; filter: drop-shadow(0 0 19px #ad85ff70); }
-.strands i { position: absolute; color: #cbbcffab; font: italic clamp(.9rem, 1.4vw, 1.2rem) Georgia, serif; }
-.strands i:nth-of-type(1) { left: 22%; top: -5%; }
-.strands i:nth-of-type(2) { left: 35%; bottom: 0; }
-.strands i:nth-of-type(3) { right: 30%; top: 0; }
-.strands i:nth-of-type(4) { right: 30%; bottom: 0; }
 @media (max-width: 759px) {
-  .strands { margin-top: 1.25rem; }
   .strands img { width: 18%; }
   .strands svg { mask-image: linear-gradient(90deg, transparent, black 9% 36%, transparent 40% 60%, black 64% 91%, transparent); }
-  .strands i { display: none; }
 }
 @media (forced-colors: active) { .strands { display: none; } }
-.motion-toggle, .pulses { display: none; }
+.pulses { display: none; }
 @supports selector(:has(*)) {
   @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
     .strands .pulses { display: block; }
@@ -333,7 +326,7 @@ body > main { flex: 1; }
     .pulses path:nth-child(6) { animation-delay: -.55s; }
     .pulses path:nth-child(7) { animation-delay: -1.87s; }
     .intro {
-      background: radial-gradient(310px circle at var(--spot-x, 50%) var(--spot-y, 50%), rgb(142 108 255 / var(--light, 0)), transparent),
+      background: radial-gradient(410px circle at var(--spot-x, 50%) var(--spot-y, 50%), rgb(142 108 255 / var(--light, 0)), transparent),
         radial-gradient(ellipse at 50% 100%, #7162d01a, transparent 68%);
     }
     .query-path, .path-picker { position: relative; isolation: isolate; overflow: hidden; }
@@ -344,42 +337,25 @@ body > main { flex: 1; }
       translate: var(--parallax-x, 0) var(--parallax-y, 0);
     }
     .query-path, .path-picker {
-      background: radial-gradient(235px circle at var(--spot-x, 50%) var(--spot-y, 50%),
+      background: radial-gradient(320px circle at var(--spot-x, 50%) var(--spot-y, 50%),
         rgb(153 119 255 / var(--light, 0)), transparent), #101019;
     }
     .query-path::before, .path-picker::before {
       inset: -48px;
-      background: radial-gradient(#bfb2ff47 .8px, transparent 1.25px) 0 0 / 16px 16px;
-      animation: current 6s linear infinite;
+      background: radial-gradient(#bfb2ff28 .8px, transparent 1.25px) 0 0 / 16px 16px;
+      animation: current 16s linear infinite;
     }
     .query-path::after, .path-picker::after {
       inset: 0;
-      background: radial-gradient(ellipse closest-side, #8665f638, transparent);
-      animation: tide 8s ease-in-out infinite alternate;
+      background: radial-gradient(ellipse closest-side, #8665f61b, transparent);
+      animation: tide 14s ease-in-out infinite alternate;
     }
-    .boundary:has(#fixed:checked) .query-path::after { background: radial-gradient(ellipse closest-side, #46c9ae29, transparent); }
-    .endpoint svg, .path-picker label svg, .ideas article svg {
-      animation: hover-node 4.5s ease-in-out infinite alternate;
-    }
-    .endpoint.db-layer svg, .path-picker label:nth-of-type(even) svg { animation-delay: -4s; }
-    .endpoint:last-child svg, .path-picker label:nth-of-type(3n) svg { animation-delay: -2s; }
-    .path-picker label:hover svg, .path-picker input:focus-visible + label svg { animation-play-state: paused; }
-    .motion-toggle { display: block; position: absolute; top: .45rem; right: var(--gutter); }
-    .motion-toggle label { display: grid; place-items: center; cursor: pointer; border-radius: 50%; width: 2.6rem; height: 2.6rem; color: var(--ink-soft); }
-    .motion-toggle label:hover { background: var(--tint); color: var(--ink); }
-    .motion-toggle svg { fill: currentColor; width: 1.2rem; }
-    .motion-toggle input:focus-visible + label { outline: 2px solid var(--yellow); }
-    .motion-toggle input:checked + label .pause, .motion-toggle input:not(:checked) + label .play { display: none; }
-    main:has(#pause-motion:checked) .pulses path,
-    main:has(#pause-motion:checked) :is(.query-path, .path-picker)::before,
-    main:has(#pause-motion:checked) :is(.query-path, .path-picker)::after,
-    main:has(#pause-motion:checked) svg { animation-play-state: paused; }
+    .boundary:has(#fixed:checked) .query-path::after { background: radial-gradient(ellipse closest-side, #46c9ae19, transparent); }
   }
 }
 @keyframes signal { to { stroke-dashoffset: -1000; } }
 @keyframes current { to { transform: translate(32px, -16px); } }
 @keyframes tide { from { transform: translateX(-43%); } to { transform: translateX(43%); } }
-@keyframes hover-node { from { transform: translateY(-3px); } to { transform: translateY(3px); } }
 
 /* Landing sections */
 .band { padding: clamp(3.25rem, 6vw, 6rem) var(--gutter); color: #c7c8d7; border-top: 1px solid var(--rule); }

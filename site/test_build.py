@@ -295,6 +295,15 @@ class BuildTest(unittest.TestCase):
         subtitle = re.search(r'<p align="center"><strong>([^<]+)</strong>', readme)[1]
         self.assertIn(f'<h1 id="headline">{headline}</h1>', landing)
         self.assertIn(subtitle, landing)
+        self.assertIn('src="docs/assets/siv-logo.svg"', readme)
+        banner = (self.root / "docs/assets/siv-logo.svg").read_text()
+        strands = r'pathLength="1000" d="([^"]+)"'
+        inputs = re.findall(strands, landing)
+        self.assertEqual(len(inputs), 7)
+        self.assertEqual(inputs, re.findall(strands, banner))
+        mark = (self.root / "site/assets/icon.svg").read_text().split("</title>")[1].split("</svg>")[0]
+        self.assertIn(mark, banner)
+        self.assertIn("prefers-reduced-motion: no-preference", banner)
         example = self.root / "examples/python-layers"
         self.assertIn("conn.execute(", (example / "app/users/service.py").read_text().splitlines()[4])
         self.assertIn("find_user(conn, user_id)", (example / "fixed/service.py").read_text())

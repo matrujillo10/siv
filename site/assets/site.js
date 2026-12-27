@@ -186,7 +186,6 @@
 (() => {
   const strands = document.querySelector(".strands");
   if (!strands || !window.CSS?.supports("selector(:has(*))")) return;
-  const pause = document.querySelector("#pause-motion");
   const motion = window.matchMedia("(prefers-reduced-motion: no-preference) and (forced-colors: none)");
   const panels = document.querySelectorAll(".intro, .query-path, .path-picker");
   const paths = [...strands.querySelectorAll("path")].map(path => {
@@ -200,7 +199,7 @@
   strands.append(pulses);
   const lights = pulses.querySelectorAll("path");
   let frame, last, x, y, tx, ty, power = 0, active = 0;
-  const enabled = () => motion.matches && !pause.checked && !document.hidden;
+  const enabled = () => motion.matches && !document.hidden;
   function schedule() {
     if (!frame && enabled()) frame = requestAnimationFrame(draw);
   }
@@ -213,8 +212,8 @@
     power += (active - power) * ease;
     if (power < .002 && !active) power = 0;
     const box = strands.getBoundingClientRect();
-    const u = (x - box.left) * 1000 / box.width;
-    const v = (y - box.top) * 160 / box.height;
+    const u = (x - box.left) * 1000 / (box.width || 1);
+    const v = (y - box.top) * 160 / (box.height || 1);
     paths.forEach(({ path, original, coords }, i) => {
       let d = original;
       if (power && box.width && box.height && v > -300 && v < 460) {
@@ -237,8 +236,8 @@
       const near = Math.max(0, 1 - Math.max(-localY, localY - rect.height, 0) / 190) * power;
       panel.style.setProperty("--spot-x", localX + "px");
       panel.style.setProperty("--spot-y", localY + "px");
-      panel.style.setProperty("--light", String(.21 * near));
-      panel.style.setProperty("--parallax-x", (localX / rect.width - .5) * near * 26 + "px");
+      panel.style.setProperty("--light", String(.105 * near));
+      panel.style.setProperty("--parallax-x", (localX / rect.width - .5) * near * 15 + "px");
       panel.style.setProperty("--parallax-y", Math.max(-10, Math.min(10, (localY / rect.height - .5) * 20)) * near + "px");
     }
     if (power && (Math.hypot(tx - x, ty - y) > .2 || Math.abs(power - active) > .002)) schedule();
@@ -248,7 +247,6 @@
   function sync() {
     if (frame) cancelAnimationFrame(frame);
     frame = last = active = power = 0;
-    if (pause.checked && motion.matches) return;
     paths.forEach(({ path, original }, i) => {
       path.setAttribute("d", original);
       lights[i].setAttribute("d", original);
@@ -270,7 +268,6 @@
   window.addEventListener("blur", leave);
   window.addEventListener("resize", sync);
   window.addEventListener("scroll", () => { if (power) schedule(); }, { passive: true });
-  pause.addEventListener("change", sync);
   motion.addEventListener("change", sync);
   document.addEventListener("visibilitychange", sync);
 })();

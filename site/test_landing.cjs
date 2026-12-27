@@ -26,11 +26,10 @@ for (const page of [text, read("docs/index.html"), read("examples/index.html")])
   assert(header.includes('<a class="github" ' + repo + ' aria-label="GitHub">'));
   assert.match(header, /<svg aria-hidden="true" focusable="false"[^>]*>\s*<path d="M[^"]+"\/>\s*<\/svg>\s*<span class="hide-s">GitHub<\/span>/);
 }
-assert(text.includes('id="pause-motion" type="checkbox"'));
-assert(text.includes('for="pause-motion"'));
+assert.doesNotMatch(text, /pause-motion|motion-toggle|Γ ⊨ φ/);
 const css=read("assets/site.css");
 assert(css.includes("(prefers-reduced-motion: no-preference)"));
-assert(css.includes("main:has(#pause-motion:checked) svg { animation-play-state: paused; }"));
+assert(css.includes("animation: signal 5s linear infinite;"));
 const js=read("assets/site.js");
 assert(js.includes("search-index") && !js.includes("fetch("));
 assert(text.includes('<div class="idea-controls" hidden>'));
@@ -92,13 +91,13 @@ function testStrands() {
   const clone = {classList:{add(name){assert.equal(name,"pulses")}},querySelectorAll:()=>lights};
   const strands = { querySelectorAll:()=>paths, querySelector:()=>({cloneNode:()=>clone}),
     append(item){assert.equal(item,clone)}, getBoundingClientRect:()=>({left:0,top:0,width:1000,height:160}) };
-  const pause = el(), motion = {...el(),matches:true};
+  const motion = {...el(),matches:true};
   const win = {...el(),CSS:{supports:()=>true},matchMedia:()=>motion};
   const values = new Map();
   const panel = {getBoundingClientRect:strands.getBoundingClientRect,
     style:{setProperty:(k,v)=>values.set(k,v),removeProperty:k=>values.delete(k)}};
   const document = {...el(),documentElement:el(),body:{dataset:{root:"./"}},
-    querySelector:s=>({".strands":strands,"#pause-motion":pause})[s]||null,
+    querySelector:s=>({".strands":strands})[s]||null,
     querySelectorAll:s=>s.startsWith(".intro")?[panel]:[]};
   let tick, clock = 0;
   vm.runInNewContext(js,{window:win,document,requestAnimationFrame(f){assert(!tick);tick=f;return 1},
@@ -111,10 +110,10 @@ function testStrands() {
   assert.deepEqual(geometry(),lights.map(p=>p.d));
   assert(!geometry().join("").includes("NaN"));assert(+values.get("--light")>0);
   document.documentElement.events.pointerleave();settle();assert.deepEqual(geometry(),original);
-  move();pause.checked=true;pause.events.change();move();assert(!tick);
-  pause.checked=false;pause.events.change();move();settle();
+  move();document.hidden=true;document.events.visibilitychange();move();assert(!tick);
+  document.hidden=false;document.events.visibilitychange();move();settle();
   motion.matches=false;motion.events.change();move();assert(!tick);
   assert.deepEqual(geometry(),original);assert.equal(values.size,0);
-  console.log("OK strand attraction, pulse alignment, settling, touch, pause and reduced motion");
+  console.log("OK strand attraction, pulse alignment, settling, touch, page visibility and reduced motion");
 }
 testStrands();
