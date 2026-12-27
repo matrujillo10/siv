@@ -8,6 +8,13 @@ assert.match(text, /What would you <em>change<\/em> here\?/);
 assert.match(text, /<h2>S3 before commit<\/h2>/);
 assert.match(text, /<h2>Potential connection exhaustion<\/h2>/);
 assert.doesNotMatch(text, /simulated flow|hundreds of agent-written PRs/i);
+for (const page of [text, read("docs/index.html"), read("examples/index.html")]) {
+  const header = page.match(/<header class="top">([\s\S]*?)<\/header>/)[1];
+  const repo = 'href="https://github.com/matrujillo10/siv"';
+  assert.equal(header.split(repo).length - 1, 1);
+  assert(header.includes('<a class="github" ' + repo + ' aria-label="GitHub">'));
+  assert.match(header, /<svg aria-hidden="true" focusable="false"[^>]*>\s*<path d="M[^"]+"\/>\s*<\/svg>\s*<span class="hide-s">GitHub<\/span>/);
+}
 const js=read("assets/site.js");
 assert(js.includes("search-index") && !js.includes("fetch("));
 assert(text.includes('<div class="idea-controls" hidden>'));

@@ -43,6 +43,7 @@ body > main { flex: 1; }
 .mark img { width: 18rem; height: auto; }
 .top nav { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: clamp(.9rem, 2.4vw, 2rem); color: #d0d0df; font-size: .92rem; }
 .top nav a { text-decoration: none; padding: .6rem 0; font-weight: 500; border-bottom: 3px solid transparent; }
+.top nav .github { display: inline-flex; align-items: center; justify-content: center; gap: .45rem; color: #fff; }
 .top nav a:hover, .top nav a[aria-current] { color: var(--ink); border-color: var(--accent); }
 @media (max-width: 799px) {
   .mark img { width: clamp(5rem, 24vw, 8.25rem); aspect-ratio: 1260 / 365; }
@@ -351,6 +352,7 @@ td { border-bottom: 1px solid var(--rule); }
 }
 @media (max-width: 599px) {
   .hide-s { display: none; }
+  .top nav .github { min-width: 2.25rem; min-height: 2.75rem; }
   .top nav { gap: clamp(.65rem, 3.4vw, 1.2rem); }
 
   .code:has(.copy) pre { padding: 3rem 1rem 1rem; }
@@ -362,7 +364,8 @@ td { border-bottom: 1px solid var(--rule); }
   .steps li:not(:last-child)::after { display: none; }
 }
 @media (max-width: 359px) {
-  .top nav { gap: .55rem; }
+  body .top nav { font-size: .8125rem; gap: .45rem; }
+  .top nav .github { min-width: 1.75rem; }
   .mark img { width: 4.65rem; }
 }
 @media (prefers-reduced-motion: reduce) {
