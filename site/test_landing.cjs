@@ -80,3 +80,41 @@ async function run(hash){
  }
 }
 (async()=>{await run("");await run("#ideas");await run("#quickstart");await run("#network-iac");console.log("OK mock DOM, Tab and modifiers ignored, carousel designation after enhancement, accessible button names, JS read from artifact, no script loaded. Four slides, wrap, arrows, fragment at load and change, five copies + five selection fallbacks + reset. Static checks for five radio relationships, CSS selector and details.");})().catch(e=>{console.error(e);process.exitCode=1});
+
+// Exercise pointer input on the packaged curves with a deterministic frame clock.
+function testStrands() {
+  const art = text.match(/<div class="strands" aria-hidden="true">([\s\S]*?)<\/div>/)[1];
+  const original = [...art.matchAll(/<path pathLength="1000" d="([^"]+)"/g)].map(m => m[1]);
+  assert.equal(original.length, 7);
+  for (const d of original) assert.match(d, /^M \d+ \d+ C(?: -?\d+){36}$/);
+  const paths = original.map(d => ({...el(), d, getAttribute() {return this.d}}));
+  const lights = paths.map(() => el());
+  const clone = {classList:{add(name){assert.equal(name,"pulses")}},querySelectorAll:()=>lights};
+  const strands = { querySelectorAll:()=>paths, querySelector:()=>({cloneNode:()=>clone}),
+    append(item){assert.equal(item,clone)}, getBoundingClientRect:()=>({left:0,top:0,width:1000,height:160}) };
+  const pause = el(), motion = {...el(),matches:true};
+  const win = {...el(),CSS:{supports:()=>true},matchMedia:()=>motion};
+  const values = new Map();
+  const panel = {getBoundingClientRect:strands.getBoundingClientRect,
+    style:{setProperty:(k,v)=>values.set(k,v),removeProperty:k=>values.delete(k)}};
+  const document = {...el(),documentElement:el(),body:{dataset:{root:"./"}},
+    querySelector:s=>({".strands":strands,"#pause-motion":pause})[s]||null,
+    querySelectorAll:s=>s.startsWith(".intro")?[panel]:[]};
+  let tick, clock = 0;
+  vm.runInNewContext(js,{window:win,document,requestAnimationFrame(f){assert(!tick);tick=f;return 1},
+    cancelAnimationFrame(){tick=null}});
+  function settle(){for(let n=0;tick;n++){assert(n<100);const f=tick;tick=null;f(clock+=16)}}
+  function move(pointerType="mouse"){win.events.pointermove({pointerType,clientX:180,clientY:100})}
+  const geometry = () => paths.map(p=>p.d);
+  move("touch");assert(!tick);
+  move();move();settle();assert.notDeepEqual(geometry(),original);
+  assert.deepEqual(geometry(),lights.map(p=>p.d));
+  assert(!geometry().join("").includes("NaN"));assert(+values.get("--light")>0);
+  document.documentElement.events.pointerleave();settle();assert.deepEqual(geometry(),original);
+  move();pause.checked=true;pause.events.change();move();assert(!tick);
+  pause.checked=false;pause.events.change();move();settle();
+  motion.matches=false;motion.events.change();move();assert(!tick);
+  assert.deepEqual(geometry(),original);assert.equal(values.size,0);
+  console.log("OK strand attraction, pulse alignment, settling, touch, pause and reduced motion");
+}
+testStrands();

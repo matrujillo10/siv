@@ -179,3 +179,98 @@
     });
   }
 })();
+
+
+// Keep the original SVG as the resting shape. Pointer attraction only changes
+// its geometry, never the positions of controls, labels or focus targets.
+(() => {
+  const strands = document.querySelector(".strands");
+  if (!strands || !window.CSS?.supports("selector(:has(*))")) return;
+  const pause = document.querySelector("#pause-motion");
+  const motion = window.matchMedia("(prefers-reduced-motion: no-preference) and (forced-colors: none)");
+  const panels = document.querySelectorAll(".intro, .query-path, .path-picker");
+  const paths = [...strands.querySelectorAll("path")].map(path => {
+    // Absolute M followed by cubic segments in a 1000 × 160 viewBox.
+    const original = path.getAttribute("d");
+    const coords = original.replace(/[MC]/g, "").trim().split(/\s+/).map(Number);
+    return { path, original, coords };
+  });
+  const pulses = strands.querySelector("svg").cloneNode(true);
+  pulses.classList.add("pulses");
+  strands.append(pulses);
+  const lights = pulses.querySelectorAll("path");
+  let frame, last, x, y, tx, ty, power = 0, active = 0;
+  const enabled = () => motion.matches && !pause.checked && !document.hidden;
+  function schedule() {
+    if (!frame && enabled()) frame = requestAnimationFrame(draw);
+  }
+  function draw(now) {
+    frame = 0;
+    const ease = 1 - Math.exp(-Math.min(40, now - last || 16) / 95);
+    last = now;
+    x += (tx - x) * ease;
+    y += (ty - y) * ease;
+    power += (active - power) * ease;
+    if (power < .002 && !active) power = 0;
+    const box = strands.getBoundingClientRect();
+    const u = (x - box.left) * 1000 / box.width;
+    const v = (y - box.top) * 160 / box.height;
+    paths.forEach(({ path, original, coords }, i) => {
+      let d = original;
+      if (power && box.width && box.height && v > -300 && v < 460) {
+        const points = coords.slice();
+        for (let j = 2; j < points.length - 2; j += 2) {
+          const dx = u - points[j], dy = v - points[j + 1];
+          const pull = power * Math.exp(-((dx / 180) ** 2 + (dy / 165) ** 2));
+          points[j] += dx * pull * .28;
+          points[j + 1] += dy * pull * .62;
+        }
+        d = "M " + points.slice(0, 2).join(" ") + " C " + points.slice(2).join(" ");
+      }
+      path.setAttribute("d", d);
+      lights[i].setAttribute("d", d);
+    });
+    for (const panel of panels) {
+      const rect = panel.getBoundingClientRect();
+      if (!rect.width || !rect.height) continue;
+      const localX = x - rect.left, localY = y - rect.top;
+      const near = Math.max(0, 1 - Math.max(-localY, localY - rect.height, 0) / 190) * power;
+      panel.style.setProperty("--spot-x", localX + "px");
+      panel.style.setProperty("--spot-y", localY + "px");
+      panel.style.setProperty("--light", String(.21 * near));
+      panel.style.setProperty("--parallax-x", (localX / rect.width - .5) * near * 26 + "px");
+      panel.style.setProperty("--parallax-y", Math.max(-10, Math.min(10, (localY / rect.height - .5) * 20)) * near + "px");
+    }
+    if (power && (Math.hypot(tx - x, ty - y) > .2 || Math.abs(power - active) > .002)) schedule();
+    else last = 0;
+  }
+  function leave() { active = 0; if (power) schedule(); }
+  function sync() {
+    if (frame) cancelAnimationFrame(frame);
+    frame = last = active = power = 0;
+    if (pause.checked && motion.matches) return;
+    paths.forEach(({ path, original }, i) => {
+      path.setAttribute("d", original);
+      lights[i].setAttribute("d", original);
+    });
+    for (const panel of panels) {
+      for (const key of ["spot-x", "spot-y", "light", "parallax-x", "parallax-y"])
+        panel.style.removeProperty("--" + key);
+    }
+  }
+  window.addEventListener("pointermove", event => {
+    if (event.pointerType === "touch" || !enabled()) return;
+    tx = event.clientX;
+    ty = event.clientY;
+    if (!power) { x = tx; y = ty; }
+    active = 1;
+    schedule();
+  }, { passive: true });
+  document.documentElement.addEventListener("pointerleave", leave);
+  window.addEventListener("blur", leave);
+  window.addEventListener("resize", sync);
+  window.addEventListener("scroll", () => { if (power) schedule(); }, { passive: true });
+  pause.addEventListener("change", sync);
+  motion.addEventListener("change", sync);
+  document.addEventListener("visibilitychange", sync);
+})();

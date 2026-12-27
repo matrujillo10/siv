@@ -291,26 +291,64 @@ body > main { flex: 1; }
 .review a { color: var(--accent); }
 
 /* Depth comes from independent planes. Keep hit targets and labels still. */
-.motion-toggle { display: none; }
+/* Crossing inputs converge on the mark, then fan out into ordered paths. */
+.intro { padding-top: clamp(1.1rem, 2vw, 2rem); position: relative; }
+.strands {
+  height: clamp(6rem, min(15vw, 18vh), 11rem); margin: 0 calc(-1 * var(--edge)) clamp(1rem, 2vw, 2rem);
+  position: relative; display: grid; place-items: center; pointer-events: none; user-select: none;
+  background: radial-gradient(ellipse 27% 65% at center, #9061ed30, transparent);
+}
+.strands svg {
+  position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke: var(--accent);
+  mask-image: linear-gradient(90deg, transparent, black 12% 40%, transparent 44% 56%, black 60% 88%, transparent);
+}
+.strands path { stroke-width: 1.45; vector-effect: non-scaling-stroke; stroke-opacity: .56; }
+.strands path:nth-child(3n) { stroke: #78dacf; }
+.strands path:nth-child(3n + 2) { stroke: #8a86f9; }
+.strands img { width: 12%; max-width: 11rem; height: auto; filter: drop-shadow(0 0 19px #ad85ff70); }
+.strands i { position: absolute; color: #cbbcffab; font: italic clamp(.9rem, 1.4vw, 1.2rem) Georgia, serif; }
+.strands i:nth-of-type(1) { left: 22%; top: -5%; }
+.strands i:nth-of-type(2) { left: 35%; bottom: 0; }
+.strands i:nth-of-type(3) { right: 30%; top: 0; }
+.strands i:nth-of-type(4) { right: 30%; bottom: 0; }
+@media (max-width: 759px) {
+  .strands { margin-top: 1.25rem; }
+  .strands img { width: 18%; }
+  .strands svg { mask-image: linear-gradient(90deg, transparent, black 9% 36%, transparent 40% 60%, black 64% 91%, transparent); }
+  .strands i { display: none; }
+}
+@media (forced-colors: active) { .strands { display: none; } }
+.motion-toggle, .pulses { display: none; }
 @supports selector(:has(*)) {
   @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-    .intro, .query-path, .path-picker {
-      position: relative; isolation: isolate; overflow: hidden;
+    .strands .pulses { display: block; }
+    .pulses path {
+      stroke-dasharray: 18 982; stroke-linecap: round; stroke-width: 2.35; stroke-opacity: 1;
+      animation: signal 5s linear infinite;
     }
-    .intro::before, .intro::after, .query-path::before, .path-picker::before,
-    .query-path::after, .path-picker::after {
+    .pulses path:nth-child(2) { animation-delay: -3.6s; }
+    .pulses path:nth-child(3) { animation-delay: -1.1s; }
+    .pulses path:nth-child(4) { animation-delay: -4.3s; }
+    .pulses path:nth-child(5) { animation-delay: -2.5s; }
+    .pulses path:nth-child(6) { animation-delay: -.55s; }
+    .pulses path:nth-child(7) { animation-delay: -1.87s; }
+    .intro {
+      background: radial-gradient(310px circle at var(--spot-x, 50%) var(--spot-y, 50%), rgb(142 108 255 / var(--light, 0)), transparent),
+        radial-gradient(ellipse at 50% 100%, #7162d01a, transparent 68%);
+    }
+    .query-path, .path-picker { position: relative; isolation: isolate; overflow: hidden; }
+    .query-path::before, .path-picker::before, .query-path::after, .path-picker::after {
       content: ""; position: absolute; z-index: -1; pointer-events: none;
     }
-    .intro::before, .intro::after {
-      width: 68%; height: 140%; top: 12%; left: -28%;
-      background: repeating-radial-gradient(ellipse at 50% 50%, transparent 0 16px, #b59cff40 17px, transparent 18px);
-      mask-image: radial-gradient(ellipse, transparent 18%, #000 43%, transparent 70%);
-      animation: orbit 13s ease-in-out infinite alternate;
-    }
-    .intro::after { left: 60%; top: -52%; animation-delay: -7s; animation-direction: alternate-reverse; }
-    .query-path, .path-picker { background: #101019; }
     .query-path::before, .path-picker::before {
-      inset: -32px;
+      translate: var(--parallax-x, 0) var(--parallax-y, 0);
+    }
+    .query-path, .path-picker {
+      background: radial-gradient(235px circle at var(--spot-x, 50%) var(--spot-y, 50%),
+        rgb(153 119 255 / var(--light, 0)), transparent), #101019;
+    }
+    .query-path::before, .path-picker::before {
+      inset: -48px;
       background: radial-gradient(#bfb2ff47 .8px, transparent 1.25px) 0 0 / 16px 16px;
       animation: current 6s linear infinite;
     }
@@ -332,15 +370,13 @@ body > main { flex: 1; }
     .motion-toggle svg { fill: currentColor; width: 1.2rem; }
     .motion-toggle input:focus-visible + label { outline: 2px solid var(--yellow); }
     .motion-toggle input:checked + label .pause, .motion-toggle input:not(:checked) + label .play { display: none; }
-    main:has(#pause-motion:checked) :is(.intro, .query-path, .path-picker)::before,
-    main:has(#pause-motion:checked) :is(.intro, .query-path, .path-picker)::after,
+    main:has(#pause-motion:checked) .pulses path,
+    main:has(#pause-motion:checked) :is(.query-path, .path-picker)::before,
+    main:has(#pause-motion:checked) :is(.query-path, .path-picker)::after,
     main:has(#pause-motion:checked) svg { animation-play-state: paused; }
   }
 }
-@keyframes orbit {
-  from { transform: translate(-5%, -3%) rotate(-22deg) scaleY(.62); }
-  to { transform: translate(4%, 8%) rotate(-12deg) scaleY(.84); }
-}
+@keyframes signal { to { stroke-dashoffset: -1000; } }
 @keyframes current { to { transform: translate(32px, -16px); } }
 @keyframes tide { from { transform: translateX(-43%); } to { transform: translateX(43%); } }
 @keyframes hover-node { from { transform: translateY(-3px); } to { transform: translateY(3px); } }
