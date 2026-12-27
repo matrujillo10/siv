@@ -31,14 +31,15 @@ jobs:
           SCOPE: ${{ inputs.confirm_scope }}
         run: |
           set -eu
-          test "$GITHUB_REPOSITORY" = matrujillo10/siv
-          test "$GITHUB_EVENT_NAME" = workflow_dispatch
-          test "$GITHUB_REF" = refs/heads/main
-          test "$SCOPE" = PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS44
-          test "$INVENTORY" = 8a81621dd1fb6114bcae6816811544c5d69fdcfbcd0f76516f992e572246c912
-          test "${#APPROVED}" = 40
-          case "$APPROVED" in *[!0-9a-f]*) exit 1 ;; esac
-          test "$APPROVED" = "$GITHUB_SHA"
+          fail() { echo "FAIL endpoint=build check=$1" >&2; exit 1; }
+          test "$GITHUB_REPOSITORY" = matrujillo10/siv || fail repository
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch || fail event
+          test "$GITHUB_REF" = refs/heads/main || fail ref
+          test "$SCOPE" = PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS44 || fail scope
+          test "$INVENTORY" = 8a81621dd1fb6114bcae6816811544c5d69fdcfbcd0f76516f992e572246c912 || fail inventory
+          test "${#APPROVED}" = 40 || fail sha_length
+          case "$APPROVED" in *[!0-9a-f]*) fail sha_format ;; esac
+          test "$APPROVED" = "$GITHUB_SHA" || fail approved_sha
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
@@ -46,7 +47,10 @@ jobs:
       - name: Stage only the reviewed files in a fresh directory
         run: |
           set -eu
-          test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA" || {
+            echo "FAIL endpoint=build check=checkout_sha" >&2
+            exit 1
+          }
           python3 -IB site/build.py --docs-only --check
           node site/test_search.cjs
           node site/test_landing.cjs site/dist
@@ -79,45 +83,94 @@ jobs:
         run: |
           python3 -IB - <<'PY'
           import hashlib, http.client, json, os, re
-          def require(ok):
+          endpoint, status, media = "context", "none", "none"
+          def require(ok, check):
               if not ok:
-                  raise SystemExit("Public repository, scope or reviewed main not confirmed")
+                  raise SystemExit(f"FAIL endpoint={endpoint} check={check} status={status} mime={media}") from None
           def unique(pairs):
               obj = {}
               for k,v in pairs:
-                  require(k not in obj)
+                  require(k not in obj, "json.duplicate_key")
                   obj[k] = v
               return obj
-          def get(host, path, mime):
-              c = http.client.HTTPSConnection(host, timeout=10)
+          def get(label, host, path, mime):
+              global endpoint, status, media
+              endpoint, status, media = label, "none", "none"
+              phase = "http.request"
               try:
-                  c.request("GET",path,headers={"User-Agent":"SIV-docs-review","Accept":mime})
-                  r = c.getresponse()
-                  require(r.status==200 and r.getheader("Content-Type","").split(";")[0]==mime)
-                  body = r.read(4000001)
-                  require(0<len(body)<=4000000)
-                  return body
-              finally:
-                  c.close()
-          def api(path):
-              raw = get("api.github.com","/repos/"+repo+path,"application/json")
-              return json.loads(raw.decode("utf-8"),object_pairs_hook=unique,parse_constant=lambda x:require(False))
+                  c = http.client.HTTPSConnection(host, timeout=10)
+                  try:
+                      c.request("GET",path,headers={"User-Agent":"SIV-docs-review","Accept":mime})
+                      phase = "http.response"
+                      r = c.getresponse()
+                      status = r.status
+                      actual = r.getheader("Content-Type","").split(";")[0]
+                      # Log only known media types, never header text or parameters.
+                      known = ("application/json","text/plain","text/html",
+                               "application/octet-stream","application/vnd.github+json")
+                      media = actual if actual in known else ("other" if actual else "missing")
+                      if status in (403, 429):
+                          # Observe only the rejected response. No body, retry or new request.
+                          def safe_header(name, pattern=r"[0-9]{1,12}"):
+                              value = r.getheader(name, None)
+                              if value is None:
+                                  return "missing"
+                              return value if re.fullmatch(pattern, value) else "invalid"
+                          limit = safe_header("X-RateLimit-Limit")
+                          left = safe_header("X-RateLimit-Remaining")
+                          reset = safe_header("X-RateLimit-Reset")
+                          delay = safe_header("Retry-After")
+                          request_id = safe_header("X-GitHub-Request-Id", r"[0-9A-Fa-f]{1,12}(?::[0-9A-Fa-f]{1,12}){4}")
+                          print(f"DENIED endpoint={endpoint} status={status} limit={limit} remaining={left} "
+                                f"reset_epoch={reset} retry_seconds={delay} request_id={request_id}", flush=True)
+                      require(status==200, "http.status")
+                      require(actual==mime, "http.mime")
+                      phase = "http.read"
+                      body = r.read(4000001)
+                      require(0<len(body)<=4000000, "http.size")
+                      print(f"HTTP endpoint={endpoint} status={status} mime={media}", flush=True)
+                      phase = "http.close"
+                      return body
+                  finally:
+                      c.close()
+              except Exception:
+                  require(False, phase)
+          def api(label, path):
+              raw = get(label,"api.github.com","/repos/"+repo+path,"application/json")
+              try:
+                  return json.loads(raw.decode("utf-8"),object_pairs_hook=unique,
+                                    parse_constant=lambda x:require(False,"json.constant"))
+              except UnicodeDecodeError:
+                  require(False, "json.utf8")
+              except (ValueError, RecursionError):
+                  require(False, "json.parse")
+          def field(obj, key):
+              require(isinstance(obj,dict) and key in obj, "json.field."+key)
+              return obj[key]
           repo = "matrujillo10/siv"
           env = os.environ
-          sha = env["APPROVED"]
-          require(env["GITHUB_REPOSITORY"]==repo and env["GITHUB_REF"]=="refs/heads/main")
-          require(env["GITHUB_EVENT_NAME"]=="workflow_dispatch" and env["GITHUB_SHA"]==sha)
-          require(re.fullmatch("[0-9a-f]{40}",sha))
-          require(env["SCOPE"]=="PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS44")
-          require(env["INVENTORY"]=="8a81621dd1fb6114bcae6816811544c5d69fdcfbcd0f76516f992e572246c912")
-          meta = api("")
-          require(meta["full_name"]==repo and meta["html_url"]=="https://github.com/"+repo)
-          require(meta["private"] is False and meta["visibility"]=="public" and meta["disabled"] is False)
+          sha = env.get("APPROVED", "")
+          require(env.get("GITHUB_REPOSITORY")==repo, "repository")
+          require(env.get("GITHUB_REF")=="refs/heads/main", "ref")
+          require(env.get("GITHUB_EVENT_NAME")=="workflow_dispatch", "event")
+          require(re.fullmatch("[0-9a-f]{40}",sha), "sha_format")
+          require(env.get("GITHUB_SHA")==sha, "approved_sha")
+          require(env.get("SCOPE")=="PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS44", "scope")
+          require(env.get("INVENTORY")=="8a81621dd1fb6114bcae6816811544c5d69fdcfbcd0f76516f992e572246c912", "inventory")
+          meta = api("repo", "")
+          require(field(meta,"full_name")==repo, "full_name")
+          require(field(meta,"html_url")=="https://github.com/"+repo, "html_url")
+          require(field(meta,"private") is False, "private")
+          require(field(meta,"visibility")=="public", "visibility")
+          require(field(meta,"disabled") is False, "disabled")
           # Anonymous retrieval of reviewed bytes. Browser routes still need manual review.
-          body = get("raw.githubusercontent.com",f"/{repo}/{sha}/README.md","text/plain")
-          require(hashlib.sha256(body).hexdigest()=="623468f95f52df4a2875e3fa9ea02f6404825c845c7271544d7ea64385e394b4")
-          ref = api("/git/ref/heads/main")
-          require(ref["ref"]=="refs/heads/main" and ref["object"]["type"]=="commit" and ref["object"]["sha"]==sha)
+          body = get("readme","raw.githubusercontent.com",f"/{repo}/{sha}/README.md","text/plain")
+          require(hashlib.sha256(body).hexdigest()=="623468f95f52df4a2875e3fa9ea02f6404825c845c7271544d7ea64385e394b4", "readme_sha256")
+          ref = api("main", "/git/ref/heads/main")
+          require(field(ref,"ref")=="refs/heads/main", "ref")
+          obj = field(ref,"object")
+          require(field(obj,"type")=="commit", "object.type")
+          require(field(obj,"sha")==sha, "object.sha")
           PY
       - id: deployment
         if: success() && steps.current.outcome == 'success'
