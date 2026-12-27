@@ -1,0 +1,15 @@
+{
+  "bundle_sha256": "2bca0c36b95da067efbfdd29d9f8db418f11e1780812bca3cee61130e64fe4b8",
+  "size": 43333973,
+  "assets": {
+    "INSTALL-debian.md": "ed8118d0e60864842cb0294c03e7f10d870f25845c4d83b5028f3ef89ea6281a",
+    "INSTALL-macos.md": "52e8dc1e1ac1c3d07affd2f4c90ebb95b983a3ab7bcdbb9718c50a16e0a3d27b",
+    "SHA256SUMS": "67b8748eedfa3a11cbaa9293dac9a1239f0fd6b342ff7cc60a99e79ad50e5305",
+    "siv-0.1.1-aarch64-apple-darwin.zip": "c1592a20a100d1052a0d8468004626aac4f16c9a48ffec70ce0c88d92091ea24",
+    "siv-0.1.1-aarch64-apple-darwin.zip.sha256": "c802f85dd15e88f15e416013f67eeb778c86c28a7f8a5c8a5f8c0d0583232576",
+    "siv-0.1.1-source-linux.tar": "6f6162e2df4f3b6ebf6e719d8fa24a29012a97356c32e3920762f595bbc87fbc",
+    "siv-0.1.1-source-macos.tar": "985281adcb1e7bde3e0808f6c39a83d37c6d8a33b72c9d7fbf68811125c5c20a",
+    "sivlang_0.1.1-1_amd64.deb": "66ba26e7e8ad68a8203645c78986568c8ca117a57b010c4a07d468faf2868f63",
+    "sivlang_0.1.1-1_amd64.deb.sha256": "6003379350ee9d0488c45574619129a838d376e67802dde9f3563276a3969a2c"
+  }
+}
