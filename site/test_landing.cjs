@@ -21,6 +21,8 @@ assert.match(text, /<h3>Potential connection exhaustion<\/h3>/);
 assert.doesNotMatch(text, /simulated flow|hundreds of agent-written PRs/i);
 for (const page of [text, read("docs/index.html"), read("examples/index.html")]) {
   const header = page.match(/<header class="top">([\s\S]*?)<\/header>/)[1];
+  assert.match(header, /<a class="mark"[^>]*>\s*<span class="strands" aria-hidden="true">/);
+  assert(!page.slice(page.indexOf("</header>")).includes('class="strands"'));
   const repo = 'href="https://github.com/matrujillo10/siv"';
   assert.equal(header.split(repo).length - 1, 1);
   assert(header.includes('<a class="github" ' + repo + ' aria-label="GitHub">'));
@@ -82,7 +84,7 @@ async function run(hash){
 
 // Exercise pointer input on the packaged curves with a deterministic frame clock.
 function testStrands() {
-  const art = text.match(/<div class="strands" aria-hidden="true">([\s\S]*?)<\/div>/)[1];
+  const art = text.match(/<span class="strands" aria-hidden="true">([\s\S]*?)<\/span>/)[1];
   const original = [...art.matchAll(/<path pathLength="1000" d="([^"]+)"/g)].map(m => m[1]);
   assert.equal(original.length, 7);
   for (const d of original) assert.match(d, /^M \d+ \d+ C(?: -?\d+){36}$/);

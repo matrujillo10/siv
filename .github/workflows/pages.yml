@@ -35,7 +35,7 @@ jobs:
           test "$GITHUB_EVENT_NAME" = workflow_dispatch
           test "$GITHUB_REF" = refs/heads/main
           test "$SCOPE" = PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS44
-          test "$INVENTORY" = a3c24daadeffd173089dc9798e8bc80156e0e15017632ffa2dbfb3428730e320
+          test "$INVENTORY" = 8a81621dd1fb6114bcae6816811544c5d69fdcfbcd0f76516f992e572246c912
           test "${#APPROVED}" = 40
           case "$APPROVED" in *[!0-9a-f]*) exit 1 ;; esac
           test "$APPROVED" = "$GITHUB_SHA"
@@ -109,7 +109,7 @@ jobs:
           require(env["GITHUB_EVENT_NAME"]=="workflow_dispatch" and env["GITHUB_SHA"]==sha)
           require(re.fullmatch("[0-9a-f]{40}",sha))
           require(env["SCOPE"]=="PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS44")
-          require(env["INVENTORY"]=="a3c24daadeffd173089dc9798e8bc80156e0e15017632ffa2dbfb3428730e320")
+          require(env["INVENTORY"]=="8a81621dd1fb6114bcae6816811544c5d69fdcfbcd0f76516f992e572246c912")
           meta = api("")
           require(meta["full_name"]==repo and meta["html_url"]=="https://github.com/"+repo)
           require(meta["private"] is False and meta["visibility"]=="public" and meta["disabled"] is False)

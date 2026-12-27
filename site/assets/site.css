@@ -39,21 +39,36 @@ body > main { flex: 1; }
 /* Header */
 .top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .6rem var(--gutter); border-bottom: 1px solid var(--rule); }
 .mark { display: inline-flex; align-items: center; min-height: 2.75rem; padding: .25rem 0; }
-.mark picture, .mark img, .foot-name { display: block; }
-.mark img { width: 18rem; height: auto; }
+.foot-name { display: block; }
 .top nav { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: clamp(.9rem, 2.4vw, 2rem); color: #d0d0df; font-size: .92rem; }
 .top nav a { text-decoration: none; padding: .6rem 0; font-weight: 500; border-bottom: 3px solid transparent; }
 .top nav .github { display: inline-flex; align-items: center; justify-content: center; gap: .45rem; color: #fff; }
 .top nav a:hover, .top nav a[aria-current] { color: var(--ink); border-color: var(--accent); }
-@media (max-width: 799px) {
-  .mark img { width: clamp(5rem, 24vw, 8.25rem); aspect-ratio: 1260 / 365; }
+/* The compact header uses the same seven curves as the README. */
+.strands {
+  position: relative; display: grid; place-items: center;
+  width: clamp(14rem, 26vw, 20rem); height: clamp(2.9rem, 5vw, 3.85rem);
+  pointer-events: none; user-select: none;
+  background: radial-gradient(ellipse 35% 65% at center, #9061ed24, transparent);
 }
+.strands svg {
+  position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke: var(--accent);
+  mask-image: linear-gradient(90deg, transparent, black 9% 30%, transparent 34% 66%, black 70% 91%, transparent);
+}
+.strands path { stroke-width: 1; vector-effect: non-scaling-stroke; stroke-opacity: .68; }
+.strands path:nth-child(3n) { stroke: #78dacf; }
+.strands path:nth-child(3n + 2) { stroke: #8a86f9; }
+.strands img { width: 32%; height: auto; filter: drop-shadow(0 0 9px #ad85ff40); }
+@media (max-width: 759px) {
+  .strands { width: clamp(6.5rem, 32vw, 12rem); height: 2.1rem; }
+  .strands img { width: 42%; }
+  .strands svg { mask-image: linear-gradient(90deg, transparent, black 7% 25%, transparent 29% 71%, black 75% 93%, transparent); }
+  .strands path { stroke-width: .8; }
+}
+@media (forced-colors: active) { .strands svg { display: none; } }
 
 /* Landing page */
 .is-index { --wide: 72rem; }
-@media (min-width: 800px) {
-  .is-index .mark img { width: 10.5rem; }
-}
 .intro {
   padding: clamp(3rem, 5.1vw, 5rem) var(--edge) clamp(2.75rem, 4vw, 4.25rem);
   text-align: center;
@@ -291,32 +306,12 @@ body > main { flex: 1; }
 .review a { color: var(--accent); }
 
 /* Depth comes from independent planes. Keep hit targets and labels still. */
-/* Crossing inputs converge on the mark, then fan out into ordered paths. */
-.intro { padding-top: clamp(1.1rem, 2vw, 2rem); position: relative; }
-.strands {
-  height: clamp(6rem, min(15vw, 18vh), 11rem); margin: 0 calc(-1 * var(--edge)) clamp(1rem, 2vw, 2rem);
-  position: relative; display: grid; place-items: center; pointer-events: none; user-select: none;
-  background: radial-gradient(ellipse 27% 65% at center, #9061ed30, transparent);
-}
-.strands svg {
-  position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke: var(--accent);
-  mask-image: linear-gradient(90deg, transparent, black 12% 40%, transparent 44% 56%, black 60% 88%, transparent);
-}
-.strands path { stroke-width: 1.45; vector-effect: non-scaling-stroke; stroke-opacity: .56; }
-.strands path:nth-child(3n) { stroke: #78dacf; }
-.strands path:nth-child(3n + 2) { stroke: #8a86f9; }
-.strands img { width: 12%; max-width: 11rem; height: auto; filter: drop-shadow(0 0 19px #ad85ff70); }
-@media (max-width: 759px) {
-  .strands img { width: 18%; }
-  .strands svg { mask-image: linear-gradient(90deg, transparent, black 9% 36%, transparent 40% 60%, black 64% 91%, transparent); }
-}
-@media (forced-colors: active) { .strands { display: none; } }
 .pulses { display: none; }
 @supports selector(:has(*)) {
   @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
     .strands .pulses { display: block; }
     .pulses path {
-      stroke-dasharray: 18 982; stroke-linecap: round; stroke-width: 2.35; stroke-opacity: 1;
+      stroke-dasharray: 34 966; stroke-linecap: round; stroke-width: 1.7; stroke-opacity: 1;
       animation: signal 5s linear infinite;
     }
     .pulses path:nth-child(2) { animation-delay: -3.6s; }
@@ -326,8 +321,21 @@ body > main { flex: 1; }
     .pulses path:nth-child(6) { animation-delay: -.55s; }
     .pulses path:nth-child(7) { animation-delay: -1.87s; }
     .intro {
-      background: radial-gradient(410px circle at var(--spot-x, 50%) var(--spot-y, 50%), rgb(142 108 255 / var(--light, 0)), transparent),
+      position: relative; isolation: isolate; overflow: hidden;
+      background: radial-gradient(440px circle at var(--spot-x, 50%) var(--spot-y, 50%), rgb(142 108 255 / var(--light, 0)), transparent),
         radial-gradient(ellipse at 50% 100%, #7162d01a, transparent 68%);
+    }
+    .intro::before, .intro::after {
+      content: ""; position: absolute; z-index: -1; pointer-events: none;
+      width: 88%; height: 170%; left: -37%; top: 2%;
+      background: repeating-radial-gradient(ellipse at center, transparent 0 19px, #ae98ff26 20px, transparent 21px);
+      mask-image: radial-gradient(ellipse, transparent 20%, #000 46%, transparent 69%);
+      translate: calc(3 * var(--parallax-x, 0px)) calc(2 * var(--parallax-y, 0px));
+      animation: drift 18s ease-in-out infinite alternate;
+    }
+    .intro::after {
+      left: 58%; top: -68%; animation-delay: -9s; animation-direction: alternate-reverse;
+      translate: calc(-2 * var(--parallax-x, 0px)) calc(-2 * var(--parallax-y, 0px));
     }
     .query-path, .path-picker { position: relative; isolation: isolate; overflow: hidden; }
     .query-path::before, .path-picker::before, .query-path::after, .path-picker::after {
@@ -352,6 +360,10 @@ body > main { flex: 1; }
     }
     .boundary:has(#fixed:checked) .query-path::after { background: radial-gradient(ellipse closest-side, #46c9ae19, transparent); }
   }
+}
+@keyframes drift {
+  from { transform: translate(-2%, -3%) rotate(-14deg) scaleY(.65); }
+  to { transform: translate(2%, 4%) rotate(-8deg) scaleY(.75); }
 }
 @keyframes signal { to { stroke-dashoffset: -1000; } }
 @keyframes current { to { transform: translate(32px, -16px); } }
@@ -543,7 +555,7 @@ td { border-bottom: 1px solid var(--rule); }
 @media (max-width: 359px) {
   body .top nav { font-size: .8125rem; gap: .45rem; }
   .top nav .github { min-width: 1.75rem; }
-  .mark img { width: 4.65rem; }
+  .strands { width: 6.15rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
