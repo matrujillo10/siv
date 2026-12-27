@@ -13,7 +13,7 @@ on:
         required: true
         type: string
       confirm_scope:
-        description: Type PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS54 after anonymous link review and site replacement approval
+        description: Type PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS44 after anonymous link review and site replacement approval
         required: true
         type: string
 permissions: {}
@@ -34,8 +34,8 @@ jobs:
           test "$GITHUB_REPOSITORY" = matrujillo10/siv
           test "$GITHUB_EVENT_NAME" = workflow_dispatch
           test "$GITHUB_REF" = refs/heads/main
-          test "$SCOPE" = PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS54
-          test "$INVENTORY" = 7864afc70849cd4541d3a5eac340464776a09e04df901e5f54dec787ef52616f
+          test "$SCOPE" = PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS44
+          test "$INVENTORY" = 8a81621dd1fb6114bcae6816811544c5d69fdcfbcd0f76516f992e572246c912
           test "${#APPROVED}" = 40
           case "$APPROVED" in *[!0-9a-f]*) exit 1 ;; esac
           test "$APPROVED" = "$GITHUB_SHA"
@@ -54,7 +54,7 @@ jobs:
           python3 -IB pages/stage.py verify "$GITHUB_SHA"
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf
         with:
-          name: docs54-${{ github.run_id }}-${{ github.run_attempt }}
+          name: docs44-${{ github.run_id }}-${{ github.run_attempt }}
           path: pages-docs-output
   deploy:
     permissions:
@@ -108,14 +108,14 @@ jobs:
           require(env["GITHUB_REPOSITORY"]==repo and env["GITHUB_REF"]=="refs/heads/main")
           require(env["GITHUB_EVENT_NAME"]=="workflow_dispatch" and env["GITHUB_SHA"]==sha)
           require(re.fullmatch("[0-9a-f]{40}",sha))
-          require(env["SCOPE"]=="PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS54")
-          require(env["INVENTORY"]=="7864afc70849cd4541d3a5eac340464776a09e04df901e5f54dec787ef52616f")
+          require(env["SCOPE"]=="PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS44")
+          require(env["INVENTORY"]=="8a81621dd1fb6114bcae6816811544c5d69fdcfbcd0f76516f992e572246c912")
           meta = api("")
           require(meta["full_name"]==repo and meta["html_url"]=="https://github.com/"+repo)
           require(meta["private"] is False and meta["visibility"]=="public" and meta["disabled"] is False)
           # Anonymous retrieval of reviewed bytes. Browser routes still need manual review.
           body = get("raw.githubusercontent.com",f"/{repo}/{sha}/README.md","text/plain")
-          require(hashlib.sha256(body).hexdigest()=="09067ab5063fd532d42cdcb823909af3a0b39c82d9a98f5bbaa08b6955dd0587")
+          require(hashlib.sha256(body).hexdigest()=="623468f95f52df4a2875e3fa9ea02f6404825c845c7271544d7ea64385e394b4")
           ref = api("/git/ref/heads/main")
           require(ref["ref"]=="refs/heads/main" and ref["object"]["type"]=="commit" and ref["object"]["sha"]==sha)
           PY
@@ -123,4 +123,4 @@ jobs:
         if: success() && steps.current.outcome == 'success'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
         with:
-          artifact_name: docs54-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact_name: docs44-${{ github.run_id }}-${{ github.run_attempt }}

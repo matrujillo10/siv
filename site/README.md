@@ -15,7 +15,7 @@ python3 -m http.server 4173 --bind 127.0.0.1 -d site/dist
 
 ## Landing, docs and examples
 
-Run `python3 site/build.py --docs-only --check` for the 54-file edition. Run
+Run `python3 site/build.py --docs-only --check` for the 44-file edition. Run
 `node site/test_landing.cjs site/dist` and `node site/test_search.cjs` on its output.
 The default build includes the source browser. Both builds replace the same `dist`.
 The short edition keeps quoted code, the tutorial diagram and the docs index.
@@ -45,11 +45,13 @@ Docs landing page in `pages/docs.html`. The build never reads a previous `dist` 
 
 - `DOCS` maps each slug to its full Markdown source. For a paired page, the guide
   keeps `docs/<slug>.html` and the complete article gets `docs/<slug>-reference.html`.
-  The transaction tutorial and the ten decision records keep their original URLs.
+  The transaction tutorial keeps its URL. CLI, extractor and baseline references live in `docs/reference/`. Architecture decisions stay in the repository, outside the public Docs catalog.
   Keep the S3, upload edit, inventory and shop headings in `docs/tutorial.md`
   stable. The landing page, Examples and the S3 guide link to the shop fixes.
-  The landing page lets readers select a step to see its source line in the
-  checkout fixture. It does not run SIV, switch outcomes or measure connections.
+  The landing page compares two versions of the Python service from
+  `examples/python-layers`. Its before and after results describe those fixtures.
+  The separate checkout trace lets readers select a step to see its source line.
+  Neither control runs SIV or makes database or storage requests.
   Keep the historical `simulation` ID on that walkthrough. The shop command
   checks a different upload.
 - `SEARCH_TERMS` adds exact, lowercase keywords to individual search results.

@@ -1,19 +1,40 @@
-<h1 id="siv-overview">Trace the S3 upload</h1>
-<p class="lead">Checkout calls a helper. Three calls later, the code reaches S3 with the transaction still open.</p>
-<h2 id="fixture">1. Follow the fixture</h2>
-<p>Start in <code>OrderService.place</code> in the Python extractor’s test files.</p>
+<h1 id="siv-overview">How SIV works</h1>
+<p class="lead">SIV checks a rule against facts from your project. In the Python application from the introduction, the team requires every SQL query to live in a <code>db/</code> package.</p>
+<h2 id="invariants">Invariants and facts</h2>
+<p>A user profile displays the name of the user’s site. The controller handles the HTTP request. The users service looks up the site ID and calls the sites service to get its name.</p>
+{{file:examples/python-layers/app/users/service.py|app/users/service.py}}
+<p>The team allows one service to call another. The problem is the database lookup on line 5. The users service now needs to know the names of the table and its columns.</p>
+<dl>
+<dt>Fact</dt><dd>Something observed in the source. At <code>app/users/service.py:5</code>, the service calls <code>execute</code>.</dd>
+<dt>Invariant</dt><dd>A condition the team expects to hold. Every query must belong to the database layer.</dd>
+<dt>Finding</dt><dd>A specific case where the condition fails. This query belongs to the service layer.</dd>
+</dl>
+<h2 id="evaluation">From Python source to a finding</h2>
+<ol class="flow">
+<li><strong>Extract</strong>The example’s extractor reads the Python syntax tree and records a <code>py.Query</code> with <code>layer = "service"</code>. It derives the layer from the file path.</li>
+<li><strong>Map</strong>The binder makes this fact available to the rule as a <code>Layers.Query</code>. The layer and source location stay the same.</li>
+<li><strong>Evaluate</strong>The rule compares each query’s layer to <code>"db"</code>. SIV reports the call on line 5.</li>
+</ol>
+<p><a href="rules-code.html#extract">Inspect the extracted fact and its source location →</a></p>
+<h2 id="coverage">Results and coverage</h2>
+<p>From the configured example directory, <code>siv run --strict-coverage</code> checks both queries and imports. Three of the four queries belong to <code>db/</code>. The fourth causes <code>arch.queries_in_db</code> to fail. The import rule passes independently.</p>
+<p>Strict coverage blocks a pass when coverage is zero or unknown. The example recognizes a specific set of method names, so a custom database wrapper can escape detection. SIV inspects the source without running the application or connecting to PostgreSQL.</p>
+<p>The next guide shows how to express the database constraint in a <code>.siv</code> rule.</p>
+<details class="related-example"><summary>Related example · Python transactions and external I/O</summary>
+<h2 id="fixture">Example · External I/O in a transaction</h2>
+<p>A rule can also constrain relationships. In this separate example, a transaction must not reach external I/O along any call path that bypasses a recognized post-commit boundary. The extractor fixture contains the following path from <code>OrderService.place</code>.</p>
 <dl>
 <dt><a href="repo:examples/no-io-in-tx/extractors/python-transactions/l2/fixtures/large/input/app/billing/orders.py">orders.py:15–20</a></dt><dd><code>begin()</code> opens a transaction. Inside it, <code>finalize()</code> calls <code>super().audit(order)</code>.</dd>
 <dt><a href="repo:examples/no-io-in-tx/extractors/python-transactions/l2/fixtures/large/input/app/billing/base.py">base.py:7</a></dt><dd><code>audit()</code> calls <code>storage.upload()</code>.</dd>
 <dt><a href="repo:examples/no-io-in-tx/extractors/python-transactions/l2/fixtures/large/input/app/infra/storage.py">storage.py:5–6</a></dt><dd><code>upload()</code> creates an S3 client and calls <code>put_object()</code>.</dd>
 </dl>
-<p>The <a href="repo:examples/no-io-in-tx/extractors/python-transactions/l2/fixtures/large/expected.facts.jsonl">expected facts</a> record these calls. The <a href="../index.html#quickstart">extractor test</a> checks this graph without evaluating the rule.</p>
-<h2 id="simulation">2. Compare the snippets</h2>
-<p>Select each step in the <a href="../index.html#h-hero">interactive call path</a> to see its source line. Follow the five steps from <code>begin()</code> to <code>put_object()</code>, then expand the explanation below the path.</p>
-<p>The page illustrates one path from the fixture. You can inspect the calls without running SIV or the application. The page does not measure connection use.</p>
-<h2 id="shop">3. Check the shop project</h2>
+<p>The <a href="repo:examples/no-io-in-tx/extractors/python-transactions/l2/fixtures/large/expected.facts.jsonl">expected facts</a> record these calls. The <a href="../index.html#from-source">extractor test</a> checks this graph without evaluating the rule.</p>
+<h2 id="simulation">Source trace</h2>
+<p>The <a href="../index.html#h-hero">interactive source trace</a> links each call to its location in the fixture. This static path shows how an upload can occur before commit. It does not measure database connection use.</p>
+<h2 id="shop">Example · Evaluating the shop project</h2>
 <p>The runnable example uses the same rule on a different upload. In <a href="repo:examples/no-io-in-tx/example-project/app/exports.py">exports.py:9</a>, the invoice export opens a transaction around S3 and a subprocess.</p>
-<p>From the repository root, with <a href="../index.html#quickstart">the CLI built</a> and Python 3.10+ available, run the check.</p>
+<p>This example uses the source checkout, a <a href="tutorial.html#1-build-the-cli">debug build of the CLI</a> and Python 3.10 or later. Run the command from the repository root.</p>
 <div class="code" data-lang="bash"><pre tabindex="0" role="group" aria-label="Run the shop check"><code>./target/debug/siv --project examples/no-io-in-tx/example-project run <span class="flag">--strict-coverage</span></code></pre></div>
 <p><strong class="fail-text">Expected exit 1.</strong> The <a href="repo:crates/siv-cli/tests/cli_tests.rs">CLI test</a> expects seven findings across three transactions. The export reaches <code>boto3.client</code>, <code>put_object</code> and <code>subprocess.run</code>. <a href="tutorial.html#try-the-three-case-shop">See the three fixes</a>.</p>
-<p>Need a response before saving? In the <a href="tutorial.html#move-an-external-http-read-out-of-a-database-transaction">inventory exercise</a>, move an HTTP read before the transaction and compare the extracted calls.</p>
+<p>The <a href="tutorial.html#move-an-external-http-read-out-of-a-database-transaction">inventory example</a> shows how moving an HTTP read before the transaction changes the extracted calls.</p>
+</details>

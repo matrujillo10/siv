@@ -1,8 +1,30 @@
 <h1 id="siv-stdlib-infra-starter-ruleset-for-kubernetes-manifests-siv-stdlib-infra-surface">Check Kubernetes manifests</h1>
 <p class="lead">Inspect container privileges, user IDs, images, resource settings, probes and Service selectors.</p>
-<h2 id="example">Is the storefront ready for traffic?</h2>
-<p>The Service selects the storefront Deployment. Its web container has a liveness probe but lacks a readiness probe. The rule checks non-init containers on selected workloads.</p>
+<h2 id="example">Example · A missing readiness probe</h2>
+<p>The storefront Service routes traffic to a Deployment. Its <code>web</code> container has a liveness probe to detect when it needs a restart. The team also requires a readiness probe to indicate when it can serve traffic.</p>
+{{lines:stdlib/examples/infra/deploy/k8s/storefront/deployment.yaml:31-38|Before · deploy/k8s/storefront/deployment.yaml}}
+<h2 id="extract">Extract the container facts</h2>
+<p>The Kubernetes extractor matches the Service selector to the labels on the pod template. It records which workload the Service selects and a fact about <code>web</code> — its <code>has_readiness_probe</code> field is <code>false</code>.</p>
+<h2 id="map">Map the Service to its containers</h2>
+<p>The binder maps <code>k8s.Service.selects</code> to <code>Infra.Service.selects</code>. The rule can follow that relation to the workload, then follow <code>has_container</code> to <code>web</code>.</p>
+<h2 id="evaluate">Evaluate the readiness rule</h2>
+<p>For every workload selected by a Service, SIV checks each non-init container for a readiness probe. The liveness probe serves a different purpose and cannot satisfy this rule.</p>
+{{file:stdlib/rulesets/infra/rules/serving_workloads_have_readiness_probe.siv|Rule · infra.serving_workloads_have_readiness_probe}}
+<h2 id="fix">Declare a readiness probe</h2>
+<p>In a copy of the example, add this block alongside <code>livenessProbe</code> on the <code>web</code> container. The path is illustrative. In a deployment, choose an endpoint that actually reports readiness.</p>
+{{code:yaml}}
+readinessProbe:
+  httpGet: {path: /readyz, port: 8080}
+{{/code}}
+<div class="query-results">
+<p><strong>Before · FAIL</strong>The readiness rule reports the storefront workload.</p>
+<p><strong>After · PASS</strong>The readiness rule passes. Six findings from other rules remain.</p>
+</div>
+<p>Run this command from the repository root with <code>siv-extract-k8s</code> installed alongside SIV. Both runs exit with code 1 because the example still violates other rules.</p>
+{{code:bash}}
+siv --project stdlib/examples/infra run --static --strict-coverage
+{{/code}}
 <p><a href="repo:stdlib/rulesets/infra/docs/serving_workloads_have_readiness_probe.md">Read the rule and fix</a></p>
-<h2 id="project">Try the example</h2>
+<h2 id="project">Example project</h2>
 <p><a href="repo:stdlib/examples/infra/README.md">Project walkthrough</a> · <a href="repo:stdlib/examples/infra/siv/ruleset.siv">Active rules</a> · <a href="repo:stdlib/examples/infra/siv/binder.siv">Binder</a></p>
 <p class="note">Keep the Service and workload in the same target. This checks the declared manifests, not the state of a running cluster.</p>

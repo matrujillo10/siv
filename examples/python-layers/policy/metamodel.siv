@@ -1,0 +1,12 @@
+metamodel Layers {
+  entity Query {
+    layer: String
+    method: String
+  }
+
+  entity Dependency {
+    layer: String
+    target: String
+    same_module: Bool
+  }
+}

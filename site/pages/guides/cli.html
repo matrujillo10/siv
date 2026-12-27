@@ -1,17 +1,36 @@
-<h1 id="adr-011-cli-surface-exit-codes-and-output-formats">Commands and exit codes</h1>
-<p class="lead">Choose the question first. These commands assume a configured project and a local <code>siv</code> on your path.</p>
-<h2 id="1-command-surface">What do you need to check?</h2>
+<h1 id="cli">Commands and exit codes</h1>
+<p class="lead">The users service now calls <code>find_user()</code> instead of issuing SQL. Use the report to see which checks passed and the exit code to decide whether the build can continue.</p>
+<h2 id="1-command-surface">Check the corrected service</h2>
+<p>Continue in <code>examples/python-layers</code> with the <a href="apply-a-rule.html#change">corrected service</a> in place. In an interactive shell, read the status immediately after the check. A later command replaces it.</p>
+{{code:bash}}
+siv run --strict-coverage
+echo $?
+{{/code}}
+<p>SIV returns one verdict per rule and one exit code for the whole run. Both rules pass in the corrected project, so the shell prints <code>0</code>.</p>
+<div class="query-results">
+<p><strong>Original · exit 1</strong><code>arch.queries_in_db</code> reports <code>app/users/service.py:5</code>. The import rule passes.</p>
+<p><strong>Corrected · exit 0</strong>All three queries belong to <code>db/</code>. The import of <code>find_user</code> from the users module’s own database package is allowed.</p>
+</div>
+<h2 id="inspect">Inspect the facts and their mapping</h2>
+<p>To see what the extractor recorded and how the rules read those facts, run these commands in the same directory.</p>
+{{code:bash}}
+siv facts --stats
+siv binder --resolved
+{{/code}}
 <dl>
-<dt><code>siv run --strict-coverage</code></dt><dd>Check extracted facts. Block a pass if coverage is zero or unknown.</dd>
-<dt><code>siv facts --stats</code></dt><dd>Inspect the size of the extracted graph. Counts alone can miss a broken link.</dd>
-<dt><code>siv verify --strict</code></dt><dd>Check rule consistency with Z3 within the reported scope. Warnings block this check.</dd>
-<dt><code>siv run --l1</code></dt><dd>Include the composed consistency check in the run report. Requires Z3.</dd>
+<dt>Facts</dt><dd>The corrected application has 3 <code>py.Query</code> facts and 11 <code>py.Dependency</code> facts. The original also had 14 facts, but one more query and one fewer dependency.</dd>
+<dt>Binder</dt><dd>The resolved binder maps <code>py.Query</code> to <code>Layers.Query</code> and <code>py.Dependency</code> to <code>Layers.Dependency</code>. If facts exist but a rule sees no input, check these mappings.</dd>
 </dl>
-<h2 id="3-semantic-exit-codes">Read the exit code</h2>
+<h2 id="3-semantic-exit-codes">Interpret the exit code</h2>
+<p>These four outcomes come from separate copies of the same application. The last two illustrate what happens when SIV cannot establish a result for the query rule.</p>
 <dl>
-<dt>0</dt><dd>No blocking failure. Baselined violations may still be present.</dd>
-<dt>1</dt><dd>A rule failed, a baseline has stale entries, or rules conflict. Inspect the findings.</dd>
-<dt>2</dt><dd>Required evidence or classification is missing, or the CLI rejected the command line. Check the message first.</dd>
-<dt>3</dt><dd>A technical error stopped the check. Look for invalid input, a failed extractor or a missing solver.</dd>
+<dt>0 · Clear</dt><dd>The corrected service passes both rules. A run can also return 0 with <a href="baselines.html#workflow">known violations</a>. Check the verdicts before concluding that every rule passed.</dd>
+<dt>1 · Blocked</dt><dd>The original service calls <code>conn.execute()</code> directly. The query rule fails even though <code>arch.module_imports</code> passes. A stale baseline or a consistency conflict can also block a check.</dd>
+<dt>2 · Missing evidence</dt><dd>With only <code>app/users/controller.py</code> in the input, SIV finds one import and zero queries. Strict coverage reports <code>NO_EVIDENCE</code> for the query rule. Check the target before accepting the result.</dd>
+<dt>3 · Technical error</dt><dd>A syntax error in <code>get_user()</code> stops the Python extractor. Fix the Python source and run the check again.</dd>
 </dl>
-<p><a href="cli-reference.html#2-output-formats---format">Output formats and flags</a></p>
+<p>Exit 2 can also indicate an unclassified entity under a blocking policy or an invalid command line. Read the diagnostic alongside the status. See <a href="cli-reference.html#2-output-formats---format">output formats and flags</a> for automation.</p>
+<details><summary>Optional consistency checks with Z3</summary>
+<p><code>siv verify --strict</code> checks the rules for consistency within the reported scope and treats warnings as blocking. <code>siv run --l1</code> adds the composed consistency check to the run report. Both require Z3. The static check above runs without it.</p>
+</details>
+<p>Some teams need to enforce the rule before they can fix the original service. A baseline lets them block new queries outside <code>db/</code> while they work through the existing one.</p>

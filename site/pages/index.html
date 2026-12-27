@@ -1,6 +1,69 @@
 <main id="main" tabindex="-1">
+<section class="intro" aria-labelledby="headline">
+  <h1 id="headline">Create better systems. <em>Faster.</em></h1>
+  <p>Keep your AI agents aligned with your architecture.</p>
+  <p>Verify system invariants as you code, in pre-commit hooks, and in CI.</p>
+  <div class="start-links">
+    <a href="#quickstart"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 6 6 6-6 6m9 0h7"/></svg>Install SIV</a>
+    <a href="docs/index.html">Read the docs <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></a>
+  </div>
+</section>
+
+<section class="boundary" aria-labelledby="query-title">
+  <div class="boundary-head">
+    <div>
+      <span class="kicker">Python example</span>
+      <h2 id="query-title">Only the database layer may run SQL.</h2>
+    </div>
+    <fieldset>
+      <legend class="sr">Compare the users service before and after the fix</legend>
+      <input class="sr" type="radio" name="revision" id="original" aria-describedby="finding" checked>
+      <label for="original">Before</label>
+      <input class="sr" type="radio" name="revision" id="fixed" aria-describedby="resolved">
+      <label for="fixed">After fix</label>
+    </fieldset>
+  </div>
+  <div class="query-path" aria-hidden="true">
+    <div class="bypass"><code>conn.execute()</code></div>
+    <div class="endpoint">
+      <svg viewBox="0 0 32 32"><path d="m10 9-7 7 7 7m12-14 7 7-7 7M19 5l-6 22"/></svg>
+      <strong>Users service</strong><code>service.py</code>
+    </div>
+    <div class="route"><code>find_user()</code></div>
+    <div class="endpoint db-layer">
+      <svg viewBox="0 0 32 32"><path d="m16 3 13 7-13 7-13-7zm-13 13 13 7 13-7M3 22l13 7 13-7"/></svg>
+      <strong>Database layer</strong><code>db/queries.py</code>
+    </div>
+    <div class="route"><code>execute()</code></div>
+    <div class="endpoint">
+      <svg viewBox="0 0 32 32"><ellipse cx="16" cy="7" rx="11" ry="4"/><path d="M5 7v18c0 5.5 22 5.5 22 0V7M5 16c0 5.5 22 5.5 22 0"/></svg>
+      <strong>PostgreSQL</strong><code>users</code>
+    </div>
+  </div>
+  <div class="outcome">
+    <div aria-live="polite" aria-atomic="true">
+      <p id="finding"><b>FAIL</b> <span><code>app/users/service.py:5</code> runs a query directly.</span></p>
+      <p id="resolved"><b>PASS</b> <span>The service calls <code>find_user()</code>. All three queries are in <code>db/</code>.</span></p>
+    </div>
+    <a href="docs/rules-code.html#queries">See the rule and fix →</a>
+  </div>
+</section>
+
+<section class="engine" aria-labelledby="model">
+  <h2 id="model">Check your system against your rules.<br> Check your rules against each other.</h2>
+  <p>SIV is a verification engine. You define the model and what must always hold, regardless of language, architecture, or domain.</p>
+  <ol class="flow">
+    <li><strong>Extract</strong>Extractors collect facts from code, schemas, or configuration. Here, a Python extractor finds <code>execute()</code> in the users service.</li>
+    <li><strong>Map</strong>A binder maps those facts to your model. The call becomes a <code>Query</code> with <code>layer = "service"</code>.</li>
+    <li><strong>Evaluate</strong>SIV checks <code>query.layer == "db"</code> and reports the violation on line 5. <a href="docs/overview.html">Follow the example →</a></li>
+  </ol>
+  <p>With Z3, SIV can also check whether your rules can hold together in a bounded model. <a href="docs/architecture.html#consistency-levels">Explore verification levels →</a></p>
+</section>
+
 <section class="challenge" aria-labelledby="h-hero">
-  <h1 id="h-hero">What would you <em>change</em> here?</h1>
+  <span class="kicker">Transaction example</span>
+  <h2 id="h-hero">Keep external I/O outside transactions.</h2>
+  <p>In this checkout, a database transaction reaches S3 before commit. Select a call to inspect its source.</p>
 
   <div class="trace-panel">
     <div class="trace-meta">
@@ -63,32 +126,32 @@
   </div>
 
   <details class="solution">
-    <summary><span>Check what your agent did poorly</span><span>Hide details</span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 7 6 6 6-6"/></svg></summary>
+    <summary><span>Why this matters</span><span>Hide details</span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 7 6 6 6-6"/></svg></summary>
     <div class="explanation">
       <div>
-        <h2>S3 before commit</h2>
+        <h3>S3 before commit</h3>
         <p><code>audit()</code> reaches <code>put_object()</code> without a recognized barrier. Defer the upload until after commit.</p>
         <a href="repo:examples/no-io-in-tx/rules/no_io_in_tx.siv"><code>reliability.no_io_in_tx</code></a>
-        <a href="docs/overview.html">Call path</a>
+        <a href="docs/overview.html#fixture">Call path</a>
       </div>
       <div>
-        <h2>Potential connection exhaustion</h2>
+        <h3>Potential connection exhaustion</h3>
         <p>If the transaction already holds a database connection, a slow upload delays its release. Under load, those delays can exhaust the pool.</p>
       </div>
     </div>
     <div class="review">
-      <a href="#quickstart">Install SIV →</a>
+      <a href="examples/index.html#checkout">Try the transaction example →</a>
     </div>
   </details>
 </section>
 
 <section class="ideas" id="ideas" tabindex="-1" aria-labelledby="h-ideas">
   <div class="ideas-head">
-    <h2 id="h-ideas">Other invariants</h2>
+    <h2 id="h-ideas">More examples</h2>
     <div class="idea-controls" hidden>
-      <button type="button" aria-label="Previous idea" aria-controls="idea-list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button>
+      <button type="button" aria-label="Previous example" aria-controls="idea-list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button>
       <span aria-hidden="true"></span>
-      <button type="button" aria-label="Next idea" aria-controls="idea-list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+      <button type="button" aria-label="Next example" aria-controls="idea-list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
     </div>
   </div>
   <div id="idea-list" aria-live="polite" aria-atomic="true">
@@ -97,22 +160,22 @@
         <path style="fill:none" d="M45 43H82Q94 43 94 31V20Q94 10 106 10H153M94 43H153M82 43Q94 43 94 55V66Q94 76 106 76H153"/>
         <rect x="17" y="29" width="28" height="28" rx="6"/><circle cx="163" cy="10" r="9"/><circle cx="163" cy="43" r="9"/><circle cx="163" cy="76" r="9"/>
       </svg>
-      <div><h3>N+1 queries</h3><p>One query for the list, then one per order?</p></div>
-      <a href="docs/adr-006.html">Proposed for V2</a>
+      <div><h3>Module boundaries</h3><p>Services can call each other, but each module owns its database queries.</p></div>
+      <a href="docs/rules-code.html#imports">Check imports</a>
     </article>
     <article>
       <svg viewBox="0 0 200 86" aria-hidden="true">
         <path d="m34 58 66 25 66-25-66-25Z"/><path d="m34 43 66 25 66-25-66-25Z"/><path d="m34 28 66 25 66-25-66-25Z"/>
       </svg>
-      <div><h3>Architecture layers</h3><p>Can domain code import a SQL adapter?</p></div>
-      <a href="docs/rules-code.html">V1 · Configurable SCIP rule</a>
+      <div><h3>Tenant schemas</h3><p>Every tenant-scoped table must have a non-null tenant ID.</p></div>
+      <a href="docs/rules-data.html#example">Inspect the schema</a>
     </article>
     <article>
       <svg viewBox="0 0 200 86" aria-hidden="true">
         <path d="M22 13H83M22 43H122M22 73H168"/><circle cx="88" cy="13" r="7"/><circle cx="127" cy="43" r="7"/><circle cx="173" cy="73" r="7"/>
       </svg>
-      <div><h3>Timeouts</h3><p>Is the gateway timeout shorter than the worker’s?</p></div>
-      <a href="examples/index.html#timeouts">V1 · Timeout ordering example</a>
+      <div><h3>Service timeouts</h3><p>Timeouts must increase from worker to gateway to ingress.</p></div>
+      <a href="examples/index.html#timeouts">Compare scenarios</a>
     </article>
     <article id="network-iac">
       <svg viewBox="0 0 200 86" aria-hidden="true">
@@ -121,11 +184,10 @@
         <path style="fill:none" d="M26 32h34m-8-8 8 8-8 8m75 14h35m-8-8 8 8-8 8M85 34h30M85 44h17M85 54h23"/>
       </svg>
       <div>
-        <span class="kicker">Future idea</span>
-        <h3>Network boundaries in IaC</h3>
-        <p>Will your agent honor this service’s ban on outbound calls? What about inbound calls?</p>
+        <h3>Kubernetes readiness</h3>
+        <p>Every non-init container in a workload selected by a Service must declare a readiness probe.</p>
       </div>
-      <a href="docs/extract-k8s-reference.html#raw-types-and-attributes-schemasiv-metamodel-k8s">V1 · NetworkPolicy facts</a>
+      <a href="docs/rules-infra.html#example">Inspect the manifest</a>
     </article>
   </div>
 </section>
@@ -137,6 +199,7 @@
       <h2 id="h-quick">Install SIV</h2>
       <p>Get the CLI and three extractors without compiling Rust. Choose the package for your machine.</p>
       <p><a href="https://github.com/matrujillo10/siv/releases/tag/v0.1.1">Downloads, checksums and guides →</a></p>
+      <p><a href="examples/index.html#layers">Run the Python example →</a></p>
       <p><a href="#from-source">Build from source</a></p>
     </div>
     <div>

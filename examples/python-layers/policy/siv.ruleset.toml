@@ -1,0 +1,9 @@
+[package]
+name = "python-layers"
+version = "0.1.0"
+description = "Database access and module imports in a Python application"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = ["rules/queries_in_db.siv", "rules/module_imports.siv"]

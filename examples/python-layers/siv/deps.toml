@@ -1,0 +1,5 @@
+[rulesets]
+python-layers = { path = "../policy" }
+
+[extractors]
+python-access = { path = "../extractor" }

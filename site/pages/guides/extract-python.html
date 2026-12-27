@@ -1,10 +1,24 @@
 <h1 id="python-transactions-extractor">Trace Python transactions</h1>
 <p class="lead">The extractor reads Python 3.10+ source and builds a graph of possible calls. It treats every branch as reachable.</p>
-<h2 id="options-extractorspython-transactionsoptions-in-sivruntimetoml">Teach it your wrapper</h2>
+<h2 id="options-extractorspython-transactionsoptions-in-sivruntimetoml">Custom I/O wrappers</h2>
 <p>Keep related modules in one target. If your app uses <code>notifier.push</code> for external I/O, add it to the extractor options in <code>siv/runtime.toml</code>.</p>
 <div class="code" data-lang="toml"><pre tabindex="0" role="group" aria-label="Additional I/O call"><code>[extractors.python-transactions.options]
 io_calls = [&quot;notifier.push&quot;]</code></pre></div>
 <p><a href="extract-python-reference.html#options-extractorspython-transactionsoptions-in-sivruntimetoml">All options for hooks, decorators and source roots</a></p>
-<h2 id="known-blind-spots">What can it miss?</h2>
+<h2 id="known-blind-spots">Coverage limits</h2>
 <p>Implicit transactions, unlisted wrappers and calls on objects of unknown type can disappear from the graph. Test a known violation with the same targets.</p>
 <p><a href="extract-python-reference.html#known-blind-spots">Declared limitations</a></p>
+<h2 id="transaction-rule">Apply the transaction rule</h2>
+<p>In the <a href="overview.html#fixture">audit example</a>, an upload can run before a transaction commits. The rule <a href="repo:examples/no-io-in-tx/rules/no_io_in_tx.siv"><code>reliability.no_io_in_tx</code></a> checks paths through the call graph.</p>
+{{lines:examples/no-io-in-tx/rules/no_io_in_tx.siv:5-9|Invariant from no_io_in_tx.siv}}
+<p>The <a href="repo:examples/no-io-in-tx/metamodel.siv">metamodel</a> defines <code>CallNode</code> and its <code>calls</code> relation. The <code>when</code> clause selects transaction and I/O pairs. The <code>forbid</code> clause rejects any path between them that bypasses an <code>AsyncBoundary</code>.</p>
+<details><summary>Configure the shop project</summary>
+<p>Start with the <a href="repo:examples/no-io-in-tx/example-project/siv">shop configuration</a>. Its <a href="repo:examples/no-io-in-tx/example-project/siv/binder.siv">binder</a> identifies post-commit boundaries, and its <a href="repo:examples/no-io-in-tx/example-project/siv/ruleset.siv">ruleset</a> enables the rule.</p>
+<dl>
+<dt><a href="repo:examples/no-io-in-tx/example-project/siv/deps.toml"><code>deps.toml</code></a></dt><dd>Declare the rule package and extractor. Resolve local paths from this file’s directory.</dd>
+<dt><a href="repo:examples/no-io-in-tx/example-project/siv/runtime.toml"><code>runtime.toml</code></a></dt><dd>Keep callers and callees in one target. Review external extractor code before trusting it.</dd>
+<dt><a href="repo:examples/no-io-in-tx/example-project/siv/binder.siv"><code>binder.siv</code></a></dt><dd>Map Python callables, hooks and calls into the Execution model.</dd>
+<dt><a href="repo:examples/no-io-in-tx/example-project/siv/ruleset.siv"><code>ruleset.siv</code></a></dt><dd>Select <code>reliability.no_io_in_tx</code>.</dd>
+</dl>
+<p><a href="apply-a-rule-reference.html#tests">Run the package and extractor tests</a></p>
+</details>

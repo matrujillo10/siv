@@ -1,0 +1,4 @@
+binder app {
+  bind queries: py.Query as Layers.Query
+  bind imports: py.Dependency as Layers.Dependency
+}

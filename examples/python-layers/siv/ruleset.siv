@@ -1,0 +1,4 @@
+ruleset app {
+  use arch.queries_in_db
+  use arch.module_imports
+}

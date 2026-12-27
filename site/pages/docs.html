@@ -1,44 +1,73 @@
 <main id="main" class="listing docs-home reader-home" tabindex="-1">
   <header class="reading-head">
-    <h1>Docs</h1>
+    <h1>Documentation</h1>
     <div class="search big">
       <label for="q">Search guides and references</label>
-      <input id="q" type="search" autocomplete="off" placeholder="Try “binder” or “exit codes”" disabled>
+      <input id="q" type="search" autocomplete="off" placeholder="Search by topic or command" disabled>
       <p id="q-status" class="sr" role="status"></p>
       <ul id="q-results" hidden></ul>
     </div>
   </header>
-  <a class="first-read" href="overview.html">
+  <p class="docs-intro">System Invariant Verification (SIV) checks rules against facts extracted from source code, database schemas and infrastructure configuration.</p>
+  <section class="docs-topic">
+    <h2>How SIV works</h2>
+    <p>A <strong>fact</strong> is an observation about a project, such as a method call and its location. An <strong>invariant</strong> is a condition the team expects to hold. SIV checks whether the facts satisfy that condition.</p>
+    <a href="overview.html">Follow the Python example from source to finding →</a>
+  </section>
+  <section class="layer-example" aria-labelledby="layers">
     <div>
-      <span class="kicker">Python · No I/O in a transaction</span>
-      <h2>Why does checkout reach S3?</h2>
-      <p>Follow the audit upload one call at a time. Then check a different S3 call in the shop project.</p>
-      <strong>Follow the calls <span aria-hidden="true">→</span></strong>
+      <span class="kicker">Example · Python application</span>
+      <h2 id="layers">A SQL query in the users service</h2>
+      <p>A profile page displays the name of the user’s site. The users service looks up the site ID by calling <code>conn.execute(…)</code> directly.</p>
+      <p><strong>Team invariant</strong> Only modules in <code>db/</code> may run SQL.</p>
+      <div class="query-fact">
+        <strong>Observed fact · app/users/service.py:5</strong>
+        <code>py.Query</code> <code>method = "execute"</code> <code>layer = "service"</code>
+      </div>
     </div>
-    <div class="call-trace" aria-hidden="true">
-      <b>Extractor fixture</b>
-      <div><span>begin()</span><small>orders.py:15</small></div>
-      <div><span>finalize()</span><small>orders.py:17</small></div>
-      <div><span>audit()</span><small>orders.py:20</small></div>
-      <div><span>upload()</span><small>base.py:7</small></div>
-      <div><span>put_object()</span><small>storage.py:6</small></div>
+    <figure class="module-map">
+      <div class="map-entry"><code>app/main.py</code></div>
+      <div class="map-grid" aria-hidden="true">
+        <b>app/users</b><b>app/sites</b>
+        <span>controller</span><span>controller</span>
+        <span>service</span><small>direct call</small><span>service</span>
+        <span>db</span><small>tables only</small><span>db</span>
+      </div>
+      <div class="map-store">PostgreSQL</div>
+      <figcaption>Each controller calls its own service. The users service calls the sites service directly. The two db packages can share table definitions for joins.</figcaption>
+    </figure>
+    <div class="example-trace">
+      <ol class="flow">
+        <li><strong>Extract</strong>The Python extractor reads line 5 and records the method name and layer. It reads the source without running the query.</li>
+        <li><strong>Map</strong>The binder maps <code>py.Query</code> to <code>Layers.Query</code>, the type the rule uses. The layer stays <code>"service"</code>.</li>
+        <li><strong>Evaluate</strong>SIV checks <code>query.layer == "db"</code> for each query. This call fails because its layer is <code>"service"</code>.</li>
+      </ol>
+      <div class="query-results">
+        <p><strong>Before · FAIL</strong>One of four queries runs in <code>users/service.py</code>. SIV reports line 5.</p>
+        <p><strong>After · PASS</strong>The service calls <code>find_user()</code> instead. All three remaining queries run in <code>db/</code>.</p>
+      </div>
+      <a href="rules-code.html#queries">See the fact, the rule and the fix →</a>
     </div>
-  </a>
+  </section>
   <nav class="paths" aria-label="Guides">
-    <section><h2>Understand a check</h2>
-      <a href="extract-python.html">How Python calls are traced</a>
-      <a href="language.html">Read a .siv rule</a>
-      <a href="glossary.html">Look up a term</a>
+    <section><h2>Core concepts</h2>
+      <a href="overview.html#invariants">Invariants and facts</a>
+      <a href="language.html">Rule syntax</a>
+      <a href="architecture.html">Verification levels</a>
+      <a href="glossary.html">Glossary</a>
     </section>
-    <section><h2>Check a project</h2>
-      <a href="apply-a-rule.html">Apply the transaction rule</a>
+    <section><h2>Project guides</h2>
+      <a href="../index.html#quickstart">Installation</a>
+      <a href="apply-a-rule.html">Apply the Python query rule</a>
       <a href="cli.html">Commands and exit codes</a>
-      <a href="baselines.html">Handle existing violations</a>
+      <a href="baselines.html">Baseline existing violations</a>
     </section>
-    <section><h2>Choose starter rules</h2>
-      <a href="rules-data.html">SQL schemas</a>
-      <a href="rules-infra.html">Kubernetes manifests</a>
-      <a href="rules-code.html">Code structure</a>
+    <section><h2>Examples</h2>
+      <a href="rules-code.html">Python architecture and database access</a>
+      <a href="rules-code.html#imports">Cross-module imports</a>
+      <a href="rules-data.html">SQL tenant isolation</a>
+      <a href="rules-infra.html">Kubernetes readiness probes</a>
+      <a href="overview.html#fixture">Python transactions and S3</a>
     </section>
   </nav>
   <section class="lookup">
@@ -47,11 +76,8 @@
     <details><summary>Extractors and Python SDK</summary>
       <div><a href="extract-python.html">Python transactions</a><a href="extract-sql.html">SQL</a><a href="extract-k8s.html">Kubernetes</a><a href="extract-scip.html">SCIP</a><a href="python-sdk.html">Python SDK</a><a href="extractor-contract.html">Extractor contract</a></div>
     </details>
-    <details><summary>More examples and project design</summary>
+    <details><summary>Tutorials and project design</summary>
       <div><a href="tutorial.html">Transaction tutorial · S3, inventory and shop</a><a href="../examples/index.html">Examples</a><a href="architecture.html">Architecture</a><a href="roadmap.html">Roadmap</a></div>
-    </details>
-    <details><summary>Design decisions</summary>
-      <div><a href="adr-001.html">Core language</a><a href="adr-002.html">Rule language</a><a href="adr-003.html">Solver</a><a href="adr-004.html">Fact store</a><a href="adr-005.html">Back-end runner</a><a href="adr-006.html">Dynamic probes (v2)</a><a href="adr-007.html">L2 certifier</a><a href="adr-008.html">Merger and analyzer</a><a href="adr-009.html">Packages and projects</a><a href="adr-010.html">Verdicts</a></div>
     </details>
   </section>
 </main>

@@ -194,7 +194,7 @@ async function check() {
   await checkFocus();
   const glossary = "../docs/glossary.html";
   for (const query of ["NO_EVIDENCE", "no evidence", "  No   EVIDENCE "]) {
-    assert.deepEqual(await search(query), [glossary, "../docs/adr-010.html#1-five-per-back-end-statuses"], query);
+    assert.deepEqual(await search(query), [glossary, "../docs/cli-reference.html#verdicts-and-coverage"], query);
   }
   assert.deepEqual(await search("put_object"), ["../docs/overview.html#fixture", "../docs/overview.html#shop"]);
   assert.deepEqual(await search("FAIL"), [
@@ -203,7 +203,7 @@ async function check() {
     "../docs/extract-sql-reference.html#fails-closed-exit-1-error-fileline-message-on-stderr-nothing-on-stdout",
     "../docs/extract-k8s-reference.html#fail-closed",
     "../docs/extract-scip-reference.html#fail-closed",
-    "../docs/adr-010.html#2-fail-closed-consolidation-per-invariant",
+    "../docs/cli-reference.html#verdicts-and-coverage",
   ]);
   for (const query of ["no", "evidence", "fail closed"]) {
     assert.ok(!(await search(query)).includes(glossary), query);
@@ -242,6 +242,29 @@ async function check() {
   }
   for (const query of ["s3 before commit inventory", "checkout before commit inventory", "why timing matters http", "checkout inventory", "checkout http", "checkout fetch", "checkout sync", "inventory smtp", "smtp timeout"]) {
     assert.deepEqual(await search(query), [], query);
+  }
+  assert.deepEqual(await search("ADR"), []);
+  assert.ok((await search("controller db")).includes("../docs/rules-code.html#controller"));
+  assert.ok((await search("requests")).includes("../docs/rules-code.html#service-imports"));
+  assert.ok((await search("arch.layer_isolation")).includes("../docs/rules-code.html#example"));
+  const queries = await search("arch.queries_in_db");
+  for (const target of ["language.html#1-core-examples", "apply-a-rule.html#tests", "rules-code.html#queries"]) {
+    assert.ok(queries.includes("../docs/" + target), target);
+  }
+  assert.ok((await search("extract map evaluate")).includes("../docs/overview.html#evaluation"));
+  assert.ok((await search("arch.module_imports")).includes("../docs/rules-code.html#imports"));
+  for (const [query, section] of [
+    ["facts stats", "cli.html#inspect"], ["python exit", "cli.html#3-semantic-exit-codes"],
+    ["baseline freeze", "baselines.html#freeze"], ["controller baseline", "baselines.html#new-query"],
+    ["stale prune", "baselines.html#prune"],
+  ]) assert.ok((await search(query)).includes("../docs/" + section), query);
+  for (const [term, section] of [
+    ["py.query", "extract"], ["binder", "map"], ["verdict", "evaluate"],
+    ["stale entry", "report"], ["blind spot", "limits"],
+  ]) assert.ok((await search("glossary " + term)).includes(glossary + "#" + section), term);
+  assert.ok((await search("fingerprint")).includes("../docs/glossary-reference.html#4-observation--evaluation"));
+  for (const [term, level] of [["intrinsic", "l0"], ["binder", "l1"], ["fixture", "l2"]]) {
+    assert.ok((await search("python " + term)).includes("../docs/architecture.html#" + level), term);
   }
   const solver = await search("smt");
   assert.ok(solver.length && !solver.includes(page));

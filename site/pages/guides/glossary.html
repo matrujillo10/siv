@@ -1,11 +1,42 @@
-<h1 id="siv-glossary">Words in a SIV report</h1>
-<p class="lead">Start with the facts behind an upload and follow them to the verdict.</p>
+<h1 id="siv-glossary">Glossary</h1>
+<p class="lead">In the profile example, the users service imports <code>site_name</code> from the sites service and runs a SQL query itself. The team allows the import and requires the query to live in <code>db/</code>.</p>
+{{file:examples/python-layers/app/users/service.py|Original · app/users/service.py}}
+<h2 id="extract">Extract observations from Python</h2>
 <dl>
-<dt>Extractor</dt><dd>Reads the selected files. The Python extractor can recognize a transaction decorator.</dd>
-<dt>Fact</dt><dd>One observation, such as a function or a call between functions.</dd>
-<dt>Metamodel</dt><dd>The types and relationships a rule understands. Here a <code>CallNode</code> can call another node.</dd>
-<dt>Binder</dt><dd>Translates extracted facts into the metamodel. It identifies post-commit hooks as boundaries.</dd>
-<dt>Invariant</dt><dd>A condition the system must respect. In this example, every route from a transaction to external I/O must cross a boundary.</dd>
-<dt>Verdict</dt><dd>The result for a rule. <code>FAIL</code> means SIV found a violation. <code>NO_EVIDENCE</code> means required evidence is missing.</dd>
-<dt>Blind spot</dt><dd>Something the extractor may miss, such as a call through an object of unknown type.</dd>
+<dt>Extractor</dt><dd>A program that reads project files and reports what it finds. Here <code>python-access</code> reads the Python syntax tree without opening a database.</dd>
+<dt>Fact</dt><dd>A recorded observation. Line 1 produces a <code>py.Dependency</code> for the import. Line 5 produces a <code>py.Query</code> for the call to <code>execute</code>.</dd>
+<dt>Entity</dt><dd>One identifiable item in the model. The call in <code>user_profile()</code> and the call in <code>find_user()</code> are two distinct query entities.</dd>
+<dt>Attribute</dt><dd>A property of an entity. Both queries have <code>method = "execute"</code>. Their <code>layer</code> values differ.</dd>
 </dl>
+<p><a href="rules-code.html#extract">Inspect the fact for line 5 →</a></p>
+<h2 id="map">Map facts to the rule model</h2>
+<dl>
+<dt>Metamodel</dt><dd>The types and properties a rule understands. The <code>Layers</code> model defines <code>Query</code> and <code>Dependency</code>. A dependency has a <code>target</code> and a <code>same_module</code> flag.</dd>
+<dt>Binder</dt><dd>The mapping from extractor types to rule types. The line below makes every <code>py.Query</code> available as a <code>Layers.Query</code>, keeping its layer and method.</dd>
+</dl>
+{{lines:examples/python-layers/siv/binder.siv:2-2|siv/binder.siv · query binding}}
+<h2 id="evaluate">Evaluate the project rules</h2>
+<dl>
+<dt>Invariant</dt><dd>A condition the team expects to hold. Every SQL query belongs in a database package.</dd>
+<dt>Rule</dt><dd>An executable check of that condition. <code>arch.queries_in_db</code> tests <code>query.layer == "db"</code> for every mapped query.</dd>
+<dt>Ruleset</dt><dd>The checks a project selects. This application enables both the query rule and <code>arch.module_imports</code>, which checks dependencies between modules.</dd>
+<dt>Finding</dt><dd>A specific violation with a reason and location. At <code>app/users/service.py:5</code>, the query has <code>layer = "service"</code>.</dd>
+<dt>Verdict</dt><dd>The result for one rule. The two rules give different verdicts for the same source file.</dd>
+</dl>
+<div class="query-results">
+<p><strong>Query rule · FAIL</strong>Line 5 issues SQL in the service. One of four queries violates the invariant.</p>
+<p><strong>Import rule · PASS</strong>Line 1 imports another service. The policy permits this across modules, and all ten imports checked are allowed.</p>
+</div>
+<h2 id="report">Read the report</h2>
+<dl>
+<dt>Guarantee Report</dt><dd>The run summary with verdicts, findings and limits. After the <a href="apply-a-rule.html#change">fix</a>, it shows both rules passing across three queries and eleven dependencies.</dd>
+<dt>Exit code</dt><dd>One status for the whole command. The original run exits with 1. After the service delegates to <code>find_user()</code>, it exits with 0.</dd>
+<dt>Baseline</dt><dd>A record of accepted violations. In the <a href="baselines.html#freeze">staged rollout</a>, the original query is <code>BASELINED</code>. Adding SQL to the controller still blocks the change.</dd>
+<dt>Stale entry</dt><dd>A recorded violation that no longer occurs. Fixing the service leaves one stale entry until the team <a href="baselines.html#prune">prunes the baseline</a>.</dd>
+</dl>
+<h2 id="limits">Understand the limits of a check</h2>
+<dl>
+<dt>Coverage</dt><dd>The inputs a check can evaluate. With only the original controller in scope, the extractor finds one import and zero queries. Strict coverage reports <code>NO_EVIDENCE</code> for the query rule.</dd>
+<dt>Blind spot</dt><dd>A limit of the observation method. A custom SQL wrapper may go unnoticed if the extractor cannot see a recognized method call. An unrelated method named <code>execute</code> can also look like a query.</dd>
+</dl>
+<p>See <a href="cli.html#3-semantic-exit-codes">how these outcomes affect the exit code</a> or use the <a href="glossary-reference.html">full glossary</a> for consistency checks, certification and planned features.</p>

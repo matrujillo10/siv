@@ -8,10 +8,10 @@ replacement. Review the rollback plan and the `github-pages` environment approva
 
 ## Review the package
 
-The build checks the 54 files from `site/build.py --docs-only --check` against
+The build checks the 44 files from `site/build.py --docs-only --check` against
 [inventory.tsv](inventory.tsv), including paths, sizes, modes and hashes.
-[stage.py](stage.py) checks the 78 destinations in the checked-out commit and
-pins the 108 reviewed `blob/main` and `tree/main` links to its full SHA.
+[stage.py](stage.py) checks the 79 destinations in the checked-out commit and
+pins the 109 reviewed `blob/main` and `tree/main` links to its full SHA.
 It creates a fresh `pages-docs-output` directory. The `verify` step compares
 each file with the expected bytes. Inspect the result on a stable checkout
 with one writer and keep it unchanged until upload.
@@ -28,7 +28,7 @@ whenever the commit changes.
 
 - `approved_sha` is the full 40-character commit SHA of the reviewed `main` tip.
 - `inventory_sha256` is the SHA-256 of `pages/inventory.tsv` at that commit.
-- Enter `PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS54` for `confirm_scope` only after
+- Enter `PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS44` for `confirm_scope` only after
   the anonymous checks and approval to replace the site.
 
 The workflow grants no global permissions. The build reads repository contents.

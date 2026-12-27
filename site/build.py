@@ -45,19 +45,19 @@ DOCS = [
         ("glossary", "Glossary", "docs/glossary.md"),
     ]),
     ("Use SIV", [
-        ("apply-a-rule", "Apply a rule to your project", "examples/no-io-in-tx/README.md"),
-        ("cli", "Commands and exit codes", "docs/adr/011-cli-surface.md"),
-        ("baselines", "Baselines", "docs/adr/013-monotonic-baselines.md"),
+        ("apply-a-rule", "Transaction rule", "examples/no-io-in-tx/README.md"),
+        ("cli", "Commands and exit codes", "docs/reference/cli.md"),
+        ("baselines", "Baselines", "docs/reference/baselines.md"),
     ]),
     ("Starter rules", [
+        ("rules-code", "Code structure", "stdlib/rulesets/code/README.md"),
         ("rules-data", "SQL schemas", "stdlib/rulesets/data/README.md"),
         ("rules-infra", "Kubernetes manifests", "stdlib/rulesets/infra/README.md"),
-        ("rules-code", "Code structure", "stdlib/rulesets/code/README.md"),
     ]),
     ("Write rules and extractors", [
         ("language", "The .siv language", "docs/spec/siv-language.md"),
         ("python-sdk", "Python extractor SDK", "sdk/python/README.md"),
-        ("extractor-contract", "Extractor contract", "docs/adr/012-formal-extractor-contract.md"),
+        ("extractor-contract", "Extractor contract", "docs/reference/extractor-contract.md"),
         ("extract-python", "Python transactions extractor", "examples/no-io-in-tx/extractors/python-transactions/README.md"),
         ("extract-sql", "SQL extractor", "stdlib/sql/README.md"),
         ("extract-k8s", "Kubernetes extractor", "stdlib/k8s/README.md"),
@@ -66,33 +66,23 @@ DOCS = [
     ("Design", [
         ("architecture", "Architecture", "docs/architecture.md"),
         ("roadmap", "Roadmap", "docs/roadmap.md"),
-        ("adr-001", "ADR 1: Core language", "docs/adr/001-core-language.md"),
-        ("adr-002", "ADR 2: Rule language", "docs/adr/002-frontend-binder-language.md"),
-        ("adr-003", "ADR 3: Solver", "docs/adr/003-l0-l1-solver.md"),
-        ("adr-004", "ADR 4: Fact store", "docs/adr/004-fact-store-and-extractors.md"),
-        ("adr-005", "ADR 5: Back-end runner", "docs/adr/005-backend-runner.md"),
-        ("adr-006", "ADR 6: Dynamic probes (v2)", "docs/adr/006-dynamic-probes.md"),
-        ("adr-007", "ADR 7: L2 certifier", "docs/adr/007-l2-certifier.md"),
-        ("adr-008", "ADR 8: Merger and analyzer", "docs/adr/008-model-merger-and-l0-l1-analyzer.md"),
-        ("adr-009", "ADR 9: Packages and projects", "docs/adr/009-package-and-project-layout.md"),
-        ("adr-010", "ADR 10: Verdicts", "docs/adr/010-verdict-aggregator.md"),
     ]),
 ]
 # Each guide has a short menu label, a next guide and a link label. DOCS remains
-# the canonical list of Markdown inputs, including unpaired decision records.
+# the canonical list of Markdown inputs, including the standalone tutorial.
 GUIDE_GROUPS = [
     ("Start here", [
-        ("overview", "Trace the S3 upload", "language", "Read the rule"),
-        ("language", "Read a .siv rule", "apply-a-rule", "Apply this rule"),
+        ("overview", "How SIV works", "language", "Rule syntax"),
+        ("language", "Rule syntax", "apply-a-rule", "Apply this rule"),
         ("apply-a-rule", "Apply the rule", "cli", "Interpret the exit code"),
         ("cli", "Commands and exits", "baselines", "Handle existing violations"),
-        ("baselines", "Baselines", "rules-data", "Explore the SQL example"),
+        ("baselines", "Baselines", "rules-code", "Explore the Python architecture example"),
         ("glossary", "Glossary", "architecture", "Understand L0, L1 and L2"),
     ]),
     ("Starter rules", [
-        ("rules-data", "SQL schemas", "extract-sql", "Check the extractor inputs"),
+        ("rules-code", "Python architecture", "rules-data", "Check a SQL schema"),
+        ("rules-data", "SQL schemas", "rules-infra", "Check Kubernetes manifests"),
         ("rules-infra", "Kubernetes", "extract-k8s", "Check the extractor inputs"),
-        ("rules-code", "Code structure", "extract-scip", "Check the extractor inputs"),
     ]),
     ("Extractors", [
         ("extract-python", "Python transactions", "apply-a-rule", "Configure the rule"),
@@ -111,7 +101,6 @@ TITLES = {slug: title for _, pages in DOCS for slug, title, _ in pages}
 GUIDES = {slug: (dest, label) for _, group in GUIDE_GROUPS for slug, _, dest, label in group}
 MENU = [(name, [(slug, label) for slug, label, _, _ in items]) for name, items in GUIDE_GROUPS]
 MENU[-1][1].append(("tutorial", TITLES["tutorial"]))
-MENU.append(("Decisions", [(s, t) for s, t in TITLES.items() if s.startswith("adr-")]))
 CURATED = {src: f"docs/{slug}.html" for _, pages in DOCS for slug, _, src in pages}
 LANG = {".siv": "siv", ".py": "python", ".rs": "rust", ".toml": "toml", ".json": "json", ".jsonl": "json",
         ".sql": "sql", ".yml": "yaml", ".yaml": "yaml", ".sh": "bash"}
@@ -131,8 +120,42 @@ MAX_SOURCE = 400_000
 # Exact search terms for individual destinations. Keep stable headings and
 # avoid matching "smt" (solver) against "smtp" (email).
 SEARCH_TERMS = {
+    "docs/architecture.html#l0": ["python", "intrinsic", "consistency", "policy", "verify"],
+    "docs/architecture.html#l1": ["python", "composed", "consistency", "binder", "scope", "verify"],
+    "docs/architecture.html#l2": ["python", "fidelity", "certification", "test-l2", "fixture", "declarative_exact"],
     "docs/glossary.html": ["no_evidence", "fail"],
-    "docs/adr-010.html#1-five-per-back-end-statuses": ["no_evidence"],
+    "docs/glossary.html#extract": ["extractor", "fact", "entity", "attribute", "py.query", "py.dependency"],
+    "docs/glossary.html#map": ["metamodel", "binder", "layers.query"],
+    "docs/glossary.html#evaluate": ["invariant", "rule", "ruleset", "finding", "verdict"],
+    "docs/glossary.html#report": ["guarantee", "exit", "code", "baseline", "baselined", "stale", "entry"],
+    "docs/glossary.html#limits": ["coverage", "blind", "spot", "spots"],
+    "docs/glossary-reference.html#foundation": ["siv-ir", "system", "invariant", "rule", "ruleset"],
+    "docs/glossary-reference.html#1-the-laws-rules-metamodels--templates": [
+        "entity", "attribute", "relation", "subset", "opaque", "front-end", "back-end", "system"],
+    "docs/glossary-reference.html#2-the-plug-binders": [
+        "intensional", "binding", "preset", "mandatory", "coverage", "unclassified"],
+    "docs/glossary-reference.html#3-consistency--fidelity-l0-l1--l2": [
+        "intrinsic", "composed", "model", "merger", "solver", "semantic", "diff"],
+    "docs/glossary-reference.html#4-observation--evaluation": [
+        "extractor", "fact", "ir", "event", "dynamic", "live", "probe", "coverage", "obligation", "store",
+        "back-end", "runner", "finding", "verdict", "aggregator", "skipped", "baseline", "baselined",
+        "fingerprint", "stale", "entry", "tolerance", "regime", "blind", "spot", "tcb", "trusted", "computing", "base"],
+    "docs/glossary-reference.html#5-outputs--governance": [
+        "rules.siv.md", "projection", "guarantee", "report", "exit", "code", "soundiness", "meta-rules", "reward", "hacking"],
+    "docs/cli-reference.html#verdicts-and-coverage": ["no_evidence", "fail"],
+    "docs/overview.html#evaluation": ["python", "extract", "map", "evaluate", "py.query"],
+    "docs/language.html#1-core-examples": ["python", "arch.queries_in_db", "assert"],
+    "docs/apply-a-rule.html#tests": ["python", "arch.queries_in_db", "strict-coverage"],
+    "docs/cli.html#3-semantic-exit-codes": ["python", "exit", "strict-coverage"],
+    "docs/cli.html#inspect": ["facts", "stats", "binder", "resolved"],
+    "docs/baselines.html#freeze": ["python", "baseline", "freeze", "baselined", "arch.queries_in_db"],
+    "docs/baselines.html#new-query": ["python", "controller", "service", "baseline"],
+    "docs/baselines.html#prune": ["baseline", "stale", "prune"],
+    "docs/rules-code.html#queries": ["queries", "db", "execute", "arch.queries_in_db"],
+    "docs/rules-code.html#imports": ["service", "controller", "db", "arch.module_imports"],
+    "docs/rules-code.html#controller": ["controller", "db", "database"],
+    "docs/rules-code.html#service-imports": ["requests", "service", "imports", "arch.forbidden_external_imports"],
+    "docs/rules-code.html#example": ["arch.layer_isolation", "sql_repo"],
     "docs/overview.html#fixture": ["put_object"],
     "docs/overview.html#shop": ["put_object"],
     "docs/tutorial.html": ["checkout", "s3"],
@@ -374,7 +397,7 @@ class Site:
             'Open this section in the full reference →</a>'
             for _, _, anchor in toc if anchor not in parsed.ids
         )
-        label = "Full specification" if slug == "language" else "Full reference"
+        label = {"language": "Full specification", "apply-a-rule": "Transaction rule reference"}.get(slug, "Full reference")
         dest, next_label = GUIDES[slug]
         body = (
             f'<div class="docs reading">{self.sidebar(page)}<main id="main" class="prose reader" tabindex="-1">'
@@ -383,7 +406,8 @@ class Site:
             f'<a href="{dest}.html">{esc(next_label)} →</a></nav></main></div>'
         )
         self.shell(page, f"{title} | SIV docs", body, description, "docs", "is-docs")
-        short = TITLES[slug]
+        # The transaction reference covers a separate example from the Python layers guide.
+        short = title if slug == "apply-a-rule" else TITLES[slug]
         self.index.append([title if title.lower() == short.lower() else f"{short} · {title}", "", page])
         headings = re.findall(r'<h2 id="([^"]+)">([^<]+)</h2>', article)
         if len(headings) != parsed.levels.count(2):
@@ -401,7 +425,7 @@ class Site:
         if slug in GUIDES:
             label, dest, action = "Technical reference", f"{slug}.html", "Short guide"
         else:
-            label = "Hands-on tutorial" if slug == "tutorial" else "Design decision"
+            label = "Hands-on tutorial"
             dest, action = "index.html", "All guides"
         body = (
             f'<div class="docs">{self.sidebar(page)}<main id="main" class="prose technical" tabindex="-1">'
@@ -514,10 +538,10 @@ class Site:
         self.shell(page, title, self.fragment(name, page), description, active, "is-" + Path(name).stem)
 
     def build(self):
-        self.template("index.html", "index.html", "SIV: check your system against your rules",
-                      "SIV checks rules written in .siv against facts extracted from code and configuration, and uses Z3 to find rules that conflict.")
+        self.template("index.html", "index.html", "SIV — Create better systems. Faster.",
+                      "Keep your AI agents aligned with your architecture. Verify system invariants as you code, in pre-commit hooks, and in CI.")
         self.template("examples.html", "examples/index.html", "Examples | SIV", "Runnable SIV examples and the result to expect from each.", "examples")
-        self.template("docs.html", "docs/index.html", "Docs | SIV", "Find the SIV guide you need.", "docs")
+        self.template("docs.html", "docs/index.html", "Documentation | SIV", "Learn how SIV checks invariants, configure a project and interpret findings.", "docs")
         self.docs()
         if self.docs_only:
             if self.queue:

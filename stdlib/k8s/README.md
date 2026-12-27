@@ -1,7 +1,7 @@
 # `siv-extract-k8s`: Kubernetes manifests for siv (`siv-stdlib`, `Infra` surface)
 
-A Rust companion binary that reads Kubernetes YAML manifests and emits `Fact IR` JSONL
-(ADR-004, ADR-012 amendment 4). The directory is both the Cargo crate (package and binary
+A Rust companion binary that reads Kubernetes YAML manifests and emits `Fact IR` JSONL.
+The directory is both the Cargo crate (package and binary
 `siv-extract-k8s`) and the siv extractor package (`siv.extractor.toml`, `schema.siv`, L2 fixtures).
 
 - **YAML parser:** [`saphyr`](https://crates.io/crates/saphyr) (YAML 1.2, pure Rust, no `unsafe`
@@ -41,7 +41,7 @@ directory first on `PATH`. A missing binary is a spawn error naming it.
 Service selectors, Ingress backends, RoleBinding subjects, HPA and PDB targets and the like are
 resolved **across the files** of a target. With `per_file` a cached Service file would keep stale
 relations when only a Deployment file changed (and a `per_file` extractor may not read files the
-host did not list for that scope, ADR-012 amendments 1 and 5). With `directory` the host hashes
+host did not list for that scope). With `directory` the host hashes
 every matching file of the target, hands over the whole list, and re-extracts the target when any
 file changes. The cost is re-parsing the target's manifests, which is milliseconds.
 
@@ -195,7 +195,7 @@ was referenced stays available as an attribute (`service_account_name`, `role_re
 
 ## Blind spots
 
-Declared in `siv.extractor.toml` (`blind_spots`, ADR-012): templates and
+Declared in `siv.extractor.toml` (`blind_spots`): templates and
 generators are not rendered, kustomize is not applied, only the kinds above have typed attributes,
 the API group is not part of an ID, namespaces applied outside the manifests are unknown, references
 resolve within one target only, and admission-time mutation and Pod Security Admission are not

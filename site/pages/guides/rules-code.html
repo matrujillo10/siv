@@ -1,8 +1,109 @@
-<h1 id="siv-stdlib-code">Check code structure</h1>
-<p class="lead">Find forbidden imports and function references, import cycles and ports without implementations in Python, TypeScript or Go indexes.</p>
-<h2 id="example">When the domain imports an adapter</h2>
-<p>Orderdesk forbids imports from <code>orderdesk.domain</code> into <code>orderdesk.adapters</code>. The services module imports the SQL repository directly.</p>
-<p><a href="repo:stdlib/rulesets/code/docs/layer_isolation.md">Read the rule and fix</a></p>
-<h2 id="project">Try the example</h2>
+<h1 id="siv-stdlib-code">Service boundaries in two Python applications</h1>
+<p class="lead">In the first example, a team wants to show a site name on each user profile. The team writes a custom SIV rule that restricts SQL to <code>db/</code> modules. The diagram shows how their application handles the request.</p>
+<figure class="module-map">
+      <div class="map-entry"><code>app/main.py</code></div>
+      <div class="map-grid" aria-hidden="true">
+        <b>app/users</b><b>app/sites</b>
+        <span>controller</span><span>controller</span>
+        <span>service</span><small>direct call</small><span>service</span>
+        <span>db</span><small>tables only</small><span>db</span>
+      </div>
+      <div class="map-store">PostgreSQL</div>
+      <figcaption>Each controller calls its own service. The users service calls the sites service directly. The two db packages can share table definitions for joins.</figcaption>
+    </figure>
+<h2 id="queries">SQL outside the database layer</h2>
+<p>The users service needs a site ID. Line 5 issues the query directly, so the service now depends on the database schema.</p>
+{{file:examples/python-layers/app/users/service.py|Before · app/users/service.py}}
+<h2 id="extract">1. Extract a fact from Python</h2>
+<p>A <strong>fact</strong> is a structured observation. The example’s extractor reads the Python syntax tree and recognizes the method <code>execute</code>. It derives the layer from the file path. Here is the record it emits for line 5, formatted for readability.</p>
+{{code:json}}
+{
+  "kind": "entity",
+  "type": "py.Query",
+  "id": "app/users/service.py:Query:execute:1",
+  "source_file": "app/users/service.py",
+  "line": 5,
+  "attrs": {
+    "layer": "service",
+    "method": "execute"
+  }
+}
+{{/code}}
+<p>The <code>type</code> identifies the kind of fact. The <code>attrs</code> describe the call. The file and line let SIV point back to the source. The extractor records a call even if that code never runs.</p>
+<h2 id="map">2. Map the fact to the rule’s model</h2>
+<p>A <strong>binder</strong> connects the names used by an extractor to the names used by a rule. This line in <code>siv/binder.siv</code> maps every <code>py.Query</code> fact to a <code>Query</code> in the <code>Layers</code> model.</p>
+{{lines:examples/python-layers/siv/binder.siv:2-2|Binding Python queries to the Layers model}}
+<p>The mapped query keeps <code>method = "execute"</code> and <code>layer = "service"</code>. The binder makes the fact available to the rule. It leaves the decision about allowed layers to the rule.</p>
+<h2 id="evaluate">3. Evaluate the invariant</h2>
+<p>The team’s <strong>invariant</strong> requires every query to belong to the database layer. The <code>for</code> clause selects each mapped query. The <code>assert</code> clause tests its layer.</p>
+{{file:examples/python-layers/policy/rules/queries_in_db.siv|Rule · arch.queries_in_db}}
+<p><strong class="fail-text">FAIL · app/users/service.py:5</strong> — SIV compares <code>"service"</code> with <code>"db"</code>. This one call fails the assertion. The other three facts have <code>layer = "db"</code> and pass.</p>
+<h2 id="fix">Moving the query into db</h2>
+<p>The database package already provides the required lookup. It keeps the parameter value separate from the SQL statement.</p>
+{{lines:examples/python-layers/app/users/db/queries.py:4-5|app/users/db/queries.py}}
+<p>The corrected service imports the lookup and asks the sites service for the name. No internal HTTP request is needed.</p>
+{{file:examples/python-layers/fixed/service.py|After · app/users/service.py}}
+<p><strong class="success-label">PASS</strong> — the extractor now sees three queries instead of four. The call to <code>find_user()</code> emits no query fact. The <code>execute</code> call inside that function already has <code>layer = "db"</code>. The same binder and rule now produce a passing result.</p>
+<h2 id="imports">Imports between modules</h2>
+<p>The second rule, <code>arch.module_imports</code>, checks dependencies separately. Moving a query into a different module’s database package could fix the first finding and introduce an import violation.</p>
+<dl>
+<dt>Controller</dt><dd><code>users.controller</code> can import <code>users.service</code>. A direct import of <code>users.db.queries</code> fails.</dd>
+<dt>Service</dt><dd><code>users.service</code> can import <code>sites.service</code> directly. It cannot import <code>sites.db.queries</code> or <code>sites.controller</code>.</dd>
+<dt>Database</dt><dd><code>users.db</code> can import <code>sites.db.tables</code> for a join. It cannot import <code>sites.db.queries</code>. The check recognizes the module name only. It does not verify how a table is used.</dd>
+<dt>Shared code</dt><dd>Only services may import <code>app.clients</code>. All layers can use <code>app.common</code>. Neither shared package may import a feature module.</dd>
+</dl>
+<details><summary>Module import rule</summary>
+{{file:examples/python-layers/policy/rules/module_imports.siv}}
+</details>
+<h2 id="run-layers">Running the Python example</h2>
+<p>Use the <a href="apply-a-rule.html#applying-it-to-your-project">Python layers example</a> from the matching source tree, an installed SIV CLI and Python 3.10 or later. Review the example’s local extractor before running it. The check requires neither a running database nor a Python web framework.</p>
+{{code:bash}}
+siv --project examples/python-layers run --strict-coverage
+{{/code}}
+<p>The original returns exit 1. The following script checks the original, the correction and additional boundary cases in a temporary copy. It returns exit 0 if all expected outcomes match.</p>
+{{code:bash}}
+python3 examples/python-layers/test_example.py
+{{/code}}
+<p class="note"><strong>Scope.</strong> This example supplies its own extractor. It checks methods named <code>execute</code>, <code>executemany</code>, <code>executescript</code>, <code>query</code>, <code>fetch</code>, <code>fetchrow</code> and <code>fetchval</code>. An unrelated method can match. Wrappers, aliases and other APIs can escape detection. It checks absolute imports from <code>app</code>, <code>requests</code>, <code>httpx</code> and <code>aiohttp</code>. Relative imports stop this example.</p>
+<h2 id="example">Orderdesk · Service imports with SCIP</h2>
+<p>Orderdesk is a separate example. It uses the standard SCIP extractor to check modular dependencies in an indexed project. Its rules check imports and function references, independently of the query policy above.</p>
+<p>Orderdesk keeps its business logic in <code>orderdesk.domain</code>. Its service can import domain models and interfaces. The project forbids imports from the API and adapter packages.</p>
+{{lines:stdlib/examples/code/siv/ruleset.siv:3-3|Import policy in siv/ruleset.siv}}
+<p>In <code>domain/services.py</code>, the first import below brings the SQL implementation into the domain. The other two imports stay inside the domain.</p>
+{{lines:stdlib/examples/code/services/orderdesk/orderdesk/domain/services.py:7-9|Domain service imports}}
+<p><strong>Finding.</strong> <code>arch.layer_isolation</code> flags the import of <code>orderdesk.adapters.sql_repo</code>. A separate rule, <code>arch.layer_calls</code>, flags the reference to <code>make_repository</code> in <code>default_service</code>.</p>
+<p><strong>Correction.</strong> Move the factory out of the domain and remove the SQL import. The existing <code>OrderService</code> already accepts an <code>OrderRepository</code> and can use it without knowing the database engine.</p>
+{{lines:stdlib/examples/code/services/orderdesk/orderdesk/domain/services.py:12-19|OrderService with injected dependencies}}
+<p><a href="repo:stdlib/rulesets/code/docs/layer_isolation.md">Layer isolation parameters and matching</a></p>
+<h2 id="service-imports">Third-party imports in a service</h2>
+<p>The same module imports <code>requests</code> for an exchange rate lookup. Checking internal layers alone would miss that dependency. The second policy names the external packages that the domain must avoid.</p>
+{{lines:stdlib/examples/code/siv/ruleset.siv:6-6|External package policy in siv/ruleset.siv}}
+{{lines:stdlib/examples/code/services/orderdesk/orderdesk/domain/services.py:27-29|HTTP access inside the service module}}
+<p><strong>Finding.</strong> <code>arch.forbidden_external_imports</code> reports <code>requests</code> in the domain. The HTTP adapter may still import it. Move the lookup to an adapter and give the service an exchange rate provider through its constructor.</p>
+<p>To check only this module, set <code>layer</code> to <code>orderdesk.domain.services</code>. The following standalone ruleset checks that it neither imports the API nor depends on <code>requests</code>.</p>
+{{code:siv}}
+ruleset orderdesk {
+  use arch.layer_isolation(layer: "orderdesk.domain.services", forbidden_1: "orderdesk.api")
+  use arch.forbidden_external_imports(layer: "orderdesk.domain.services", forbidden_1: "requests")
+}
+{{/code}}
+<p><strong>Result on the example index.</strong> The internal import check passes. The external package check fails on <code>requests</code>.</p>
+<h2 id="controller">Controller access to the database</h2>
+<p>Orderdesk assembles dependencies in its HTTP handler. The default rules allow the following import in <code>api/handlers.py</code> because the handler is outside the domain.</p>
+{{lines:stdlib/examples/code/services/orderdesk/orderdesk/api/handlers.py:6-6|SQL factory imported by the controller}}
+<p>A project that assembles dependencies at startup can also prohibit controllers from importing the SQL adapter directly. This alternative policy reports <code>orderdesk.api.handlers</code> for the import above.</p>
+{{code:siv}}
+ruleset orderdesk {
+  use arch.layer_isolation(layer: "orderdesk.api", forbidden_1: "orderdesk.adapters.sql_repo")
+}
+{{/code}}
+<p><strong>Correction.</strong> Construct the repository and service at startup. Pass the service to the handler so the handler only calls <code>service.place(order)</code>. This check covers direct module imports. It cannot prove which database calls happen at runtime.</p>
+<h2 id="project">Run the Orderdesk example</h2>
+<p>From the SIV source tree with the CLI and SCIP extractor installed together, run the bundled rules against the supplied Python index. The application and database do not need to be running.</p>
+{{code:bash}}
+siv --project stdlib/examples/code run --static --strict-coverage
+{{/code}}
+<p><strong>Expected exit 1.</strong> The default project has six intentional findings across five rules. Besides the two imports and the factory reference, it reports both modules in an import cycle and one interface without an implementation. Module findings point to line 1 of the importing file. Function findings point to the definition.</p>
+<p>To reproduce either alternative, use a separate copy of the example alongside the original. Replace its ruleset with one complete block above and use <code>exceptions orderdesk {}</code> in its exceptions file. The original exceptions refer to rules absent from the alternatives. Use the copy’s project path in the command.</p>
 <p><a href="repo:stdlib/examples/code/README.md">Project walkthrough</a> · <a href="repo:stdlib/examples/code/siv/ruleset.siv">Active rules</a> · <a href="repo:stdlib/examples/code/siv/binder.siv">Binder</a></p>
-<p class="note">Set the actual namespace prefixes for each layer. Regenerate the SCIP index for the revision under review. A stale index describes older code.</p>
+<p class="note">Use the module names recorded by the indexer. Regenerate the <a href="extract-scip.html">SCIP index</a> after source changes. SIV cannot detect a stale index or recover imports the indexer did not resolve.</p>

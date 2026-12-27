@@ -1,15 +1,47 @@
-<h1 id="no-external-io-inside-database-transactions">Apply the transaction rule</h1>
-<p class="lead">Adapt these four files from the <a href="repo:examples/no-io-in-tx/example-project/siv">shop project</a>.</p>
-<h2 id="applying-it-to-your-project">Connect your Python project</h2>
+<h1 id="apply-the-rule">Apply the rule</h1>
+<p class="lead">Run <code>arch.queries_in_db</code> on the Python application, locate the query in <code>user_profile()</code> and replace it with the database helper. Keep both rules enabled throughout.</p>
+<h2 id="applying-it-to-your-project">Prepare the Python example</h2>
+<p>Use a working copy of <a href="repo:examples/python-layers">examples/python-layers</a> from the SIV source tree. The example is separate from the prebuilt CLI. Install <a href="../index.html#quickstart">SIV</a> and Python 3.10 or later, then review the local extractor in <code>extractor/extract.py</code>. No database or web server is required.</p>
+<p>From the repository root, enter the example directory. Run the rest of the commands there.</p>
+{{code:bash}}
+cd examples/python-layers
+{{/code}}
+<details><summary>How the project is configured</summary>
+<p>The example includes four files under <code>siv/</code>. To adapt it to a different application, start with the paths and check how the extractor identifies your layers.</p>
 <dl>
-<dt><a href="repo:examples/no-io-in-tx/example-project/siv/deps.toml"><code>deps.toml</code></a></dt><dd>Declare the rule package and extractor. Resolve local paths from the directory containing this file.</dd>
-<dt><a href="repo:examples/no-io-in-tx/example-project/siv/runtime.toml"><code>runtime.toml</code></a></dt><dd>Point <code>targets</code> at a directory containing both caller and callee. Review external extractor code before setting <code>trusted = true</code>.</dd>
-<dt><a href="repo:examples/no-io-in-tx/example-project/siv/binder.siv"><code>binder.siv</code></a></dt><dd>Map Python callables, hooks and calls into the Execution model.</dd>
-<dt><a href="repo:examples/no-io-in-tx/example-project/siv/ruleset.siv"><code>ruleset.siv</code></a></dt><dd>Select <code>reliability.no_io_in_tx</code>.</dd>
+<dt><code>deps.toml</code></dt><dd>Loads the policy from <code>../policy</code> and the extractor from <code>../extractor</code>, relative to this file.</dd>
+<dt><code>runtime.toml</code></dt><dd>Scans <code>app/</code>. The alternative service under <code>fixed/</code> stays outside the target.</dd>
+<dt><code>binder.siv</code></dt><dd>Maps query and dependency facts to the <code>Layers</code> model.</dd>
+<dt><code>ruleset.siv</code></dt><dd>Enables <code>arch.queries_in_db</code> and <code>arch.module_imports</code>.</dd>
 </dl>
-<h2 id="tests">Test a known violation first</h2>
-<p>With the CLI on your path, run these commands from your configured project root.</p>
-<div class="code" data-lang="bash"><pre tabindex="0" role="group" aria-label="Check coverage and inspect facts"><code>siv run --strict-coverage
-siv facts --stats</code></pre></div>
-<p>If a known in-transaction upload passes, check your <a href="extract-python.html">targets, wrappers and hooks</a>. A nonzero count alone cannot confirm that the call was resolved.</p>
-<p><a href="apply-a-rule-reference.html#tests">Run the package and extractor tests</a></p>
+</details>
+<h2 id="tests">1. Locate the violation</h2>
+{{code:bash}}
+siv run --strict-coverage
+{{/code}}
+<p><strong class="fail-text">Expected exit 1.</strong> The report identifies one query outside the database layer. The import of <code>site_name</code> from the sites service is allowed.</p>
+<div class="code"><pre tabindex="0" role="group" aria-label="Report summary"><code>
+[FAIL] arch.queries_in_db
+  app/users/service.py:5
+[PASS] arch.module_imports</code></pre></div>
+<p>Inspect the types of facts that contributed to this run.</p>
+{{code:bash}}
+siv facts --stats
+{{/code}}
+<p>The extractor found four <code>py.Query</code> facts and ten <code>py.Dependency</code> facts. The report identifies the offending line. The counts show what SIV examined.</p>
+<h2 id="change">2. Use the existing database helper</h2>
+<p>The database package already has a function that looks up a user’s site ID.</p>
+{{lines:examples/python-layers/app/users/db/queries.py:4-5|app/users/db/queries.py}}
+<p>In your working copy, edit <code>app/users/service.py</code> to match <code>fixed/service.py</code>. Import <code>find_user</code> and call it in place of the inline query. Keep the call to <code>site_name</code>.</p>
+{{file:examples/python-layers/fixed/service.py|After · app/users/service.py}}
+<h2 id="verify">3. Check both rules again</h2>
+{{code:bash}}
+siv run --strict-coverage
+siv facts --stats
+{{/code}}
+<p><strong class="success-label">Expected exit 0 for the run.</strong> Both rules pass. The three remaining queries all belong to <code>db/</code>, and the new import points to the users module’s own database package.</p>
+<div class="query-results">
+<p><strong>Before · 14 facts</strong>4 queries and 10 dependencies. One query belongs to the service.</p>
+<p><strong>After · 14 facts</strong>3 queries and 11 dependencies. The new import accounts for the extra dependency.</p>
+</div>
+<p>The total stayed the same. The verdict changed because the service now delegates the lookup to <code>db/</code>. See <a href="rules-code.html#imports">Python architecture</a> for the rules governing imports between services and database packages.</p>

@@ -4,22 +4,40 @@ const fs=require("node:fs"), path=require("node:path"), vm=require("node:vm"), a
 const root = process.argv[2] || path.join(__dirname, "dist");
 const read=f=>fs.readFileSync(path.join(root,f),"utf8"), text=read("index.html");
 assert(!/\bid="q"/.test(text));
-assert.match(text, /What would you <em>change<\/em> here\?/);
-assert.match(text, /<h2>S3 before commit<\/h2>/);
-assert.match(text, /<h2>Potential connection exhaustion<\/h2>/);
+assert.match(text, /<h1 id="headline">Create better systems\. <em>Faster\.<\/em><\/h1>/);
+assert(text.includes("Keep your AI agents aligned with your architecture."));
+assert.doesNotMatch(text, /Review less code|What would you|agent did poorly/);
+assert(text.indexOf('id="query-title"') > 0 && text.indexOf('id="query-title"') < text.indexOf('id="h-hero"'));
+for (const [id, message, verdict] of [["original","finding","FAIL"],["fixed","resolved","PASS"]]) {
+  const selected = id==="original" ? " checked" : "";
+  assert(text.includes('name="revision" id="'+id+'" aria-describedby="'+message+'"'+selected+'>'));
+  assert(text.includes('<label for="'+id+'">'));
+  assert(text.includes('<p id="'+message+'"><b>'+verdict+'</b>'));
+}
+assert(text.includes('href="docs/rules-code.html#queries"'));
+assert(text.includes('href="examples/index.html#layers"'));
+assert.match(text, /<h3>S3 before commit<\/h3>/);
+assert.match(text, /<h3>Potential connection exhaustion<\/h3>/);
 assert.doesNotMatch(text, /simulated flow|hundreds of agent-written PRs/i);
 for (const page of [text, read("docs/index.html"), read("examples/index.html")]) {
   const header = page.match(/<header class="top">([\s\S]*?)<\/header>/)[1];
+  assert.match(header, /<a class="mark"[^>]*>\s*<span class="strands" aria-hidden="true">/);
+  assert(!page.slice(page.indexOf("</header>")).includes('class="strands"'));
   const repo = 'href="https://github.com/matrujillo10/siv"';
   assert.equal(header.split(repo).length - 1, 1);
   assert(header.includes('<a class="github" ' + repo + ' aria-label="GitHub">'));
   assert.match(header, /<svg aria-hidden="true" focusable="false"[^>]*>\s*<path d="M[^"]+"\/>\s*<\/svg>\s*<span class="hide-s">GitHub<\/span>/);
 }
+assert.doesNotMatch(text, /pause-motion|motion-toggle|Γ ⊨ φ/);
+const css=read("assets/site.css");
+assert(css.includes("(prefers-reduced-motion: no-preference)"));
+assert(css.includes("animation: signal 5s linear infinite;"));
 const js=read("assets/site.js");
 assert(js.includes("search-index") && !js.includes("fetch("));
 assert(text.includes('<div class="idea-controls" hidden>'));
 assert(!text.includes('aria-roledescription='));
-const steps=[...text.matchAll(/<input [^>]+type="radio" [^>]*id="([^"]+)" aria-describedby="([^"]+)"( checked)?>\s*<label for="([^"]+)">[\s\S]*?<\/label>\s*<div id="([^"]+)" class="source-line">/g)];
+assert.equal((text.match(/type="radio"/g)||[]).length,7);
+const steps=[...text.matchAll(/<input [^>]+type="radio" name="step" id="([^"]+)" aria-describedby="([^"]+)"( checked)?>\s*<label for="([^"]+)">[\s\S]*?<\/label>\s*<div id="([^"]+)" class="source-line">/g)];
 assert.deepEqual(steps.map(s => s[1]), ["begin", "finalize", "audit", "upload", "put-object"]);
 assert.equal(steps[0][3], " checked");
 assert.equal(steps.filter(s=>s[3]).length,1);
@@ -63,3 +81,41 @@ async function run(hash){
  }
 }
 (async()=>{await run("");await run("#ideas");await run("#quickstart");await run("#network-iac");console.log("OK mock DOM, Tab and modifiers ignored, carousel designation after enhancement, accessible button names, JS read from artifact, no script loaded. Four slides, wrap, arrows, fragment at load and change, five copies + five selection fallbacks + reset. Static checks for five radio relationships, CSS selector and details.");})().catch(e=>{console.error(e);process.exitCode=1});
+
+// Exercise pointer input on the packaged curves with a deterministic frame clock.
+function testStrands() {
+  const art = text.match(/<span class="strands" aria-hidden="true">([\s\S]*?)<\/span>/)[1];
+  const original = [...art.matchAll(/<path pathLength="1000" d="([^"]+)"/g)].map(m => m[1]);
+  assert.equal(original.length, 7);
+  for (const d of original) assert.match(d, /^M \d+ \d+ C(?: -?\d+){36}$/);
+  const paths = original.map(d => ({...el(), d, getAttribute() {return this.d}}));
+  const lights = paths.map(() => el());
+  const clone = {classList:{add(name){assert.equal(name,"pulses")}},querySelectorAll:()=>lights};
+  const strands = { querySelectorAll:()=>paths, querySelector:()=>({cloneNode:()=>clone}),
+    append(item){assert.equal(item,clone)}, getBoundingClientRect:()=>({left:0,top:0,width:1000,height:160}) };
+  const motion = {...el(),matches:true};
+  const win = {...el(),CSS:{supports:()=>true},matchMedia:()=>motion};
+  const values = new Map();
+  const panel = {getBoundingClientRect:strands.getBoundingClientRect,
+    style:{setProperty:(k,v)=>values.set(k,v),removeProperty:k=>values.delete(k)}};
+  const document = {...el(),documentElement:el(),body:{dataset:{root:"./"}},
+    querySelector:s=>({".strands":strands})[s]||null,
+    querySelectorAll:s=>s.startsWith(".intro")?[panel]:[]};
+  let tick, clock = 0;
+  vm.runInNewContext(js,{window:win,document,requestAnimationFrame(f){assert(!tick);tick=f;return 1},
+    cancelAnimationFrame(){tick=null}});
+  function settle(){for(let n=0;tick;n++){assert(n<100);const f=tick;tick=null;f(clock+=16)}}
+  function move(pointerType="mouse"){win.events.pointermove({pointerType,clientX:180,clientY:100})}
+  const geometry = () => paths.map(p=>p.d);
+  move("touch");assert(!tick);
+  move();move();settle();assert.notDeepEqual(geometry(),original);
+  assert.deepEqual(geometry(),lights.map(p=>p.d));
+  assert(!geometry().join("").includes("NaN"));assert(+values.get("--light")>0);
+  document.documentElement.events.pointerleave();settle();assert.deepEqual(geometry(),original);
+  move();document.hidden=true;document.events.visibilitychange();move();assert(!tick);
+  document.hidden=false;document.events.visibilitychange();move();settle();
+  motion.matches=false;motion.events.change();move();assert(!tick);
+  assert.deepEqual(geometry(),original);assert.equal(values.size,0);
+  console.log("OK strand attraction, pulse alignment, settling, touch, page visibility and reduced motion");
+}
+testStrands();

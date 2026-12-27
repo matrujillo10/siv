@@ -1,6 +1,6 @@
 # `siv` Python SDK (`sdk/python/`)
 
-Zero-dependency (stdlib only, Python >= 3.10) helpers for writing `siv` extractors (ADR-012).
+Zero-dependency (stdlib only, Python >= 3.10) helpers for writing `siv` extractors.
 Vendor the single files you need next to your extractor (`siv_extractor.py`, `siv_scip.py`);
 `test_sdk_parity.py` keeps the vendored copies in this repository byte-identical.
 

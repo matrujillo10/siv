@@ -3,6 +3,7 @@
 Each build runs in a throwaway repository, made from this repository's committed files plus
 synthetic ones. Nothing is written to this working tree and no local file is planted in it.
 """
+import html
 import json
 import os
 import re
@@ -132,6 +133,40 @@ class BuildTest(unittest.TestCase):
         refs = sorted(docs.glob("*-reference.html"))
         self.assertEqual(len(refs), 17)
         self.assertIn('href="overview.html"', home)
+        self.assertIn("System Invariant Verification", home)
+        self.assertNotIn("Why does checkout reach S3?", home)
+        trace = (docs / "rules-code.html").read_text()
+        starters = ["rules-code", "rules-data", "rules-infra"]
+        for page, suffix in ((home, ""), (home, "-reference"), (trace, "")):
+            order = [page.index(f'href="{slug}{suffix}.html"') for slug in starters]
+            self.assertEqual(order, sorted(order))
+        for current, following in zip(["baselines", *starters], starters):
+            guide = (docs / f"{current}.html").read_text()
+            self.assertIn(f'href="{following}.html"', guide.split('class="reader-next"')[1])
+        steps = ["queries", "extract", "map", "evaluate", "fix"]
+        offsets = [trace.index(f'<h2 id="{step}">') for step in steps]
+        self.assertEqual(offsets, sorted(offsets))
+        self.assertIn('href="rules-code.html#queries"', home)
+        for concept in ("py.Query", "Layers.Query", "query.layer", "app/users/service.py:5"):
+            self.assertIn(concept, home)
+            self.assertIn(concept, trace)
+        for slug, rule, fix in (
+            ("data", "data.tenant_column", "uuid NOT NULL REFERENCES organizations"),
+            ("infra", "infra.serving_workloads_have_readiness_probe", "/readyz"),
+        ):
+            example = (docs / f"rules-{slug}.html").read_text()
+            sections = ["example", "extract", "map", "evaluate", "fix", "project"]
+            offsets = [example.index(f'<h2 id="{step}">') for step in sections]
+            self.assertEqual(offsets, sorted(offsets))
+            visible = re.sub(r"</?span[^>]*>", "", example)  # Syntax highlighting splits SQL tokens.
+            for text in (rule, fix, "Before ·", "After ·", "--strict-coverage"):
+                self.assertIn(text, visible)
+        overview = (docs / "overview.html").read_text()
+        self.assertIn("How SIV works</h1>", overview)
+        self.assertIn("siv run --strict-coverage", overview)
+        sections = ["invariants", "evaluation", "coverage", "fixture", "simulation", "shop"]
+        positions = [overview.index(f'<h2 id="{anchor}">') for anchor in sections]
+        self.assertEqual(positions, sorted(positions))
         self.assertIn("Transaction tutorial · S3, inventory and shop", home)
         for output in self.dist.rglob("*"):
             if output.is_file():
@@ -152,6 +187,30 @@ class BuildTest(unittest.TestCase):
             for anchor in re.findall(r'<h[1-6] id="([^"]+)"', ref.read_text()):
                 self.assertIn(f'id="{anchor}"', guide.read_text())
         short = (docs / "language.html").read_text()
+        apply = (docs / "apply-a-rule.html").read_text()
+        cli = (docs / "cli.html").read_text()
+        baselines = (docs / "baselines.html").read_text()
+        for page, dest in ((apply, "cli"), (cli, "baselines"), (baselines, "rules-code")):
+            self.assertIn(f'href="{dest}.html"', page.split('class="reader-next"')[1])
+        for text in ("siv facts --stats", "siv binder --resolved", "NO_EVIDENCE", "get_user()"):
+            self.assertIn(text, cli)
+        stages = ["workflow", "freeze", "new-query", "prune"]
+        positions = [baselines.index(f'<h2 id="{stage}">') for stage in stages]
+        self.assertEqual(positions, sorted(positions))
+        for text in ("[BASELINED] arch.queries_in_db", "app/users/controller.py:5",
+                     "siv baseline freeze", "siv baseline prune", "find_user()"):
+            self.assertIn(text, baselines)
+        for page in (overview, short, apply, cli, baselines):
+            self.assertIn("arch.queries_in_db", page)
+            self.assertIn("app/users/service.py:5", page)
+        self.assertNotIn("tenant_id", overview)
+        self.assertNotIn("no_io_in_tx", short + apply)
+        self.assertIn('href="language.html"', overview.split('class="reader-next"')[1])
+        self.assertIn('href="apply-a-rule.html"', short.split('class="reader-next"')[1])
+        self.assertIn('href="rules-code.html#imports"', apply)
+        self.assertIn("find_user(conn, user_id)", apply)
+        self.assertIn("4 queries and 10 dependencies", apply)
+        self.assertIn("3 queries and 11 dependencies", apply)
         full = (docs / "language-reference.html").read_text()
         grammar = "3-formal-grammar-ebnf"
         self.assertIn("Formal Grammar (EBNF)", full)
@@ -161,6 +220,35 @@ class BuildTest(unittest.TestCase):
         self.assertIn("docs/overview.html#fixture", targets)
         self.assertIn("docs/overview.html#simulation", targets)
         self.assertIn("docs/overview.html#shop", targets)
+
+        glossary = (docs / "glossary.html").read_text()
+        for label in ("Extractor", "Fact", "Metamodel", "Binder", "Invariant", "Verdict", "Blind spot"):
+            self.assertIn(f"<dt>{label}</dt>", glossary)
+        for term in ("site_name", "app/users/service.py:5", "py.Dependency", "Layers.Query",
+                     "arch.queries_in_db", "arch.module_imports", "BASELINED", "NO_EVIDENCE"):
+            self.assertIn(term, glossary)
+        reference = (docs / "glossary-reference.html").read_text()
+        rows = re.findall(r"<tr>(<td.*?</td>)</tr>", reference)
+        self.assertGreaterEqual(len(rows), 49)
+        for row in rows:
+            self.assertEqual(len(re.findall(r"<td[^>]*>.+?</td>", row)), 3)
+        for term in ("Fingerprint", "app/users/service.py:Query:execute:1", "declarative_exact", "planned"):
+            self.assertIn(term, reference)
+
+        architecture = (docs / "architecture.html").read_text()
+        for level in ("l0", "l1", "l2"):
+            self.assertIn(f"docs/architecture.html#{level}", targets)
+        visible = html.unescape(re.sub(r"</?span[^>]*>", "", architecture))
+        for term in ("app/users/service.py:5", "arch.queries_in_db", "arch.module_imports",
+                     "siv --project policy verify --strict", "siv verify --strict",
+                     "siv run --l1 --strict-coverage", "siv test-l2 policy", "siv test-l2 extractor",
+                     "L2 CERTIFIED · policy", "L2 FAILED · extractor"):
+            self.assertIn(term, visible)
+        fixture = visible.split('data-lang="jsonl"', 1)[1].split("<code>", 1)[1].split("</code>", 1)[0]
+        header, dependency, query = map(json.loads, fixture.splitlines())
+        self.assertEqual(header, {"kind": "header", "schema_version": 1})
+        self.assertEqual((dependency["type"], dependency["line"]), ("py.Dependency", 1))
+        self.assertEqual((query["type"], query["line"], query["attrs"]["layer"]), ("py.Query", 5, "service"))
 
         # Both inputs must stay live, without reading the previous output.
         self.put("docs/glossary.md", "# Glossary\n\n## New section\n\n" + MARK, track=True)
@@ -199,20 +287,52 @@ class BuildTest(unittest.TestCase):
         index.write_bytes(b"window.SIV_INDEX=[;")
         self.assertIn("invalid packaged search index", build.check(site, artifact))
 
+    def test_landing_matches_readme_and_python_example(self):
+        self.ok("--docs-only", "--check")
+        landing = (self.dist / "index.html").read_text()
+        readme = (self.root / "README.md").read_text()
+        headline = re.search(r'<h1 align="center">(.+?)</h1>', readme)[1]
+        subtitle = re.search(r'<p align="center"><strong>([^<]+)</strong>', readme)[1]
+        self.assertIn(f'<h1 id="headline">{headline}</h1>', landing)
+        self.assertIn(subtitle, landing)
+        self.assertIn('src="docs/assets/siv-logo.svg"', readme)
+        banner = (self.root / "docs/assets/siv-logo.svg").read_text()
+        strands = r'pathLength="1000" d="([^"]+)"'
+        inputs = re.findall(strands, landing)
+        self.assertEqual(len(inputs), 7)
+        self.assertEqual(inputs, re.findall(strands, banner))
+        mark = (self.root / "site/assets/icon.svg").read_text().split("</title>")[1].split("</svg>")[0]
+        self.assertIn(mark, banner)
+        self.assertIn("prefers-reduced-motion: no-preference", banner)
+        example = self.root / "examples/python-layers"
+        self.assertIn("conn.execute(", (example / "app/users/service.py").read_text().splitlines()[4])
+        self.assertIn("find_user(conn, user_id)", (example / "fixed/service.py").read_text())
+        for term in ("app/users/service.py:5", "find_user()", "Extract", "Map", "Evaluate"):
+            self.assertIn(term, landing)
+            self.assertIn(term, (self.dist / "docs/index.html").read_text())
+
     def test_docs_only_links_and_scope(self):
         self.ok("--docs-only", "--check")
         self.assertFalse((self.dist / "source").exists())
         files = [p for p in self.dist.rglob("*") if p.is_file()]
-        self.assertEqual(len(files), 54)
-        self.assertEqual(len(list(self.dist.rglob("*.html"))), 48)
+        self.assertEqual(len(files), 44)
+        self.assertEqual(len(list(self.dist.rglob("*.html"))), 38)
         self.assertTrue((self.dist / "assets/repo/docs/assets/inventory-sync.png").is_file())
         pages = "\n".join(p.read_text() for p in files if p.suffix == ".html")
+        self.assertFalse(list(self.dist.rglob("adr-*.html")))
+        self.assertNotRegex(pages, r"(?i)\badr[-/]\d+|design decisions")
+        self.assertNotIn("docs/adr", (self.dist / "assets/search-index.js").read_text())
+        for term in ("orderdesk.adapters.sql_repo", "arch.layer_isolation", "arch.forbidden_external_imports"):
+            self.assertIn(term, (self.dist / "docs/rules-code.html").read_text())
+        self.assertIn("arch.queries_in_db", pages)
+        self.assertIn("app/users/service.py:5", pages)
+        self.assertIn("arch.module_imports", pages)
         self.assertNotIn("The manifest declares", pages)
         self.assertNotIn("installs nothing", pages)
         self.assertNotIn("simulated flow", pages.lower())
         links = re.findall(r'href="https://github[.]com/matrujillo10/siv/(blob|tree)/main/([^"]+)"', pages)
-        self.assertEqual((len(links), len(set(links))), (108, 78))
-        self.assertEqual(sum(kind == "tree" for kind, _ in links), 17)
+        self.assertEqual((len(links), len(set(links))), (109, 79))
+        self.assertEqual(sum(kind == "tree" for kind, _ in links), 18)
         self.assertIn(("blob", ".github/workflows/ci.yml"), links)
         for kind, path in links:
             target = self.root / path
@@ -282,7 +402,7 @@ class BuildTest(unittest.TestCase):
         guide.symlink_to(self.outside / "local.html")
         self.stopped("symbolic link")
         guide.unlink()
-        self.put(path, text.replace(":5-9|", ":5-9999|"))
+        self.put(path, text.replace(":2-5|", ":2-9999|"))
         self.stopped("invalid line range")
         self.put(path, text + '<a href="repo:private/notes.md">Notes</a>')
         self.stopped("not a tracked path")
