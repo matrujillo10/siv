@@ -30,7 +30,22 @@ use thiserror::Error;
 /// * `2`: Back-ends receive the least-privilege input computed from the rule (ADR-005
 ///   amendment 3). A Back-end certified on the wider v1 input was certified on a different input
 ///   contract, so its artifact must not carry over.
-pub const CERTIFICATION_FORMAT_VERSION: u32 = 2;
+/// * `3`: bind the workspace dependency lock as well. In particular, a certification
+///   from Wasmtime 27 must not transfer to Wasmtime 36 under the same SIV version.
+///   Still bump this format or SIV's version for semantic changes outside the lock.
+/// * `4`: Apple Silicon uses the Pulley interpreter. Keep this boundary even
+///   when both SIV version and dependency lock match a native JIT build.
+pub const CERTIFICATION_FORMAT_VERSION: u32 =
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        4
+    } else {
+        3
+    };
+
+fn lock_digest() -> &'static str {
+    static DIGEST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    DIGEST.get_or_init(|| sha256_hex(include_bytes!("../../../Cargo.lock")))
+}
 
 /// Project-relative directory holding certification artifacts.
 pub const CERTIFICATION_CACHE_SUBDIR: &str = ".siv/cache/l2";
@@ -89,6 +104,8 @@ pub struct CertificationInputs {
     pub format_version: u32,
     /// `siv` version that produced the certification (engine semantics may change between releases).
     pub siv_version: String,
+    /// SHA-256 of the build's workspace Cargo.lock. No lockfile needed at runtime.
+    pub lock_digest: String,
     /// Dotted rule name the Back-end is attached to.
     pub rule: String,
     pub rule_kind: RuleKind,
@@ -151,6 +168,7 @@ impl CertificationInputs {
         Ok(Self {
             format_version: CERTIFICATION_FORMAT_VERSION,
             siv_version: env!("CARGO_PKG_VERSION").to_string(),
+            lock_digest: lock_digest().to_owned(),
             rule: subject.name().to_string(),
             rule_kind,
             backend_id: manifest.id.clone(),
@@ -825,6 +843,38 @@ mod tests {
     }
 
     #[test]
+    fn old_engine_or_different_dependency_lock_requires_recertification() {
+        let proj = tmp("proj_engine");
+        let d = backend_dir("engine");
+        let r = rule(CoreFormula::BoolLit(true), &[]);
+        let subject = RuleSubject::Formal(&r);
+        let inputs = CertificationInputs::compute(&d, &manifest(), subject, &env()).unwrap();
+        let resolve = || resolve_backend_tier(&proj, &d, &manifest(), subject, &env());
+        let current = artifact_path(&proj, &inputs.key());
+        let mut other = inputs.clone();
+        other.lock_digest = sha256_hex(b"different dependency resolution");
+        assert_ne!(other.key(), inputs.key());
+        let art = CertificationArtifact::new(other, L2Tier::Differential).unwrap();
+        let path = write_artifact(&proj, &art).unwrap();
+        assert_eq!(resolve().tier, L2Tier::Uncertified);
+        fs::copy(path, &current).unwrap();
+        assert_eq!(resolve().tier, L2Tier::Uncertified);
+        // Even a v2 artifact moved to the new name must not confer a tier.
+        let mut legacy = serde_json::to_value(&art).unwrap();
+        legacy["format_version"] = 2.into();
+        legacy["inputs"]["format_version"] = 2.into();
+        legacy["inputs"]
+            .as_object_mut()
+            .unwrap()
+            .remove("lock_digest");
+        fs::write(&current, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(resolve().tier, L2Tier::Uncertified);
+        let valid = CertificationArtifact::new(inputs, L2Tier::Differential).unwrap();
+        write_artifact(&proj, &valid).unwrap();
+        assert_eq!(resolve().tier, L2Tier::Differential);
+    }
+
+    #[test]
     fn corrupt_or_tampered_artifacts_are_uncertified_with_warning() {
         let proj = tmp("proj_tamper");
         let d = backend_dir("tamper");
@@ -900,7 +950,9 @@ mod tests {
             CertificationInputs::compute(&d, &manifest(), RuleSubject::Formal(&r), &env()).unwrap();
         let art = CertificationArtifact::new(inputs, L2Tier::Empirical).unwrap();
         let v = serde_json::to_value(&art).unwrap();
-        assert_eq!(v["format_version"], 2);
+        assert_eq!(v["format_version"], CERTIFICATION_FORMAT_VERSION);
+        assert_eq!(v["inputs"]["lock_digest"], lock_digest());
+        assert_eq!(lock_digest().len(), 64);
         assert_eq!(v["tier"], "empirical");
         assert_eq!(v["key"].as_str().unwrap().len(), 64);
         for f in [

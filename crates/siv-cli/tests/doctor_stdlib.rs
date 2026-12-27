@@ -1,5 +1,5 @@
 //! `siv doctor` and the `siv-stdlib` extractors: detection from real files, whether the binaries
-//! are on `PATH` (with their `--version`), and the snippets it prints.
+//! are next to the host (with their `--version`), and the snippets it prints.
 
 use serde_json::Value;
 use std::fs;
@@ -15,7 +15,9 @@ fn siv_bin() -> PathBuf {
 fn extractor_dir() -> PathBuf {
     let dir = siv_bin().parent().unwrap().to_path_buf();
     let names = ["siv-extract-sql", "siv-extract-k8s", "siv-extract-scip"];
-    if names.iter().any(|n| !dir.join(n).is_file()) {
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let missing = |name: &&str| !dir.join(format!("{name}{suffix}")).is_file();
+    if names.iter().any(missing) {
         let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
             .args(["build", "--locked"])
             .args(names.iter().flat_map(|n| ["-p", n]))
@@ -40,7 +42,11 @@ fn project(tag: &str, files: &[(&str, &str)]) -> PathBuf {
 }
 
 fn doctor(root: &Path, path_env: &std::ffi::OsStr, json: bool) -> (String, Value) {
-    let mut cmd = Command::new(siv_bin());
+    doctor_at(&siv_bin(), root, path_env, json)
+}
+
+fn doctor_at(bin: &Path, root: &Path, path_env: &std::ffi::OsStr, json: bool) -> (String, Value) {
+    let mut cmd = Command::new(bin);
     cmd.arg("--project").arg(root);
     if json {
         cmd.args(["--format", "json"]);
@@ -86,8 +92,9 @@ fn full_project(tag: &str) -> PathBuf {
 #[test]
 fn json_recommends_the_stdlib_extractors_for_the_files_found_with_install_state() {
     let root = full_project("json");
-    // With the binaries on PATH: installed, with the version they report.
-    let (_, doc) = doctor(&root, &path_with(&extractor_dir()), true);
+    // The physical siblings are available even with no companions on PATH.
+    let dir = extractor_dir().canonicalize().unwrap();
+    let (_, doc) = doctor(&root, root.as_os_str(), true);
     let recs = doc["stdlib_recommendations"].as_array().unwrap();
     let by: std::collections::BTreeMap<&str, &Value> = recs
         .iter()
@@ -99,7 +106,12 @@ fn json_recommends_the_stdlib_extractors_for_the_files_found_with_install_state(
     );
     let version = format!("{} {}", "siv-extract-sql", env!("CARGO_PKG_VERSION"));
     let sql = by["siv-extract-sql"];
-    assert_eq!(sql["binary"]["installed"], true);
+    for (name, rec) in &by {
+        let expected = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        assert_eq!(rec["binary"]["path"], expected.to_str().unwrap());
+        assert_eq!(rec["binary"]["installed"], true);
+        assert!(rec["binary"]["warning"].is_null());
+    }
     assert_eq!(sql["binary"]["version"], version);
     assert_eq!(sql["targets"], serde_json::json!(["db/migrations"]));
     assert_eq!(sql["starter_ruleset"]["package"], "siv-stdlib-data");
@@ -133,15 +145,23 @@ fn json_recommends_the_stdlib_extractors_for_the_files_found_with_install_state(
     // The snippets are the manifests siv loads.
     let deps = sql["deps_toml"].as_str().unwrap();
     assert!(deps.contains("siv-extract-sql = { git = \""), "{deps}");
+    assert!(
+        deps.contains("rev = \"7d41069b83088aaa2e79d982f7b320c6c9892f4a\""),
+        "{deps}"
+    );
     assert!(deps.contains("subdir = \"stdlib/sql\""), "{deps}");
     let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
-fn a_binary_missing_from_path_is_reported_missing_with_the_install_commands() {
+fn missing_companions_are_reported_even_when_path_has_them() {
     let root = full_project("missing");
-    // A PATH without the stdlib binaries (and without cargo's bin dir).
-    let (human, doc) = doctor(&root, std::ffi::OsStr::new("/usr/bin:/bin"), true);
+    let bin = root.with_file_name(format!("siv isolated cli {}", std::process::id()));
+    fs::create_dir(&bin).unwrap();
+    let cli = bin.join(siv_bin().file_name().unwrap());
+    fs::copy(siv_bin(), &cli).unwrap();
+    let path = path_with(&extractor_dir());
+    let (human, doc) = doctor_at(&cli, &root, &path, true);
     for r in doc["stdlib_recommendations"].as_array().unwrap() {
         assert_eq!(r["binary"]["installed"], false, "{r}");
         assert!(r["binary"]["version"].is_null());
@@ -152,11 +172,12 @@ fn a_binary_missing_from_path_is_reported_missing_with_the_install_commands() {
             .map(|c| c.as_str().unwrap())
             .collect();
         assert!(
-            install[0].starts_with("cargo install --path <siv-repo>/stdlib/"),
+            install[0].contains("same revision and profile beside siv"),
             "{install:?}"
         );
         assert!(
-            install[1].starts_with("cargo install --git https://"),
+            install[1].contains("verified SIV bundle")
+                && !install.iter().any(|i| i.contains("--git")),
             "{install:?}"
         );
     }
@@ -168,10 +189,10 @@ fn a_binary_missing_from_path_is_reported_missing_with_the_install_commands() {
             .any(|m| m
                 .as_str()
                 .unwrap()
-                .starts_with("siv-extract-sql (siv-stdlib data): cargo install --git")),
+                .starts_with("siv-extract-sql (siv-stdlib data): Build siv-extract-sql")),
         "{human}"
     );
-    let (human, _) = doctor(&root, std::ffi::OsStr::new("/usr/bin:/bin"), false);
+    let (human, _) = doctor_at(&cli, &root, &path, false);
     assert!(
         human.contains("siv-stdlib extractors for what was found:"),
         "{human}"
@@ -182,13 +203,11 @@ fn a_binary_missing_from_path_is_reported_missing_with_the_install_commands() {
     );
     assert!(human.contains("-> siv-extract-sql  [MISSING]"), "{human}");
     assert!(
-        human.contains("cargo install --path <siv-repo>/stdlib/sql"),
+        human.contains("Build siv-extract-sql from the same revision and profile beside siv."),
         "{human}"
     );
     assert!(
-        human.contains(
-            "starter ruleset: siv-stdlib-data (stdlib/rulesets/data in the siv repository)"
-        ),
+        human.contains("starter ruleset: siv-stdlib-data (stdlib/rulesets/data)"),
         "{human}"
     );
     assert!(human.contains("targets = [\"db/migrations\"]"), "{human}");
@@ -196,6 +215,7 @@ fn a_binary_missing_from_path_is_reported_missing_with_the_install_commands() {
         human.contains("in CI: scip-go --output index.scip"),
         "{human}"
     );
+    fs::remove_dir_all(bin).unwrap();
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -235,4 +255,61 @@ fn the_scan_is_bounded_and_says_when_it_stopped() {
     let (human_text, _) = doctor(&root, std::ffi::OsStr::new("/usr/bin:/bin"), false);
     assert!(human_text.contains("STOPPED AT THE LIMIT"), "{human_text}");
     let _ = (human, fs::remove_dir_all(&root));
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_follows_the_cli_link_but_never_probes_a_redirected_companion() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = project("links", &[("db/schema.sql", "select 1;")]);
+    let prefix = root.join("Cellar A/libexec");
+    let bin = prefix.join("bin");
+    let other = root.join("other bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir(&other).unwrap();
+    for marker in ["BUILD.txt", "FILES.sha256"] {
+        fs::write(prefix.join(marker), "").unwrap();
+    }
+    fs::copy(siv_bin(), bin.join("siv")).unwrap();
+    let cli = other.join("siv");
+    symlink(bin.join("siv"), &cli).unwrap();
+    let name = "siv-extract-sql";
+    let trap = other.join(name);
+    let sentinel = root.join("probed");
+    fs::write(&trap, "#!/bin/sh\n: > \"$SIV_PROBE_MARKER\"\n").unwrap();
+    fs::set_permissions(&trap, fs::Permissions::from_mode(0o755)).unwrap();
+    let probe = || {
+        let out = Command::new(&cli)
+            .arg("--project")
+            .arg(&root)
+            .args(["--format", "json", "doctor"])
+            .env("SIV_PROBE_MARKER", &sentinel)
+            .env("PATH", &other)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(!sentinel.exists());
+        doc["stdlib_recommendations"][0].clone()
+    };
+    let sibling = bin.join(name);
+    symlink(&trap, &sibling).unwrap();
+    let bad = probe();
+    assert_eq!(bad["binary"]["installed"], false);
+    assert!(bad["binary"]["warning"].is_string());
+    fs::remove_file(&sibling).unwrap();
+    fs::copy(extractor_dir().join(name), &sibling).unwrap();
+    let good = probe();
+    assert_eq!(good["binary"]["installed"], true);
+    assert_eq!(
+        good["binary"]["path"],
+        sibling.canonicalize().unwrap().to_str().unwrap()
+    );
+    assert!(
+        good["deps_toml"]
+            .as_str()
+            .unwrap()
+            .contains("Cellar A/libexec/share/siv/stdlib/sql")
+    );
+    fs::remove_dir_all(root).unwrap();
 }

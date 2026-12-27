@@ -14,7 +14,7 @@ use wasmtime::{
     Caller, Config, Engine, Linker, Module, ResourceLimiter, Store, StoreLimits,
     StoreLimitsBuilder, Trap,
 };
-use wasmtime_wasi::pipe::{MemoryInputPipe, MemoryOutputPipe};
+use wasmtime_wasi::p2::pipe::{MemoryInputPipe, MemoryOutputPipe};
 use wasmtime_wasi::preview1::{self, WasiP1Ctx};
 use wasmtime_wasi::{Deterministic, HostMonotonicClock, HostWallClock, WasiCtxBuilder};
 
@@ -47,7 +47,10 @@ const DETERMINISTIC_INSECURE_SEED: u128 = 0x5349_565f_5741_5349_5f53_4545_445f_7
 pub const MODULE_CACHE_ENV: &str = "SIV_WASM_CACHE_DIR";
 const CACHE_MAGIC: &str = "SIV-CWASM-v1";
 /// Part of every cache key, next to the engine's own compatibility hash.
-const CACHE_KEY_VERSION: &str = "siv-runner/wasmtime-27/v1";
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const CACHE_KEY_VERSION: &str = "siv-runner/wasmtime-36.0.25/pulley64/v4";
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+const CACHE_KEY_VERSION: &str = "siv-runner/wasmtime-36.0.25/v3";
 
 /// Deterministic randomness: `random_get` returns the bytes `0, 1, 2, ..., 255, 0, 1, ...`, so a
 /// Back-end can neither depend on nor leak host entropy.
@@ -94,6 +97,8 @@ struct HostState {
 struct BackendLimiter {
     limits: StoreLimits,
     memory_limit_bytes: usize,
+    allocated: usize,
+    last_growth: usize,
     memory_exceeded: Option<(usize, usize)>,
 }
 
@@ -108,6 +113,8 @@ impl BackendLimiter {
                 .memories(MEMORIES_LIMIT)
                 .build(),
             memory_limit_bytes,
+            allocated: 0,
+            last_growth: 0,
             memory_exceeded: None,
         }
     }
@@ -120,17 +127,27 @@ impl ResourceLimiter for BackendLimiter {
         desired: usize,
         maximum: Option<usize>,
     ) -> wasmtime::Result<bool> {
-        if desired > self.memory_limit_bytes {
-            self.memory_exceeded.get_or_insert((desired, current));
+        // Wasmtime supplies per-memory sizes. Charge only the delta, including
+        // initial allocations. On failure it synchronously calls memory_grow_failed.
+        let delta = desired.saturating_sub(current);
+        let total = self.allocated.saturating_add(delta);
+        if total > self.memory_limit_bytes {
+            self.memory_exceeded.get_or_insert((total, self.allocated));
             return Err(wasmtime::Error::msg(format!(
-                "memory limit exceeded: growing linear memory to {desired} bytes (limit {} bytes)",
+                "memory limit exceeded: growing aggregate linear memory to {total} bytes (limit {} bytes)",
                 self.memory_limit_bytes
             )));
         }
-        self.limits.memory_growing(current, desired, maximum)
+        let allowed = self.limits.memory_growing(current, desired, maximum)?;
+        if allowed {
+            self.last_growth = delta;
+            self.allocated = total;
+        }
+        Ok(allowed)
     }
 
     fn memory_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.allocated -= std::mem::take(&mut self.last_growth);
         self.limits.memory_grow_failed(error)
     }
 
@@ -535,6 +552,12 @@ fn shared_engine() -> Result<&'static SharedEngine, String> {
 
 fn new_engine() -> wasmtime::Result<Engine> {
     let mut cfg = Config::new();
+    // Apple Silicon hardened runtime forbids unsigned native JIT pages.
+    // Compile to interpreted bytecode, with no fallback to native code.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    cfg.target("pulley64")?;
+    // Wasmtime 36 does not invoke ResourceLimiter for shared memories.
+    cfg.wasm_threads(false);
     cfg.epoch_interruption(true);
     // Floating-point NaN payloads are otherwise platform dependent.
     cfg.cranelift_nan_canonicalization(true);
@@ -546,15 +569,16 @@ fn new_engine() -> wasmtime::Result<Engine> {
 /// The cache holds `Module::serialize` output keyed by the SHA-256 of the module file, the
 /// engine's compile-compatibility hash and a version tag. Every entry carries the SHA-256 of its
 /// payload, which is verified **before** the native code is deserialized; a missing, truncated,
-/// corrupted, foreign or version-mismatched entry is ignored and the module is recompiled (and
-/// the entry rewritten). Cache I/O failures never fail the run.
+/// corrupted or engine-incompatible entry is ignored and the module is recompiled. The cache
+/// must be trusted: a valid digest does not bind the payload to the intended module.
+/// Cache I/O failures never fail the run.
 fn load_module(
     engine: &Engine,
     wasm_path: &Path,
     cache_dir: Option<&Path>,
 ) -> std::result::Result<Module, String> {
     let bytes = std::fs::read(wasm_path).map_err(|e| e.to_string())?;
-    let Some(dir) = cache_dir else {
+    let Some(dir) = cache_dir.filter(|d| private_cache_dir(d)) else {
         return Module::new(engine, &bytes).map_err(|e| format!("{e:#}"));
     };
 
@@ -578,8 +602,83 @@ fn cache_key(engine: &Engine, module_bytes: &[u8]) -> String {
     sha256_hex(&material)
 }
 
+// Cached modules are native code. Reject symlink components and directories
+// writable by other accounts. A sticky root-owned ancestor such as /tmp is
+// acceptable only with an owned, private cache below it. The caller must still
+// choose a trusted location, never a checkout or a restored third-party cache.
+#[cfg(unix)]
+fn private_cache_dir(dir: &Path) -> bool {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    use std::path::Component;
+    // SAFETY: geteuid has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    if !dir.is_absolute() || dir.parent().is_none() {
+        return false;
+    }
+    let mut path = PathBuf::new();
+    for part in dir.components() {
+        if !matches!(part, Component::RootDir | Component::Normal(_)) {
+            return false;
+        }
+        path.push(part);
+        if let Err(e) = path.symlink_metadata() {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return false;
+            }
+            let _ = std::fs::DirBuilder::new().mode(0o700).create(&path);
+        }
+        let Ok(meta) = path.symlink_metadata() else {
+            return false;
+        };
+        if !meta.is_dir() || (meta.uid() != uid && meta.uid() != 0) {
+            return false;
+        }
+        if path == dir {
+            return meta.uid() == uid && meta.mode() & 0o077 == 0;
+        }
+        if meta.mode() & 0o022 != 0 && !(meta.uid() == 0 && meta.mode() & 0o1000 != 0) {
+            return false;
+        }
+    }
+    false
+}
+
+#[cfg(not(unix))]
+fn private_cache_dir(_: &Path) -> bool {
+    // No ownership/ACL policy for this platform. Compile from source.
+    false
+}
+
+#[cfg(unix)]
+fn private_cache_bytes(entry: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(entry)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    // SAFETY: geteuid has no preconditions.
+    if !meta.is_file()
+        || meta.uid() != unsafe { libc::geteuid() }
+        || meta.nlink() != 1
+        || meta.mode() & 0o077 != 0
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+#[cfg(not(unix))]
+fn private_cache_bytes(_: &Path) -> Option<Vec<u8>> {
+    None
+}
+
 fn read_cache_entry(engine: &Engine, entry: &Path) -> Option<Module> {
-    let raw = std::fs::read(entry).ok()?;
+    let raw = private_cache_bytes(entry)?;
     let split = raw.iter().position(|b| *b == b'\n')?;
     let header = std::str::from_utf8(&raw[..split]).ok()?;
     let payload = &raw[split + 1..];
@@ -587,16 +686,15 @@ fn read_cache_entry(engine: &Engine, entry: &Path) -> Option<Module> {
     if digest != sha256_hex(payload) {
         return None;
     }
-    // SAFETY: `payload` is byte-for-byte what `Module::serialize` produced for this module and
-    // engine configuration (key = module hash + compile-compatibility hash, payload hash checked
-    // above), in a per-user directory a repository cannot write to (see `WasmRunOptions::from_env`);
-    // `deserialize` additionally rejects a different wasmtime version or engine configuration.
+    // SAFETY: this assumes a trusted, private user cache populated only by this
+    // runner. The digest detects corruption, not deliberate changes by its owner.
+    // Wasmtime also checks engine compatibility before loading native code.
     unsafe { Module::deserialize(engine, payload).ok() }
 }
 
 fn write_cache_entry(dir: &Path, entry: &Path, serialized: &[u8]) {
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-    if std::fs::create_dir_all(dir).is_err() {
+    if !private_cache_dir(dir) {
         return;
     }
     let mut content = format!("{CACHE_MAGIC} sha256={}\n", sha256_hex(serialized)).into_bytes();
@@ -607,7 +705,15 @@ fn write_cache_entry(dir: &Path, entry: &Path, serialized: &[u8]) {
         std::process::id(),
         TMP_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
-    if std::fs::write(&tmp, &content).is_err() || std::fs::rename(&tmp, entry).is_err() {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let Ok(mut file) = options.open(&tmp) else {
+        return;
+    };
+    if file.write_all(&content).is_err() || std::fs::rename(&tmp, entry).is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
 }
@@ -883,7 +989,12 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        d
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        d.canonicalize().unwrap()
     }
 
     fn manifest() -> BackendManifest {
@@ -930,6 +1041,47 @@ mod tests {
         let mut v = format!("{CACHE_MAGIC} sha256={}\n", sha256_hex(serialized)).into_bytes();
         v.extend_from_slice(serialized);
         v
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_cache_requires_private_directories_and_regular_private_files() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = scratch("private");
+        let cache = dir.join("cache");
+        let mode = |p: &Path| p.metadata().unwrap().permissions().mode() & 0o777;
+        std::fs::write(dir.join("b.wat"), wat_emitting(PASS_OUT)).unwrap();
+        assert_eq!(run(&dir, &cache).status, VerdictStatus::Pass);
+        let file = only_entry(&cache);
+        assert_eq!(mode(&cache), 0o700);
+        assert_eq!(mode(&file), 0o600);
+        let bytes = std::fs::read(&file).unwrap();
+        let alias = dir.join("alias");
+        symlink(&cache, &alias).unwrap();
+        assert!(!private_cache_dir(&alias));
+        assert!(!private_cache_dir(&alias.join("nested")));
+        assert!(!cache.join("nested").exists());
+        assert!(!private_cache_dir(Path::new("relative")));
+        let engine = new_engine().unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(read_cache_entry(&engine, &file).is_none());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let other = dir.join("other");
+        std::fs::hard_link(&file, &other).unwrap();
+        assert!(read_cache_entry(&engine, &file).is_none());
+        std::fs::remove_file(&file).unwrap();
+        symlink(&other, &file).unwrap();
+        assert!(read_cache_entry(&engine, &file).is_none());
+        assert_eq!(run(&dir, &cache).status, VerdictStatus::Pass);
+        assert_eq!(std::fs::read(&other).unwrap(), bytes);
+        assert!(!file.is_symlink());
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(!private_cache_dir(&cache));
+        assert!(!private_cache_dir(&cache.join("subdir")));
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(run(&dir, &cache).status, VerdictStatus::Pass);
+        assert!(!file.exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1002,6 +1154,12 @@ mod tests {
         std::fs::write(&blocker, b"x").unwrap();
         assert_eq!(run(&dir, &blocker).status, VerdictStatus::Pass);
         assert_eq!(run(&dir, &blocker.join("sub")).status, VerdictStatus::Pass);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn apple_silicon_engine_is_interpreted() {
+        assert!(new_engine().unwrap().is_pulley());
     }
 
     #[test]

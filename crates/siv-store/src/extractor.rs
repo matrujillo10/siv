@@ -28,7 +28,8 @@ const EXTRACTOR_STDERR_EXCERPT: usize = 4096;
 /// Covers both `directory` and `per_file` automatic scopes: historical pre-generation hosts could
 /// leave a valid `content_hash` with incomplete facts after pruning a nested `directory` target
 /// or with duplicated relations / incomplete facts after duplicate or equivalent `per_file`
-/// targets.
+/// targets. Generation 3 also retires plans from hosts that could fingerprint one executable
+/// and run another by name, or expose a different `argv[0]` to custom tools.
 ///
 /// Bump this generation — rather than [`crate::CACHE_SCHEMA_VERSION`], whose rebuild drops all
 /// tables including manual `siv ingest` facts — whenever host-side scope selection, target
@@ -37,7 +38,7 @@ const EXTRACTOR_STDERR_EXCERPT: usize = 4096;
 /// and committed atomically together with the refreshed facts inside `replace_scopes_and_prune`,
 /// manual (`extractor_version = 'manual'`) scopes are untouched, and subsequent runs on the same
 /// host generation get normal warm cache hits.
-pub const HOST_CACHE_SEMANTICS_GENERATION: &str = "host_cache_semantics/v2";
+pub const HOST_CACHE_SEMANTICS_GENERATION: &str = "host_cache_semantics/v3";
 
 #[derive(Debug, Clone, Default)]
 pub struct ExtractorRunStats {
@@ -54,6 +55,7 @@ pub struct ExtractorRunStats {
 /// or modifying `.siv/cache/facts.db`.
 #[derive(Debug, Clone)]
 pub struct PreparedExtractor {
+    program: PreparedProgram,
     extractor_dir: PathBuf,
     manifest: ExtractorManifest,
     runtime_cfg: ExtractorRuntimeConfig,
@@ -147,9 +149,9 @@ pub fn prepare_cli_extractor(
     let project_root_ref = project_root.as_path();
 
     let extractor_id = &manifest.package.name;
-    // The environment policy is shared by the PATH lookup behind the fingerprint and the spawn.
+    // Lookup and spawn share the environment policy. Only preflight selects the program.
     let env_policy = EnvPolicy::default().pass(runtime_cfg.pass_env.iter().cloned());
-    let code_hash = compute_extractor_fingerprint(
+    let (code_hash, program) = compute_extractor_fingerprint(
         extractor_id,
         extractor_dir,
         &manifest.extractor.command,
@@ -271,6 +273,7 @@ pub fn prepare_cli_extractor(
     }
 
     Ok(PreparedExtractor {
+        program,
         extractor_dir: extractor_dir.to_path_buf(),
         manifest: manifest.clone(),
         runtime_cfg: runtime_cfg.clone(),
@@ -287,6 +290,7 @@ pub fn execute_prepared_extractor(
     no_cache: bool,
 ) -> Result<ExtractorRunStats> {
     let PreparedExtractor {
+        program,
         extractor_dir,
         manifest,
         runtime_cfg,
@@ -372,7 +376,7 @@ pub fn execute_prepared_extractor(
         }
     }
     let timeout_ms = runtime_cfg.timeout_ms.max(1);
-    let spec = SubprocessSpec::new(&manifest.extractor.command[0], args)
+    let spec = SubprocessSpec::new(program.path.as_os_str(), args)
         .cwd(project_root)
         .stdin(serde_json::to_vec(&input_payload).unwrap_or_default())
         .timeout(Duration::from_millis(timeout_ms))
@@ -380,6 +384,7 @@ pub fn execute_prepared_extractor(
         .address_space_limit(AddressSpaceLimit::from_mb(runtime_cfg.memory_limit_mb));
     let max_stdout = spec.max_stdout_bytes;
 
+    program.revalidate()?;
     let output = run_subprocess(&spec).map_err(|e| launch_error(extractor_id, e))?;
 
     if output.timed_out {
@@ -700,7 +705,7 @@ fn has_parent_traversal(path: &str) -> bool {
 ///   plus any local script referenced in `command`, so editing any extractor source or helper
 ///   file invalidates cached facts automatically (ADR-012);
 /// * the executable `command[0]` resolves to, found exactly as the spawn will find it (see
-///   [`program_identity`]), so upgrading `siv-extract-sql`, its bundled parser, or the
+///   [`PreparedProgram`]), so upgrading `siv-extract-sql`, its bundled parser, or the
 ///   `python3` that runs a script invalidates cached facts too;
 /// * a non-empty `options` table, through its canonical serialization (sorted keys), so changing
 ///   any option re-extracts every scope while key order in `runtime.toml` is irrelevant; empty
@@ -715,31 +720,30 @@ fn compute_extractor_fingerprint(
     project_root: &Path,
     env: &EnvPolicy,
     skip_program_hash: bool,
-) -> Result<String> {
+) -> Result<(String, PreparedProgram)> {
     let referenced: Vec<PathBuf> = command.iter().map(|a| extractor_dir.join(a)).collect();
     let code = fingerprint_package_dir(extractor_dir, &referenced)?;
-    let program = if skip_program_hash {
-        // Only the hash is skipped: a missing program must still fail before SQLite is opened.
-        resolve_extractor_program(extractor_id, &command[0], project_root, env)?;
-        "program\0<uncached>".to_string()
-    } else {
-        program_identity(extractor_id, &command[0], project_root, env)?
+    let name = &command[0];
+    let program = prepare_program(extractor_id, name, project_root, env, skip_program_hash)?;
+    let identity = match &program.digest {
+        Some(hash) => format!("program\0{name}\0{hash}"),
+        None => "program\0<uncached>".to_string(),
     };
-    let code = combine_hashes(&code, &program);
+    let code = combine_hashes(&code, &identity);
     if options.is_empty() {
-        return Ok(code);
+        return Ok((code, program));
     }
     let mut canonical = String::new();
     write_canonical_json(&serde_json::Value::Object(options.clone()), &mut canonical);
-    Ok(combine_hashes(&code, &format!("options\0{canonical}")))
+    let code = combine_hashes(&code, &format!("options\0{canonical}"));
+    Ok((code, program))
 }
 
 /// Identity of the program an extractor runs: `command[0]` as written plus the SHA-256 of the
 /// bytes of the file it resolves to.
 ///
-/// Resolution is [`siv_process::resolve_program`]: the same `PATH` the child receives, relative
-/// entries and relative program names against the project root (the child's working directory),
-/// first executable match, then symlinks are followed to the real file.
+/// Keep the absolute invocation path too. Executing the canonical target directly
+/// can break virtual environments and multi-call binaries.
 ///
 /// The content is hashed rather than `(path, size, mtime)`: package managers and `cp -p`
 /// preserve mtimes, a same-size rebuild (`sqlparser` patch release, a recompiled extractor) keeps
@@ -753,29 +757,140 @@ fn compute_extractor_fingerprint(
 /// Not covered, by design: shared libraries and data the executable loads (`libpython`, the
 /// Python standard library, a `#!` interpreter named inside a script). Bump the package version
 /// or an option when only those change.
-fn program_identity(
-    extractor_id: &str,
-    program: &str,
-    project_root: &Path,
-    env: &EnvPolicy,
-) -> Result<String> {
-    let resolved = resolve_extractor_program(extractor_id, program, project_root, env)?;
-    let real = resolved.canonicalize().unwrap_or(resolved);
-    let digest = hash_file_streaming(&real)?;
-    Ok(format!("program\0{program}\0{digest}"))
+#[derive(Debug, Clone)]
+struct PreparedProgram {
+    path: PathBuf,
+    target: PathBuf,
+    digest: Option<String>,
 }
 
-/// Finds the file the spawn will execute, or fails with the error the spawn would report.
-fn resolve_extractor_program(
+impl PreparedProgram {
+    // A path check cannot exclude replacement between this check and exec.
+    fn revalidate(&self) -> Result<()> {
+        let changed = || StoreError::Io {
+            path: self.path.clone(),
+            source: std::io::Error::other("extractor program changed since preflight"),
+        };
+        if physical_target(&self.path)? != self.target {
+            return Err(changed());
+        }
+        if let Some(expected) = &self.digest
+            && hash_file_streaming(&self.target)? != *expected
+        {
+            return Err(changed());
+        }
+        Ok(())
+    }
+}
+
+fn physical_target(path: &Path) -> Result<PathBuf> {
+    path.canonicalize().map_err(|source| StoreError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// Physical directory of the host, shared by all extractor plans and doctor.
+/// Resolve an external launcher symlink once, even if a package manager later moves it.
+pub fn extractor_bin_dir() -> Option<&'static Path> {
+    use std::sync::OnceLock;
+    static EXE: OnceLock<Option<PathBuf>> = OnceLock::new();
+    EXE.get_or_init(|| std::env::current_exe().ok()?.canonicalize().ok())
+        .as_deref()?
+        .parent()
+}
+
+fn companion_name(program: &str) -> Option<&'static str> {
+    ["siv-extract-sql", "siv-extract-k8s", "siv-extract-scip"]
+        .into_iter()
+        .find(|name| {
+            program == *name
+                || (cfg!(windows)
+                    && (program.eq_ignore_ascii_case(name)
+                        || program.eq_ignore_ascii_case(&format!("{name}.exe"))))
+        })
+}
+
+/// Only the three bare companion commands are installation-relative. The resolved
+/// sibling must be a real executable, even in a source build with no bundle markers.
+pub fn resolve_stdlib_program(program: &str) -> Result<PathBuf> {
+    let invalid = |path: &Path, reason: &'static str| StoreError::Io {
+        path: path.to_path_buf(),
+        source: std::io::Error::other(reason),
+    };
+    let name = companion_name(program)
+        .ok_or_else(|| invalid(Path::new(program), "unknown stdlib extractor"))?;
+    let dir = extractor_bin_dir()
+        .ok_or_else(|| invalid(Path::new(program), "cannot locate the SIV executable"))?;
+    let path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let metadata = path.symlink_metadata().map_err(|source| StoreError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    if !metadata.is_file() || physical_target(&path)? != path {
+        return Err(invalid(
+            &path,
+            "expected a regular SIV companion, not a link",
+        ));
+    }
+    let spec = SubprocessSpec::new(path.as_os_str(), Vec::<&str>::new());
+    let found = resolve_program(&spec).map_err(|e| launch_error(name, e))?;
+    if found != path {
+        return Err(invalid(&path, "unexpected SIV companion path"));
+    }
+    Ok(path)
+}
+
+// Drive-relative and root-relative Windows paths depend on implicit drive state.
+#[cfg(windows)]
+fn validate_windows_command(path: &Path) -> Result<()> {
+    use std::path::Component;
+    if !path.is_absolute()
+        && (path.has_root() || matches!(path.components().next(), Some(Component::Prefix(_))))
+    {
+        return Err(StoreError::Io {
+            path: path.to_path_buf(),
+            source: std::io::Error::other("use a fully qualified or project-relative program"),
+        });
+    }
+    Ok(())
+}
+
+fn prepare_program(
     extractor_id: &str,
-    program: &str,
+    name: &str,
     project_root: &Path,
     env: &EnvPolicy,
-) -> Result<PathBuf> {
-    let spec = SubprocessSpec::new(program, Vec::<std::ffi::OsString>::new())
-        .cwd(project_root)
-        .env(env.clone());
-    resolve_program(&spec).map_err(|e| launch_error(extractor_id, e))
+    skip_hash: bool,
+) -> Result<PreparedProgram> {
+    let (path, target) = if companion_name(name).is_some() {
+        let path = resolve_stdlib_program(name)?;
+        (path.clone(), path)
+    } else {
+        // Explicit paths and custom commands retain the child's cwd and PATH policy.
+        #[cfg(windows)]
+        validate_windows_command(Path::new(name))?;
+        let spec = SubprocessSpec::new(name, Vec::<&str>::new())
+            .cwd(project_root)
+            .env(env.clone());
+        let path = resolve_program(&spec).map_err(|e| launch_error(extractor_id, e))?;
+        if !path.is_absolute() {
+            return Err(StoreError::Io {
+                path,
+                source: std::io::Error::other("expected an absolute extractor path"),
+            });
+        }
+        let target = physical_target(&path)?;
+        (path, target)
+    };
+    let digest = (!skip_hash)
+        .then(|| hash_file_streaming(&target))
+        .transpose()?;
+    Ok(PreparedProgram {
+        path,
+        target,
+        digest,
+    })
 }
 
 /// SHA-256 of a file's bytes without holding the file in memory (executables are large).
@@ -918,7 +1033,7 @@ fn prepared_scopes_invalidate_real_pre_generation_keys() {
                       "file_patterns": ["**/lib.rs"]}
     }))
     .unwrap();
-    let code = compute_extractor_fingerprint(
+    let (code, _) = compute_extractor_fingerprint(
         &manifest.package.name,
         &ext,
         &manifest.extractor.command,
@@ -947,5 +1062,36 @@ fn prepared_scopes_invalidate_real_pre_generation_keys() {
         assert_eq!(prepared.active_scope_keys(), [key]);
         assert_eq!(prepared.scopes[0].3.as_slice(), std::slice::from_ref(&file));
         assert_ne!(prepared.scopes[0].2, combine_hashes(&legacy, &raw), "{key}");
+        let scope = match manifest.extractor.cache_scope {
+            CacheScope::Directory => "directory",
+            CacheScope::PerFile => "per_file",
+        };
+        let v2 = combine_hashes(&legacy, &format!("host_cache_semantics/v2\0{scope}"));
+        assert_ne!(prepared.scopes[0].2, combine_hashes(&v2, &raw), "{key}");
+    }
+}
+
+#[test]
+fn companion_commands_are_exact_names_and_never_paths() {
+    for name in ["siv-extract-sql", "siv-extract-k8s", "siv-extract-scip"] {
+        assert_eq!(companion_name(name), Some(name));
+        assert_eq!(companion_name(&format!("./{name}")), None);
+        assert_eq!(companion_name(&format!("/opt/SIV bin/{name}")), None);
+        assert_eq!(companion_name(&format!(r"C:\SIV bin\{name}.exe")), None);
+        assert_eq!(companion_name(&format!(r"\\server\bin\{name}.exe")), None);
+        assert_eq!(companion_name(&format!("{name}.cmd")), None);
+        assert_eq!(
+            companion_name(&format!("{name}.EXE")),
+            cfg!(windows).then_some(name)
+        );
+    }
+    assert_eq!(companion_name("siv-extract-custom"), None);
+    #[cfg(windows)]
+    {
+        assert!(validate_windows_command(Path::new(r"C:tool.exe")).is_err());
+        assert!(validate_windows_command(Path::new(r"\bin\tool.exe")).is_err());
+        assert!(validate_windows_command(Path::new(r"C:\SIV bin\tool.exe")).is_ok());
+        assert!(validate_windows_command(Path::new(r"\\server\bin\tool.exe")).is_ok());
+        assert!(validate_windows_command(Path::new(r".\bin\tool.exe")).is_ok());
     }
 }

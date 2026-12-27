@@ -7,23 +7,27 @@
 //! the evidence it rests on; nothing is recommended for a surface the scan did not see.
 
 use super::scan::{CodeLang, Scan, is_ancestor, topmost_dirs};
-use super::{ToolSpec, ToolStatus, read_version, resolve_binary};
+use super::{ToolStatus, read_version};
 use serde::Serialize;
+use siv_store::extractor::{extractor_bin_dir, resolve_stdlib_program};
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// The siv repository, from the workspace `repository` field; the source of `--git` installs.
+/// The siv repository, from the workspace `repository` field; used only for the source-tree fallback.
 pub const REPOSITORY_URL: &str = env!("CARGO_PKG_REPOSITORY");
 
 /// Targets listed per recommendation; more are reported as a note, never silently dropped.
 const MAX_TARGETS: usize = 8;
 
-/// Whether `bin` is on `PATH` and what it reports for `--version`.
+/// Whether the companion is available beside the host and what it reports for `--version`.
 #[derive(Debug, Clone, Serialize)]
 pub struct BinaryStatus {
     pub name: String,
-    /// Found on `PATH`.
+    /// Resolved as a regular executable beside the host.
     pub installed: bool,
+    /// Failure to resolve a companion or verify its reported version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     pub path: Option<String>,
     /// First line of `--version`; `None` with `installed` means the binary did not answer
     /// `--version` (a build older than the flag).
@@ -58,7 +62,7 @@ pub struct StdlibRecommendation {
     pub detected: String,
     pub evidence: Vec<String>,
     pub binary: BinaryStatus,
-    /// Install commands, any one of which puts the binary on `PATH`.
+    /// Ordered setup hints. A binary bundle already includes the extractors.
     pub install: Vec<String>,
     /// Project-relative directories for `targets` in `siv/runtime.toml`.
     pub targets: Vec<String>,
@@ -75,8 +79,6 @@ pub struct StdlibRecommendation {
 struct Surface {
     surface: &'static str,
     package: &'static str,
-    /// The package's binary, as a one-element list for the `PATH` probe.
-    binary: &'static [&'static str],
     /// Directory of the extractor package in the siv repository.
     dir: &'static str,
 }
@@ -84,19 +86,16 @@ struct Surface {
 const DATA: Surface = Surface {
     surface: "data",
     package: "siv-extract-sql",
-    binary: &["siv-extract-sql"],
     dir: "stdlib/sql",
 };
 const INFRA: Surface = Surface {
     surface: "infra",
     package: "siv-extract-k8s",
-    binary: &["siv-extract-k8s"],
     dir: "stdlib/k8s",
 };
 const CODE: Surface = Surface {
     surface: "code",
     package: "siv-extract-scip",
-    binary: &["siv-extract-scip"],
     dir: "stdlib/scip",
 };
 
@@ -430,6 +429,21 @@ fn finish(
         ));
         targets.truncate(MAX_TARGETS);
     }
+    // Resolve relative to the actual executable, never to the scanned repository or PATH.
+    let bundle = extractor_bin_dir()
+        .and_then(Path::parent)
+        .filter(|dir| dir.join("BUILD.txt").is_file() && dir.join("FILES.sha256").is_file());
+    let install = if bundle.is_some() {
+        vec!["Restore the complete verified SIV bundle with matching executables in bin.".into()]
+    } else {
+        vec![
+            format!(
+                "Build {} from the same revision and profile beside siv.",
+                s.package
+            ),
+            "Alternatively, use a complete verified SIV bundle.".into(),
+        ]
+    };
     // In-repo (vendored, or this is the siv repository itself) packages are trusted by default;
     // a git dependency is external and must be trusted explicitly (ADR-012 amendment 3).
     let vendored = root.join(s.dir).join("siv.extractor.toml").is_file();
@@ -441,10 +455,24 @@ fn finish(
             ),
             false,
         )
-    } else {
+    } else if let Some(dir) = bundle {
+        let path = dir.join("share/siv").join(s.dir);
+        if !path.join("siv.extractor.toml").is_file() {
+            notes.push("Missing bundled metadata. Restore the complete verified archive before using this snippet.".into());
+        }
         (
             format!(
-                "[extractors]\n# Pin the dependency with `rev = \"<commit or tag>\"` for reproducible runs.\n{} = {{ git = \"{REPOSITORY_URL}\", subdir = \"{}\" }}\n",
+                "[extractors]\n{} = {{ path = {} }}\n",
+                s.package,
+                toml::Value::String(path.to_string_lossy().into_owned())
+            ),
+            true,
+        )
+    } else {
+        // Source builds can point at the reviewed metadata, never a moving branch.
+        (
+            format!(
+                "[extractors]\n{} = {{ git = \"{REPOSITORY_URL}\", rev = \"7d41069b83088aaa2e79d982f7b320c6c9892f4a\", subdir = \"{}\" }}\n",
                 s.package, s.dir
             ),
             true,
@@ -452,13 +480,13 @@ fn finish(
     };
     let target_list = targets
         .iter()
-        .map(|t| format!("\"{t}\""))
+        .map(|t| toml::Value::String(t.clone()).to_string())
         .collect::<Vec<_>>()
         .join(", ");
     let mut runtime_toml = format!("[extractors.{}]\ntargets = [{target_list}]\n", s.package);
     if trusted {
         runtime_toml.push_str(
-            "# External package (git dependency): it runs arbitrary code on your files. Review it, then trust it (ADR-012 amendment 3).\ntrusted = true\n",
+            "# External package: it runs arbitrary code on your files. Review it, then trust it (ADR-012 amendment 3).\ntrusted = true\n",
         );
     }
     StdlibRecommendation {
@@ -466,16 +494,21 @@ fn finish(
         extractor: s.package.to_string(),
         detected: detected.to_string(),
         evidence,
-        binary: probe_binary(s.package, s.binary),
-        install: vec![
-            format!("cargo install --path <siv-repo>/{}", s.dir),
-            format!("cargo install --git {REPOSITORY_URL} {}", s.package),
-        ],
+        binary: probe_binary(s.package),
+        install,
         targets,
         trusted_required: trusted,
         starter_ruleset: StarterRuleset {
             package: format!("siv-stdlib-{}", s.surface),
-            path: format!("stdlib/rulesets/{}", s.surface),
+            path: bundle.map_or_else(
+                || format!("stdlib/rulesets/{}", s.surface),
+                |dir| {
+                    dir.join("share/siv/stdlib/rulesets")
+                        .join(s.surface)
+                        .display()
+                        .to_string()
+                },
+            ),
         },
         indexers,
         deps_toml,
@@ -484,26 +517,26 @@ fn finish(
     }
 }
 
-/// `PATH` lookup + `--version` of a stdlib extractor binary, the way the host will find it.
-fn probe_binary(name: &'static str, binaries: &'static [&'static str]) -> BinaryStatus {
-    let spec = ToolSpec {
-        id: name,
-        rung: "stdlib",
-        languages: &[],
-        binaries,
-        version_args: &["--version"],
-        install_hint: "",
-        notes: None,
-    };
-    match resolve_binary(&spec) {
-        Some(p) => BinaryStatus {
+/// Probe only the executable that a standard manifest would run.
+fn probe_binary(name: &str) -> BinaryStatus {
+    match resolve_stdlib_program(name) {
+        Ok(path) => {
+            let version = read_version(&path, &["--version"]);
+            let expected = format!("{name} {}", env!("CARGO_PKG_VERSION"));
+            let warning = (version.as_deref() != Some(expected.as_str())).then(|| {
+                format!("Expected {expected}. Check the executables beside siv before running.")
+            });
+            BinaryStatus {
+                name: name.to_string(),
+                installed: true,
+                warning,
+                version,
+                path: Some(path.to_string_lossy().into_owned()),
+            }
+        }
+        Err(error) => BinaryStatus {
             name: name.to_string(),
-            installed: true,
-            version: read_version(&p, &["--version"]),
-            path: Some(p.to_string_lossy().into_owned()),
-        },
-        None => BinaryStatus {
-            name: name.to_string(),
+            warning: Some(error.to_string()),
             installed: false,
             path: None,
             version: None,
@@ -560,7 +593,7 @@ mod tests {
         assert_eq!(r.starter_ruleset.path, "stdlib/rulesets/data");
         assert!(r.trusted_required);
         assert!(r.deps_toml.contains(&format!(
-            "siv-extract-sql = {{ git = \"{REPOSITORY_URL}\", subdir = \"stdlib/sql\" }}"
+            "siv-extract-sql = {{ git = \"{REPOSITORY_URL}\", rev = \"7d41069b83088aaa2e79d982f7b320c6c9892f4a\", subdir = \"stdlib/sql\" }}"
         )));
         assert!(
             r.runtime_toml
@@ -570,13 +603,9 @@ mod tests {
         assert!(
             r.install
                 .iter()
-                .any(|c| c == "cargo install --path <siv-repo>/stdlib/sql")
+                .any(|c| c.contains("Build siv-extract-sql"))
         );
-        assert!(
-            r.install
-                .iter()
-                .any(|c| c == &format!("cargo install --git {REPOSITORY_URL} siv-extract-sql"))
-        );
+        assert!(r.install.iter().any(|c| c.contains("verified SIV bundle")));
         let _ = fs::remove_dir_all(&root);
     }
 

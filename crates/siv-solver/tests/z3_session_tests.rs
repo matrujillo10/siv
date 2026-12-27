@@ -235,6 +235,49 @@ fn analyzer_never_hangs_on_a_solver_that_never_answers() {
 }
 
 #[test]
+fn missing_explicit_solver_path_is_unavailable() {
+    let bin = fake_solver("absent_path", "#!/bin/sh\nexit 127\n");
+    std::fs::remove_file(&bin).unwrap();
+    let name = bin.to_str().unwrap();
+    let err = Z3Session::start(&cfg_for(name, 1000))
+        .err()
+        .expect("missing solver");
+    assert!(
+        matches!(&err, SolverError::SolverUnavailable { binary, .. } if binary == name),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains(name));
+}
+
+#[test]
+fn solver_exiting_127_retains_its_name_and_crash_category() {
+    let bin = fake_solver(
+        "present127",
+        r#"#!/bin/sh
+while IFS= read -r line; do
+    case "$line" in
+        *'(check-sat)'*) echo controlled-solver-stop >&2; exit 127 ;;
+    esac
+done
+exit 85
+"#,
+    );
+    let name = bin.to_str().unwrap();
+    let mut session = start(&cfg_for(name, 1000));
+    let err = session.check_sat().unwrap_err();
+    let msg = err.to_string();
+    assert!(matches!(err, SolverError::Crashed { .. }), "{msg}");
+    assert!(
+        msg.contains(name) && msg.contains("exit status: 127"),
+        "{msg}"
+    );
+    assert!(
+        msg.contains("controlled-solver-stop") && !msg.contains("not found"),
+        "{msg}"
+    );
+}
+
+#[test]
 fn solver_dying_mid_session_is_reported_with_status_and_stderr() {
     let script = "#!/bin/sh\nn=0\nwhile IFS= read -r line; do\n  case \"$line\" in\n    *'(check-sat)'*)\n      n=$((n+1))\n      if [ \"$n\" -eq 1 ]; then echo sat; else echo 'z3 internal error: segfault-ish' >&2; exit 3; fi ;;\n  esac\ndone\n";
     let bin = fake_solver("dies", script);
