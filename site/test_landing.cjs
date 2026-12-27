@@ -4,9 +4,9 @@ const fs=require("node:fs"), path=require("node:path"), vm=require("node:vm"), a
 const root = process.argv[2] || path.join(__dirname, "dist");
 const read=f=>fs.readFileSync(path.join(root,f),"utf8"), text=read("index.html");
 assert(!/\bid="q"/.test(text));
-assert.match(text, /<h1 id="headline">Review less code,<br> create better systems\. <em>Faster\.<\/em><\/h1>/);
+assert.match(text, /<h1 id="headline">Create better systems\. <em>Faster\.<\/em><\/h1>/);
 assert(text.includes("Keep your AI agents aligned with your architecture."));
-assert.doesNotMatch(text, /What would you|agent did poorly/);
+assert.doesNotMatch(text, /Review less code|What would you|agent did poorly/);
 assert(text.indexOf('id="query-title"') > 0 && text.indexOf('id="query-title"') < text.indexOf('id="h-hero"'));
 for (const [id, message, verdict] of [["original","finding","FAIL"],["fixed","resolved","PASS"]]) {
   const selected = id==="original" ? " checked" : "";
@@ -26,6 +26,11 @@ for (const page of [text, read("docs/index.html"), read("examples/index.html")])
   assert(header.includes('<a class="github" ' + repo + ' aria-label="GitHub">'));
   assert.match(header, /<svg aria-hidden="true" focusable="false"[^>]*>\s*<path d="M[^"]+"\/>\s*<\/svg>\s*<span class="hide-s">GitHub<\/span>/);
 }
+assert(text.includes('id="pause-motion" type="checkbox"'));
+assert(text.includes('for="pause-motion"'));
+const css=read("assets/site.css");
+assert(css.includes("(prefers-reduced-motion: no-preference)"));
+assert(css.includes("main:has(#pause-motion:checked) svg { animation-play-state: paused; }"));
 const js=read("assets/site.js");
 assert(js.includes("search-index") && !js.includes("fetch("));
 assert(text.includes('<div class="idea-controls" hidden>'));

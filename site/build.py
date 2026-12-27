@@ -538,7 +538,7 @@ class Site:
         self.shell(page, title, self.fragment(name, page), description, active, "is-" + Path(name).stem)
 
     def build(self):
-        self.template("index.html", "index.html", "SIV — Review less code, create better systems. Faster.",
+        self.template("index.html", "index.html", "SIV — Create better systems. Faster.",
                       "Keep your AI agents aligned with your architecture. Verify system invariants as you code, in pre-commit hooks, and in CI.")
         self.template("examples.html", "examples/index.html", "Examples | SIV", "Runnable SIV examples and the result to expect from each.", "examples")
         self.template("docs.html", "docs/index.html", "Documentation | SIV", "Learn how SIV checks invariants, configure a project and interpret findings.", "docs")

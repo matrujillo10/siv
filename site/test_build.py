@@ -291,9 +291,9 @@ class BuildTest(unittest.TestCase):
         self.ok("--docs-only", "--check")
         landing = (self.dist / "index.html").read_text()
         readme = (self.root / "README.md").read_text()
-        headline = re.search(r'<h1 align="center">([^<]+)</h1>', readme)[1]
+        headline = re.search(r'<h1 align="center">(.+?)</h1>', readme)[1]
         subtitle = re.search(r'<p align="center"><strong>([^<]+)</strong>', readme)[1]
-        self.assertIn(headline, re.sub(r"<[^>]+>", "", landing.split("<main", 1)[1]))
+        self.assertIn(f'<h1 id="headline">{headline}</h1>', landing)
         self.assertIn(subtitle, landing)
         example = self.root / "examples/python-layers"
         self.assertIn("conn.execute(", (example / "app/users/service.py").read_text().splitlines()[4])

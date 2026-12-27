@@ -1,8 +1,16 @@
 <main id="main" tabindex="-1">
 <section class="intro" aria-labelledby="headline">
-  <h1 id="headline">Review less code,<br> create better systems. <em>Faster.</em></h1>
+  <h1 id="headline">Create better systems. <em>Faster.</em></h1>
   <p>Keep your AI agents aligned with your architecture.</p>
   <p>Verify system invariants as you code, in pre-commit hooks, and in CI.</p>
+  <div class="motion-toggle">
+    <input id="pause-motion" type="checkbox" class="sr">
+    <label for="pause-motion">
+      <span class="sr">Pause animations</span>
+      <svg class="pause" viewBox="0 0 24 24" aria-hidden="true"><title>Pause animations</title><path d="M6 4h4v16H6zm8 0h4v16h-4z"/></svg>
+      <svg class="play" viewBox="0 0 24 24" aria-hidden="true"><title>Resume animations</title><path d="M6 3l15 9-15 9z"/></svg>
+    </label>
+  </div>
   <div class="start-links">
     <a href="#quickstart"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 6 6 6-6 6m9 0h7"/></svg>Install SIV</a>
     <a href="docs/index.html">Read the docs <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></a>

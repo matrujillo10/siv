@@ -1,6 +1,6 @@
 <img src="docs/assets/siv-logo.svg" width="100%" alt="SIV — System Invariant Verification">
 
-<h1 align="center">Review less code, create better systems. Faster.</h1>
+<h1 align="center">Create better systems. <em>Faster.</em></h1>
 
 <p align="center"><strong>Keep your AI agents aligned with your architecture.</strong></p>
 

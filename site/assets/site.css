@@ -290,6 +290,61 @@ body > main { flex: 1; }
 .review { margin: 2rem auto 0; padding-top: 1.75rem; border-top: 1px solid var(--rule); }
 .review a { color: var(--accent); }
 
+/* Depth comes from independent planes. Keep hit targets and labels still. */
+.motion-toggle { display: none; }
+@supports selector(:has(*)) {
+  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+    .intro, .query-path, .path-picker {
+      position: relative; isolation: isolate; overflow: hidden;
+    }
+    .intro::before, .intro::after, .query-path::before, .path-picker::before,
+    .query-path::after, .path-picker::after {
+      content: ""; position: absolute; z-index: -1; pointer-events: none;
+    }
+    .intro::before, .intro::after {
+      width: 68%; height: 140%; top: 12%; left: -28%;
+      background: repeating-radial-gradient(ellipse at 50% 50%, transparent 0 16px, #b59cff40 17px, transparent 18px);
+      mask-image: radial-gradient(ellipse, transparent 18%, #000 43%, transparent 70%);
+      animation: orbit 13s ease-in-out infinite alternate;
+    }
+    .intro::after { left: 60%; top: -52%; animation-delay: -7s; animation-direction: alternate-reverse; }
+    .query-path, .path-picker { background: #101019; }
+    .query-path::before, .path-picker::before {
+      inset: -32px;
+      background: radial-gradient(#bfb2ff47 .8px, transparent 1.25px) 0 0 / 16px 16px;
+      animation: current 6s linear infinite;
+    }
+    .query-path::after, .path-picker::after {
+      inset: 0;
+      background: radial-gradient(ellipse closest-side, #8665f638, transparent);
+      animation: tide 8s ease-in-out infinite alternate;
+    }
+    .boundary:has(#fixed:checked) .query-path::after { background: radial-gradient(ellipse closest-side, #46c9ae29, transparent); }
+    .endpoint svg, .path-picker label svg, .ideas article svg {
+      animation: hover-node 4.5s ease-in-out infinite alternate;
+    }
+    .endpoint.db-layer svg, .path-picker label:nth-of-type(even) svg { animation-delay: -4s; }
+    .endpoint:last-child svg, .path-picker label:nth-of-type(3n) svg { animation-delay: -2s; }
+    .path-picker label:hover svg, .path-picker input:focus-visible + label svg { animation-play-state: paused; }
+    .motion-toggle { display: block; position: absolute; top: .45rem; right: var(--gutter); }
+    .motion-toggle label { display: grid; place-items: center; cursor: pointer; border-radius: 50%; width: 2.6rem; height: 2.6rem; color: var(--ink-soft); }
+    .motion-toggle label:hover { background: var(--tint); color: var(--ink); }
+    .motion-toggle svg { fill: currentColor; width: 1.2rem; }
+    .motion-toggle input:focus-visible + label { outline: 2px solid var(--yellow); }
+    .motion-toggle input:checked + label .pause, .motion-toggle input:not(:checked) + label .play { display: none; }
+    main:has(#pause-motion:checked) :is(.intro, .query-path, .path-picker)::before,
+    main:has(#pause-motion:checked) :is(.intro, .query-path, .path-picker)::after,
+    main:has(#pause-motion:checked) svg { animation-play-state: paused; }
+  }
+}
+@keyframes orbit {
+  from { transform: translate(-5%, -3%) rotate(-22deg) scaleY(.62); }
+  to { transform: translate(4%, 8%) rotate(-12deg) scaleY(.84); }
+}
+@keyframes current { to { transform: translate(32px, -16px); } }
+@keyframes tide { from { transform: translateX(-43%); } to { transform: translateX(43%); } }
+@keyframes hover-node { from { transform: translateY(-3px); } to { transform: translateY(3px); } }
+
 /* Landing sections */
 .band { padding: clamp(3.25rem, 6vw, 6rem) var(--gutter); color: #c7c8d7; border-top: 1px solid var(--rule); }
 .band :is(h2, h3, h4, b) { color: var(--ink); }
