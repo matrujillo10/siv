@@ -1,6 +1,6 @@
 <main id="main" class="listing" tabindex="-1">
 <header class="page-head"><h1>Examples</h1>
-<p>Every example ships with SIV. Some contain deliberate violations, so exit 1 is often the right answer. Run the commands from the repository root after <a href="../docs/tutorial.html#1-build-the-cli">building the CLI</a>.</p>
+<p>For prebuilt tools and bundled examples, see <a href="../index.html#quickstart">Install SIV</a>. The walkthroughs here use the source tree. Some contain deliberate violations, so exit 1 is often the right answer. Run the commands from the repository root after <a href="../docs/tutorial.html#1-build-the-cli">building the CLI</a>.</p>
 <nav aria-label="Examples on this page" class="jump"><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
 
 <h2 class="chapter">Follow one rule</h2>
@@ -61,7 +61,7 @@
 </article>
 
 <h2 class="chapter">Use the packaged rules</h2>
-<p class="chapter-note">Each of these needs its own extractor on your <code>PATH</code>. The commands build it and use it without installing anything globally.</p>
+<p class="chapter-note">Build each standard extractor next to the CLI. These commands keep them in <code>target/debug</code> without installing anything globally.</p>
 <article class="ex" id="data">
   <div class="ex-text"><h3>Tenant isolation in a SQL schema</h3>
   <p>Replays the migrations of a small multi-tenant app, then checks tenant columns, row-level security, primary keys and foreign key indexes.</p>

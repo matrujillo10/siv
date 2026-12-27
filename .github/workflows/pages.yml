@@ -35,7 +35,7 @@ jobs:
           test "$GITHUB_EVENT_NAME" = workflow_dispatch
           test "$GITHUB_REF" = refs/heads/main
           test "$SCOPE" = PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS54
-          test "$INVENTORY" = 9e3f399b210328f5baa0e52b0fb768288cb77656ff4a276f97334d258d8d525e
+          test "$INVENTORY" = 752650df1ad8d2a96d97fb1db9827bb87a5f6a778ce3e8a8d311407db3405d6d
           test "${#APPROVED}" = 40
           case "$APPROVED" in *[!0-9a-f]*) exit 1 ;; esac
           test "$APPROVED" = "$GITHUB_SHA"
@@ -109,13 +109,13 @@ jobs:
           require(env["GITHUB_EVENT_NAME"]=="workflow_dispatch" and env["GITHUB_SHA"]==sha)
           require(re.fullmatch("[0-9a-f]{40}",sha))
           require(env["SCOPE"]=="PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS54")
-          require(env["INVENTORY"]=="9e3f399b210328f5baa0e52b0fb768288cb77656ff4a276f97334d258d8d525e")
+          require(env["INVENTORY"]=="752650df1ad8d2a96d97fb1db9827bb87a5f6a778ce3e8a8d311407db3405d6d")
           meta = api("")
           require(meta["full_name"]==repo and meta["html_url"]=="https://github.com/"+repo)
           require(meta["private"] is False and meta["visibility"]=="public" and meta["disabled"] is False)
           # Anonymous retrieval of reviewed bytes. Browser routes still need manual review.
           body = get("raw.githubusercontent.com",f"/{repo}/{sha}/README.md","text/plain")
-          require(hashlib.sha256(body).hexdigest()=="6be9602e669220deb5ffe9af13309bbfcedfb6010fb2abd13a89b1b6cfcd41ee")
+          require(hashlib.sha256(body).hexdigest()=="09067ab5063fd532d42cdcb823909af3a0b39c82d9a98f5bbaa08b6955dd0587")
           ref = api("/git/ref/heads/main")
           require(ref["ref"]=="refs/heads/main" and ref["object"]["type"]=="commit" and ref["object"]["sha"]==sha)
           PY
