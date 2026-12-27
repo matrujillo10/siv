@@ -1,0 +1,17 @@
+rule arch.module_imports on Layers {
+  summary "Respect the module boundary when importing services, database code and clients"
+  docs "./docs/module_imports.md"
+
+  invariant {
+    for dep: Dependency
+    assert dep.target == "common"
+        or (dep.layer == "main" and dep.target == "controller")
+        or (dep.layer == "controller" and dep.target == "service" and dep.same_module)
+        or (dep.layer == "service" and dep.target == "service")
+        or (dep.layer == "service" and dep.target == "clients")
+        or (dep.layer == "service" and dep.target == "db" and dep.same_module)
+        or (dep.layer == "db" and dep.target == "tables")
+        or (dep.layer == "db" and dep.target == "db" and dep.same_module)
+        or (dep.layer == "clients" and dep.target == "http")
+  }
+}

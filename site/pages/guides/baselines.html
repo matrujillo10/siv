@@ -1,9 +1,52 @@
-<h1 id="adr-013-monotonic-baselines-and-stable-violation-fingerprints">Adopt a rule in stages</h1>
-<p class="lead">A baseline records known violations so a new one can still block a change.</p>
-<h2 id="workflow">From the project root</h2>
+<h1 id="baselines">Adopt a rule in stages</h1>
+<p class="lead">The team wants to keep new SQL out of controllers and services while the original query in <code>user_profile()</code> awaits a fix. A baseline records that one known violation so the rule can stay active.</p>
+<h2 id="workflow">1. Review the existing query</h2>
+<p>This is an alternative to fixing the service immediately. Keep your corrected copy from <a href="apply-a-rule.html#change">Apply the rule</a>. Start in a fresh copy of <code>examples/python-layers</code> with the original service and no baseline.</p>
+{{code:bash}}
+siv run --strict-coverage
+{{/code}}
+<p><strong class="fail-text">Exit 1.</strong> Confirm that the only violation is <code>app/users/service.py:5</code> under <code>arch.queries_in_db</code>. If you see other findings, review them before recording anything. The freeze command captures every current violation of the selected rule.</p>
+<h2 id="freeze">2. Record the known violation</h2>
+{{code:bash}}
+siv baseline freeze --rule arch.queries_in_db
+siv run --strict-coverage
+{{/code}}
+<p>Review the single entry in <code>siv/baselines/arch.queries_in_db.json</code>. The service still contains the query. The run now exits with code 0 because the finding matches the reviewed entry.</p>
+<div class="code"><pre tabindex="0" role="group" aria-label="Rule verdicts after freezing"><code>[BASELINED] arch.queries_in_db
+[PASS] arch.module_imports</code></pre></div>
+<p><code>BASELINED</code> means the team has accepted an existing violation temporarily. <code>PASS</code> means the rule found no violation in the facts it checked.</p>
+<h2 id="new-query">3. Detect a new query in the controller</h2>
+<p>Suppose the controller checks whether a user exists before asking the service for a profile. In the fresh copy, keep the import at the top of <code>app/users/controller.py</code> and replace only <code>get_user()</code> with this version.</p>
+{{code:python}}
+def get_user(conn, user_id):
+    row = conn.execute("SELECT 1 FROM users WHERE id = %s", (user_id,)).fetchone()
+    if row is None:
+        return None
+    return user_profile(conn, user_id)
+{{/code}}
+{{code:bash}}
+siv run --strict-coverage
+{{/code}}
+<p><strong class="fail-text">Exit 1.</strong> The report distinguishes two calls on line 5 of different files.</p>
 <dl>
-<dt><code>siv baseline freeze</code></dt><dd>Review current findings first. This writes the baseline. Growing an existing one requires an explicit <code>--allow-grow</code>.</dd>
-<dt><code>siv run</code></dt><dd>Known matches appear as <code>BASELINED</code>. A new violation fails. By default a stale entry also fails after a fix.</dd>
-<dt><code>siv baseline prune</code></dt><dd>Remove stale entries, review the changed files in <code>siv/baselines/</code> and rerun the check.</dd>
+<dt>Service</dt><dd><code>app/users/service.py:5</code> matches the existing entry and remains baselined.</dd>
+<dt>Controller</dt><dd><code>app/users/controller.py:5</code> is a new violation. The query rule fails and blocks the change.</dd>
 </dl>
-<p class="note">A line move alone does not change a match. SIV uses the rule name and the ordered IDs of the entities involved. Active exceptions apply before baseline matching.</p>
+<details><summary>How SIV matches a finding</summary>
+<p>SIV matches the rule name and the ordered identifiers of the entities involved. The original query’s ID is <code>app/users/service.py:Query:execute:1</code>. The line number is a location hint. Adding a blank line preserves the match, but a different file or a change in call order can change the ID.</p>
+<p>Active exceptions apply before matching. Adding violations to an existing baseline requires <code>--allow-grow</code>. Review any change to the baseline alongside the source diff.</p>
+</details>
+<h2 id="prune">4. Fix the service and retire the entry</h2>
+<p>Restore the original controller so it delegates directly to the users service.</p>
+{{lines:examples/python-layers/app/users/controller.py:4-5|Original get_user() in app/users/controller.py}}
+<p>Now replace <code>app/users/service.py</code> with the contents of <code>fixed/service.py</code>, as in <a href="apply-a-rule.html#change">the earlier fix</a>. The service calls <code>find_user()</code> and the database package owns the lookup.</p>
+{{code:bash}}
+siv run --strict-coverage
+{{/code}}
+<p><strong class="fail-text">Exit 1 · stale entry.</strong> The original violation is gone. By default, SIV blocks the run until the baseline reflects the fix. Confirm that the report lists one stale entry and no new violation.</p>
+{{code:bash}}
+siv baseline prune --rule arch.queries_in_db
+siv run --strict-coverage
+{{/code}}
+<p><strong class="success-label">Exit 0 · both rules pass.</strong> Pruning removes the last entry and deletes this rule’s baseline file. Review the deletion with the service change. A new query that the extractor detects in the service or controller will block the build.</p>
+<p>Continue with <a href="rules-code.html#imports">imports between modules</a> to see why the users service may call the sites service directly but cannot import its database queries.</p>

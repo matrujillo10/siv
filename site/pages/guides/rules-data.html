@@ -1,8 +1,29 @@
 <h1 id="siv-stdlib-data-starter-rules-for-sql-schemas">Check a SQL schema</h1>
 <p class="lead">Find tables missing tenant columns, row-level security, policies, primary keys or indexes for foreign keys.</p>
-<h2 id="example">A tenant column can still be wrong</h2>
-<p>In Taskboard, <code>projects.tenant_id</code> exists but allows nulls. The rule requires a non-null column on every tenant-scoped table.</p>
+<h2 id="example">Example · A nullable tenant column</h2>
+<p>Taskboard stores projects for several organizations. A foreign key checks that a supplied tenant ID exists, but a project can still have no tenant at all.</p>
+{{lines:stdlib/examples/data/db/migrations/001_core.sql:23-27|Before · db/migrations/001_core.sql}}
+<h2 id="extract">Extract the column facts</h2>
+<p>The <a href="extract-sql.html">SQL extractor</a> reads the migrations in order and builds the final schema. One fact about <code>projects.tenant_id</code> is that <code>nullable</code> is <code>true</code>. SIV can check the schema without connecting to a database.</p>
+<h2 id="map">Map the table to the tenant model</h2>
+<p>The binder includes <code>projects</code> in <code>Data.TenantScoped</code>. It maps each <code>sql.Column</code> to <code>Data.Column</code> and links the table to its columns through <code>has_column</code>. Shared tables such as <code>countries</code> have an explicit exemption in this project.</p>
+<h2 id="evaluate">Evaluate the tenant rule</h2>
+<p>For each tenant-scoped table, SIV looks for a column that meets both conditions. Its name must match <code>tenant_id</code> and it must reject nulls.</p>
+{{file:stdlib/rulesets/data/rules/tenant_column.siv|Rule · data.tenant_column}}
+<h2 id="fix">Require a tenant for each project</h2>
+<p>In a copy of the example, replace the column definition in <code>001_core.sql</code> with the following line. For a deployed database, backfill missing tenant IDs and enforce the constraint in a new migration.</p>
+{{code:sql}}
+tenant_id  uuid NOT NULL REFERENCES organizations (id),
+{{/code}}
+<div class="query-results">
+<p><strong>Before · 2 tables</strong>The tenant rule reports both <code>projects</code> and <code>tasks</code>.</p>
+<p><strong>After · 1 table</strong>The finding for <code>projects</code> clears. The rule still fails for <code>tasks</code>.</p>
+</div>
+<p>From the repository root, run the same command before and after the edit with <code>siv-extract-sql</code> installed alongside SIV. The full report goes from seven findings to six. Both runs exit with code 1.</p>
+{{code:bash}}
+siv --project stdlib/examples/data run --static --strict-coverage
+{{/code}}
 <p><a href="repo:stdlib/rulesets/data/docs/tenant_column.md">Read the rule and fix</a></p>
-<h2 id="project">Try the example</h2>
+<h2 id="project">Example project</h2>
 <p><a href="repo:stdlib/examples/data/README.md">Project walkthrough</a> · <a href="repo:stdlib/examples/data/siv/ruleset.siv">Active rules</a> · <a href="repo:stdlib/examples/data/siv/binder.siv">Binder</a></p>
 <p class="note">The preset treats tables outside the system schemas as tenant-scoped by default. Review exclusions. Row-level security checks apply to PostgreSQL.</p>

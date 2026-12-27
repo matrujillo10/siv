@@ -1,9 +1,20 @@
 <main id="main" class="listing" tabindex="-1">
 <header class="page-head"><h1>Examples</h1>
-<p>For prebuilt tools and bundled examples, see <a href="../index.html#quickstart">Install SIV</a>. The walkthroughs here use the source tree. Some contain deliberate violations, so exit 1 is often the right answer. Run the commands from the repository root after <a href="../docs/tutorial.html#1-build-the-cli">building the CLI</a>.</p>
-<nav aria-label="Examples on this page" class="jump"><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
+<p>For prebuilt tools and bundled examples, see <a href="../index.html#quickstart">Install SIV</a>. Use a matching source checkout and review local extractors before running commands from its root. Some examples contain intentional violations. For commands using <code>target/debug</code>, <a href="../docs/tutorial.html#1-build-the-cli">build the CLI</a> first.</p>
+<nav aria-label="Examples on this page" class="jump"><a href="#layers">Database boundaries</a><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
 
-<h2 class="chapter">Follow one rule</h2>
+<h2 class="chapter">Application architecture</h2>
+<article class="ex" id="layers">
+  <div class="ex-text"><h3>A SQL query in the users service</h3>
+  <p>The users service queries PostgreSQL for a site ID. This application’s custom rule flags the query because it runs outside <code>db/</code>.</p>
+  <dl><dt>Needs</dt><dd>Installed SIV, Python 3.10+ and the source example</dd><dt>Expect</dt><dd>Exit 1 at <code>app/users/service.py:5</code>. Exit 0 after the correction.</dd></dl>
+{{code:bash}}
+siv --project examples/python-layers run --strict-coverage
+{{/code}}
+  <p class="links"><a href="../docs/rules-code.html">Architecture and fix</a><a href="../docs/rules-code.html#imports">Import rules</a></p></div>
+  <div class="ex-code">{{file:examples/python-layers/policy/rules/queries_in_db.siv}}</div>
+</article>
+<h2 class="chapter">Transaction safety</h2>
 <article class="ex" id="checkout">
   <div class="ex-text"><h3>S3 before commit</h3>
   <p>Try the <a href="../docs/overview.html#fixture">checkout upload</a> in a smaller Django project. Defer the S3 call with <code>on_commit</code> and check both files again.</p>
@@ -87,14 +98,14 @@ PATH="$PWD/target/debug:$PATH" siv --project stdlib/examples/infra run --static
 </article>
 
 <article class="ex" id="code">
-  <div class="ex-text"><h3>Layers in a Python service</h3>
-  <p>Reads a committed SCIP index of a hexagonal service. Finds forbidden imports and calls, an import cycle and a port with no implementation.</p>
-  <dl><dt>Expect</dt><dd>Exit 1, five rules fail</dd></dl>
+  <div class="ex-text"><h3>Controller, service and SQL dependencies</h3>
+  <p>The order service imports the SQL repository and an HTTP client directly. Compare permitted domain imports with dependencies that belong in adapters. The example uses a committed SCIP index.</p>
+  <dl><dt>Expect</dt><dd>Exit 1, six findings across five rules</dd></dl>
 {{code:bash}}
 cargo build --locked -p siv-cli -p siv-extract-scip
 PATH="$PWD/target/debug:$PATH" siv --project stdlib/examples/code run --static
 {{/code}}
-  <p class="links"><a href="repo:stdlib/examples/code">Project and findings</a><a href="../docs/rules-code.html">Rules</a></p></div>
+  <p class="links"><a href="repo:stdlib/examples/code">Project and findings</a><a href="../docs/rules-code.html#example">Layer boundaries</a><a href="../docs/rules-code.html#service-imports">Service imports</a></p></div>
   <div class="ex-code">{{file:stdlib/examples/code/siv/ruleset.siv}}</div>
 </article>
 </main>

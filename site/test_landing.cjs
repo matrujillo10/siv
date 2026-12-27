@@ -4,9 +4,20 @@ const fs=require("node:fs"), path=require("node:path"), vm=require("node:vm"), a
 const root = process.argv[2] || path.join(__dirname, "dist");
 const read=f=>fs.readFileSync(path.join(root,f),"utf8"), text=read("index.html");
 assert(!/\bid="q"/.test(text));
-assert.match(text, /What would you <em>change<\/em> here\?/);
-assert.match(text, /<h2>S3 before commit<\/h2>/);
-assert.match(text, /<h2>Potential connection exhaustion<\/h2>/);
+assert.match(text, /<h1 id="headline">Review less code,<br> create better systems\. <em>Faster\.<\/em><\/h1>/);
+assert(text.includes("Keep your AI agents aligned with your architecture."));
+assert.doesNotMatch(text, /What would you|agent did poorly/);
+assert(text.indexOf('id="query-title"') > 0 && text.indexOf('id="query-title"') < text.indexOf('id="h-hero"'));
+for (const [id, message, verdict] of [["original","finding","FAIL"],["fixed","resolved","PASS"]]) {
+  const selected = id==="original" ? " checked" : "";
+  assert(text.includes('name="revision" id="'+id+'" aria-describedby="'+message+'"'+selected+'>'));
+  assert(text.includes('<label for="'+id+'">'));
+  assert(text.includes('<p id="'+message+'"><b>'+verdict+'</b>'));
+}
+assert(text.includes('href="docs/rules-code.html#queries"'));
+assert(text.includes('href="examples/index.html#layers"'));
+assert.match(text, /<h3>S3 before commit<\/h3>/);
+assert.match(text, /<h3>Potential connection exhaustion<\/h3>/);
 assert.doesNotMatch(text, /simulated flow|hundreds of agent-written PRs/i);
 for (const page of [text, read("docs/index.html"), read("examples/index.html")]) {
   const header = page.match(/<header class="top">([\s\S]*?)<\/header>/)[1];
@@ -19,7 +30,8 @@ const js=read("assets/site.js");
 assert(js.includes("search-index") && !js.includes("fetch("));
 assert(text.includes('<div class="idea-controls" hidden>'));
 assert(!text.includes('aria-roledescription='));
-const steps=[...text.matchAll(/<input [^>]+type="radio" [^>]*id="([^"]+)" aria-describedby="([^"]+)"( checked)?>\s*<label for="([^"]+)">[\s\S]*?<\/label>\s*<div id="([^"]+)" class="source-line">/g)];
+assert.equal((text.match(/type="radio"/g)||[]).length,7);
+const steps=[...text.matchAll(/<input [^>]+type="radio" name="step" id="([^"]+)" aria-describedby="([^"]+)"( checked)?>\s*<label for="([^"]+)">[\s\S]*?<\/label>\s*<div id="([^"]+)" class="source-line">/g)];
 assert.deepEqual(steps.map(s => s[1]), ["begin", "finalize", "audit", "upload", "put-object"]);
 assert.equal(steps[0][3], " checked");
 assert.equal(steps.filter(s=>s[3]).length,1);

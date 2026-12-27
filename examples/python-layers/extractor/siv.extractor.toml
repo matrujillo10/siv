@@ -1,0 +1,16 @@
+[package]
+name = "python-access"
+version = "0.1.0"
+description = "Static Python call and import facts for the layered application example"
+license = "Apache-2.0"
+
+[extractor]
+schema = "schema.siv"
+cache_scope = "directory"
+file_patterns = ["**/*.py"]
+command = ["python3", "-I", "-B", "extract.py"]
+blind_spots = [
+  "Method names are syntactic. Unrelated methods can match. Aliases, wrappers, dynamic calls and unlisted ORM APIs can be missed.",
+  "Layer classification uses the example paths. Only absolute app imports and selected HTTP packages are modeled. Re-exports and runtime flows are not resolved.",
+  "The tables exception is module-based. Neither symbol type nor use in a SQL JOIN is verified."
+]

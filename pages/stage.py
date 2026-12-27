@@ -1,4 +1,4 @@
-"""Seal the docs-only build, pin its 108 repository links and verify the upload tree."""
+"""Seal the docs-only build, pin its 109 repository links and verify the upload tree."""
 import re
 import stat
 import subprocess
@@ -6,7 +6,7 @@ import sys
 from hashlib import sha256
 from pathlib import Path
 
-SEAL = "7864afc70849cd4541d3a5eac340464776a09e04df901e5f54dec787ef52616f"
+SEAL = "5b21e7dd5120be81582f054782a3bab96c799ebaa31c366fa750b0b04ced5aa1"
 LINK = re.compile(rb'href="https://github[.]com/matrujillo10/siv/(blob|tree)/main/([A-Za-z0-9_./-]+)"')
 OUTPUT = Path("pages-docs-output")
 
@@ -32,7 +32,7 @@ def inventory():
     raw = regular(Path("pages/inventory.tsv"))
     require(sha256(raw).hexdigest() == SEAL, "unreviewed inventory")
     header, *lines = raw.decode("ascii").splitlines()
-    require(header == "path\tbytes\tmode\tsha256" and len(lines) == 54, "inventory format")
+    require(header == "path\tbytes\tmode\tsha256" and len(lines) == 44, "inventory format")
     result = {}
     for line in lines:
         name, size, mode, digest = line.split("\t")
@@ -68,8 +68,8 @@ def pin(data, sha, paths):
         return match[0].replace(b"/main/", b"/" + sha.encode("ascii") + b"/", 1)
 
     result = {name: LINK.sub(replace, raw) if name.endswith(".html") else raw for name, raw in data.items()}
-    require(len(seen) == 108 and len(set(seen)) == 78
-            and sum(kind == "tree" for kind, _ in seen) == 17, "repository link count")
+    require(len(seen) == 109 and len(set(seen)) == 79
+            and sum(kind == "tree" for kind, _ in seen) == 18, "repository link count")
     return result
 
 

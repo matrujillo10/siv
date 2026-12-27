@@ -1,6 +1,6 @@
 # `siv-extract-scip`
 
-The `siv-stdlib` **`Code`** extractor (roadmap §5, ADR-012 amendment 4): a Rust companion binary that turns
+The `siv-stdlib` **`Code`** extractor is a Rust companion binary that turns
 [SCIP](https://github.com/scip-code/scip) indexes produced by `scip-python`, `scip-typescript` and `scip-go`
 into `Module`, `Namespace`, `Function` and `Type` facts with `calls`, `imports`, `implements` and related relations.
 The starter ruleset over these facts is [`stdlib/rulesets/code`](../rulesets/code/README.md).
@@ -149,7 +149,7 @@ occurrence.
 `typescript:shop:src/`` `orders.ts` ``/OrderService#place().`). Modules are `<language>:<package>:<module name>`;
 external modules are `external:<language>:<package>:<name>`. IDs contain no file, no line and **no package
 version**, so they survive line shifts (tested on real indexes), file edits and version bumps, and baselines
-(ADR-013) keyed by them survive refactors that keep the symbol. A rename or a move to another module changes
+keyed by them survive refactors that keep the symbol. A rename or a move to another module changes
 the ID, as it should. The `package` is whatever the indexer was told (`--project-name`, `package.json`
 `name`, the Go module path).
 

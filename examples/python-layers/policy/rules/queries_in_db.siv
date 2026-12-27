@@ -1,0 +1,9 @@
+rule arch.queries_in_db on Layers {
+  summary "Move database calls to the module's db package"
+  docs "./docs/queries_in_db.md"
+
+  invariant {
+    for query: Query
+    assert query.layer == "db"
+  }
+}

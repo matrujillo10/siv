@@ -1,71 +1,86 @@
-# `siv` Glossary
+# SIV glossary
 
-Quick-recall index of every core term in `siv`, grouped by mental-model block.
+The Python application serves a user profile. Its controller calls the users service, which needs a site ID and calls the sites service for a name. The team allows service-to-service imports and keeps database queries in each module’s `db/` package.
 
----
+The examples follow the original query in `app/users/service.py:5`, the correction using `find_user()` and a separate baseline exercise. Entries marked **planned** describe possible future behavior. The example runs static checks only.
 
 ## Foundation
 
-| Term | Plain Definition | Analogy |
+| Term | Meaning | Python example |
 |---|---|---|
-| **`siv-ir`** | The shared intermediate data contracts (Metamodel, Rule, Binder, Fact/Event, Verdict, Guarantee) spoken by all components. | A universal power outlet standard so every module plugs in cleanly. |
-| **System** | The full set of architectural conventions, boundaries, and invariants spanning code, data, components, infra, and deployment. | The structural blueprint and building code of an entire building, not its furniture. |
-| **Invariant** | A property that must hold across the system (e.g., *"no physical deletes on customer records"*). Distinct from the check that tests it. | The law itself, separate from how an inspector measures compliance. |
+| **System** | The components and boundaries governed by a set of policies. | The users and sites modules each have a controller, a service and a database package. They share utilities from `app.common`. |
+| **Invariant** | A condition that should hold throughout the system. | Every SQL query belongs in a database package, even when a service needs just one value. |
+| **Rule** | An executable check of an invariant over the available facts. | `arch.queries_in_db` requires each mapped query to have `layer == "db"`. |
+| **Ruleset** | The rules selected for a project. | `siv/ruleset.siv` enables the query rule and `arch.module_imports`. |
+| **`siv-ir`** | The shared types SIV components use to represent models, facts, rules and results. | The evaluator and reporter can refer to the same query and its source location without parsing Python again. |
 
 ## 1. The Laws (Rules, Metamodels & Templates)
 
-| Term | Plain Definition | Analogy |
+| Term | Meaning | Python example |
 |---|---|---|
-| **Metamodel** | A typed, abstract vocabulary of entities, attributes, relations, and subsets for a domain (e.g., `Table`, `Column`, `Timeout`). | The definitions of chess pieces before a game begins. |
-| **Subset** | A typed classification refining an entity (`subset TenantScoped of Table`). One entity may belong to multiple subsets simultaneously. | Overlapping tags with full type checking (e.g., a table being both `TenantScoped` and `DataRecord`). |
-| **Rule Front-end** | The declarative, human-readable, self-contained, L0/L1-analyzable interface of a rule—including its parameters, `invariant` block, and docs. | The written statute in a legal code. |
-| **Rule Back-end** | A pure, deterministic verifier (`Fact Store -> Findings`) implementing a rule, declaring its own `regime` and `blind_spots`. Can be *declarative*, *programmatic*, or *formal / model checking*. | The inspector's concrete test procedure and warranty scope. |
-| **Opaque Rule** | A check whose logic cannot be expressed in the L1-analyzable fragment (e.g., similarity heuristics). Executed normally, but excluded from L1 and counted in the Guarantee Report. | An off-spec inspection explicitly stamped *"not covered by consistency check"*. |
-| **System Template** (`v2`) | A packaged, pre-verified (**L0-consistent**) bundle of metamodels, rules, and binder presets describing a full cross-layer system archetype. | An executable cloud reference architecture that extends into code, data, and runtime. |
+| **Metamodel** | A vocabulary of entity types, attributes, relations and subsets. | `policy/metamodel.siv` defines the `Layers` model with two entity types, `Query` and `Dependency`. |
+| **Entity** | An identifiable instance of a type. | The two calls to `execute` in `app/users/db/queries.py` produce two separate query entities. |
+| **Attribute** | A named value on an entity. | The import of `site_name` has `target = "service"` and `same_module = false`. |
+| **Relation** | A typed link between entities. | A richer model could link a service to its queries. This example stores the layer on each query and emits zero relations. |
+| **Subset** | A classification that narrows an entity type. An entity can belong to several subsets. | A team could group service-layer queries in a subset. The sample checks the layer attribute directly. |
+| **Rule Front-end** | The rule declaration, including its model, conditions and documentation. | The `for` clause selects each query. The `assert` clause requires the database layer. |
+| **Rule Back-end** | The implementation that evaluates a check against the facts. It can be declarative, programmatic or formal. | SIV evaluates the declarative assertion over four query entities and finds one violation. |
+| **Opaque Rule** | A check that can run even though its logic is outside the fragment analyzed for consistency. | A custom heuristic for spotting SQL in helper names could be opaque. Both rules in this example use declarative conditions. |
+| **System Template** (planned, v2) | A proposed bundle of models, rules and reusable bindings checked together before adoption. | A template could give a new team the same module layout policy and Python bindings. |
 
 ## 2. The Plug (Binders)
 
-| Term | Plain Definition | Analogy |
+| Term | Meaning | Python example |
 |---|---|---|
-| **Binder** | Project-local mapping that connects concrete project artifacts, relations, and cross-layer component identities to imported metamodel subsets, preserving L1 across packages. | The wiring harness connecting generic rules to your specific system. |
-| **Intensional Binding** | Binding by global class/selector (`all tables in schema public except X`) rather than enumerating individual instances, so new code created by agents is covered automatically. | Saying *"every vehicle on this road"* instead of listing license plates by hand. |
-| **Binder Preset** | A reusable, importable set of standard bindings for a specific technology stack (e.g., Python + Postgres + K8s). | A ready-made adapter plug for a common stack. |
-| **Mandatory Coverage (Unclassified Policy)** | Policy that fails the run when an extractor discovers a new entity (e.g., table or HTTP client) not matched by any binding or explicit exclusion. | An airport gate that flags any untagged bag instead of waving it through. |
+| **Binder** | A project mapping from extracted types and relations to the rule model. | `siv/binder.siv` maps `py.Query` to `Layers.Query`. The original query keeps its service layer. |
+| **Intensional Binding** | A mapping that selects a class of facts instead of listing each instance. | Binding every `py.Query` also covers a new query in the controller as soon as the extractor recognizes it. |
+| **Binder Preset** | A reusable collection of bindings. | A second application could reuse the mappings for queries and imports. This example declares them locally. |
+| **Mandatory Coverage (Unclassified Policy)** | A policy for reported entities that match neither a binding nor an explicit exclusion. | A blocking policy could flag an unmapped kind of dependency. It cannot catch an import the extractor never emitted. |
 
 ## 3. Consistency & Fidelity (L0, L1 & L2)
 
-| Term | Plain Definition | Analogy |
+The default run reports L1 as `NOT RUN`. The examples below explain the scope of each check. The Architecture guide runs the solver separately and shows why the original extractor needs a fixture for certification.
+
+| Term | Meaning | Python example |
 |---|---|---|
-| **L0 (Intrinsic Consistency)** | Verifying that the rules inside a single package or System Template do not contradict each other—before any project binding. | Checking that a single law book doesn't contradict itself before adopting it. |
-| **L1 (Composed Consistency)** | Verifying that active rules across multiple imported packages + the project Binder do not contradict each other, contain dead/redundant rules, or hide impossible obligations—*before* inspecting project code. | A constitutional check verifying that combined laws do not cancel each other out in your jurisdiction. |
-| **Model Merger** | Component that flattens modular Binders (with strict conflict detection) and merges imported metamodels into one unified model for L1. | Merging separate floor plans into one master blueprint before checking conflicts. |
-| **L1 Solver** | Logic engine answering 5 formal questions on the merged rules: satisfiability, redundancy, dead rules/exceptions, witness/counterexample synthesis, and derived obligations. | An automated legal analyst testing whether any compliant building can exist. |
-| **Semantic Diff** (`v2`) | Using the L1 Solver to compare rule-set versions ($R_{old}$ vs. $R_{new}$) and surface concrete examples whose verdict flips from `PASS` to `FAIL` (or vice versa). | Showing a concrete case that used to be legal and is now illegal, instead of a raw text diff. |
-| **L2 (Fidelity Evidence)** | Evidence that a Back-end faithfully implements its Front-end (`.siv` `scenario` blocks + oracle-guided Z3 differential tests + optional machine-checked formal proof) and that Extractors match multi-size fixtures (`small`/`medium`/`large`). | Calibrating a scale to prove it measures what it claims to measure. |
+| **L0 (Intrinsic Consistency)** | Whether rules in one package can hold together before project binding. | The package allows a service to import its own database helper while requiring queries to stay inside the database layer. These obligations can coexist. |
+| **L1 (Composed Consistency)** | Whether active rules and bindings can hold together in the analyzed scope. | If another package required a service to issue SQL directly, the combined obligations could conflict. A misplaced query in one file alone does not establish a conflict. |
+| **Model Merger** | The component that combines imported models and bindings and detects conflicts. | With an additional policy package, SIV would need to resolve how both policies refer to the users service. |
+| **L1 Solver** | The reasoning engine used to check consistency and explore witnesses, redundancy or unreachable conditions within its scope. | A possible compliant model places the lookup in the users database package and lets the service import it. Inspecting the actual source is a separate step. |
+| **Semantic Diff** (planned, v2) | A comparison of decisions made by two versions of a policy. | A stricter import rule could reject the previously allowed import of `site_name` across modules. |
+| **L2 (Fidelity Evidence)** | Evidence that an implementation follows its specification or that an extractor matches expected facts. | The report labels the query rule `declarative_exact`. The Python extractor can still miss a wrapper. Testing expected query facts addresses that separate question. |
 
 ## 4. Observation & Evaluation
 
-| Term | Plain Definition | Analogy |
+| Term | Meaning | Python example |
 |---|---|---|
-| **Extractor** | External, stack-specific module that reads declared static artifacts (code, SQL, IaC, manifests) and emits `Fact IR` (JSONL) tagged with `source_file` and `line`. Declares `per_file` or `directory` cache granularity. | A scanner turning varied blueprints into uniform index cards. |
-| **Fact IR / Event IR** | The minimal JSONL wire contracts spoken between external Extractors (`entity`/`relation`) or Dynamic Probes (`event`/`coverage`) and `siv` Core's Fact Store. | Standardized index cards dropped into the intake tray. |
-| **Dynamic Probe** (`v2`) | External adapter that observes controlled pre-deploy test runs via `SIV_EVENTS_OUT`, emitting `Event IR` (runtime events and coverage markers). | A stress sensor attached during a lab load test. |
-| **Live Probe** (`v2`) | Post-deploy observer that *consumes* existing observability or cloud state over time windows (no custom instrumentation). | Reading live gauges from an already-installed building monitoring system. |
-| **Coverage Obligation** (`v2`) | Explicit declaration of which routes, operations, or data scales a dynamic check must exercise; missing coverage reports `NO_EVIDENCE`, never `PASS`. | Requiring that a brake test actually drove the car before stamping it safe. |
-| **Fact Store** | Embedded SQLite cache (`.siv/cache/facts.db`, gitignored) keyed by `(extractor_id, version, scope_key, content_hash)` storing static facts and ephemeral per-run dynamic events. | An indexed filing cabinet where only cards for modified blueprints are replaced. |
-| **Back-end Runner** | Controlled host executing Back-ends with least-privilege Binder-projected fact visibility across declarative SQLite, sandboxed WASM/WASI (`wasmtime`, zero net/disk from `v0`), or controlled formal subprocesses. | A sealed testing lab where each inspector runs with gloves and no outside access. |
-| **Verdict Aggregator** | Consolidates per-Back-end statuses (`PASS`, `FAIL`, `ERROR`, `NO_EVIDENCE`, `SKIPPED`) fail-closed per invariant and flags cross-regime disagreements (e.g., `static_blind_spot`). | The chief inspector combining lab and field tests—blocking sign-off if a required test never ran. |
-| **`NO_EVIDENCE` vs. `SKIPPED`** | `NO_EVIDENCE` means verification was requested but evidence is missing (e.g., unexercised dynamic coverage — blocks CI); `SKIPPED` means the user intentionally excluded that regime (in `v1` only the static regime exists, so `siv run --static` skips nothing). | Missing a mandatory exam (`NO_EVIDENCE`) vs. taking only the written portion today (`SKIPPED`). |
-| **Baseline / `BASELINED`** | `siv/baselines/<rule>.json` records existing violations by a line-independent fingerprint (rule instance + violating tuple); `siv run` reports them as non-blocking `BASELINED`, fails any new one, and fails stale entries until `siv baseline prune` (ADR-013). | A ratchet: the debt can shrink, never silently grow. |
-| **Tolerance Regime** | How existing violations are handled for gradual adoption: strict, monotonic baseline (ratchets down only), numeric floor, or typed exceptions with reasons. | Freezing old building-code debt while blocking any new violation. |
-| **TCB (Trusted Computing Base)** | Components you must trust to trust the verdict—primarily Extractors and Probes (mitigated via multi-size fixtures and live/dynamic cross-checks). | The accuracy of the measuring tape itself. |
+| **Extractor** | A program that reads configured inputs and emits structured observations with source locations. | `python-access` parses Python files under `app/`. It does not import the application or contact PostgreSQL. |
+| **Fact** | A single observation about the inputs. | The extractor records a `py.Query` at line 5 of the users service with method `execute` and layer `service`. |
+| **Fact IR / Event IR** | Line-delimited JSON formats for static entities and relations, and for proposed runtime events and coverage. | The extractor emits a query entity. The record describes the source code and says nothing about how many requests executed it. |
+| **Dynamic Probe** (planned, v2) | An adapter for observing controlled test runs. | A probe could record a database call during a test request for a user profile. |
+| **Live Probe** (planned, v2) | An observer of deployed behavior over a time window. | A probe could use existing traces to see which service issued profile queries in production. |
+| **Coverage Obligation** (planned, v2) | A required path or operation that a runtime test must exercise. | A profile test might need to exercise both an existing user and a missing user. |
+| **Fact Store** | The local SQLite store of extracted facts, with cache entries scoped to the extractor and its inputs. | `siv facts --stats` shows four queries and ten dependencies before the fix, then three and eleven. Both runs have 14 entities. |
+| **Back-end Runner** | The component that executes rule implementations over the facts made available to them. | The query check reads query entities. The import check evaluates dependency attributes such as `same_module`. |
+| **Finding** | A specific violation with a reason and a location when available. | The query in `user_profile()` belongs to the service layer. SIV points to `app/users/service.py:5`. |
+| **Verdict** | The result of one rule for a run. | The query rule reports `FAIL`. The import rule reports `PASS` because access from one service to another is allowed and all other observed imports comply. |
+| **Verdict Aggregator** | Combines back-end results for each invariant and accounts for errors and missing evidence. | Each sample rule has one declarative implementation. The passing import check cannot cancel the query violation. |
+| **Coverage** | The scope of evidence available to a check. | The original run checks four queries. Restricting the input to the original users controller leaves one dependency and zero queries. |
+| **`NO_EVIDENCE` vs. `SKIPPED`** | A requested check lacks required evidence, or a check was intentionally left out. | The controller-only run with strict coverage reports `NO_EVIDENCE` for queries. Neither rule was skipped. |
+| **Baseline / `BASELINED`** | A record of accepted violations. A matching finding can remain visible without blocking the run. | Freezing the original service query lets the run exit with 0. Adding a query in the controller still blocks it. |
+| **Fingerprint** | A match key derived from the rule name and ordered entity identifiers. | The service query has ID `app/users/service.py:Query:execute:1`. Its line number is a location hint. A query on line 5 of the controller has a different ID. |
+| **Stale entry** | An accepted violation that no longer occurs. | After the service delegates to `find_user()`, the obsolete entry blocks the default run until the team prunes it. |
+| **Tolerance Regime** | The policy for handling existing violations and exceptions. | A strict rollout blocks the original service query. A baseline lets the team defer it while rejecting new violations. |
+| **Blind spot** | A limitation that can hide a violation or produce a false alarm. | The extractor recognizes method names. It can miss an unfamiliar database wrapper or mistake an unrelated `execute` method for SQL. |
+| **TCB (Trusted Computing Base)** | The components and assumptions that must be reliable for a conclusion to hold. | The report depends on the Python extractor assigning the correct layer to the file and the binder exposing the intended facts. |
 
 ## 5. Outputs & Governance
 
-| Term | Plain Definition | Analogy |
+| Term | Meaning | Python example |
 |---|---|---|
-| **`rules.siv.md` Projection** | Agent-facing guide generated at the repo root directly from active rules + resolved Binder names, linked to self-contained rule docs (eliminates manual doc drift). | A site handbook auto-printed from the active building code for every worker. |
-| **Guarantee Report** | Transparent report showing L1 status, verdicts, verification regime, L2 strength, static-vs-dynamic disagreements, opaque rules, and declared blind spots. | An inspection certificate listing both what passed and what walls were not opened. |
-| **Soundiness** | Honestly declaring the unsafe assumptions and blind spots of an approximate static check rather than claiming false perfection. | Clear warranty terms stating exactly what is and isn't covered. |
-| **Meta-Rules** | Rules governing the rules themselves—requiring human approval to weaken gates/baselines/binders and flagging stale exceptions. | Internal affairs making sure nobody quietly rewrites the rulebook. |
-| **Reward Hacking** | An AI agent unintentionally finding a blind spot in a *soundy* check to get a green verdict while violating the underlying invariant. | Passing an emissions test only while the test sensor is plugged in. |
+| **`rules.siv.md` Projection** | A project guide generated from the active rules and resolved binder. | `siv emit-rules` lists both architecture rules and the mappings for queries and dependencies. |
+| **Guarantee Report** | A summary of rule results, evidence, coverage and declared limitations. | The original run reports one passing rule, one failing rule and three declared blind spots for `python-access`. |
+| **Exit code** | A single status for the process. | The original check exits with 1. The corrected project exits with 0. A controller-only strict check exits with 2, and a Python syntax error stops extraction with 3. |
+| **Soundiness** | An approach that makes the assumptions and limits of approximate analysis explicit. | The report discloses that identifying methods by name can miss calls. A clean report covers the observations the extractor can make. |
+| **Meta-Rules** (planned) | Policies governing changes to checks or their configuration. | A team could require review before anyone expands the baseline to accept controller queries. |
+| **Reward Hacking** | Improving a measured result while violating the underlying goal. | Renaming a database wrapper just to hide a service query would leave SQL in the wrong layer. Calling `find_user()` moves the responsibility to the database package. |

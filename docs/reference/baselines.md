@@ -1,0 +1,26 @@
+# Baseline reference
+
+A baseline records known violations that a project accepts temporarily. A new violation still blocks the check.
+
+## 1. Stable canonical violation fingerprint
+
+A match depends on the rule name and ordered identifiers of the violating entities. Moving an import down a few lines preserves the match. Renaming a module can change its identifier and produce both a new finding and a stale entry.
+
+## 2. Baseline storage format (`siv/baselines/`)
+
+SIV stores per-rule JSON files under `siv/baselines/`. Review baseline changes alongside the corresponding rule and project changes. The parameter hash is audit metadata. Recheck the scope whenever rule parameters change.
+
+## 3. Precedence against `exceptions`
+
+Active exceptions apply before baseline matching. If an exception removes the only violation matching an entry, that entry becomes stale.
+
+## 4. Enforced ratchet semantics & CLI
+
+| Command | Effect |
+|---|---|
+| `siv baseline freeze` | Record existing findings after review. Growing an existing baseline requires `--allow-grow`. |
+| `siv baseline prune` | Drop stale entries without accepting new violations. |
+| `siv baseline migrate` | Update the baseline format without evaluating rules. |
+| `siv baseline check --against <git-ref>` | Compare the current baseline with a Git revision and detect additions. |
+
+Use `--rule <name>` with freeze, prune or migrate to limit the operation to one rule. Run `siv run` after pruning. By default a stale entry blocks the run. The flag `--allow-stale` changes that behavior for the current run.

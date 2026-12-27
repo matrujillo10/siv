@@ -1,11 +1,63 @@
 <h1 id="siv-core-architecture">How checks fit together</h1>
-<p class="lead">SIV separates the rules you write, the facts it can observe and the evidence behind a verdict.</p>
-<h2 id="1-component-map">Follow a check</h2>
-<p>The loader resolves packages. The binder maps extracted facts into the rule vocabulary. The evaluator checks those facts, and the report shows findings, coverage and declared blind spots.</p>
-<h2 id="consistency-levels">Three different questions</h2>
+<p class="lead">The users service runs a SQL query on line 5. SIV reports that the project’s rules are consistent and that this query violates one of them. Both results are correct.</p>
+<h2 id="1-component-map">From the users service to a finding</h2>
+<p>In the <a href="rules-code.html">Python profile example</a>, the users service needs a site ID. It calls the sites service for the site name. The team allows that dependency and reserves database access for <code>db/</code>.</p>
+{{lines:examples/python-layers/app/users/service.py:4-6|Original · app/users/service.py}}
+<p>The project loader reads the policy and extractor packages. The extractor records the call to <code>execute</code> as a <code>py.Query</code>. The binder maps it to <code>Layers.Query</code>. The evaluator checks the layer and reports <code>app/users/service.py:5</code> because <code>"service"</code> differs from <code>"db"</code>.</p>
+<h2 id="consistency-levels">What each level checks</h2>
 <dl>
-<dt>L0</dt><dd>Can the rules in one package hold together?</dd>
-<dt>L1</dt><dd>Can the project’s combined rules hold together after binding, within the checked scope?</dd>
-<dt>L2</dt><dd>What evidence supports the implementation of a rule or the accuracy of an extractor?</dd>
+<dt><a href="#l0">L0 · Package</a></dt><dd>Can the query and import rules hold together in the policy package?</dd>
+<dt><a href="#l1">L1 · Project</a></dt><dd>Can the active rules still hold together after the project maps the Python types to the rule model?</dd>
+<dt><a href="#l2">L2 · Fidelity</a></dt><dd>What evidence supports the rule implementation and the extractor that supplies its facts?</dd>
 </dl>
-<p class="note">A consistent rule can still fail on your application. A default <code>run</code> skips L1. Use <code>run --l1</code> to include it with Z3.</p>
+<p>To follow along, use a fresh copy of <a href="apply-a-rule.html#applying-it-to-your-project">the original example</a> without a baseline. Run the commands from <code>examples/python-layers</code> with SIV, Python 3.10 or later and Z3 on your PATH.</p>
+<h2 id="l0">L0 · Check the policy package</h2>
+<p>The package in <code>policy/</code> defines two rules. <code>arch.queries_in_db</code> requires queries to belong to the database layer. <code>arch.module_imports</code> allows a service to import its own database helper. The team can satisfy both by calling <code>find_user()</code> from the users service.</p>
+{{code:bash}}
+siv --project policy verify --strict
+{{/code}}
+<p><strong class="success-label">L0 · PASS</strong> SIV checked the two rules together before applying any project bindings. This check does not inspect the Python files.</p>
+<h2 id="l1">L1 · Check the project configuration</h2>
+<p>Run the same verification from the project root. SIV now loads the active ruleset and resolves the project binder, including both mappings below.</p>
+{{file:examples/python-layers/siv/binder.siv|siv/binder.siv}}
+{{code:bash}}
+siv verify --strict
+{{/code}}
+<p><strong class="success-label">L1 · PASS</strong> The two rules remain consistent with the two bindings. SIV checks the configuration before looking at any application queries. Both L0 and L1 reported <code>scope=6</code>. The solver considers a bounded model with six entity slots. The extractor counts the actual queries and imports separately.</p>
+<p>A regular <code>siv run</code> reports L1 as <code>NOT RUN</code>. Add <code>--l1</code> to see consistency and the findings from your source code together.</p>
+{{code:bash}}
+siv run --l1 --strict-coverage
+{{/code}}
+<div class="query-results">
+<p><strong>Original · exit 1</strong>L1 passes. One of four queries sits in <code>users/service.py</code>, so the query rule fails. The import rule passes.</p>
+<p><strong>Corrected · exit 0</strong>L1 still passes. The service calls <code>find_user()</code> and all three remaining queries live in <code>db/</code>. Both rules pass.</p>
+</div>
+<p>To reproduce the second result, <a href="apply-a-rule.html#change">replace the inline lookup</a> and run the command again. The Python facts changed. The rules and binder stayed the same.</p>
+<h2 id="l2">L2 · Check the rule and extractor separately</h2>
+<p>The rule can evaluate every fact correctly and still miss a query if the extractor never reports it. SIV checks these two parts separately.</p>
+<h3>Rule implementation</h3>
+{{code:bash}}
+siv test-l2 policy
+{{/code}}
+<p><strong class="success-label">L2 CERTIFIED · policy</strong> Both rules use SIV’s declarative evaluator. The report gives each the tier <code>declarative_exact</code>. For the query rule, the evaluator applies <code>query.layer == "db"</code> to the facts it receives.</p>
+<h3>Python extractor</h3>
+{{code:bash}}
+siv test-l2 extractor
+{{/code}}
+<p><strong class="fail-text">L2 FAILED · extractor</strong> The example declares a schema but ships without L2 fixtures. The schema check passes. With no expected facts to compare against, SIV cannot certify <code>python-access</code> and exits with code 1.</p>
+<details><summary>Worked example · Test the two facts from the original service</summary>
+<p>A fixture pairs a source file with the facts the extractor should emit. In a separate, fresh copy, use this command to place the original service under the fixture’s input directory. The path preserves its layer.</p>
+{{code:bash}}
+mkdir -p extractor/l2/fixtures/small/input/app/users
+cp app/users/service.py extractor/l2/fixtures/small/input/app/users/service.py
+{{/code}}
+<p>Save these three JSON lines as <code>extractor/l2/fixtures/small/expected.facts.jsonl</code>. The first line declares the format. The next two describe the service import and the SQL call.</p>
+{{code:jsonl}}
+{"kind":"header","schema_version":1}
+{"kind":"entity","type":"py.Dependency","id":"app/users/service.py:Dependency:app.sites.service.site_name:1","source_file":"app/users/service.py","line":1,"attrs":{"layer":"service","target":"service","same_module":false}}
+{"kind":"entity","type":"py.Query","id":"app/users/service.py:Query:execute:1","source_file":"app/users/service.py","line":5,"attrs":{"layer":"service","method":"execute"}}
+{{/code}}
+<p>Run <code>siv test-l2 extractor</code> again. With this fixture, both entities match and the command exits with 0. In the final record only, change the expected layer from <code>"service"</code> to <code>"db"</code>. The same command now exits with 1. The count is still two, but the layer is wrong.</p>
+<p>This fixture checks one import and one query. It leaves wrappers, other method names and cross-file cases untested. See the <a href="extractor-contract.html">extractor package contract</a> for broader coverage.</p>
+</details>
+<p>When reviewing a change, read the <a href="cli.html#3-semantic-exit-codes">run result</a> for the actual code, the L0 and L1 reports for policy consistency, and the L2 report for evidence about each implementation.</p>
