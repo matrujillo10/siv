@@ -11,5 +11,16 @@
     "siv-0.1.1-source-macos.tar": "985281adcb1e7bde3e0808f6c39a83d37c6d8a33b72c9d7fbf68811125c5c20a",
     "sivlang_0.1.1-1_amd64.deb": "66ba26e7e8ad68a8203645c78986568c8ca117a57b010c4a07d468faf2868f63",
     "sivlang_0.1.1-1_amd64.deb.sha256": "6003379350ee9d0488c45574619129a838d376e67802dde9f3563276a3969a2c"
+  },
+  "sizes": {
+    "INSTALL-debian.md": 2758,
+    "INSTALL-macos.md": 4232,
+    "SHA256SUMS": 546,
+    "siv-0.1.1-aarch64-apple-darwin.zip": 14462414,
+    "siv-0.1.1-aarch64-apple-darwin.zip.sha256": 101,
+    "siv-0.1.1-source-linux.tar": 5990400,
+    "siv-0.1.1-source-macos.tar": 5990400,
+    "sivlang_0.1.1-1_amd64.deb": 16881870,
+    "sivlang_0.1.1-1_amd64.deb.sha256": 92
   }
 }

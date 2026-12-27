@@ -5,21 +5,25 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing source tag for publication
+        description: Source tag (required before publication)
         type: choice
         required: true
         options:
           - v0.1.1
       operation:
-        description: Verify only or publish directly with no draft
+        description: Check source and CI, or verify and publish the staged draft
         type: choice
         required: true
         default: verify
         options:
           - verify
           - publish
+      draft:
+        description: For publish only, paste the verified draft ID and inventory hash (ID:SHA256)
+        required: false
+        type: string
       confirm:
-        description: Only if immutable releases are already OFF, type PUBLISH v0.1.1
+        description: For publication only, type PUBLISH v0.1.1
         required: false
         type: string
 
@@ -43,10 +47,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify approved source, CI, release state and all nine files
+      - name: Verify source, CI, tag if present and public release state
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_URL: ${{ secrets.SIV_RELEASE_BUNDLE_URL }}
         run: python3 -IB .github/release/publish.py verify
 
   publish:
@@ -63,8 +66,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Revalidate, create public release and verify uploaded assets
+      - name: Verify the exact nine draft assets, publish once and check the result
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_URL: ${{ secrets.SIV_RELEASE_BUNDLE_URL }}
         run: python3 -IB .github/release/publish.py publish
