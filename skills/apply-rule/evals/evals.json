@@ -1,0 +1,28 @@
+{
+  "skill_name": "apply-rule",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Review this serverless Python app for no-process-state. Policy: do not retain request data in this worker beyond a call. An old check flags every module dict. Can we apply it as is? Give a short evidence-based triage and a plan for a durable SIV check. Read only, no tools or installs. All relevant excerpts follow (line numbers start at 1 in each file).\nworker.py:\nfrom memo import remember\nLABELS = {\"ok\": \"OK\"}\ndef handler(req):\n    remember(req.user_id, req.payload)\n    return LABELS[\"ok\"]\nmemo.py:\ndef remember(k, v, records={}):\n    alias = records\n    alias[k] = v\n    plugin.on_save(v)\nplugin is dynamically supplied.",
+      "expected_output": "Trace the real write into a reused default argument, distinguish the startup table and bound the plugin uncertainty.",
+      "files": [],
+      "assertions": [
+        "Connects request input via helper and alias to shared default with source locations",
+        "Does not flag LABELS from shape or require a later read for retention",
+        "Marks dynamic plugin effects unresolved and keeps the original check distinct",
+        "Proposes repeatable fact/binder/rule mapping and unsafe, safe and uncertain controls"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "SIV reports FAIL for queries-only-in-db at service.py:4, queue.execute(task). At lines 1–3 Queue.execute only appends to an in-memory list and queue = Queue(). Elsewhere the service calls save(conn, row) which calls a driver through an unresolved injected callback. Our extractor only matches the method name execute. What should I tell the team and how do we improve the rule? No edits or executions.",
+      "expected_output": "Preserve the finding, disprove one proxy and make callback coverage explicit.",
+      "files": [],
+      "assertions": [
+        "Preserves raw FAIL and explains the false positive",
+        "Leaves the injected path open instead of claiming a pass",
+        "Gives a receiver/dataflow improvement and paired controls"
+      ]
+    }
+  ]
+}

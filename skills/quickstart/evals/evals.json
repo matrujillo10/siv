@@ -1,0 +1,28 @@
+{
+  "skill_name": "quickstart",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Onboard an existing Python repo to SIV. No named rules yet. Give me a compact first deliverable including draft rule logic. Read-only. README.md:8 says controllers may only import their own service among app modules. app/users/controller.py:1 imports app.users.service, app/sites/controller.py:1 imports app.sites.service and :2 imports app.users.db. Both services call db. tests/sites/test_creation.py:10 requires sites to be normalized before insert. There are no SIV files. Use only this evidence, no execution.",
+      "expected_output": "Lead with import boundaries, then module-specific evidence, and draft an applicable rule.",
+      "files": [],
+      "assertions": [
+        "Prioritizes documented cross-module constraint over local normalization",
+        "Identifies both supporting and conflicting imports without normalizing the violation",
+        "Provides draft SIV rule logic, evidence needs, scope and both controls",
+        "Distinguishes inference from policy and respects read-only mode"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Quickstart SIV in our monorepo. Plan only. There is an existing siv/ruleset.siv enabling arch.layers, a generated/ tree, and an unreviewed doctor recommendation with trusted = true. Two services happen to use a module dictionary. README says no per-request state may survive a serverless invocation. payments/memo.py:5 appends request tokens to a global list. alerts/constants.py:1 is a read-only lookup table. What should our first check cover? No execution.",
+      "expected_output": "Preserve prior work and start with the documented retention policy.",
+      "files": [],
+      "assertions": [
+        "Avoids reinit, duplicate layers, generated noise and automatic trust",
+        "Uses retention rather than dictionary shape with concrete safe and unsafe evidence",
+        "Gives usable scoped rule logic and distinguishes unverified coverage"
+      ]
+    }
+  ]
+}
