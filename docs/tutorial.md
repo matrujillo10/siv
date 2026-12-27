@@ -10,6 +10,8 @@ call and verify that the extractor still sees both operations.
 
 ## 1. Build the CLI
 
+Want the packaged CLI instead? [Download SIV 0.1.1](https://github.com/matrujillo10/siv/releases/tag/v0.1.1) for Apple Silicon or Debian 12 amd64. This walkthrough uses the source checkout and its local build.
+
 Use **Bash or Zsh** with Unix commands. Keep one terminal open for the whole
 walkthrough. PowerShell and Command Prompt use different syntax.
 
@@ -38,7 +40,7 @@ cargo build --locked -p siv-cli
 ./target/debug/siv --version
 ```
 
-The last command prints `siv 0.1.0`. You'll use that local executable below.
+The last command prints `siv 0.1.1`. You'll use that local executable below.
 
 ## 2. Find the bug
 

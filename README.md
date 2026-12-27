@@ -31,7 +31,36 @@ exhaust the pool.
 [The rule](examples/no-io-in-tx/rules/no_io_in_tx.siv) flags paths from a transaction
 to external I/O that skip every recognized post-commit boundary.
 
+## Install SIV 0.1.1
+
+The [release](https://github.com/matrujillo10/siv/releases/tag/v0.1.1) includes the CLI, three standard extractors, examples,
+checksums and platform guides. No Rust toolchain or checkout is required.
+
+**Apple Silicon** · Review the [Homebrew tap](https://github.com/matrujillo10/homebrew-tools) and run
+
+```sh
+brew install matrujillo10/tools/siv && siv --version
+```
+
+For a manual installation, follow `INSTALL-macos.md` in the release. The ZIP
+is signed and notarized. Use an internet connection on first launch.
+
+**Debian 12 amd64** · Download the local package and matching checksum
+from the release into an empty directory. Compare the digest with a trusted
+copy. In that directory, run
+
+```sh
+sha256sum -c sivlang_0.1.1-1_amd64.deb.sha256 &&
+  sudo apt install ./sivlang_0.1.1-1_amd64.deb &&
+  /usr/bin/siv --version
+```
+
+Review APT’s changes before confirming. See `INSTALL-debian.md` for the SQL
+example. Tested under amd64 emulation on Debian 12.15.
+
 ## Try it
+
+The following exercise uses a source checkout and a local debug build.
 
 [Step-by-step tutorial](docs/tutorial.md) · [Need the source or build tools? Start here.](docs/tutorial.md#1-build-the-cli)
 
