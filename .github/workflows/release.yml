@@ -1,0 +1,70 @@
+name: Release SIV
+run-name: "${{ inputs.operation }} · ${{ inputs.tag }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing source tag for publication
+        type: choice
+        required: true
+        options:
+          - v0.1.1
+      operation:
+        description: Verify only or publish directly with no draft
+        type: choice
+        required: true
+        default: verify
+        options:
+          - verify
+          - publish
+      confirm:
+        description: Only if immutable releases are already OFF, type PUBLISH v0.1.1
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: siv-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'matrujillo10/siv' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: siv-release
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify approved source, CI, release state and all nine files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_URL: ${{ secrets.SIV_RELEASE_BUNDLE_URL }}
+        run: python3 -IB .github/release/publish.py verify
+
+  publish:
+    needs: verify
+    if: inputs.operation == 'publish' && inputs.confirm == 'PUBLISH v0.1.1' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: siv-release
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Revalidate, create public release and verify uploaded assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_URL: ${{ secrets.SIV_RELEASE_BUNDLE_URL }}
+        run: python3 -IB .github/release/publish.py publish
