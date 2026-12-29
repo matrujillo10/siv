@@ -33,9 +33,8 @@ write one only for what they declare as blind spots or for a repo-specific forma
 
 **Share work across rules.** Map requested properties to existing facts and
 bindings first. Extend one extractor when checks share a parser, index and
-invalidation scope. Split when inputs or refresh costs differ. For request
-retention, expose value origins, writes and lifetimes. A global declaration
-alone cannot establish that data survives a call.
+invalidation scope. Split when inputs or refresh costs differ. Extract
+the observations needed to distinguish safe and unsafe cases.
 
 Do **not** default to regexes, and do **not** hand-roll a type checker, CFG engine, or
 taint analyzer. Pick the simplest rung that soundly captures the required facts:
@@ -148,8 +147,9 @@ blind_spots = [
 ```
 
 On governance builds, declare external helpers and manifests or lockfiles
-in `dependencies`, relative to the package root. Use `[]` only when there are
-none. Review native code and setup scripts before trusting their evidence.
+in `dependencies`, relative to the package root and inside the repository.
+Use `[]` only when there are none. Review native code and setup scripts
+before trusting their evidence.
 For governed projects, check both revisions' manifests, replay the original
 L2 fixtures and use `siv govern evaluate --against origin/main` to report
 impact on every consuming rule. Keep approval credentials out of extraction.
@@ -261,7 +261,7 @@ if sym:
 Create three realistic fixtures under `l2/fixtures/`:
 - **`small/`:** minimal happy-path file (1–3 entities).
 - **`medium/`:** edge cases (e.g., `ALTER`/`DROP`, nested scopes, multiple documents, comments, ignored files that do not match `file_patterns`).
-- **`large/`:** multi-file / multi-namespace input exercising cross-entity relations and deterministic ordering.
+- **`large/`** — Use multiple files, repeated names in different scopes and deterministic ordering. Exercise relations if the model has them.
 
 If the extractor's behaviour depends on `options`, give a fixture an `options.json` (a JSON object next to `input/`); `siv test-l2` sends it as the payload's `options` for that fixture.
 
@@ -274,7 +274,9 @@ siv test-l2 <path/to/extractor-dir>
 `siv test-l2` automatically verifies:
 1. **`[schema conformance] PASS`:** every emitted entity type, attribute name/type, and relation endpoint matches `schema.siv`.
 2. **`[fixture PASS]`** on `small`, `medium`, and `large` against `expected.facts.jsonl`.
-3. **`[incremental determinism] PASS`** for `per_file` extractors (cached incremental run == clean `--no-cache` run).
+3. **`[incremental determinism] PASS`** checks identity across clean roots,
+   file creation orders and cache states for both scopes. Only `per_file`
+   also exercises individual file edits against clean runs.
 
 ---
 
@@ -285,7 +287,8 @@ siv test-l2 <path/to/extractor-dir>
    ```toml
    [extractors."<name-or-ruleset/stack>"]
    targets = ["src"]
-   trusted = true
+   # Only for approved Git or out-of-repo extractors, including bundled ones:
+   # trusted = true
 
    [extractors."<name-or-ruleset/stack>".options]   # optional, extractor-specific
    io_calls = ["mycorp.http.*"]
@@ -293,9 +296,11 @@ siv test-l2 <path/to/extractor-dir>
    Options must be representable as JSON: TOML datetimes, `nan` and `inf` are rejected when the project loads.
 3. Map its technology types and relations in `siv/binder.siv` (or a reusable Preset), then run:
    ```bash
-   siv verify --strict && siv run --static && siv emit-rules --check
-   siv facts --stats   # non-vacuity: every entity/relation type you expect has a plausible count
+   siv verify --strict && siv run --static --strict-coverage
+   siv facts --stats   # raw counts only
    ```
+   If the project tracks generated instructions, run `siv emit-rules`
+   to update them. Use `siv emit-rules --check` in CI to detect drift.
 
 Measure cold, unchanged and one-file runs, including indexing time. After
 an edit, rename, deletion and helper change, compare fact IDs, attributes,

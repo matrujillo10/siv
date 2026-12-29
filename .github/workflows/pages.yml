@@ -36,7 +36,7 @@ jobs:
           test "$GITHUB_EVENT_NAME" = workflow_dispatch || fail event
           test "$GITHUB_REF" = refs/heads/main || fail ref
           test "$SCOPE" = PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS44 || fail scope
-          test "$INVENTORY" = 625f4fe56bc08819a31a7c0da3df5d511757b21148ed9e952bca89e2d91cc0c9 || fail inventory
+          test "$INVENTORY" = 3f6c9a1fde20abcd38c8796d804e64a75db4d8e18ab7f452f32c7c286653b194 || fail inventory
           test "${#APPROVED}" = 40 || fail sha_length
           case "$APPROVED" in *[!0-9a-f]*) fail sha_format ;; esac
           test "$APPROVED" = "$GITHUB_SHA" || fail approved_sha
@@ -156,7 +156,7 @@ jobs:
           require(re.fullmatch("[0-9a-f]{40}",sha), "sha_format")
           require(env.get("GITHUB_SHA")==sha, "approved_sha")
           require(env.get("SCOPE")=="PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS44", "scope")
-          require(env.get("INVENTORY")=="625f4fe56bc08819a31a7c0da3df5d511757b21148ed9e952bca89e2d91cc0c9", "inventory")
+          require(env.get("INVENTORY")=="3f6c9a1fde20abcd38c8796d804e64a75db4d8e18ab7f452f32c7c286653b194", "inventory")
           meta = api("repo", "")
           require(field(meta,"full_name")==repo, "full_name")
           require(field(meta,"html_url")=="https://github.com/"+repo, "html_url")

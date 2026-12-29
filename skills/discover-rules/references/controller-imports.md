@@ -19,7 +19,7 @@ manifest, repair guide and four L2 scenarios. Run from the scratch project.
 
 ```bash
 siv --project policy verify --strict
-siv --project policy test-l2 policy
+siv test-l2 policy
 ```
 
 Expect two permitted cases (own service, service to database) and two
@@ -77,8 +77,12 @@ siv facts --stats
 siv binder --resolved
 ```
 
-Ensure both controllers contribute dependencies. Check one change at a
-time in `app/sites/controller.py` and rerun the static check each time.
+Expect `[PASS] arch.controller_imports` with **2 entities**. The ten raw
+dependencies in `facts --stats` include other callers. The rule's `when`
+limits coverage to controller imports. A count alone cannot identify files.
+Add a forbidden import separately to each controller, check the reported
+path and restore the file. Try these changes one at a time in
+`app/sites/controller.py` and rerun the static check each time.
 
 | Import | Expected behavior |
 | --- | --- |
@@ -93,6 +97,15 @@ does not establish runtime call paths or cover arbitrary libraries. A clean
 result for a dynamic import cannot justify a claim about that import. If
 the project permits additional dependencies such as common utilities,
 encode that decision explicitly before enabling the rule.
+
+## Check that the rule still has subjects
+
+In the scratch copy, rename both `app/sites/controller.py` and
+`app/users/controller.py` to `handlers.py` in their respective directories.
+The extractor now labels them `handlers`. Expect `NO_EVIDENCE` (exit 2)
+with strict coverage, even though other imports still exist. Restore both
+files. A partial rename can still leave a nonempty domain, so check the
+expected count and locations too.
 
 ## Diagnose an empty binding
 

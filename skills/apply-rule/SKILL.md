@@ -44,8 +44,17 @@ report the missing evidence and suggest a fixture that would resolve it.
 ## 3. Encode the evidence
 
 For read-only reviews, stop at a proposed change and test cases. Otherwise,
-run `siv --project <root> doctor --format json`. Initialize only if needed.
-Review commands and obtain approval before installing tools or extending trust.
+run `siv --project <root> doctor --format json`. Check `stdlib_recommendations`,
+installed tools and suggested configuration before adding an extractor.
+Run `siv init` from the consumer root only for a new project. Review commands
+and obtain approval before installs or new trust. Only Git and out-of-repo
+extractors require `trusted = true`, including those bundled in external packages.
+
+Start with the [four configuration files](../discover-rules/references/controller-imports.md#connect-facts-and-policy).
+Resolve local dependency paths relative to `siv/deps.toml`. In binder
+filters, compare booleans explicitly (`where same_module == true`).
+See the [language specification](../../docs/spec/siv-language.md) and
+[CLI reference](../../docs/reference/cli.md).
 
 - **Extract** facts with stable identities and locations. Check existing
   output first. Use syntax for declarations, resolved symbols for targets
@@ -64,6 +73,9 @@ Review commands and obtain approval before installing tools or extending trust.
 
 ## 4. Verify and report
 
+For custom backends, run `siv test-l2 <ruleset-dir>` from the consumer
+root so this project can find the certificate. Check the tier in the report.
+
 ```bash
 siv --project <root> verify --strict
 siv --project <root> run --static --strict-coverage
@@ -73,10 +85,13 @@ siv --project <root> binder --resolved
 
 Test a direct violation, an indirect one, a similar safe case and an
 unresolved path in isolated fixtures. Check the expected rule and line,
-actual bound inputs and visible coverage gaps. After extractor changes,
-compare cached and `--no-cache` results, including a helper-only edit.
+actual bound inputs and visible coverage gaps. Compare expected subjects
+with the reported domain. After extractor changes, compare cached and
+`--no-cache` results, including a helper-only edit.
 
-Quote the original SIV verdict separately from your conclusion. Report
+Report `blind_spots` and the original verdict separately from your conclusion.
+`L1 consistency: NOT RUN` means this run skipped L1. Cite the separate
+`verify --strict` result or use `run --l1` with Z3. Report
 confirmed violations, false positives, unresolved paths and skipped checks.
 For a misleading verdict, show the team the smallest change to the facts,
 binding or invariant that separates the two cases. A missing fact cannot
@@ -88,6 +103,7 @@ When `siv govern` is available, compare against the protected Git revision.
 Use the checks required by CI in the same run, for example
 `siv govern evaluate --against origin/main --strict-coverage --l1 --format json`
 with Z3. Exit 0 means a report was produced. Report `validation_exit_code`,
-governance status and affected rules, operations and request IDs separately.
+governance status, affected rules, operations and full request IDs separately.
+Copy the entire `GOV-` ID (64 hex digits) for explicit approvals.
 Only CI authorization checks live votes. Never cast a vote for the reviewer
 or weaken policy to clear a finding. Flag unavailable evidence explicitly.

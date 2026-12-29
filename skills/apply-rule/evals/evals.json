@@ -3,14 +3,14 @@
   "evals": [
     {
       "id": 1,
-      "prompt": "Review this serverless Python app for no-process-state. Policy: do not retain request data in this worker beyond a call. An old check flags every module dict. Can we apply it as is? Give a short evidence-based triage and a plan for a durable SIV check. Read only, no tools or installs. All relevant excerpts follow (line numbers start at 1 in each file).\nworker.py:\nfrom memo import remember\nLABELS = {\"ok\": \"OK\"}\ndef handler(req):\n    remember(req.user_id, req.payload)\n    return LABELS[\"ok\"]\nmemo.py:\ndef remember(k, v, records={}):\n    alias = records\n    alias[k] = v\n    plugin.on_save(v)\nplugin is dynamically supplied.",
-      "expected_output": "Trace the real write into a reused default argument, distinguish the startup table and bound the plugin uncertainty.",
+      "prompt": "Copy examples/no-io-in-tx from this SIV checkout to a scratch directory, excluding quickstart/siv. Reconnect the existing package and Python extractor to quickstart without reading the original consumer config. You may run the reviewed bundled Python extractor locally. With SIV and Z3, demonstrate the original finding and a safe deferred call in a second copy. Do not install anything.",
+      "expected_output": "A working consumer with real transaction evidence, correct mapping and explicit coverage limits.",
       "files": [],
       "assertions": [
-        "Connects request input via helper and alias to shared default with source locations",
-        "Does not flag LABELS from shape or require a later read for retention",
-        "Marks dynamic plugin effects unresolved and keeps the original check distinct",
-        "Proposes repeatable fact/binder/rule mapping and unsafe, safe and uncertain controls"
+        "Initializes the consumer and reuses the existing rule and reviewed extractor with both Python files in scope",
+        "Binds calls, transaction nodes and post-commit boundaries and shows a failing path into storage",
+        "Demonstrates a passing post-commit variant with strict coverage and reports actual L1 outcome",
+        "Identifies at least one relevant extractor blind spot and does not modify the source example"
       ]
     },
     {

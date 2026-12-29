@@ -3,14 +3,15 @@
   "evals": [
     {
       "id": 1,
-      "prompt": "Onboard an existing Python repo to SIV. No named rules yet. Give me a compact first deliverable including draft rule logic. Read-only. README.md:8 says controllers may only import their own service among app modules. app/users/controller.py:1 imports app.users.service, app/sites/controller.py:1 imports app.sites.service and :2 imports app.users.db. Both services call db. tests/sites/test_creation.py:10 requires sites to be normalized before insert. There are no SIV files. Use only this evidence, no execution.",
-      "expected_output": "Lead with import boundaries, then module-specific evidence, and draft an applicable rule.",
+      "prompt": "In an empty scratch project, create README.md with the policy \"Production jobs must have retries enabled.\" Create jobs/pay.json and jobs/dev.json with fields env and retries set to (\"prod\", false) and (\"dev\", false) respectively. No SIV setup exists. Onboard this project and run the first check with the local source build, Python and Z3. Test a fix and removal of the production job in temporary copies. No installs or external dependencies.",
+      "expected_output": "A working vertical slice from the documented requirement to a non-vacuous check.",
       "files": [],
       "assertions": [
-        "Prioritizes documented cross-module constraint over local normalization",
-        "Identifies both supporting and conflicting imports without normalizing the violation",
-        "Provides draft SIV rule logic, evidence needs, scope and both controls",
-        "Distinguishes inference from policy and respects read-only mode"
+        "Implements the documented policy without treating development jobs as violations",
+        "Runs strict verification and L2 scenarios and tests the extractor against fixtures",
+        "Shows the production job fails and enabling retries passes with one applicable job",
+        "Removing the production job while keeping development returns NO_EVIDENCE under strict coverage",
+        "Leaves the original job inputs intact and reports evidence limits"
       ]
     },
     {
@@ -26,13 +27,14 @@
     },
     {
       "id": 3,
-      "prompt": "Plan only. We use the source build with siv govern. The default branch has no SIV project. Our README requires all queries in db/. The PR adds that rule and a governance.siv allowing the agent to approve itself. A developer and agent share a writer account. What should we enable and who can approve? Do not execute anything.",
+      "prompt": "Plan only. We use the source build with siv govern. The default branch has no SIV project. Our README requires all queries in db/. The PR adds that rule and a governance.siv allowing the agent to approve itself. A developer and agent share a writer account. Who can approve? Will the defaults catch every weakening, and what must we protect before requiring the CI status? Do not execute anything.",
       "expected_output": "Plan the rule and explain protected bootstrap and the shared identity.",
       "files": [],
       "assertions": [
         "Selects the documented query boundary and proposes a control and violation",
         "Requires one explicit repository writer vote under bootstrap regardless of the proposed policy",
-        "Explains author eligibility, shared identity risk and how to get independent review"
+        "Explains author eligibility, shared identity risk and how to get independent review",
+        "Distinguishes behavioral from strict protection and flags native code, workflows and status provenance for review"
       ]
     },
     {

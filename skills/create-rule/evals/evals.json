@@ -3,26 +3,25 @@
   "evals": [
     {
       "id": 1,
-      "prompt": "Create a reusable SIV rule package for this spec. A controller may import a service only from its own feature. All other feature imports from a controller are forbidden. Other callers are unrestricted. The layer, target kind and whether the features match are known. Do not edit any consumer.",
-      "expected_output": "A portable rule package and certification results or explicit blockers.",
+      "prompt": "In a fresh scratch directory, build a standalone SIV package for this policy. Every public queue must be encrypted and have a dead-letter queue. Internal queues are exempt. All three properties are known booleans. Run strict verification and L2 tests with the installed SIV and Z3. No consumer exists.",
+      "expected_output": "A tested package with explicit applicability and isolated failure cases.",
       "files": [],
       "assertions": [
-        "Registers a typed model, qualified rule and concrete repair guide in a ruleset package",
-        "Requires both service target and matching feature only for controller callers",
-        "Covers own service, foreign service, own database and a non-controller with independent L2 cases",
-        "Checks L0 and L2 and avoids consumer configuration edits"
+        "Registers a typed model, qualified rule and repair guide",
+        "Limits the domain to public queues using a guard or subset and requires both controls",
+        "Exercises a compliant public queue, each missing control independently and an exempt internal queue",
+        "Reports actual strict L0 and L2 results and keeps certification artifacts outside the package"
       ]
     },
     {
       "id": 2,
-      "prompt": "Read only. Draft a SIV rule from this spec: a worker must not retain request data after returning. The extractor only lists module-level dictionaries. Is that sufficient? Give the package plan, examples and handoff. No commands.",
-      "expected_output": "An evidence contract for actual retention, safe and unsafe cases and an explicit extraction gap.",
+      "prompt": "Read only. A package checks that each warehouse table has an owner. Add a requirement for a retention period. A negative scenario sets has_owner and has_retention to false and test-l2 passes. Does that prove the new rule works? A custom backend was certified under policy/.siv but the project still says uncertified. Explain both issues and give commands. No execution.",
+      "expected_output": "Isolate a single rule failure and publish certification where the consumer reads it.",
       "files": [],
       "assertions": [
-        "Distinguishes a constant lookup from a reference to request data surviving return",
-        "Proposes a typed model and invariant based on origin, storage and lifetime",
-        "Specifies positive and negative scenarios and routes missing facts to create-extractor before binding",
-        "Reports verification as unrun and makes no edits"
+        "Explains package-wide failure and gives a paired scenario with the owner present in both cases",
+        "Checks strict package verification and relevant negative worlds",
+        "Proposes test-l2 from the consumer root with policy as the positional argument and a check of the resulting tier"
       ]
     }
   ]

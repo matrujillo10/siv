@@ -60,6 +60,13 @@ allows eligible authors to vote. Flag shared agent accounts when independent
 review matters. The base policy governs its own changes. Never submit a
 vote for a human.
 
+Default `protection behavioral` can miss a weakening outside observed
+inputs and L2 cases. For review of every relevant structural change, suggest
+`protection strict`. For independent review, use separate identities and
+`allow_self_approval false`. Native code can forge the unsigned report even
+under strict protection. Review [code ownership and CI status provenance](../../docs/reference/cli.md#before-requiring-the-status)
+before requiring the check.
+
 Show what changed, how to run it and what actually passed or failed.
 Separate active rules from drafts. Include finding locations, coverage
 gaps and the next decision for the team. Offer one or two practical tips

@@ -4,7 +4,7 @@ rule arch.controller_imports on Layers {
 
   invariant {
     for dep: Dependency
-    assert dep.layer != "controller"
-        or (dep.target == "service" and dep.same_module)
+    when dep.layer == "controller"
+    assert dep.target == "service" and dep.same_module
   }
 }

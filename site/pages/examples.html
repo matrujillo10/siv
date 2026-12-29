@@ -7,7 +7,7 @@
 <article class="ex" id="layers">
   <div class="ex-text"><h3>A SQL query in the users service</h3>
   <p>The users service queries PostgreSQL for a site ID. This application’s custom rule flags the query because it runs outside <code>db/</code>.</p>
-  <dl><dt>Needs</dt><dd>Installed SIV, Python 3.10+ and the source example</dd><dt>Expect</dt><dd>Exit 1 at <code>app/users/service.py:5</code>. Exit 0 after the correction.</dd></dl>
+  <dl><dt>Needs</dt><dd>Python 3.10+ and a matching CLI. For packaged SIV 0.1.1, use the <a href="https://github.com/matrujillo10/siv/tree/00b169201fac10c0a8cfafe3546e4729f9a58c81/examples/python-layers">compatible example</a>. For the current manifest, <a href="../index.html#from-source">build from source</a> and use <code>./target/debug/siv</code> below.</dd><dt>Expect</dt><dd>Exit 1 at <code>app/users/service.py:5</code>. Exit 0 after the correction.</dd></dl>
 {{code:bash}}
 siv --project examples/python-layers run --strict-coverage
 {{/code}}

@@ -25,22 +25,25 @@ and relationships. For example, bind paths to “controller”, “service” an
 actually mandates. Show the user which edit this design avoids.
 
 **Test the property.** Pair a harmless lookalike with a violation that
-evades a syntax check. A read-only global table and a request saved in a
-shared default argument expose both errors in a ban on global variables.
-Require evidence of origin, write and lifetime for a retention rule.
+evades a syntax check. Identify which facts distinguish them.
 
 ## 2. Build the package
 
 Extend the appropriate ruleset when possible. Preserve names, parameters,
 existing scenarios and unrelated files. For a new package, use the
 [controller imports example](assets/controller-imports) as a complete layout.
+Check the [language specification](../../docs/spec/siv-language.md) for
+parameters, relations, subsets and graph predicates.
 
 - **Model** — In `metamodel.siv`, reuse existing types and add only the entities,
   attributes and relations the decision needs. Document units, optional
   values, relation direction and stable identity requirements. Distinguish
   an absent observation from a known negative.
 - **Rule** — Write `rules/<name>.siv` with a stable qualified name, model,
-  summary, docs path and invariant. Express the policy over the model.
+  summary, docs path and invariant. Put applicability in `for` and `when`
+  (or a typed subset). Put the obligation in `assert`. Hiding a role filter
+  in `assert` counts unrelated entities toward coverage and can mask an empty
+  domain in both strict coverage and governance.
   Keep repository paths and concrete layer names configurable where they
   vary. If the language cannot express the requirement, explain the gap.
   For an agreed external check, include its backend manifest, implementation
@@ -54,17 +57,23 @@ existing scenarios and unrelated files. For a new package, use the
 
 Add nonempty `l2/positive/*.siv` and `l2/negative/*.siv` scenarios with
 `expect pass` and `expect fail`. Exercise each independent condition and
-a nearby allowed case. In a shared package, isolate the new rule so an
-unrelated failure cannot satisfy the negative test. Check empty inputs
-and missing facts separately from a real pass.
+a nearby allowed case. `expect fail` checks the whole package. Start with
+a passing scenario and change one fact so only the intended rule fails.
+Check that Z3 exercised the guard and produced negative worlds where
+applicable. Test an empty domain separately in the consumer.
 
-With Z3 available, run from the parent of the package directory.
+With Z3 available, run from the consumer root when integrating a package.
 
 ```bash
 pkg=./policy  # replace with the ruleset directory
 siv --project "$pkg" verify --strict
-siv --project "$pkg" test-l2 "$pkg"
+siv test-l2 "$pkg"
 ```
+
+The positional path selects the package. The project supplies solver settings
+and stores backend certificates in `.siv/cache/l2/`. Without a consumer, use
+`siv --project "$(mktemp -d)" test-l2 "$pkg"` for a standalone check and
+repeat `siv test-l2 "$pkg"` in each consumer that needs the certificate.
 
 Report the files, L0 outcome, scenario results, certification tier and
 unresolved assumptions. Package tests alone cannot establish coverage in
