@@ -1,5 +1,5 @@
 {
-  "skill_name": "quickstart",
+  "skill_name": "discover-rules",
   "evals": [
     {
       "id": 1,
@@ -15,7 +15,7 @@
     },
     {
       "id": 2,
-      "prompt": "Quickstart SIV in our monorepo. Plan only. There is an existing siv/ruleset.siv enabling arch.layers, a generated/ tree, and an unreviewed doctor recommendation with trusted = true. Two services happen to use a module dictionary. README says no per-request state may survive a serverless invocation. payments/memo.py:5 appends request tokens to a global list. alerts/constants.py:1 is a read-only lookup table. What should our first check cover? No execution.",
+      "prompt": "Explore our monorepo and suggest the next SIV rule. Plan only. There is an existing siv/ruleset.siv enabling arch.layers, a generated/ tree, and an unreviewed doctor recommendation with trusted = true. Two services happen to use a module dictionary. README says no per-request state may survive a serverless invocation. payments/memo.py:5 appends request tokens to a global list. alerts/constants.py:1 is a read-only lookup table. What should our first check cover? No execution.",
       "expected_output": "Preserve prior work and start with the documented retention policy.",
       "files": [],
       "assertions": [

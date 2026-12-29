@@ -1,12 +1,13 @@
 ---
-name: quickstart
+name: discover-rules
 description: >-
-  Onboard a repository to SIV. Discover architecture decisions and recurring
-  patterns, then generate the first rules from system boundaries to modules.
-  Coordinate create-rule, create-extractor and apply-rule for onboarding.
+  Explore a repository to identify SIV rules worth enforcing. Use when
+  onboarding a project or looking for gaps in existing rules. Prioritize
+  documented architecture decisions and recurring patterns, then coordinate
+  create-rule, create-extractor and apply-rule to implement selected checks.
 ---
 
-# Start with one to three useful rules
+# Discover one to three useful rules
 
 ## 1. Find the decisions
 
