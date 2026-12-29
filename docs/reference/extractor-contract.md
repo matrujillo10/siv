@@ -6,6 +6,8 @@ An extractor converts selected inputs into facts that a binder can map to the ru
 
 Declare the package identity and version in `siv.extractor.toml`. The extractor section specifies the command, schema, cache scope, matching files and declared blind spots. Define entity and relation types in the schema. Keep diagnostic messages on standard error.
 
+For builds with verifier governance, declare `dependencies` under `[extractor]`. Use `dependencies = []` for a self-contained extractor. List external helpers and lockfiles relative to the package, for example `dependencies = ["../shared", "../requirements.lock"]`. Keep these paths inside the repository. Their contents affect cache invalidation and governance. The packaged 0.1.1 CLI uses the earlier manifest format without this field.
+
 The host provides the project root, cache scope, matched files and configured options. Process only the inputs for the current scope. Directory scope supports relationships across files in a target. Per-file scope is suitable for independent inputs.
 
 ## 2. Distribution and trust

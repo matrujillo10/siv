@@ -58,7 +58,7 @@ This roadmap tracks planned technical milestones for `siv`. The sections below d
 
 ### 6. Meta-Rules & Governance
 
-[ADR-014](adr/014-verifier-governance.md) defines the v1 contract and implementation plan. The consuming project owns the policy. CI compares both verifiers on one candidate system, then checks approvals separately.
+The consuming project owns the policy in `siv/governance.siv`. Use the [governance commands](reference/cli.md#verifier-governance) to review changes to rules, exceptions and baselines. CI compares both verifiers on one candidate system, then checks approvals separately.
 
 - Track declared extractor files, directories and lockfiles in both cache keys and change detection. CI provisions the two runtimes.
 - Check entity IDs and deterministic fixture replay. Compare observed coverage and violation identities by rule and backend.

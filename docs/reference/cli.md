@@ -38,3 +38,16 @@ Use the [baseline commands](baselines.md) to track known violations separately f
 ## Verdicts and coverage
 
 A rule may pass, fail, encounter a technical error, lack evidence or be skipped. A report can contain several verdicts and has one process exit code. For example, a misspelled layer can match no modules. With strict coverage, SIV reports `NO_EVIDENCE` for that check. Inspect the indexed names before accepting any result.
+
+## Verifier governance
+
+Use a source build that includes `siv govern`. The packaged 0.1.1 CLI predates governance. Before comparing revisions, update the [extractor manifests](extractor-contract.md) on both sides.
+
+`siv init` creates the project policy in `siv/governance.siv`. In a Git checkout, run `siv govern --against origin/main` to see which changes require approval. Both verifiers inspect the same candidate code. Use `siv run --govern` to include this check in local validation. Ordinary `siv run` skips governance.
+
+For CI, `siv init --ci github` installs two optional workflow templates. Configure and test them before requiring the status. Keep approval credentials in the authorization workflow.
+
+- `siv govern evaluate --report governance-report.json` writes the comparison. Exit 0 means the report was produced, even if approval is pending or the result is inconclusive.
+- `siv govern authorize governance-report.json` checks the live PR and its approvals. In the default enforcement mode, only `PASSED` exits 0. Pending or denied requests exit 1, incomplete evidence exits 2 and technical errors exit 3.
+
+Both commands support human, JSON and Markdown output. Use `--report` for a JSON file independent of the console format.
