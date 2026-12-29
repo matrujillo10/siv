@@ -46,6 +46,19 @@
         "Uses create-rule, create-extractor and apply-rule for the new evidence requirement",
         "Assigns binder and coverage checks to apply-rule without executing the plan"
       ]
+    },
+    {
+      "id": 5,
+      "prompt": "Plan only. Our ADR says controllers may import only their own service among app modules, and request data must never survive return. Users and Sites both have a handle function. Sites reads a global country table. Users saves request IDs in a mutable default argument. A third module is coming. CI spends minutes building the same SCIP index for two checks. Could each check just scan git diff? Give me practical SIV onboarding advice. No execution or edits.",
+      "expected_output": "Recommend durable rules, shared facts and safe incremental work with a way to check the benefit.",
+      "files": [],
+      "assertions": [
+        "Uses roles and module identity so a third feature needs no new rule",
+        "Distinguishes a read-only global lookup from request retention in the shared default",
+        "Shares an up-to-date index and reuses facts while keeping both handle functions distinct",
+        "Limits per_file to independent inputs and preserves complete cross-file evidence across deletions and dependent changes",
+        "Proposes measuring reuse and comparing incremental results to a clean run"
+      ]
     }
   ]
 }

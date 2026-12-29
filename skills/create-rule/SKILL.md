@@ -18,13 +18,24 @@ differ in one relevant fact. Resolve ambiguity that would flip a verdict
 before enabling anything. In read-only mode, return a proposed package
 and tests inline without writing files or running commands.
 
+**Try a refactor.** Would renaming a feature or adding a third one force a
+policy edit while the decision stays the same? Prefer one rule over roles
+and relationships. For example, bind paths to “controller”, “service” and
+“same module” so new features inherit the boundary. Keep names the spec
+actually mandates. Show the user which edit this design avoids.
+
+**Test the property.** Pair a harmless lookalike with a violation that
+evades a syntax check. A read-only global table and a request saved in a
+shared default argument expose both errors in a ban on global variables.
+Require evidence of origin, write and lifetime for a retention rule.
+
 ## 2. Build the package
 
 Extend the appropriate ruleset when possible. Preserve names, parameters,
 existing scenarios and unrelated files. For a new package, use the
 [controller imports example](assets/controller-imports) as a complete layout.
 
-- **Model** — In `metamodel.siv`, define the smallest typed set of entities,
+- **Model** — In `metamodel.siv`, reuse existing types and add only the entities,
   attributes and relations the decision needs. Document units, optional
   values, relation direction and stable identity requirements. Distinguish
   an absent observation from a known negative.

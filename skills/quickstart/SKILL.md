@@ -30,7 +30,9 @@ explain the gap and move to the next supported check.
 
 ## 3. Coordinate the three skills
 
-For each decision, inventory existing rules, extractors and bindings first.
+Group decisions by the facts they need. Inventory existing rules, indexes,
+extractors and bindings once. Two import policies can share one dependency
+graph. Check whether a new binding alone supplies the missing view.
 In read-only mode, give draft logic, file paths and test cases inline.
 Skip commands, edits and activation.
 
@@ -59,4 +61,6 @@ vote for a human.
 
 Show what changed, how to run it and what actually passed or failed.
 Separate active rules from drafts. Include finding locations, coverage
-gaps and the next decision for the team.
+gaps and the next decision for the team. Offer one or two practical tips
+grounded in this repo. For each, name the observation, the change it
+suggests and how to check the benefit.

@@ -37,6 +37,9 @@ Reading `LABELS` stores no request data. Calling `remember(req.payload)`
 writes through an alias into a default dictionary shared across calls.
 That proves retention. If the policy forbids *depending* on prior state,
 also trace a later read of that key and its effect on the result.
+Try the same write with cleanup in `finally`. Check exceptional exits and
+remaining references before calling it safe. If lifetime is unknown,
+report the missing evidence and suggest a fixture that would resolve it.
 
 ## 3. Encode the evidence
 
@@ -75,7 +78,9 @@ compare cached and `--no-cache` results, including a helper-only edit.
 
 Quote the original SIV verdict separately from your conclusion. Report
 confirmed violations, false positives, unresolved paths and skipped checks.
-A missing fact cannot establish safety.
+For a misleading verdict, show the team the smallest change to the facts,
+binding or invariant that separates the two cases. A missing fact cannot
+establish safety.
 
 ## 5. Review verifier changes
 
