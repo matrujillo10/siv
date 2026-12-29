@@ -45,9 +45,11 @@ Use a source build that includes `siv govern`. The packaged 0.1.1 CLI predates g
 
 `siv init` creates the project policy in `siv/governance.siv`. In a Git checkout, run `siv govern --against origin/main` to see which changes require approval. Both verifiers inspect the same candidate code. Use `siv run --govern` to include this check in local validation. Ordinary `siv run` skips governance.
 
-For CI, `siv init --ci github` installs two optional workflow templates. Configure and test them before requiring the status. Keep approval credentials in the authorization workflow.
+For CI, `siv init --ci github` installs two optional workflow templates. Keep approval credentials in the authorization workflow. Native extractors and backends can modify the unsigned report in the evaluation job. Review them and their dependencies before trusting the result.
 
-- `siv govern evaluate --report governance-report.json` writes the comparison. Exit 0 means the report was produced, even if approval is pending or the result is inconclusive.
-- `siv govern authorize governance-report.json` checks the live PR and its approvals. In the default enforcement mode, only `PASSED` exits 0. Pending or denied requests exit 1, incomplete evidence exits 2 and technical errors exit 3.
+Require code owner review for all workflows and the owners file. Test the templates on a PR, then require `siv/governance` from the expected GitHub App. GitHub Actions publishes the status by default and shares its identity across workflows.
+
+- `siv govern evaluate --report governance-report.json` records both the governance comparison and the application exit code from the same candidate run. Exit 0 means the report was produced. Check `validation_exit_code` even when the comparison status is `PASSED`.
+- `siv govern authorize governance-report.json` checks that application verdict, the live PR and its approvals. A vote cannot override a failing application. Regenerate reports missing the verdict. In the default enforcement mode, only `PASSED` exits 0. Pending or denied requests exit 1, incomplete evidence exits 2 and technical errors exit 3.
 
 Both commands support human, JSON and Markdown output. Use `--report` for a JSON file independent of the console format.

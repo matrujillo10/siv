@@ -1,5 +1,5 @@
 use crate::policy::{ApprovalMode, ApproverGroup, Decision, RequestPolicy};
-use crate::report::{EvaluationReport, RevisionContext, SCHEMA_VERSION};
+use crate::report::{EvaluationReport, ExitCode, RevisionContext, SCHEMA_VERSION};
 use crate::requests::{Request, Scope};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -57,6 +57,7 @@ pub struct AuthorizationResult {
     pub evaluated_at: Option<String>,
     pub mode: Mode,
     pub complete: bool,
+    pub validation_exit_code: Option<ExitCode>,
     pub status: Status,
     pub counts: StatusCounts,
     pub requests: Vec<RequestResult>,
@@ -71,6 +72,7 @@ impl AuthorizationResult {
             evaluated_at: report.evaluated_at.clone(),
             mode,
             complete: report.complete,
+            validation_exit_code: report.validation_exit_code,
             status: Status::Passed,
             counts: StatusCounts::default(),
             requests: Vec::new(),
@@ -293,6 +295,16 @@ pub fn authorize(
     }
     if !report.complete {
         result.block(Status::Inconclusive, "evaluation evidence is incomplete");
+    }
+    // A vote covers a verifier change, never a failing application invariant.
+    match report.validation_exit_code {
+        Some(ExitCode::Pass) => {}
+        Some(ExitCode::Fail) => result.block(Status::Denied, "candidate validation failed"),
+        Some(ExitCode::NoEvidence) => {
+            result.block(Status::Inconclusive, "candidate validation lacks evidence")
+        }
+        Some(ExitCode::Error) => result.block(Status::Error, "candidate validation error"),
+        None => result.block(Status::Inconclusive, "candidate validation is missing"),
     }
     let requires_votes = report
         .requests
@@ -603,6 +615,7 @@ fn select_historical(
     };
     report.validate().map_err(ProviderError::Technical)?;
     if !report.complete
+        || report.validation_exit_code.is_none()
         || !same_pr(&report.context, context)
         || report.context.head_sha != review.head_sha
     {

@@ -1,4 +1,5 @@
-# Protect both workflow files. Configure SIV_BINARY_URL and SIV_BINARY_SHA256 in repository settings.
+# Require code owner review for all workflows. Configure SIV_BINARY_URL and SIV_BINARY_SHA256.
+# This job trusts native verifiers. They can modify the unsigned report before upload.
 name: SIV governance evaluation
 on:
   pull_request:
@@ -32,7 +33,9 @@ jobs:
           echo "$SHA  $RUNNER_TEMP/siv" | sha256sum --check --strict
           chmod +x "$RUNNER_TEMP/siv"
       # Provision extractor dependencies for both snapshots here, without approval credentials.
-      - name: Evaluate the merge against its protected first parent
+      # Authorization enforces the validation exit code from this same comparison.
+      # A successful producer job only means the report is available for review.
+      - name: Validate the merge and compare both verifiers
         run: |
           "$RUNNER_TEMP/siv" govern evaluate --format markdown \
             --report "$RUNNER_TEMP/governance-report.json" >> "$GITHUB_STEP_SUMMARY"

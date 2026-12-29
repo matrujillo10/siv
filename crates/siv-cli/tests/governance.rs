@@ -254,37 +254,40 @@ fn protected_alias_policy_applies_to_changes_including_new_debt() {
     );
 }
 
-#[test]
-fn compares_a_merges_two_parents_and_ignores_uncommitted_verifier_edits() {
-    let r = Repo::new("merge");
+fn merge_evaluation(r: &Repo, change: impl FnOnce(&Repo)) -> (Command, String, String, String) {
     r.commit();
     let base = r.git(&["rev-parse", "HEAD"]);
     r.git(&["switch", "-qc", "feature"]);
-    r.file(
-        "siv/governance.siv",
-        "governance p {approvals { mode implicit }}",
-    );
+    change(r);
     r.commit();
     let head = r.git(&["rev-parse", "HEAD"]);
     r.git(&["switch", "-q", "main"]);
     r.git(&["merge", "--no-ff", "-qm", "merge", "feature"]);
     let merge = r.git(&["rev-parse", "HEAD"]);
-    r.file("siv/governance.siv", "invalid syntax");
     r.file(
         "event.json",
         &json!({"number":42,"pull_request":{"base":{"sha":base},"head":{"sha":head}}}).to_string(),
     );
-    let v = checked(
-        r.command()
-            .args(["govern", "evaluate", "--format", "json"])
-            .env("GITHUB_EVENT_NAME", "pull_request")
-            .env("GITHUB_EVENT_PATH", r.0.join("event.json"))
-            .env("GITHUB_REPOSITORY", "org/name")
-            .env("GITHUB_SHA", &merge)
-            .output()
-            .unwrap(),
-        0,
-    );
+    let mut cmd = r.command();
+    cmd.args(["govern", "evaluate"])
+        .env("GITHUB_EVENT_NAME", "pull_request")
+        .env("GITHUB_EVENT_PATH", r.0.join("event.json"))
+        .env("GITHUB_REPOSITORY", "org/name")
+        .env("GITHUB_SHA", &merge);
+    (cmd, base, head, merge)
+}
+
+#[test]
+fn compares_a_merges_two_parents_and_ignores_uncommitted_verifier_edits() {
+    let r = Repo::new("merge");
+    let (mut cmd, base, head, merge) = merge_evaluation(&r, |r| {
+        r.file(
+            "siv/governance.siv",
+            "governance p {approvals { mode implicit }}",
+        );
+    });
+    r.file("siv/governance.siv", "invalid syntax");
+    let v = checked(cmd.args(["--format", "json"]).output().unwrap(), 0);
     assert_eq!(
         v["context"],
         json!({"pr":42,"repository":"org/name","base_sha":base,"head_sha":head,"merge_sha":merge})
@@ -344,6 +347,95 @@ fn facts(r: &Repo, id: &str) {
         &format!("{}\n{}\n", row(id, "bad"), row("keep", "ok")),
     );
 }
+#[cfg(unix)]
+#[test]
+fn ci_authorization_enforces_the_compared_run_even_when_a_later_run_passes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let r = extracted_project("ci-validation");
+    r.file(
+        "siv/runtime.toml",
+        "[extractors.facts]\ntargets=['data']\npass_env=['SIV_TEST_DATASET']\n",
+    );
+    let sample = r#"{"kind":"entity","type":"raw.Thing","id":"keep","attrs":{"name":"ok"},"source_file":"data/rows.jsonl","line":1}"#;
+    r.file("extractor/l2/fixtures/ok/input/data/rows.jsonl", sample);
+    r.file("extractor/l2/fixtures/ok/expected.facts.jsonl", sample);
+    let (mut cmd, base, head, merge) = merge_evaluation(&r, |r| {
+        r.file(
+            "helper.py",
+            "import os\ndef emit(fact): return os.getenv('SIV_TEST_DATASET') != 'subset' or fact['attrs']['name'] == 'ok'\n",
+        );
+    });
+    let out = cmd
+        .env("SIV_TEST_DATASET", "all")
+        .args(["--format", "markdown", "--report", "evaluation.json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Candidate validation · FAIL"));
+    let mut report: Value =
+        serde_json::from_slice(&fs::read(r.0.join("evaluation.json")).unwrap()).unwrap();
+    assert_eq!(report["requests"], json!([]), "{report}");
+    assert_eq!(report["validation_exit_code"], 1);
+
+    // Same revision, different job environment. Its success cannot replace the merge verdict.
+    checked(
+        r.command()
+            .args(["run", "--format", "json"])
+            .env("SIV_TEST_DATASET", "subset")
+            .output()
+            .unwrap(),
+        0,
+    );
+    let pull = json!({"number":42,"base":{"repo":{"full_name":"org/name"},"sha":base},
+        "head":{"sha":head},"merge_commit_sha":merge,"user":{"id":1,"login":"author"}});
+    let decision = json!({"data":{"repository":{"pullRequest":{
+        "reviewDecision":"APPROVED","baseRefOid":base,"headRefOid":head}}}});
+    r.file(
+        "gh",
+        &format!(
+            r#"#!/bin/sh
+case "$*" in
+    *repos/org/name/pulls/42) echo '{pull}' ;;
+    *graphql*) echo '{decision}' ;;
+    *) exit 1 ;;
+esac
+"#
+        ),
+    );
+    fs::set_permissions(r.0.join("gh"), fs::Permissions::from_mode(0o700)).unwrap();
+    let authorize = |exit| {
+        checked(
+            r.command()
+                .args([
+                    "govern",
+                    "authorize",
+                    "evaluation.json",
+                    "--repository",
+                    "org/name",
+                    "--pr",
+                    "42",
+                    "--format",
+                    "json",
+                ])
+                .env("PATH", &r.0)
+                .output()
+                .unwrap(),
+            exit,
+        )
+    };
+    let result = authorize(1);
+    assert_eq!(result["status"], "DENIED", "{result}");
+    assert_eq!(result["validation_exit_code"], 1);
+
+    report
+        .as_object_mut()
+        .unwrap()
+        .remove("validation_exit_code");
+    r.file("evaluation.json", &report.to_string());
+    assert_eq!(authorize(2)["status"], "INCONCLUSIVE");
+}
+
 #[test]
 fn helper_change_invalidates_cache_and_cannot_hide_an_application_violation() {
     let r = extracted_project("helper");

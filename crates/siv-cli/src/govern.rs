@@ -160,6 +160,7 @@ pub fn cmd(project: &Path, fmt: CliFormat, args: Govern) -> Result<ExitCode> {
                 &value,
                 "Authorization",
                 value["status"].as_str().unwrap_or("ERROR"),
+                result.validation_exit_code,
             );
             Ok(ExitCode::try_from(result.exit_code() as u8).unwrap_or(ExitCode::Error))
         }
@@ -230,7 +231,13 @@ fn local(
             print!("{}", super::report::human::render(report));
         }
     }
-    render(fmt, &data, "Evaluation", status);
+    render(
+        fmt,
+        &data,
+        "Evaluation",
+        status,
+        result.report.validation_exit_code,
+    );
     if run.is_none() {
         return Ok(ExitCode::Pass);
     }
@@ -248,7 +255,7 @@ fn save(path: Option<&Path>, data: &Value) -> Result<()> {
     }
     Ok(())
 }
-fn render(fmt: CliFormat, data: &Value, phase: &str, status: &str) {
+fn render(fmt: CliFormat, data: &Value, phase: &str, status: &str, validation: Option<ExitCode>) {
     if matches!(fmt, CliFormat::Json) {
         println!("{}", serde_json::to_string_pretty(data).unwrap());
         return;
@@ -257,6 +264,14 @@ fn render(fmt: CliFormat, data: &Value, phase: &str, status: &str) {
     let heading = if md { "## " } else { "" };
     let quote = if md { "\x60" } else { "" };
     println!("{heading}SIV governance · {phase} · {status}\n");
+    let validation = match validation {
+        Some(ExitCode::Pass) => "PASS",
+        Some(ExitCode::Fail) => "FAIL",
+        Some(ExitCode::NoEvidence) => "NO_EVIDENCE",
+        Some(ExitCode::Error) => "ERROR",
+        None => "UNAVAILABLE",
+    };
+    println!("Candidate validation · {validation}\n");
     for d in data["diagnostics"].as_array().into_iter().flatten() {
         println!("- {}", d.as_str().unwrap_or_default());
     }

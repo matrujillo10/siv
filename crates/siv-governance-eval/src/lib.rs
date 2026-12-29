@@ -233,6 +233,7 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
                 Value::Null,
             );
         }
+        report.validation_exit_code = Some(run.report.exit_code);
         output.validation = Some(run.report);
     }
     for reason in &comparison.diagnostics {

@@ -2,6 +2,7 @@ use crate::policy::Decision;
 use crate::requests::Request;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+pub use siv_ir::verdict::ExitCode;
 use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -22,6 +23,9 @@ pub struct EvaluationReport {
     pub context: RevisionContext,
     pub evaluated_at: Option<String>,
     pub complete: bool,
+    /// Application verdict from the candidate execution used for comparison.
+    /// Absent when that execution could not produce a verdict.
+    pub validation_exit_code: Option<ExitCode>,
     pub affected: Vec<Value>,
     pub diagnostics: Vec<String>,
     pub requests: Vec<Request>,
@@ -34,6 +38,7 @@ impl EvaluationReport {
             context,
             evaluated_at: utc_now(),
             complete: true,
+            validation_exit_code: None,
             affected: Vec::new(),
             diagnostics: Vec::new(),
             requests: Vec::new(),

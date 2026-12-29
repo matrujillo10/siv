@@ -4,7 +4,7 @@ use siv_governance::policy::{
     ApprovalMode, ApproverGroup, Decision, EffectivePolicy, Origin, Policy, PolicyCatalog,
     Protection, Requirement, RuleCatalogEntry,
 };
-use siv_governance::report::{EvaluationReport, RevisionContext};
+use siv_governance::report::{EvaluationReport, ExitCode, RevisionContext};
 use siv_governance::requests::{Request, Scope};
 use siv_ir::GovernanceDecl;
 use siv_ir::ast::Declaration;
@@ -218,6 +218,7 @@ fn scoped_request(context: &RevisionContext, rule: &str, policy: &EffectivePolic
 
 fn evaluation(policy: &EffectivePolicy) -> EvaluationReport {
     let mut report = EvaluationReport::new(context());
+    report.validation_exit_code = Some(ExitCode::Pass);
     report
         .requests
         .push(scoped_request(&report.context, "rule", policy));
@@ -318,6 +319,36 @@ fn history(report: Option<EvaluationReport>, completed_at: u64) -> HistoricalEva
         completed_at,
         head_sha: "head".into(),
         reference: format!("artifact-{completed_at}"),
+    }
+}
+
+#[test]
+fn candidate_validation_is_required_even_without_requests_or_with_all_votes() {
+    let mut report = evaluation(&EffectivePolicy::default());
+    let mut provider = FakeProvider::writer("writer");
+    provider.comments.push(comment(
+        "writer",
+        1,
+        format!("/siv approve {}", report.requests[0].id),
+    ));
+    for with_request in [true, false] {
+        if !with_request {
+            report.requests.clear();
+        }
+        for (code, status, exit) in [
+            (Some(ExitCode::Pass), Status::Passed, 0),
+            (Some(ExitCode::Fail), Status::Denied, 1),
+            (Some(ExitCode::NoEvidence), Status::Inconclusive, 2),
+            (Some(ExitCode::Error), Status::Error, 3),
+            (None, Status::Inconclusive, 2),
+        ] {
+            report.validation_exit_code = code;
+            let result = provider.decide(&report);
+            assert_eq!(result.status, status, "{result:#?}");
+            assert_eq!(result.exit_code(), exit);
+            assert_eq!(result.validation_exit_code, code);
+            assert_eq!(result.counts.passed, report.requests.len());
+        }
     }
 }
 

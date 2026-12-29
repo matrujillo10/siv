@@ -1,4 +1,6 @@
 # This privileged workflow runs from the default branch. Never check out the PR here.
+# Require siv/governance from the expected GitHub App and protect all workflows.
+# The default publisher is GitHub Actions, shared by workflows in this repository.
 name: SIV governance authorization
 on:
   workflow_run:

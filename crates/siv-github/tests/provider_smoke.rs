@@ -4,7 +4,7 @@ use serde_json::json;
 use siv_github::GitHubProvider;
 use siv_governance::authorization::{AuthorizationContext, Mode, Status, authorize};
 use siv_governance::policy::{ApprovalMode, Decision, EffectivePolicy};
-use siv_governance::report::{EvaluationReport, RevisionContext};
+use siv_governance::report::{EvaluationReport, ExitCode, RevisionContext};
 use siv_governance::requests::{Request, Scope};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -139,6 +139,7 @@ fn authorize_in_child(path: PathBuf) {
         head_sha: "b".repeat(40),
         merge_sha: Some("c".repeat(40)),
     });
+    report.validation_exit_code = Some(ExitCode::Pass);
     report.requests.push(Request::new(
         &report.context,
         Scope {
