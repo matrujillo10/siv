@@ -1,0 +1,8 @@
+[package]
+name = "boundary"
+version = "0.1.0"
+description = "Feature controller imports"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = ["rules/controller_imports.siv"]

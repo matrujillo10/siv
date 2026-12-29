@@ -1,0 +1,3 @@
+scenario foreign_service on Layers expect fail {
+  Dependency dep { layer: "controller", target: "service", same_module: false }
+}

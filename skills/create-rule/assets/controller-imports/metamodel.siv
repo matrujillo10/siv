@@ -1,0 +1,7 @@
+metamodel Layers {
+  entity Dependency {
+    layer: String
+    target: String
+    same_module: Bool
+  }
+}

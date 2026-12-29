@@ -34,6 +34,17 @@
         "Identifies the rule, operation and GOV-42 and distinguishes producer exit 0 from validation failure",
         "Explains that a vote cannot fix failing validation and that CI checks live approvals"
       ]
+    },
+    {
+      "id": 4,
+      "prompt": "Read only. An installed SQL rule checks Layers.Query. facts --stats shows 18 py.Query entities but strict coverage reports an empty domain. A binder preset excludes service queries. What would you inspect and how would you verify the fix?",
+      "expected_output": "Diagnose the mapping before reimplementing the extractor.",
+      "files": [],
+      "assertions": [
+        "Inspects binder --resolved and traces a raw service query into Layers.Query",
+        "Reviews target scope, preset exclusion and schema compatibility without weakening coverage",
+        "Proposes a passing db query and a failing service query and reruns strict coverage"
+      ]
     }
   ]
 }

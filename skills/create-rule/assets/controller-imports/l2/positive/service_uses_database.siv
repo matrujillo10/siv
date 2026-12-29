@@ -1,0 +1,3 @@
+scenario service_uses_database on Layers expect pass {
+  Dependency dep { layer: "service", target: "db", same_module: true }
+}

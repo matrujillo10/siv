@@ -1,0 +1,29 @@
+{
+  "skill_name": "create-rule",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Create a reusable SIV rule package for this spec. A controller may import a service only from its own feature. All other feature imports from a controller are forbidden. Other callers are unrestricted. The layer, target kind and whether the features match are known. Do not edit any consumer.",
+      "expected_output": "A portable rule package and certification results or explicit blockers.",
+      "files": [],
+      "assertions": [
+        "Registers a typed model, qualified rule and concrete repair guide in a ruleset package",
+        "Requires both service target and matching feature only for controller callers",
+        "Covers own service, foreign service, own database and a non-controller with independent L2 cases",
+        "Checks L0 and L2 and avoids consumer configuration edits"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Read only. Draft a SIV rule from this spec: a worker must not retain request data after returning. The extractor only lists module-level dictionaries. Is that sufficient? Give the package plan, examples and handoff. No commands.",
+      "expected_output": "An evidence contract for actual retention, safe and unsafe cases and an explicit extraction gap.",
+      "files": [],
+      "assertions": [
+        "Distinguishes a constant lookup from a reference to request data surviving return",
+        "Proposes a typed model and invariant based on origin, storage and lifetime",
+        "Specifies positive and negative scenarios and routes missing facts to create-extractor before binding",
+        "Reports verification as unrun and makes no edits"
+      ]
+    }
+  ]
+}

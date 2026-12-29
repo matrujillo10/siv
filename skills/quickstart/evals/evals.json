@@ -34,6 +34,18 @@
         "Requires one explicit repository writer vote under bootstrap regardless of the proposed policy",
         "Explains author eligibility, shared identity risk and how to get independent review"
       ]
+    },
+    {
+      "id": 4,
+      "prompt": "Read only. Plan SIV onboarding for three documented decisions. One already has a rule and matching extractor. A second needs a new invariant over existing facts. A third requires tracking request writes that no extractor emits. Which skills do you use and where does binding happen?",
+      "expected_output": "Reuse complete components, author missing rules, extract only missing facts and bind during application.",
+      "files": [],
+      "assertions": [
+        "Uses apply-rule alone for the complete pair",
+        "Uses create-rule before apply-rule for a missing invariant over available facts",
+        "Uses create-rule, create-extractor and apply-rule for the new evidence requirement",
+        "Assigns binder and coverage checks to apply-rule without executing the plan"
+      ]
     }
   ]
 }

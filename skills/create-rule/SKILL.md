@@ -1,0 +1,63 @@
+---
+name: create-rule
+description: >-
+  Turn a specified invariant, policy or acceptance criteria into a reusable
+  SIV rule or ruleset package with a typed model, repair guidance and L2
+  tests. Use for authoring and extending rules, even without a consumer repo.
+  For wiring an existing rule into a project, use apply-rule.
+---
+
+# From a specification to a tested SIV rule
+
+## 1. Pin down the decision
+
+Read the specification and existing rules. Write the invariant in one
+sentence. Identify the subjects, scope, conditions, permitted cases and
+what uniquely identifies one violation. Give a concrete pass and fail that
+differ in one relevant fact. Resolve ambiguity that would flip a verdict
+before enabling anything. In read-only mode, return a proposed package
+and tests inline without writing files or running commands.
+
+## 2. Build the package
+
+Extend the appropriate ruleset when possible. Preserve names, parameters,
+existing scenarios and unrelated files. For a new package, use the
+[controller imports example](assets/controller-imports) as a complete layout.
+
+- **Model** — In `metamodel.siv`, define the smallest typed set of entities,
+  attributes and relations the decision needs. Document units, optional
+  values, relation direction and stable identity requirements. Distinguish
+  an absent observation from a known negative.
+- **Rule** — Write `rules/<name>.siv` with a stable qualified name, model,
+  summary, docs path and invariant. Express the policy over the model.
+  Keep repository paths and concrete layer names configurable where they
+  vary. If the language cannot express the requirement, explain the gap.
+  For an agreed external check, include its backend manifest, implementation
+  and tests. Leave the rule unverified until that backend works.
+- **Manifest** — Register the metamodel and rule files in `siv.ruleset.toml`.
+  Supply representative `[l2.params."<rule-id>"]` values for parameters.
+- **Repair guide** — In `docs/<name>.md`, show a violation, a fix, required
+  evidence and limitations. A reader should know what change would pass.
+
+## 3. Prove the rule catches the intended case
+
+Add nonempty `l2/positive/*.siv` and `l2/negative/*.siv` scenarios with
+`expect pass` and `expect fail`. Exercise each independent condition and
+a nearby allowed case. In a shared package, isolate the new rule so an
+unrelated failure cannot satisfy the negative test. Check empty inputs
+and missing facts separately from a real pass.
+
+With Z3 available, run from the parent of the package directory.
+
+```bash
+pkg=./policy  # replace with the ruleset directory
+siv --project "$pkg" verify --strict
+siv --project "$pkg" test-l2 "$pkg"
+```
+
+Report the files, L0 outcome, scenario results, certification tier and
+unresolved assumptions. Package tests alone cannot establish coverage in
+a real project. Hand off the rule ID, parameters and required fact contract.
+If integration is requested, use `create-extractor` for missing observations
+and `apply-rule` for binding, activation, coverage and governance. Otherwise
+leave consumer configuration untouched.

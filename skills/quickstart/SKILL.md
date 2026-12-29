@@ -3,7 +3,7 @@ name: quickstart
 description: >-
   Onboard a repository to SIV. Discover architecture decisions and recurring
   patterns, then generate the first rules from system boundaries to modules.
-  For a named policy or disputed finding, use apply-rule.
+  Coordinate create-rule, create-extractor and apply-rule for onboarding.
 ---
 
 # Start with one to three useful rules
@@ -12,8 +12,8 @@ description: >-
 
 Read the README, current architecture decisions, tests and CI. Inspect
 existing SIV rules, targets, exceptions and the protected governance policy.
-Trace a real operation across two features where possible. Look for counterexamples and note unexamined
-or generated code.
+Trace a real operation across two features where possible. Look for
+counterexamples and note unexamined or generated code.
 
 ## 2. Choose the broadest supported rules first
 
@@ -28,17 +28,25 @@ or tested requirements as possible violations. Keep inferred conventions
 disabled until confirmed. If requirements conflict or evidence is missing,
 explain the gap and move to the next supported check.
 
-## 3. Implement and demonstrate
+## 3. Coordinate the three skills
 
-- Reuse existing rules and extractors. Extend the current project in place.
-  Initialize only if needed. For read-only requests, give draft logic,
-  target files and test cases inline without running commands or editing.
-- Use `apply-rule` for each selection. Provide the decision, source paths,
-  required facts, an allowed example and a violation. For new rules, create
-  a local policy package, document the repair and wire the bindings.
-  See the [worked example](references/controller-imports.md).
-- Test each rule alone and with the existing set. Preserve application code,
-  CI, baselines and exceptions. Get approval before installs or new trust.
+For each decision, inventory existing rules, extractors and bindings first.
+In read-only mode, give draft logic, file paths and test cases inline.
+Skip commands, edits and activation.
+
+1. **[create-rule](../create-rule/SKILL.md)** — When no rule fits, turn the
+   spec and allowed/forbidden examples into a tested ruleset package.
+   Take its rule ID, parameters and required facts to the next step.
+2. **[create-extractor](../create-extractor/SKILL.md)** — Compare those
+   requirements with actual raw facts. Reuse an extractor that covers
+   them. Create or extend one only for missing evidence and test it on
+   source fixtures. If the facts already exist, check the binder first.
+3. **[apply-rule](../apply-rule/SKILL.md)** — Connect the package and
+   extractor, bind raw facts to the model and activate the rule. Verify
+   it alone and with the existing set. See the [worked example](references/controller-imports.md).
+
+Preserve application code, CI, baselines and exceptions. Get approval
+before installs or new trust. Report any missing skill or untested step.
 
 ## 4. Check who can approve
 
@@ -46,7 +54,8 @@ Check `siv govern --help` before using governance. Release 0.1.1 lacks it.
 On a supported build, `siv init` creates `siv/governance.siv`. Preserve
 existing policy. Bootstrap needs one explicit repository writer vote and
 allows eligible authors to vote. Flag shared agent accounts when independent
-review matters. The base policy governs its own changes. Never submit a vote for a human.
+review matters. The base policy governs its own changes. Never submit a
+vote for a human.
 
 Show what changed, how to run it and what actually passed or failed.
 Separate active rules from drafts. Include finding locations, coverage

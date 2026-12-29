@@ -1,8 +1,9 @@
 ---
 name: apply-rule
 description: >-
-  Apply or debug a specific SIV rule. Trace findings through code and facts
-  to identify real violations, false positives and missed cases.
+  Integrate, bind or debug a SIV rule in a consumer project. Map extractor
+  facts to a metamodel, resolve presets and trace findings through code to
+  identify real violations, false positives and missed cases.
 ---
 
 # Apply a SIV rule
@@ -12,6 +13,7 @@ description: >-
 Read the policy, tests, exceptions and current invariant. State what is
 forbidden, where and for how long. Cite the source. If the implementation
 checks something else, explain the difference before changing the contract.
+For a new invariant, use `create-rule` to author and test its package first.
 
 ## 2. Prove or disprove the assumption
 
@@ -46,10 +48,16 @@ Review commands and obtain approval before installing tools or extending trust.
   output first. Use syntax for declarations, resolved symbols for targets
   and dataflow for value origin and lifetime. For new or changed extractors,
   follow `create-extractor` and run `siv test-l2 <package>`.
-- **Map** those facts in `siv/binder.siv`. Preserve which source, write
-  and storage object belong together.
-- **Evaluate** the policy in SIV. Update only the required dependencies,
-  targets and enabled rules. Preserve exceptions, baselines and CI.
+- **Bind** the extractor schema to the rule model in `siv/binder.siv`.
+  Inspect `binder --resolved` for presets, filters and exclusions first.
+  Check required fields, IDs and both endpoints of relations. Trace a
+  representative raw fact through the binding to the rule. If facts exist
+  but the domain is empty, inspect targets and filters before changing the
+  extractor. Keep source, write and storage identities connected.
+- **Activate** the package in `siv/deps.toml`, configure targets in
+  `siv/runtime.toml` and enable the rule with its parameters in
+  `siv/ruleset.siv`. Preserve unrelated bindings, exceptions, baselines
+  and CI. Test the mapping with a known pass and a known violation.
 
 ## 4. Verify and report
 

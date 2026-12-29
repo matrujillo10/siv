@@ -1,0 +1,10 @@
+rule arch.controller_imports on Layers {
+  summary "Controllers import their own service"
+  docs "./docs/controller_imports.md"
+
+  invariant {
+    for dep: Dependency
+    assert dep.layer != "controller"
+        or (dep.target == "service" and dep.same_module)
+  }
+}
