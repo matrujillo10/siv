@@ -7,6 +7,7 @@ pub mod declarative;
 pub mod error;
 pub mod evidence;
 pub mod formal;
+mod profile;
 pub mod projector;
 pub mod run;
 mod tolerances;
@@ -39,7 +40,9 @@ pub use projector::{
     data_quality_verdict_for_rule, eval_attr_filter, project_binder_to_sqlite,
     validate_attr_filter,
 };
-pub use run::{RunOptions, RunProjectError, run_project, run_project_detailed};
+pub use run::{
+    RunOptions, RunProjectError, run_project, run_project_detailed, run_project_profiled,
+};
 pub use siv_ir::verdict::{DanglingEndpoint, DataQualityGroup, UnboundRelation};
 pub use wasm::{
     DEFAULT_MEMORY_LIMIT_MB, MAX_MEMORY_LIMIT_MB, MODULE_CACHE_ENV, WasmRunOptions,

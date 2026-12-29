@@ -107,6 +107,9 @@ enum Command {
         /// Include baselined findings in SARIF `results[]` as unchanged, suppressed results
         #[arg(long)]
         include_baselined: bool,
+        /// Include wall-clock stage, extractor, rule and backend metrics (human or JSON).
+        #[arg(long, conflicts_with = "govern")]
+        profile: bool,
     },
 
     /// Manage monotonic baselines of pre-existing violations (siv/baselines/, ADR-013)
@@ -227,7 +230,12 @@ fn dispatch(cli: Cli) -> ExitCode {
             govern,
             allow_stale,
             include_baselined,
+            profile,
         } => {
+            if profile && matches!(cli.format, CliFormat::Sarif) {
+                eprintln!("error: --profile requires human or json output");
+                return ExitCode::NoEvidence;
+            }
             if govern {
                 return govern::combined(&cli.project, cli.format, evaluation, allow_stale);
             }
@@ -240,13 +248,16 @@ fn dispatch(cli: Cli) -> ExitCode {
                 return ExitCode::Error;
             }
             cmd_run(
-                &cli.project,
+                RunOptions {
+                    project_root: cli.project,
+                    no_cache: evaluation.no_cache,
+                    strict_coverage: evaluation.strict_coverage,
+                    l1: evaluation.l1,
+                    allow_stale,
+                },
                 cli.format,
-                evaluation.no_cache,
-                evaluation.strict_coverage,
-                evaluation.l1,
-                allow_stale,
                 include_baselined,
+                profile,
             )
         }
         Command::Baseline { action } => baseline_cmd::cmd_baseline(&cli.project, format, action),
@@ -899,22 +910,18 @@ fn cmd_cache_clear(project_root: &Path, format: OutputFormat, extractor: Option<
 }
 
 fn cmd_run(
-    project_root: &Path,
+    opts: RunOptions,
     format: CliFormat,
-    no_cache: bool,
-    strict_coverage: bool,
-    l1: bool,
-    allow_stale: bool,
     include_baselined: bool,
+    profile: bool,
 ) -> ExitCode {
-    let opts = RunOptions {
-        project_root: project_root.to_path_buf(),
-        no_cache,
-        strict_coverage,
-        l1,
-        allow_stale,
+    let project_root = &opts.project_root;
+    let run = if profile {
+        siv_runner::run_project_profiled
+    } else {
+        run_project
     };
-    match run_project(&opts) {
+    match run(&opts) {
         Ok(report) => {
             match format {
                 CliFormat::Json => println!("{}", serde_json::to_string_pretty(&report).unwrap()),

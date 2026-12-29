@@ -4137,11 +4137,19 @@ fn tracked_ignored_inputs_still_count_but_untracked_ignored_files_do_not() {
     };
     git(&["init", "-q"]);
     std::fs::write(root.join("generated/a.sql"), "a").unwrap();
-    git(&["add", "generated/a.sql"]);
+    std::fs::write(root.join("also-tracked.txt"), "text").unwrap();
+    git(&["add", "generated/a.sql", "also-tracked.txt"]);
     std::fs::write(root.join(".gitignore"), "generated/\n*.sql\n").unwrap();
     std::fs::write(root.join("generated/b.sql"), "b").unwrap();
     let files = siv_store::walk_target_files(&root, &root).unwrap();
     assert!(files.contains(&root.join("generated/a.sql")));
+    assert_eq!(
+        files
+            .iter()
+            .filter(|f| **f == root.join("also-tracked.txt"))
+            .count(),
+        1
+    );
     assert!(!files.contains(&root.join("generated/b.sql")));
     #[cfg(unix)]
     {

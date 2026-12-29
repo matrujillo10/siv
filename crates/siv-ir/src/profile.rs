@@ -1,0 +1,42 @@
+//! Optional wall-clock observations for an ordinary run. Timings never decide a verdict.
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunProfile {
+    pub total_ms: f64,
+    pub stages: BTreeMap<String, f64>,
+    pub extractors: Vec<ExtractorProfile>,
+    pub rules: Vec<RuleProfile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtractorProfile {
+    pub name: String,
+    pub elapsed_ms: f64,
+    pub files: usize,
+    pub cache_hits: usize,
+    pub scopes_extracted: usize,
+    pub scopes_removed: usize,
+    /// Fraction in [0,1]. No active scopes means no hit rate.
+    pub hit_rate: Option<f64>,
+    pub entities: usize,
+    pub relations: usize,
+    pub entities_written: usize,
+    pub relations_written: usize,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuleProfile {
+    pub rule: String,
+    pub elapsed_ms: f64,
+    pub subjects: Option<usize>,
+    pub findings: usize,
+    pub backends: Vec<BackendProfile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackendProfile {
+    pub backend_id: String,
+    pub elapsed_ms: f64,
+}

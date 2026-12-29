@@ -893,6 +893,7 @@ mod tests {
 
     fn report(verdicts: Vec<InvariantVerdict>, exit_code: ExitCode) -> GuaranteeReport {
         GuaranteeReport {
+            profile: None,
             schema_version: REPORT_SCHEMA_VERSION,
             project: "p".into(),
             total_invariants: verdicts.len(),

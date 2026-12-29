@@ -12,6 +12,7 @@ use crate::certification::{RuleSubject, resolve_backend_tier_in};
 use crate::declarative::eval_declarative_evidence;
 use crate::evidence::{EvaluationOptions, RunEvidence, evaluation_db_path};
 use crate::formal::{FormalEnvironment, run_formal_backend_in};
+use crate::profile::{RuleTiming, Timings};
 use crate::projector::{data_quality_verdict_for_rule, project_binder};
 use crate::tolerances::{EntityExemptions, Exceptions};
 use crate::wasm::{WasmRunOptions, run_wasm_backend, run_wasm_backend_with};
@@ -32,6 +33,7 @@ use siv_store::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use thiserror::Error;
 
 /// Inputs of [`run_project`] (`siv --project <root> run [--no-cache] [--strict-coverage] [--l1]`).
@@ -97,6 +99,19 @@ pub fn run_project(opts: &RunOptions) -> Result<GuaranteeReport, RunProjectError
 pub fn run_project_detailed(
     opts: &RunOptions,
 ) -> Result<(GuaranteeReport, BaselineState), RunProjectError> {
+    run_project_inner(opts, false)
+}
+
+/// Run with the same verdict semantics, including monotonic timings in the report.
+pub fn run_project_profiled(opts: &RunOptions) -> Result<GuaranteeReport, RunProjectError> {
+    run_project_inner(opts, true).map(|(report, _)| report)
+}
+
+fn run_project_inner(
+    opts: &RunOptions,
+    profile: bool,
+) -> Result<(GuaranteeReport, BaselineState), RunProjectError> {
+    let mut timings = Timings::new();
     let project_root = opts.project_root.as_path();
     let project = load_project(project_root).map_err(|err| {
         let exit_code = match &err {
@@ -115,8 +130,12 @@ pub fn run_project_detailed(
     evaluation.strict_coverage = opts.strict_coverage;
     evaluation.allow_stale = opts.allow_stale;
     evaluation.l1 = opts.l1;
-    run_loaded_project(&project, &evaluation, None, opts.no_cache)
-        .map(|(report, baseline, _, _)| (report, baseline))
+    let (mut report, baseline, _, _) =
+        run_loaded_project(&project, &evaluation, None, opts.no_cache, &mut timings)?;
+    if profile {
+        report.profile = Some(timings.finish(&report));
+    }
+    Ok((report, baseline))
 }
 
 pub(crate) fn run_loaded_project(
@@ -124,6 +143,7 @@ pub(crate) fn run_loaded_project(
     opts: &EvaluationOptions,
     scratch: Option<&Path>,
     no_cache: bool,
+    timings: &mut Timings,
 ) -> Result<(GuaranteeReport, BaselineState, MergedModel, RunEvidence), RunProjectError> {
     let project_root = opts.verification_root.as_path();
     let comparable = scratch.is_some();
@@ -176,9 +196,12 @@ pub(crate) fn run_loaded_project(
     // `file_patterns`, executable resolution, scope inventory, file hashing, and direct/indirect
     // overlap checks) before opening, rebuilding, pruning, or mutating `.siv/cache/facts.db`
     // (ADR-012).
+    timings.stage("project_loading");
+    let mut hashing = Duration::ZERO;
     let mut prepared_extractors = Vec::new();
     for (ext_name, ext_pkg) in &project.extractors {
         if let Some(rt_cfg) = project.runtime.extractors.get(ext_name) {
+            let start = Instant::now();
             let prepared = if comparable {
                 prepare_cli_extractor_for_verifier(
                     &ext_pkg.root,
@@ -207,7 +230,9 @@ pub(crate) fn run_loaded_project(
             if let Some(temp_dir) = &subprocess_tmp {
                 prepared.set_temp_dir(temp_dir);
             }
+            hashing += prepared.hashing_time();
             prepared_extractors.push((
+                start.elapsed(),
                 ext_name.as_str(),
                 ext_pkg.manifest.package.name.as_str(),
                 prepared,
@@ -215,6 +240,7 @@ pub(crate) fn run_loaded_project(
         }
     }
 
+    timings.preflight(hashing);
     let mut store = match scratch {
         Some(dir) => FactStore::open(&evaluation_db_path(dir)),
         None => FactStore::open_project(project_root),
@@ -231,7 +257,7 @@ pub(crate) fn run_loaded_project(
         .filter_map(|k| project.extractors.get(k))
         .map(|pkg| pkg.manifest.package.name.as_str())
         .collect();
-    for (ext_name, pkg_name, prepared) in &prepared_extractors {
+    for (_, ext_name, pkg_name, prepared) in &prepared_extractors {
         let active_scopes = prepared.active_scope_keys();
         store
             .check_automatic_manual_collisions(pkg_name, &active_scopes)
@@ -242,9 +268,14 @@ pub(crate) fn run_loaded_project(
         .map_err(RunProjectError::error)?;
 
     // Run configured external CLI extractors (per-extractor atomic commits via `replace_scopes_and_prune`)
-    for (ext_name, pkg_name, prepared) in prepared_extractors {
-        execute_prepared_extractor(prepared, &mut store, no_cache)
+    timings.stage("store_open");
+    for (preflight, ext_name, pkg_name, prepared) in prepared_extractors {
+        let start = Instant::now();
+        let stats = execute_prepared_extractor(prepared, &mut store, no_cache)
             .map_err(|err| format_extractor_store_error(ext_name, pkg_name, err))?;
+        timings
+            .extractors
+            .push((stats, preflight + start.elapsed()));
     }
 
     // Prune stale facts from CLI extractors that are no longer configured in runtime.toml
@@ -253,6 +284,7 @@ pub(crate) fn run_loaded_project(
         .prune_unconfigured_extractors(&active_extractor_ids)
         .map_err(RunProjectError::error)?;
 
+    timings.stage("extraction");
     // Collect rule & opaque declarations, metadata, and any custom Back-ends from packages
     let mut all_rules: Vec<RuleDecl> = Vec::new();
     let mut all_opaques: Vec<OpaqueRuleDecl> = Vec::new();
@@ -315,6 +347,7 @@ pub(crate) fn run_loaded_project(
     )
     .map_err(RunProjectError::error)?;
 
+    timings.stage("model_merge");
     let proj = project_binder(
         &mut store,
         &project.type_env,
@@ -335,11 +368,13 @@ pub(crate) fn run_loaded_project(
         }
     }
 
+    timings.stage("binding");
     // Evaluate all active declarative rules + any attached WASM/formal Back-ends
     let mut metas = Vec::new();
     let mut backend_verdicts = Vec::new();
     let mut covered_dq_mms: HashSet<String> = HashSet::new();
     for rule in &merged.rules {
+        let mut timer = RuleTiming::start();
         let meta = meta_map.get(&rule.name).cloned().unwrap_or(InvariantMeta {
             rule: rule.name.clone(),
             summary: String::new(),
@@ -357,10 +392,13 @@ pub(crate) fn run_loaded_project(
             }
             backend_verdicts.push(dq_bv);
             metas.push(meta);
+            timer.finish(timings);
             continue;
         }
+        let start = Instant::now();
         let raw = eval_declarative_evidence(store.connection(), &merged, rule, &meta.summary)
             .map_err(RunProjectError::error)?;
+        timer.backends.push(start.elapsed());
         let (declarative, exemptions) = exceptions
             .declarative(
                 store.connection(),
@@ -371,7 +409,7 @@ pub(crate) fn run_loaded_project(
             .map_err(RunProjectError::error)?;
         backend_verdicts.push(declarative);
         if let Some(lbs) = custom_backends.get(&rule.name) {
-            for backend in run_custom_backends(
+            for (backend, elapsed) in run_custom_backends(
                 opts,
                 subprocess_tmp.as_deref(),
                 &store,
@@ -380,6 +418,7 @@ pub(crate) fn run_loaded_project(
                 &merged.env,
                 &rule.params,
             ) {
+                timer.backends.push(elapsed);
                 let backend = exceptions
                     .external(
                         store.connection(),
@@ -392,8 +431,10 @@ pub(crate) fn run_loaded_project(
             }
         }
         metas.push(meta);
+        timer.finish(timings);
     }
     for op in &merged.opaque_rules {
+        let mut timer = RuleTiming::start();
         if let Some(meta) = meta_map.get(op) {
             metas.push(meta.clone());
         }
@@ -406,6 +447,7 @@ pub(crate) fn run_loaded_project(
                 record_unavailable_backends(&mut evidence, &dq_bv, &custom_backends, false);
             }
             backend_verdicts.push(dq_bv);
+            timer.finish(timings);
             continue;
         }
         let custom = custom_backends.get(op).map_or_else(Vec::new, |lbs| {
@@ -429,7 +471,8 @@ pub(crate) fn run_loaded_project(
                 "active opaque rule has no backend".to_string(),
             );
         }
-        for backend in custom {
+        for (backend, elapsed) in custom {
+            timer.backends.push(elapsed);
             let backend = exceptions
                 .external(
                     store.connection(),
@@ -440,7 +483,9 @@ pub(crate) fn run_loaded_project(
                 .map_err(RunProjectError::error)?;
             backend_verdicts.push(backend);
         }
+        timer.finish(timings);
     }
+    timings.stage("evaluation");
 
     // Collect projected data-quality errors on metamodels with no active rule as report diagnostics
     // (always print the full GuaranteeReport for active rules, while still failing closed with exit 3).
@@ -566,6 +611,7 @@ pub(crate) fn run_loaded_project(
     report.stale_exceptions = stale_exceptions;
     report.exempted_findings = exceptions.exempted;
     report.extractors = extractor_reports;
+    timings.stage("reporting");
     if opts.l1 {
         let l1 = run_l1(
             &merged,
@@ -581,6 +627,7 @@ pub(crate) fn run_loaded_project(
             _ => {}
         }
         report.l1 = l1;
+        timings.stage("l1");
     }
     if opts.strict_coverage && !report.dangling_endpoints.is_empty() {
         report.blocking_dangling_endpoints = true;
@@ -718,12 +765,13 @@ fn run_custom_backends(
     subject: RuleSubject<'_>,
     env: &TypeEnv,
     params: &BTreeMap<String, serde_json::Value>,
-) -> Vec<BackendVerdict> {
+) -> Vec<(BackendVerdict, Duration)> {
     let mut out = Vec::new();
     for lb in backends {
         if matches!(lb.manifest.execution, BackendExecution::Declarative) {
             continue;
         }
+        let start = Instant::now();
         let execution = scratch.map(|scratch| FormalEnvironment {
             verification_root: &opts.verification_root,
             system_root: &opts.system_root,
@@ -746,31 +794,34 @@ fn run_custom_backends(
             match build_least_privilege_input(store.connection(), subject, env, params.clone()) {
                 Ok(i) => i,
                 Err(e) => {
-                    out.push(BackendVerdict {
-                        backend_id: lb.manifest.id.clone(),
-                        rule: subject.name().to_string(),
-                        regime: lb.manifest.regime,
-                        l2_tier: tier,
-                        status: VerdictStatus::Error,
-                        blocking_no_evidence: false,
-                        findings: Vec::new(),
-                        error: Some(ErrorDetail {
-                            kind: ErrorKind::Crash,
+                    out.push((
+                        BackendVerdict {
                             backend_id: lb.manifest.id.clone(),
-                            elapsed_ms: 0,
-                            timeout_ms: lb.manifest.timeout_ms,
-                            stderr_excerpt: format!(
-                                "failed to build least-privilege input for rule '{}': {e}",
-                                subject.name()
-                            ),
-                        }),
-                        blind_spots: lb.manifest.blind_spots.clone(),
-                        entities_evaluated: None,
-                    });
+                            rule: subject.name().to_string(),
+                            regime: lb.manifest.regime,
+                            l2_tier: tier,
+                            status: VerdictStatus::Error,
+                            blocking_no_evidence: false,
+                            findings: Vec::new(),
+                            error: Some(ErrorDetail {
+                                kind: ErrorKind::Crash,
+                                backend_id: lb.manifest.id.clone(),
+                                elapsed_ms: 0,
+                                timeout_ms: lb.manifest.timeout_ms,
+                                stderr_excerpt: format!(
+                                    "failed to build least-privilege input for rule '{}': {e}",
+                                    subject.name()
+                                ),
+                            }),
+                            blind_spots: lb.manifest.blind_spots.clone(),
+                            entities_evaluated: None,
+                        },
+                        start.elapsed(),
+                    ));
                     continue;
                 }
             };
-        out.push(match &lb.manifest.execution {
+        let verdict = match &lb.manifest.execution {
             BackendExecution::Programmatic { .. } => match scratch {
                 Some(scratch) => run_wasm_backend_with(
                     &lb.dir,
@@ -787,7 +838,8 @@ fn run_custom_backends(
                 run_formal_backend_in(&lb.dir, &lb.manifest, &input, tier, execution)
             }
             BackendExecution::Declarative => continue,
-        });
+        };
+        out.push((verdict, start.elapsed()));
     }
     out
 }
@@ -854,9 +906,9 @@ mod tests {
             &BTreeMap::new(),
         );
         assert_eq!(verdicts.len(), 1, "the only backend must not be dropped");
-        assert_eq!(verdicts[0].status, VerdictStatus::Error);
-        assert_eq!(verdicts[0].l2_tier, L2Tier::Uncertified);
-        let err = verdicts[0].error.as_ref().unwrap();
+        assert_eq!(verdicts[0].0.status, VerdictStatus::Error);
+        assert_eq!(verdicts[0].0.l2_tier, L2Tier::Uncertified);
+        let err = verdicts[0].0.error.as_ref().unwrap();
         assert_eq!(err.kind, ErrorKind::Crash);
         assert!(err.stderr_excerpt.contains("least-privilege input"));
         let _ = fs::remove_dir_all(&tmp);

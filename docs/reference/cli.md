@@ -9,6 +9,7 @@ Run SIV at the project root or use `siv --project <path>` before a subcommand. U
 | `siv init` | Create the initial project configuration. |
 | `siv doctor` | Inspect the local environment and extractor availability. |
 | `siv run` | Evaluate configured rules against extracted facts and print a Guarantee Report. Static analysis is the default. |
+| `siv run --profile` | Include timings, scope reuse and fact counts in the Guarantee Report. |
 | `siv run --strict-coverage` | Make zero or unknown coverage and dangling relation endpoints block a successful run. |
 | `siv run --no-cache` | Extract facts again. An external index still needs to be regenerated after source changes. |
 | `siv ingest <file-or-dash> [--extractor <id>] [--scope <key>]` | Replace one manual scope from Fact IR JSONL. |
@@ -40,6 +41,34 @@ Use the [baseline commands](baselines.md) to track known violations separately f
 ## Verdicts and coverage
 
 A rule may pass, fail, encounter a technical error, lack evidence or be skipped. A report can contain several verdicts and has one process exit code. For example, a misspelled layer can match no modules. With strict coverage, SIV reports `NO_EVIDENCE` for that check. Inspect the indexed names before accepting any result.
+
+## Profiling an ordinary run
+
+```sh
+siv run --profile
+siv --format json run --profile
+```
+
+Compare a cold run, a second run in the same worktree and a run after one edit. Use a release binary. Measure CLI startup and output separately when budgeting hook latency.
+
+The default output stays unchanged. With `--profile`, the human report lists all extractors and the ten slowest rules. JSON adds an optional `profile` object to the existing report, including all rules. Timings use a monotonic clock and appear as decimal milliseconds in JSON. They have no effect on the verdict or exit code. The flag is unavailable with governance or SARIF.
+
+| Field | Interpretation |
+|---|---|
+| `total_ms` | Runner wall time from loading the project through report construction, excluding CLI startup, formatting and printing. |
+| `stages` | Project loading, discovery, hashing, store opening and validation, extraction, model merge, binding, evaluation, reporting and optional L1. Hashing includes extractor fingerprints and resolving physical input paths. |
+| `extractors[]` | Name, elapsed time including discovery and hashing, matched files, cached, extracted and removed scopes, current entity and relation counts, and counts written this run. Totals can include manual scopes sharing the package name. |
+| `hit_rate` | Hits divided by hits plus extracted scopes, or `null` for no active scopes. A directory can cover many files with one scope. |
+| `rules[]` | Name, elapsed time, reported subject count (possibly unknown), findings after exemptions and baselines, and timings for each backend that ran. Backend times are included in rule time. |
+
+A failing run that produces a Guarantee Report includes timings for completed work. A fatal error before report construction retains the ordinary error response. Profiling reuses extraction and coverage counters and does not persist measurements.
+
+To benchmark end-to-end CLI latency in a temporary Git worktree, run the following from the repository root. The benchmark compares reports and prints median and p95 latency for warm runs, one edited file and cold starts. Add `--compare path/to/siv` to include a compatible reference build with its SQL companion alongside it.
+
+```sh
+cargo build --release --locked -p siv-cli -p siv-extract-sql
+python3 crates/siv-cli/benches/worktree.py --files 1000 --runs 25
+```
 
 ## Manual inputs and cache lifetime
 

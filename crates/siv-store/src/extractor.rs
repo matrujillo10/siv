@@ -16,7 +16,7 @@ use siv_process::{
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A scope to extract: `(scope_key, absolute path, cache hash, files the hash covers)`.
 type ScopeEntry = (String, PathBuf, String, Vec<PathBuf>);
@@ -43,6 +43,8 @@ pub const HOST_CACHE_SEMANTICS_GENERATION: &str = "host_cache_semantics/v3";
 #[derive(Debug, Clone, Default)]
 pub struct ExtractorRunStats {
     pub extractor_id: String,
+    pub files: usize,
+    pub scopes_removed: usize,
     pub cache_hits: usize,
     pub scopes_extracted: usize,
     pub entities_written: usize,
@@ -131,12 +133,18 @@ pub struct PreparedExtractor {
     runtime_cfg: ExtractorRuntimeConfig,
     project_root: PathBuf,
     scopes: Vec<ScopeEntry>,
+    files: usize,
+    hashing: Duration,
     schema: Option<ExtractorSchema>,
     verification_root: PathBuf,
     env_policy: EnvPolicy,
 }
 
 impl PreparedExtractor {
+    pub fn hashing_time(&self) -> Duration {
+        self.hashing
+    }
+
     pub fn set_temp_dir(&mut self, temp_dir: &Path) {
         for name in ["TMPDIR", "TMP", "TEMP"] {
             self.env_policy = self.env_policy.clone().set(name, temp_dir);
@@ -272,6 +280,7 @@ pub fn prepare_cli_extractor_for_verifier(
     if let Some(p) = path {
         env_policy = env_policy.set("PATH", p);
     }
+    let fingerprint_start = Instant::now();
     let (code_hash, program) = compute_extractor_fingerprint(
         extractor_id,
         extractor_dir,
@@ -310,6 +319,8 @@ pub fn prepare_cli_extractor_for_verifier(
         &format!("{HOST_CACHE_SEMANTICS_GENERATION}\0{scope_kind}"),
     );
 
+    let mut hashing = fingerprint_start.elapsed();
+    let mut files = 0;
     // Discover target scopes according to declared cache granularity and `file_patterns` (ADR-012)
     let patterns = &manifest.extractor.file_patterns;
     let matcher = FilePatterns::new(patterns)?;
@@ -348,7 +359,10 @@ pub fn prepare_cli_extractor_for_verifier(
                     }
                     dir_file_owners.insert(canon_file, target.clone());
                 }
+                let start = Instant::now();
                 let raw_hash = hash_scope_files(&listed)?;
+                hashing += start.elapsed();
+                files += listed.len();
                 let norm_key = effective_scope_key(project_root_ref, &effective_abs, target);
                 let files = listed.into_iter().map(|(f, _)| f).collect();
                 scopes.push((
@@ -360,19 +374,23 @@ pub fn prepare_cli_extractor_for_verifier(
             }
             CacheScope::PerFile => {
                 // Sorted, `.gitignore`-aware walk that never enters `.git/`, `.siv/`, `target/`
-                for f in walk_target_files(project_root_ref, &abs)
-                    .map_err(|e| attach_extractor_id(e, extractor_id))?
-                {
+                let candidates = walk_target_files(project_root_ref, &abs)
+                    .map_err(|e| attach_extractor_id(e, extractor_id))?;
+                let mut matched = Vec::new();
+                for f in candidates {
                     let rel = normalize_rel_path(
                         &f.strip_prefix(project_root_ref)
                             .unwrap_or(&f)
                             .to_string_lossy(),
                     );
-                    if !matcher.is_match(&rel) {
-                        continue;
+                    if matcher.is_match(&rel) {
+                        matched.push((f, rel));
                     }
-                    let canon_file = f.canonicalize().unwrap_or_else(|_| f.clone());
-                    let raw_hash = compute_file_hash(&f)?;
+                }
+                let start = Instant::now();
+                let digests = fingerprint_files(&matched)?;
+                hashing += start.elapsed();
+                for ((f, rel), (canon_file, raw_hash)) in matched.into_iter().zip(digests) {
                     if let Some((prev_canon, prev_hash)) = seen_per_file_keys.get(&rel) {
                         // Identical normalized scope key across equivalent targets (`b`, `a/../b`,
                         // `B`): deduplicate only when canonical file and content hash agree.
@@ -398,8 +416,9 @@ pub fn prepare_cli_extractor_for_verifier(
                     }
                     seen_per_file_keys.insert(rel.clone(), (canon_file.clone(), raw_hash.clone()));
                     per_file_canon_owners.insert(canon_file, (rel.clone(), target.clone()));
-                    let files = vec![f.clone()];
-                    scopes.push((rel, f, combine_hashes(&code_hash, &raw_hash), files));
+                    files += 1;
+                    let inputs = vec![f.clone()];
+                    scopes.push((rel, f, combine_hashes(&code_hash, &raw_hash), inputs));
                 }
             }
         }
@@ -414,7 +433,52 @@ pub fn prepare_cli_extractor_for_verifier(
         verification_root,
         env_policy,
         scopes,
+        hashing,
+        files,
         schema: None,
+    })
+}
+
+/// Bound filesystem concurrency on large per-file targets. Keep inventory order
+/// (including which read error wins), with no worker startup on small projects.
+fn fingerprint_files(files: &[(PathBuf, String)]) -> Result<Vec<(PathBuf, String)>> {
+    fn batch(files: &[(PathBuf, String)]) -> Result<Vec<(PathBuf, String)>> {
+        files
+            .iter()
+            .map(|(path, _)| {
+                let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+                Ok((canonical, compute_file_hash(path)?))
+            })
+            .collect()
+    }
+    const MIN_BATCH: usize = 128;
+    if files.len() < MIN_BATCH * 2 {
+        return batch(files);
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(4)
+        .min(files.len() / MIN_BATCH);
+    if workers < 2 {
+        return batch(files);
+    }
+    std::thread::scope(|scope| {
+        let jobs = files
+            .chunks(files.len().div_ceil(workers))
+            .map(|chunk| std::thread::Builder::new().spawn_scoped(scope, move || batch(chunk)))
+            .collect::<std::io::Result<Vec<_>>>()
+            .map_err(|source| StoreError::Io {
+                path: files[0].0.clone(),
+                source,
+            })?;
+        let mut results = Vec::with_capacity(files.len());
+        for job in jobs {
+            results.extend(
+                job.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?,
+            );
+        }
+        Ok(results)
     })
 }
 
@@ -434,6 +498,8 @@ pub fn execute_prepared_extractor(
         verification_root,
         env_policy,
         scopes,
+        files,
+        hashing: _,
         schema,
     } = prepared;
     let extractor_dir = extractor_dir.as_path();
@@ -453,17 +519,23 @@ pub fn execute_prepared_extractor(
     // scope cached with missing facts. Manual (`siv ingest`) scopes are never pruned or touched.
     let mut pruned_overlapping_dirs = Vec::new();
     let mut stale_versions = HashSet::new();
+    let mut scopes_removed = 0;
     for (key, stale) in store.automatic_scope_versions(extractor_id, extractor_ver)? {
         if active_set.contains(key.as_str()) {
             if stale {
                 stale_versions.insert(key);
             }
-        } else if manifest.extractor.cache_scope == CacheScope::Directory {
-            pruned_overlapping_dirs.push(key);
+        } else {
+            scopes_removed += 1;
+            if manifest.extractor.cache_scope == CacheScope::Directory {
+                pruned_overlapping_dirs.push(key);
+            }
         }
     }
 
     let mut stats = ExtractorRunStats {
+        files,
+        scopes_removed,
         extractor_id: extractor_id.clone(),
         ..Default::default()
     };

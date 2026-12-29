@@ -1064,3 +1064,55 @@ fn missing_extractor_executable_leaves_facts_untouched_with_cache() {
 fn missing_extractor_executable_leaves_facts_untouched_with_no_cache() {
     assert_missing_executable_leaves_facts_untouched("missing_exe_no_cache", true);
 }
+
+#[test]
+fn per_file_profile_counts_only_changed_and_removed_scopes() {
+    let root = golden_set_copy("profile_incremental");
+    // Exercise the batched hash path and verify the same full verdict after a small edit.
+    for i in 3..300 {
+        fs::write(
+            root.join(format!("topology/w{i}.json")),
+            format!(r#"{{"kind":"Deployment","name":"w{i}","tier":"worker","timeout_ms":1000}}"#),
+        )
+        .unwrap();
+    }
+    let opts = RunOptions::new(&root);
+    let profile = || {
+        let report = siv_runner::run_project_profiled(&opts).unwrap();
+        let profile = report.profile.unwrap();
+        assert_eq!(profile.rules.len(), report.verdicts.len());
+        profile
+            .extractors
+            .into_iter()
+            .find(|x| x.name == "topology-json-extractor")
+            .unwrap()
+    };
+    let first = profile();
+    assert_eq!(
+        (first.files, first.scopes_extracted, first.cache_hits),
+        (300, 300, 0)
+    );
+    let worker = root.join("topology/worker.json");
+    fs::write(&worker, fs::read_to_string(&worker).unwrap() + "\n").unwrap();
+    let edit = profile();
+    assert_eq!(
+        (edit.cache_hits, edit.scopes_extracted, edit.scopes_removed),
+        (299, 1, 0)
+    );
+    assert_eq!(edit.entities_written, 1);
+    fs::remove_file(worker).unwrap();
+    let removed = profile();
+    assert_eq!(
+        (
+            removed.cache_hits,
+            removed.scopes_extracted,
+            removed.scopes_removed
+        ),
+        (299, 0, 1)
+    );
+    // --no-cache skips the executable digest, so compare only after the warm sequence.
+    let mut forced = opts.clone();
+    forced.no_cache = true;
+    assert_eq!(run_project(&opts).unwrap(), run_project(&forced).unwrap());
+    fs::remove_dir_all(root.parent().unwrap()).unwrap();
+}

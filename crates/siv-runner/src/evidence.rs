@@ -71,8 +71,13 @@ pub fn evaluate_project(
     options.system_root = canonical_root(&options.system_root)?;
     let parent = options.temp_dir.clone().unwrap_or_else(std::env::temp_dir);
     let scratch = ScratchDirectory::new(&parent).map_err(RunProjectError::error)?;
-    let (report, baseline_state, model, evidence) =
-        run_loaded_project(project, &options, Some(&scratch.0), true)?;
+    let (report, baseline_state, model, evidence) = run_loaded_project(
+        project,
+        &options,
+        Some(&scratch.0),
+        true,
+        &mut crate::profile::Timings::new(),
+    )?;
     Ok(EvaluationRun {
         report,
         baseline_state,

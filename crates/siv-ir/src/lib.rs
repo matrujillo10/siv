@@ -5,6 +5,7 @@ pub mod governance;
 pub mod ir;
 pub mod manifest;
 mod pretty;
+pub mod profile;
 pub mod span;
 pub mod verdict;
 

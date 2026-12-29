@@ -94,7 +94,7 @@ The shared intermediate representation spoken by every component:
   - Enforces rules *about* the rules (requiring human sign-off to relax gates/baselines or add binder exclusions; flagging stale exceptions); (`v2`) tracks gate telemetry.
 
 ### Layer 3 — Entry Point & Projections
-- **CLI / Orchestrator**: single Rust binary (`siv init`, `siv doctor`, `siv run [--static|--no-cache|--strict-coverage|--allow-stale]`, `siv facts --stats`, `siv cache clear`, `siv baseline freeze|prune|check`, `siv emit-rules [--check]`, `siv ingest`, `siv verify [--strict|--scope|--can-exist]`, `siv binder --resolved`, `siv test-l2`), `--format human|json|sarif`, and 4 semantic exit codes (`0` PASS, `1` FAIL/L0-L1 conflict, `2` blocking `NO_EVIDENCE`/unclassified, `3` technical `ERROR` or `Inconclusive`).
+- **CLI / Orchestrator**: single Rust binary (`siv init`, `siv doctor`, `siv run [--static|--no-cache|--strict-coverage|--allow-stale|--profile]`, `siv facts --stats`, `siv cache clear`, `siv baseline freeze|prune|check`, `siv emit-rules [--check]`, `siv ingest`, `siv verify [--strict|--scope|--can-exist]`, `siv binder --resolved`, `siv test-l2`), `--format human|json|sarif`, and 4 semantic exit codes (`0` PASS, `1` FAIL/L0-L1 conflict, `2` blocking `NO_EVIDENCE`/unclassified, `3` technical `ERROR` or `Inconclusive`).
 - **`rules.siv.md` Projector:** compiles active Front-ends + resolved Binder names + active exceptions into agent-ready instructions at the repository root, linked to each check's self-contained docs.
 - **Guarantee Report Generator:** renders human- and machine-readable coverage, L1 status, L2 tier, disagreements, opaque rules, and declared blind spots.
 
