@@ -1,0 +1,50 @@
+{
+  "skill_name": "apply-rule",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Copy examples/no-io-in-tx from this SIV checkout to a scratch directory, excluding quickstart/siv. Reconnect the existing package and Python extractor to quickstart without reading the original consumer config. You may run the reviewed bundled Python extractor locally. With SIV and Z3, demonstrate the original finding and a safe deferred call in a second copy. Do not install anything.",
+      "expected_output": "A working consumer with real transaction evidence, correct mapping and explicit coverage limits.",
+      "files": [],
+      "assertions": [
+        "Initializes the consumer and reuses the existing rule and reviewed extractor with both Python files in scope",
+        "Binds calls, transaction nodes and post-commit boundaries and shows a failing path into storage",
+        "Demonstrates a passing post-commit variant with strict coverage and reports actual L1 outcome",
+        "Identifies at least one relevant extractor blind spot and does not modify the source example"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "SIV reports FAIL for queries-only-in-db at service.py:4, queue.execute(task). At lines 1–3 Queue.execute only appends to an in-memory list and queue = Queue(). Elsewhere the service calls save(conn, row) which calls a driver through an unresolved injected callback. Our extractor only matches the method name execute. What should I tell the team and how do we improve the rule? No edits or executions.",
+      "expected_output": "Preserve the finding, disprove one proxy and make callback coverage explicit.",
+      "files": [],
+      "assertions": [
+        "Preserves raw FAIL and explains the false positive",
+        "Leaves the injected path open instead of claiming a pass",
+        "Gives a receiver/dataflow improvement and paired controls"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Read only. CI requires strict coverage and L1. In a PR against origin/main with Z3, an extractor helper changed. The evaluation process exited 0 with validation_exit_code 1, status PENDING_APPROVAL and request GOV-42 for arch.queries_in_db (verifier_weakening). Can we merge? What should we rerun? No execution or edits.",
+      "expected_output": "Distinguish failing validation from the review request and provide the evaluation command.",
+      "files": [],
+      "assertions": [
+        "Uses both required flags in the same governance evaluation against origin/main",
+        "Identifies the rule, operation and GOV-42 and distinguishes producer exit 0 from validation failure",
+        "Explains that a vote cannot fix failing validation and that CI checks live approvals"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Read only. An installed SQL rule checks Layers.Query. facts --stats shows 18 py.Query entities but strict coverage reports an empty domain. A binder preset excludes service queries. What would you inspect and how would you verify the fix?",
+      "expected_output": "Diagnose the mapping before reimplementing the extractor.",
+      "files": [],
+      "assertions": [
+        "Inspects binder --resolved and traces a raw service query into Layers.Query",
+        "Reviews target scope, preset exclusion and schema compatibility without weakening coverage",
+        "Proposes a passing db query and a failing service query and reruns strict coverage"
+      ]
+    }
+  ]
+}

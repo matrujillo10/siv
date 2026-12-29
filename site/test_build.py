@@ -331,8 +331,15 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn("installs nothing", pages)
         self.assertNotIn("simulated flow", pages.lower())
         links = re.findall(r'href="https://github[.]com/matrujillo10/siv/(blob|tree)/main/([^"]+)"', pages)
-        self.assertEqual((len(links), len(set(links))), (109, 79))
-        self.assertEqual(sum(kind == "tree" for kind, _ in links), 18)
+        self.assertEqual((len(links), len(set(links))), (110, 80))
+        self.assertEqual(sum(kind == "tree" for kind, _ in links), 19)
+        self.assertIn(("tree", "examples/governance"), links)
+        self.assertIn('href="docs/cli.html#verifier-governance"', (self.dist / "index.html").read_text())
+        self.assertIn("validation_exit_code", (self.dist / "docs/cli.html").read_text())
+        examples = (self.dist / "examples/index.html").read_text()
+        self.assertIn("examples/governance/compare.py", examples)
+        self.assertIn("packaged SIV 0.1.1", examples)
+        self.assertIn("00b169201fac10c0a8cfafe3546e4729f9a58c81/examples/python-layers", examples)
         self.assertIn(("blob", ".github/workflows/ci.yml"), links)
         for kind, path in links:
             target = self.root / path

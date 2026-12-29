@@ -1,0 +1,3 @@
+scenario own_service on Layers expect pass {
+  Dependency dep { layer: "controller", target: "service", same_module: true }
+}

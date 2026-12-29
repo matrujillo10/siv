@@ -159,7 +159,7 @@ Legend: **`[x]` Built** · **`[~]` Partial** · **`[ ]` Pending**
 - [x] CLI (`init`, `doctor`, `binder --resolved`, `verify`, `run --static`, `emit-rules`, `ingest`, `test-l2`, `--format human|json`)
 - [x] `rules.siv.md` Projector (`siv emit-rules [--check]`)
 - [x] Basic Guarantee Report (human & JSON)
-- [x] Formal Extractor Contract & 6-Rung Toolkit (`siv doctor`, `sdk/python/{siv_extractor,siv_astgrep,siv_scip,siv_sarif}.py`, `skills/{apply-rule,create-extractor}/SKILL.md`)
+- [x] Formal Extractor Contract & 6-Rung Toolkit (`siv doctor`, `sdk/python/{siv_extractor,siv_astgrep,siv_scip,siv_sarif}.py`, `skills/{discover-rules,create-rule,create-extractor,apply-rule}/SKILL.md`)
 
 ### `v1` — Core Hardening, Single Semantics & `siv-stdlib`
 *Capability unlocked: zero false-green static & L0/L1/L2 engine, optional fields (`field?: Type`), fast WASM/graph evaluation, first-party `siv-stdlib` (`Code` SCIP, `Data` SQL, `Infra` k8s), monotonic baselines for legacy repos, and SARIF reporting.*

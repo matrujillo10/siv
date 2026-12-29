@@ -1,0 +1,6 @@
+exceptions app {
+  except service_queries on arch.queries_in_db
+    for queries
+    when layer == "service"
+    because "The team is migrating SQL into the database package."
+}

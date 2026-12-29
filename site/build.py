@@ -148,6 +148,8 @@ SEARCH_TERMS = {
     "docs/apply-a-rule.html#tests": ["python", "arch.queries_in_db", "strict-coverage"],
     "docs/cli.html#3-semantic-exit-codes": ["python", "exit", "strict-coverage"],
     "docs/cli.html#inspect": ["facts", "stats", "binder", "resolved"],
+    "docs/cli.html#verifier-governance": ["governance", "siv govern", "governance.siv", "verifier", "approval", "exceptions"],
+    "docs/cli.html#governance-review": ["govern", "evaluate", "authorize", "approvals", "pending_approval", "validation_exit_code"],
     "docs/baselines.html#freeze": ["python", "baseline", "freeze", "baselined", "arch.queries_in_db"],
     "docs/baselines.html#new-query": ["python", "controller", "service", "baseline"],
     "docs/baselines.html#prune": ["baseline", "stale", "prune"],

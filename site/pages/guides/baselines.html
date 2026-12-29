@@ -34,7 +34,7 @@ siv run --strict-coverage
 </dl>
 <details><summary>How SIV matches a finding</summary>
 <p>SIV matches the rule name and the ordered identifiers of the entities involved. The original query’s ID is <code>app/users/service.py:Query:execute:1</code>. The line number is a location hint. Adding a blank line preserves the match, but a different file or a change in call order can change the ID.</p>
-<p>Active exceptions apply before matching. Adding violations to an existing baseline requires <code>--allow-grow</code>. Review any change to the baseline alongside the source diff.</p>
+<p>Active exceptions apply before matching. Adding violations to an existing baseline requires <code>--allow-grow</code>. Review any change to the baseline alongside the source diff. <a href="cli.html#verifier-governance">Governance</a> can require approval for creating or growing a baseline.</p>
 </details>
 <h2 id="prune">4. Fix the service and retire the entry</h2>
 <p>Restore the original controller so it delegates directly to the users service.</p>

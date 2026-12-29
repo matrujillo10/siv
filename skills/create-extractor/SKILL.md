@@ -4,7 +4,7 @@ description: >-
   Design, implement, and L2-certify an external `siv` extractor (`siv.extractor.toml`,
   `schema.siv`, deterministic `Fact IR` v1 emitter, and multi-size L2 fixtures) by
   selecting the right program analysis technique and tool for the target technology or
-  repository.
+  repository. Reuse indexes and facts or optimize incremental extraction.
 ---
 
 # Create a `siv` Extractor
@@ -31,17 +31,22 @@ snippet that loads as written. If one covers the surface, use it (and its starte
 `siv-stdlib-data`, `siv-stdlib-infra` or `siv-stdlib-code`) instead of authoring a new extractor;
 write one only for what they declare as blind spots or for a repo-specific format.
 
+**Share work across rules.** Map requested properties to existing facts and
+bindings first. Extend one extractor when checks share a parser, index and
+invalidation scope. Split when inputs or refresh costs differ. Extract
+the observations needed to distinguish safe and unsafe cases.
+
 Do **not** default to regexes, and do **not** hand-roll a type checker, CFG engine, or
 taint analyzer. Pick the simplest rung that soundly captures the required facts:
 
 | Rung | Context / Property to Extract | Canonical Toolset | SDK Adapter (`sdk/python/`) | `cache_scope` | What It Captures / Limits |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **1. Format Parser** | Declarative & structured formats (SQL migrations, K8s YAML, Terraform/HCL, OpenAPI, Protobuf, TOML/JSON) | Native parsers (`sqlglot`/`sqlparser-rs`, `PyYAML`, `tomllib`, `hcl2`) | `siv_extractor.py` | `directory` (cumulative SQL) or `per_file` (YAML/TF) | Near-100% accuracy. Always prefer the real parser over regex. |
-| **2. Local AST / CST** | Single-file code structure & framework patterns (modules, classes, decorators, imports, timeouts, loop-local queries) | **`ast-grep`** (20+ languages via Tree-sitter) or native AST (Python `ast`, `go/ast`, `syn`) | `siv_astgrep.py` + `siv_extractor.py` | `per_file` | Fast (ms), incremental. **Blind spot:** no cross-file types or dynamic dispatch. |
+| **1. Format Parser** | Declarative & structured formats (SQL migrations, K8s YAML, Terraform/HCL, OpenAPI, Protobuf, TOML/JSON) | Native parsers (`sqlglot`/`sqlparser-rs`, `PyYAML`, `tomllib`, `hcl2`) | `siv_extractor.py` | `directory` (cumulative SQL) or `per_file` (YAML/TF) | Check dialect and version support. |
+| **2. Local AST / CST** | Single-file code structure & framework patterns (modules, classes, decorators, imports, timeouts, loop-local queries) | **`ast-grep`** (20+ languages via Tree-sitter) or native AST (Python `ast`, `go/ast`, `syn`) | `siv_astgrep.py` + `siv_extractor.py` | `per_file` | Supports incremental parsing by file. **Blind spot:** no cross-file types or dynamic dispatch. |
 | **3. Native AST + SCIP** | Cross-file call graphs, types, inheritance & interface/`Protocol` implementations (`reaches` / `avoiding` across modules) | Native AST + **SCIP** (`scip-python`, `scip-typescript`, `scip-go`, `rust-analyzer scip`, `scip-java`) | `siv_scip.py` + `siv_extractor.py` | `directory` | Compiler-grade cross-file symbols without hand-rolling a type checker; native AST handles local scopes (`for`, `with`, callbacks). **Blind spot:** no branch-dominance ordering. |
 | **4. CFG (Dominance)** | Mandatory ordering across all branches (`if/else`, early `return`, `try/finally`) | **Semgrep OSS** (or CodeQL) | `siv_sarif.py` + `siv_extractor.py` | `per_file` or `directory` | Captures control-flow dominance. |
 | **5. Dataflow / Taint** | Value propagation `Source -> Sink` without `Sanitizer` (PII in logs, unsanitized SQL/command inputs) | **Semgrep OSS** (taint mode) or **CodeQL** (whole-program Datalog) | `siv_sarif.py` + `siv_extractor.py` | `per_file` (Semgrep) or `directory` (CodeQL) | Models variable/taint flow. **License note:** CodeQL CLI requires GHAS for private commercial repos; `siv` Core remains strictly independent. |
-| **6. Dynamic Probe** | Runtime-dependent behavior (live Postgres RLS, reflection, dynamic DI, live ORM query counts) | Test-runner / DB catalog hook emitting `Fact IR` / `Event IR` (`siv ingest`) | `siv_extractor.py` | N/A (dynamic) | Zero false positives regardless of coding style. |
+| **6. Dynamic Probe** | Runtime-dependent behavior (live Postgres RLS, reflection, dynamic DI, live ORM query counts) | Test-runner / DB catalog hook emitting `Fact IR` / `Event IR` (`siv ingest`) | `siv_extractor.py` | N/A (dynamic) | Only observes exercised paths and environments. |
 
 **Install-First, Degrade-Only-On-Refusal policy:**
 - If the canonical tool for the required rung is missing (`installed: false` in `siv doctor`), **ask the user for approval to install it** using the exact `install_hint` reported by `siv doctor`.
@@ -93,6 +98,7 @@ metamodel py_sqlalchemy {
 - **Pure technology vocabulary** (avoid hardcoding rule concepts like `TenantScoped` or `PiiStorage` unless this is explicitly a repo-local specialized adapter).
 - **Intensional attributes:** include `dir`/`path`/`module`/`schema`/`namespace` and native tags/decorators so Binders can classify sets of artifacts globally (`where schema == "public"`) instead of hand-listing names.
 - **No verdicts:** never emit fields like `is_compliant` or `has_violation`.
+- **Share entities** — Emit each function once. Link calls and transaction blocks to it so multiple rules reuse it. Preserve separate sites and same-named functions in different modules.
 - **Stable canonical IDs:** pick deterministic, human-readable IDs (`postgres:public.invoices`, `py:billing.api.create_invoice`, `k8s:default/Service/api-gw`) independent of filesystem walk order.
 
 ---
@@ -139,6 +145,26 @@ blind_spots = [
     "<explicit limitation 2>",
 ]
 ```
+
+On governance builds, declare external helpers and manifests or lockfiles
+in `dependencies`, relative to the package root and inside the repository.
+Use `[]` only when there are none. Review native code and setup scripts
+before trusting their evidence.
+For governed projects, check both revisions' manifests, replay the original
+L2 fixtures and use `siv govern evaluate --against origin/main` to report
+impact on every consuming rule. Keep approval credentials out of extraction.
+Omit `dependencies` on 0.1.1.
+
+### Reuse work safely
+
+- For independent inputs use `per_file`. Let SIV send changed scopes. A Git
+  diff alone misses changes to options, helpers and dependencies.
+- For cross-file resolution use `directory`. Reuse a fresh index across
+  checks. Track it as an input and refresh it when sources, build settings
+  or dependencies change. If freshness is unknown, rebuild or report a gap.
+- If updating an index by diff, remove deleted or renamed entries and
+  recompute affected dependents. Emit the complete requested scope even
+  when only one file changed.
 
 ---
 
@@ -222,7 +248,7 @@ if sym:
     impls = scip.implementations_of(sym)  # subclasses / interface implementations
 ```
 
-*(Note: `ScipIndex` reads each document's `position_encoding` and converts columns to UTF-8 bytes by default, the unit of Python `ast` `col_offset`/`end_col_offset`; pass `source_root=` so it can read the source lines it needs, or `column_unit=None` for raw columns. Always verify cached `.siv/index.scip` freshness against `.py` mtimes and fail-closed or auto-refresh so edits never produce silent false negatives.)*
+*(Note: `ScipIndex` reads each document's `position_encoding` and converts columns to UTF-8 bytes by default, the unit of Python `ast` `col_offset`/`end_col_offset`; pass `source_root=` so it can read the source lines it needs, or `column_unit=None` for raw columns. Source mtimes alone cannot establish index freshness.)*
 
 ### Polyglot AST-Grep & SARIF/Semgrep Adapters (`sdk/python/siv_astgrep.py`, `sdk/python/siv_sarif.py`)
 - **Rung 2 (`siv_astgrep.py`):** wraps `ast-grep --json` (`run_pattern`, `run_rule_file`, `parse_astgrep_json`) returning sorted `AstGrepMatch(file, line, col, text, metavars)` across 20+ languages.
@@ -235,7 +261,7 @@ if sym:
 Create three realistic fixtures under `l2/fixtures/`:
 - **`small/`:** minimal happy-path file (1–3 entities).
 - **`medium/`:** edge cases (e.g., `ALTER`/`DROP`, nested scopes, multiple documents, comments, ignored files that do not match `file_patterns`).
-- **`large/`:** multi-file / multi-namespace input exercising cross-entity relations and deterministic ordering.
+- **`large/`** — Use multiple files, repeated names in different scopes and deterministic ordering. Exercise relations if the model has them.
 
 If the extractor's behaviour depends on `options`, give a fixture an `options.json` (a JSON object next to `input/`); `siv test-l2` sends it as the payload's `options` for that fixture.
 
@@ -248,7 +274,9 @@ siv test-l2 <path/to/extractor-dir>
 `siv test-l2` automatically verifies:
 1. **`[schema conformance] PASS`:** every emitted entity type, attribute name/type, and relation endpoint matches `schema.siv`.
 2. **`[fixture PASS]`** on `small`, `medium`, and `large` against `expected.facts.jsonl`.
-3. **`[incremental determinism] PASS`** for `per_file` extractors (cached incremental run == clean `--no-cache` run).
+3. **`[incremental determinism] PASS`** checks identity across clean roots,
+   file creation orders and cache states for both scopes. Only `per_file`
+   also exercises individual file edits against clean runs.
 
 ---
 
@@ -259,7 +287,8 @@ siv test-l2 <path/to/extractor-dir>
    ```toml
    [extractors."<name-or-ruleset/stack>"]
    targets = ["src"]
-   trusted = true
+   # Only for approved Git or out-of-repo extractors, including bundled ones:
+   # trusted = true
 
    [extractors."<name-or-ruleset/stack>".options]   # optional, extractor-specific
    io_calls = ["mycorp.http.*"]
@@ -267,6 +296,14 @@ siv test-l2 <path/to/extractor-dir>
    Options must be representable as JSON: TOML datetimes, `nan` and `inf` are rejected when the project loads.
 3. Map its technology types and relations in `siv/binder.siv` (or a reusable Preset), then run:
    ```bash
-   siv verify --strict && siv run --static && siv emit-rules --check
-   siv facts --stats   # non-vacuity: every entity/relation type you expect has a plausible count
+   siv verify --strict && siv run --static --strict-coverage
+   siv facts --stats   # raw counts only
    ```
+   If the project tracks generated instructions, run `siv emit-rules`
+   to update them. Use `siv emit-rules --check` in CI to detect drift.
+
+Measure cold, unchanged and one-file runs, including indexing time. After
+an edit, rename, deletion and helper change, compare fact IDs, attributes,
+relations, findings and coverage with a clean index and `siv run --no-cache`.
+Tell the user which work was reused, what forced a rebuild and what remains
+unmeasured.

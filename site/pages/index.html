@@ -57,6 +57,7 @@
     <li><strong>Map</strong>A binder maps those facts to your model. The call becomes a <code>Query</code> with <code>layer = "service"</code>.</li>
     <li><strong>Evaluate</strong>SIV checks <code>query.layer == "db"</code> and reports the violation on line 5. <a href="docs/overview.html">Follow the example →</a></li>
   </ol>
+  <p id="governance"><strong>What if the agent changes the rule?</strong> Allowing SQL in services would also clear the finding. SIV compares both versions of the rule on the proposed code so reviewers can see which check changed. <a href="docs/cli.html#verifier-governance">Explore governance →</a></p>
   <p>With Z3, SIV can also check whether your rules can hold together in a bounded model. <a href="docs/architecture.html#consistency-levels">Explore verification levels →</a></p>
 </section>
 
@@ -227,6 +228,7 @@ sha256sum -c sivlang_0.1.1-1_amd64.deb.sha256 &&
       <h2 id="h-source">Run from source</h2>
       <p>From the repo root with Rust, Cargo, a linker and Python 3.10+.</p>
       <p><a href="docs/apply-a-rule.html">Configure your project →</a></p>
+      <p><a href="examples/index.html#governance">Try the governance example →</a></p>
     </div>
     <ol class="steps">
       <li><h3>Build the CLI</h3>

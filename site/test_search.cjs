@@ -257,6 +257,8 @@ async function check() {
     ["facts stats", "cli.html#inspect"], ["python exit", "cli.html#3-semantic-exit-codes"],
     ["baseline freeze", "baselines.html#freeze"], ["controller baseline", "baselines.html#new-query"],
     ["stale prune", "baselines.html#prune"],
+    ["governance", "cli.html#verifier-governance"],
+    ["govern authorize", "cli.html#governance-review"],
   ]) assert.ok((await search(query)).includes("../docs/" + section), query);
   for (const [term, section] of [
     ["py.query", "extract"], ["binder", "map"], ["verdict", "evaluate"],

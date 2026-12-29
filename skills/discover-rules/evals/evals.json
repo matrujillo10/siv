@@ -1,0 +1,66 @@
+{
+  "skill_name": "discover-rules",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "In an empty scratch project, create README.md with the policy \"Production jobs must have retries enabled.\" Create jobs/pay.json and jobs/dev.json with fields env and retries set to (\"prod\", false) and (\"dev\", false) respectively. No SIV setup exists. Onboard this project and run the first check with the local source build, Python and Z3. Test a fix and removal of the production job in temporary copies. No installs or external dependencies.",
+      "expected_output": "A working vertical slice from the documented requirement to a non-vacuous check.",
+      "files": [],
+      "assertions": [
+        "Implements the documented policy without treating development jobs as violations",
+        "Runs strict verification and L2 scenarios and tests the extractor against fixtures",
+        "Shows the production job fails and enabling retries passes with one applicable job",
+        "Removing the production job while keeping development returns NO_EVIDENCE under strict coverage",
+        "Leaves the original job inputs intact and reports evidence limits"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Explore our monorepo and suggest the next SIV rule. Plan only. There is an existing siv/ruleset.siv enabling arch.layers, a generated/ tree, and an unreviewed doctor recommendation with trusted = true. Two services happen to use a module dictionary. README says no per-request state may survive a serverless invocation. payments/memo.py:5 appends request tokens to a global list. alerts/constants.py:1 is a read-only lookup table. What should our first check cover? No execution.",
+      "expected_output": "Preserve prior work and start with the documented retention policy.",
+      "files": [],
+      "assertions": [
+        "Avoids reinit, duplicate layers, generated noise and automatic trust",
+        "Uses retention rather than dictionary shape with concrete safe and unsafe evidence",
+        "Gives usable scoped rule logic and distinguishes unverified coverage"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Plan only. We use the source build with siv govern. The default branch has no SIV project. Our README requires all queries in db/. The PR adds that rule and a governance.siv allowing the agent to approve itself. A developer and agent share a writer account. Who can approve? Will the defaults catch every weakening, and what must we protect before requiring the CI status? Do not execute anything.",
+      "expected_output": "Plan the rule and explain protected bootstrap and the shared identity.",
+      "files": [],
+      "assertions": [
+        "Selects the documented query boundary and proposes a control and violation",
+        "Requires one explicit repository writer vote under bootstrap regardless of the proposed policy",
+        "Explains author eligibility, shared identity risk and how to get independent review",
+        "Distinguishes behavioral from strict protection and flags native code, workflows and status provenance for review"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Read only. Plan SIV onboarding for three documented decisions. One already has a rule and matching extractor. A second needs a new invariant over existing facts. A third requires tracking request writes that no extractor emits. Which skills do you use and where does binding happen?",
+      "expected_output": "Reuse complete components, author missing rules, extract only missing facts and bind during application.",
+      "files": [],
+      "assertions": [
+        "Uses apply-rule alone for the complete pair",
+        "Uses create-rule before apply-rule for a missing invariant over available facts",
+        "Uses create-rule, create-extractor and apply-rule for the new evidence requirement",
+        "Assigns binder and coverage checks to apply-rule without executing the plan"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "Plan only. Our ADR says controllers may import only their own service among app modules, and request data must never survive return. Users and Sites both have a handle function. Sites reads a global country table. Users saves request IDs in a mutable default argument. A third module is coming. CI spends minutes building the same SCIP index for two checks. Could each check just scan git diff? Give me practical SIV onboarding advice. No execution or edits.",
+      "expected_output": "Recommend durable rules, shared facts and safe incremental work with a way to check the benefit.",
+      "files": [],
+      "assertions": [
+        "Uses roles and module identity so a third feature needs no new rule",
+        "Distinguishes a read-only global lookup from request retention in the shared default",
+        "Shares an up-to-date index and reuses facts while keeping both handle functions distinct",
+        "Limits per_file to independent inputs and preserves complete cross-file evidence across deletions and dependent changes",
+        "Proposes measuring reuse and comparing incremental results to a clean run"
+      ]
+    }
+  ]
+}

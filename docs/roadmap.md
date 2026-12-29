@@ -45,7 +45,7 @@ This roadmap tracks planned technical milestones for `siv`. The sections below d
 - **Extractor Payload Enhancements:** `options` table from `siv/runtime.toml` passed on stdin and hashed into cache keys; matched file list passed explicitly from host.
 - **Python SDK (`sdk/python/`, zero dependencies):** Unit tests for `siv_extractor.py`, hardened `siv_scip.py` (bounds checks, `.removeprefix`, `position_encoding`, fast varint), and synthetic fixtures in CI for `siv_astgrep.py` and `siv_sarif.py`.
 - **Reference Examples:** Generic Python `examples/no-io-in-tx` (SQLAlchemy, Django `transaction.atomic`, context managers + `options`, generic AST walk, covered by `cli_tests.rs`) and `examples/golden-set` (now backed by `stdlib/sql` and the zero-dependency `topology-json-extractor`).
-- **Agent-Agnostic Skills:** Sync `skills/apply-rule` and `skills/create-extractor` with `siv facts --stats`, `siv cache clear`, `options`, and `v1` commands.
+- **Agent skills** — `discover-rules` identifies candidate invariants. `create-rule` builds and tests a package, `create-extractor` supplies missing facts, and `apply-rule` binds the facts and checks coverage in the consumer.
 
 ### 5. `siv-stdlib`, Monotonic Baselines & Reporting
 - **`siv-stdlib` (`v1` core surfaces as reproducible Rust companion binaries speaking `Fact IR` JSONL):**
