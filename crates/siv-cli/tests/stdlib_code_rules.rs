@@ -972,8 +972,7 @@ siv-extract-scip = { path = "../../../scip" }
     };
 
     let inspect_db = |root: &Path| -> (i64, usize, usize, Vec<(String, String)>, bool, i32) {
-        let db = FactStore::default_db_path(root);
-        let store = FactStore::open(&db).unwrap();
+        let store = FactStore::open_project(root).unwrap();
         let schema_ver: i32 = store
             .connection()
             .query_row("PRAGMA user_version", [], |r| r.get(0))

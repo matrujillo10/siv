@@ -11,7 +11,9 @@ Run SIV at the project root or use `siv --project <path>` before a subcommand. U
 | `siv run` | Evaluate configured rules against extracted facts and print a Guarantee Report. Static analysis is the default. |
 | `siv run --strict-coverage` | Make zero or unknown coverage and dangling relation endpoints block a successful run. |
 | `siv run --no-cache` | Extract facts again. An external index still needs to be regenerated after source changes. |
-| `siv facts --stats` | Inspect entity and relation counts. |
+| `siv ingest <file-or-dash> [--extractor <id>] [--scope <key>]` | Replace one manual scope from Fact IR JSONL. |
+| `siv facts --stats` | Inspect combined automatic and manual facts. |
+| `siv cache clear [--extractor <name>]` | Clear automatic facts. Manual input survives. |
 | `siv binder --resolved` | Inspect the effective binder. |
 | `siv emit-rules --check` | Check whether the generated rule documentation is current. |
 | `siv verify --strict` | Check rule consistency with Z3 and treat warnings as blocking. |
@@ -38,6 +40,22 @@ Use the [baseline commands](baselines.md) to track known violations separately f
 ## Verdicts and coverage
 
 A rule may pass, fail, encounter a technical error, lack evidence or be skipped. A report can contain several verdicts and has one process exit code. For example, a misspelled layer can match no modules. With strict coverage, SIV reports `NO_EVIDENCE` for that check. Inspect the indexed names before accepting any result.
+
+## Manual inputs and cache lifetime
+
+```sh
+siv ingest inventory.jsonl --extractor inventory --scope services
+siv facts --stats
+siv cache clear
+siv run --no-cache
+```
+
+The last two commands preserve the manual inventory. Re-ingesting the same extractor and scope replaces its contents, including when the new input is empty. The default scope is the input path or `-` for stdin. Choose different scopes for distinct streams. Automatic and manual facts cannot own the same extractor and scope pair.
+
+- `.siv/cache/facts.db` holds rebuildable extraction results after migration.
+- `.siv/data/ingest.db` holds local manual inputs. Keep the original JSONL for recovery or for a fresh worktree. Deleting `.siv/` also deletes these inputs. Exclude `.siv/data/` from shared caches.
+- Before deleting a pre-upgrade cache, back it up and run `siv facts --stats` with the new binary. This migrates schema-v2 manual scopes automatically. If the command fails, preserve both files and resolve the reported conflict first. Older layouts with manual inputs require recovery with the original tool.
+- Governance continues to use fresh isolated databases. It does not load local manual inputs.
 
 ## Verifier governance
 

@@ -18,11 +18,11 @@ siv init                              # Scaffolds siv/ directory + adds .siv/ to
 # Daily execution (local, pre-commit, CI, agents)
 siv run                               # Runs all configured checks (static regime in v1) + Guarantee Report
 siv run --static                      # Explicit alias of the default: the static regime is the only regime in v1
-siv run --no-cache                    # Bypasses SQLite cache and re-extracts cleanly
+siv run --no-cache                    # Re-extracts automatic scopes while retaining manual inputs
 siv run --l1                          # Also runs the L1 consistency analysis and reports its status (needs z3)
 siv run --format sarif --include-baselined  # Also emit baselined findings in SARIF results[] as suppressed results
 siv emit-rules [--check]              # Generates rules.siv.md (--check fails CI if stale)
-siv ingest <file | ->                 # Pushes Fact IR or Event IR (JSONL) directly into Fact Store
+siv ingest <file | ->                 # Writes manual Fact IR JSONL to .siv/data/ingest.db
 
 # Rule & Binder consistency (L0 inside a package, L1 inside a project)
 siv verify [--strict] [--scope <k>]   # Runs Model Merger + L0/L1 consistency checks (k >= 1; k = 0 is an error)

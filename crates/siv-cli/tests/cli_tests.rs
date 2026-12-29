@@ -265,6 +265,8 @@ fn cli_ingest_run_and_emit_rules_check_workflow() {
         .output()
         .unwrap();
     assert_eq!(ing.status.code(), Some(0));
+    assert!(proj_dir.join(".siv/data/ingest.db").is_file());
+    assert!(!proj_dir.join(".siv/cache/facts.db").exists());
 
     // 2. `siv run --static` passes (exit 0)
     let run_ok = Command::new(siv_bin())
@@ -280,6 +282,15 @@ fn cli_ingest_run_and_emit_rules_check_workflow() {
     );
     let run_stdout = String::from_utf8(run_ok.stdout).unwrap();
     assert!(run_stdout.contains("pass=4 fail=0"));
+    std::fs::remove_dir_all(proj_dir.join(".siv/cache")).unwrap();
+    let rebuilt = Command::new(siv_bin())
+        .arg("--project")
+        .arg(&proj_dir)
+        .args(["run", "--no-cache"])
+        .output()
+        .unwrap();
+    assert_eq!(rebuilt.status.code(), Some(0), "{rebuilt:?}");
+    assert_eq!(rebuilt.stdout, run_stdout.as_bytes());
 
     // 3. `siv emit-rules --check` fails before generation (exit 1), succeeds after `siv emit-rules` (exit 0)
     let check_stale = Command::new(siv_bin())
@@ -668,7 +679,7 @@ fn cli_rejects_runtime_typo_and_missing_extractor_and_supports_stats_clear_and_s
         String::from_utf8_lossy(&run_strict_cov.stdout)
     );
 
-    // 4. Ingest a fact, verify `siv facts --stats` reports it, then `siv cache clear` empties it
+    // 4. Ingest a fact, verify `siv facts --stats` reports it, then `siv cache clear` preserves it
     let facts_file = tmp.join("one.jsonl");
     std::fs::write(
         &facts_file,
@@ -723,7 +734,7 @@ fn cli_rejects_runtime_typo_and_missing_extractor_and_supports_stats_clear_and_s
         .output()
         .unwrap();
     let parsed_after: serde_json::Value = serde_json::from_slice(&stats_after.stdout).unwrap();
-    assert_eq!(parsed_after["total_entities"], 0);
+    assert_eq!(parsed_after["total_entities"], 1);
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

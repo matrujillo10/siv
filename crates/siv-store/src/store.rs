@@ -17,7 +17,7 @@ use std::time::Duration;
 /// * equal: used as is;
 /// * older siv-written store (including the unversioned v0 layout): the cache tables are dropped
 ///   and recreated under a `notice:` on stderr. Extractor facts are re-extracted by the next
-///   `siv run`; facts added with `siv ingest` live only here and must be ingested again;
+///   `siv run`. Refuse destructive upgrades of durable or legacy manual data;
 /// * newer than this binary: refused with [`StoreError::IncompatibleSchema`], never downgraded
 ///   in place (another, newer `siv` may still be using the file);
 /// * not a siv store (`application_id` of another application, or an unrelated database that
@@ -27,6 +27,8 @@ pub const CACHE_SCHEMA_VERSION: i32 = 2;
 /// `PRAGMA application_id` stamped on every Fact Store (`"SIVF"`), so a foreign SQLite file that
 /// merely carries a `user_version` is never mistaken for one.
 const SIV_APPLICATION_ID: i32 = 0x5349_5646;
+const INGEST_APPLICATION_ID: i32 = 0x5349_5649; // SIVI, never a rebuildable cache
+mod project;
 
 /// How long a connection waits for a lock held by another connection before failing with
 /// `SQLITE_BUSY` (two `siv` processes on the same project, an editor plugin, ...).
@@ -70,6 +72,10 @@ pub struct FactStore {
 
 impl FactStore {
     pub fn open(db_path: &Path) -> Result<Self> {
+        Self::open_kind(db_path, SIV_APPLICATION_ID)
+    }
+
+    fn open_kind(db_path: &Path, kind: i32) -> Result<Self> {
         if let Some(parent) = db_path.parent() {
             fs::create_dir_all(parent).map_err(|source| StoreError::Io {
                 path: parent.to_path_buf(),
@@ -78,14 +84,14 @@ impl FactStore {
         }
         let conn = Connection::open(db_path)?;
         let store = Self { conn };
-        store.init_schema(&db_path.display().to_string())?;
+        store.init_schema(&db_path.display().to_string(), kind)?;
         Ok(store)
     }
 
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         let store = Self { conn };
-        store.init_schema("<in-memory>")?;
+        store.init_schema("<in-memory>", SIV_APPLICATION_ID)?;
         Ok(store)
     }
 
@@ -101,7 +107,7 @@ impl FactStore {
         &mut self.conn
     }
 
-    fn init_schema(&self, location: &str) -> Result<()> {
+    fn init_schema(&self, location: &str, kind: i32) -> Result<()> {
         // First thing on every connection: contending connections wait instead of failing.
         self.conn.busy_timeout(BUSY_TIMEOUT)?;
 
@@ -109,7 +115,7 @@ impl FactStore {
         // open the same store concurrently serialize instead of racing (second one waits on
         // `busy_timeout`, then sees the finished schema).
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
-        match self.check_and_create_schema(location) {
+        match self.check_and_create_schema(location, kind) {
             Ok(()) => self.conn.execute_batch("COMMIT")?,
             Err(e) => {
                 let _ = self.conn.execute_batch("ROLLBACK");
@@ -118,12 +124,20 @@ impl FactStore {
         }
         // Only once the file is known to be a (now current) siv store: switching the journal mode
         // rewrites the database header, which must never happen to a file that is refused above.
-        self.conn
-            .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+        self.conn.execute_batch("PRAGMA journal_mode = WAL;")?;
+        self.conn.pragma_update(
+            None,
+            "synchronous",
+            if kind == INGEST_APPLICATION_ID {
+                "FULL"
+            } else {
+                "NORMAL"
+            },
+        )?;
         Ok(())
     }
 
-    fn check_and_create_schema(&self, location: &str) -> Result<()> {
+    fn check_and_create_schema(&self, location: &str, kind: i32) -> Result<()> {
         let current_ver: i32 = self
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -150,12 +164,12 @@ impl FactStore {
 
         // Stores written before `application_id` was stamped carry 0; they are recognised by
         // their `cache_entries` table. Anything else with another application id is foreign.
-        if app_id != 0 && app_id != SIV_APPLICATION_ID {
+        if app_id != kind && (app_id != 0 || (kind == INGEST_APPLICATION_ID && has_any_table)) {
             return Err(incompatible(format!(
-                "it belongs to another application (application_id {app_id:#x}), not a siv Fact Store"
+                "it belongs to another application or store (application_id {app_id:#x}), not a siv Fact Store of this kind"
             )));
         }
-        let is_siv_store = app_id == SIV_APPLICATION_ID || has_cache_table;
+        let is_siv_store = app_id == kind || has_cache_table;
         if !is_siv_store && (current_ver != 0 || has_any_table) {
             return Err(incompatible(
                 "it is an existing SQLite database that is not a siv Fact Store".to_string(),
@@ -164,14 +178,17 @@ impl FactStore {
 
         if current_ver > CACHE_SCHEMA_VERSION {
             return Err(incompatible(
-                "it was written by a newer siv; upgrade siv, or delete the file to rebuild the cache (facts added with `siv ingest` are lost)".to_string(),
+                "it was written by a newer siv; upgrade siv".to_string(),
             ));
         }
         if current_ver != CACHE_SCHEMA_VERSION && is_siv_store {
-            // Cache tables are rebuilt cleanly on upgrade (e.g. v0 PK -> v2 scope-keyed PK):
-            // extractor facts are re-extracted on the next run, `siv ingest` facts are not.
+            if kind == INGEST_APPLICATION_ID || (has_cache_table && self.has_manual()?) {
+                return Err(incompatible(
+                    "manual facts require migration; back up this store before upgrading".into(),
+                ));
+            }
             eprintln!(
-                "notice: rebuilding Fact Store cache schema from v{current_ver} to v{CACHE_SCHEMA_VERSION} in {location} (re-run extractors; facts added with `siv ingest` must be ingested again)"
+                "notice: rebuilding Fact Store cache schema from v{current_ver} to v{CACHE_SCHEMA_VERSION} in {location} (re-run extractors)"
             );
             self.conn.execute_batch(
                 r#"
@@ -218,7 +235,9 @@ impl FactStore {
             CREATE INDEX IF NOT EXISTS idx_raw_relations_name ON raw_relations (name, from_id);
             CREATE INDEX IF NOT EXISTS idx_raw_relations_scope ON raw_relations (extractor_id, scope_key);
 
-            PRAGMA application_id = {SIV_APPLICATION_ID};
+            CREATE INDEX IF NOT EXISTS idx_manual_scopes ON cache_entries(extractor_id, scope_key)
+            WHERE extractor_version = 'manual';
+            PRAGMA application_id = {kind};
             PRAGMA user_version = {CACHE_SCHEMA_VERSION};
             "#
         ))?;
@@ -227,9 +246,9 @@ impl FactStore {
 
     pub fn clear_all(&mut self) -> Result<()> {
         let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM cache_entries", [])?;
-        tx.execute("DELETE FROM raw_entities", [])?;
-        tx.execute("DELETE FROM raw_relations", [])?;
+        tx.execute("DELETE FROM main.cache_entries", [])?;
+        tx.execute("DELETE FROM main.raw_entities", [])?;
+        tx.execute("DELETE FROM main.raw_relations", [])?;
         tx.commit()?;
         Ok(())
     }
@@ -237,15 +256,15 @@ impl FactStore {
     pub fn clear_extractor(&mut self, extractor_id: &str) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute(
-            "DELETE FROM cache_entries WHERE extractor_id = ?1",
+            "DELETE FROM main.cache_entries WHERE extractor_id = ?1",
             params![extractor_id],
         )?;
         tx.execute(
-            "DELETE FROM raw_entities WHERE extractor_id = ?1",
+            "DELETE FROM main.raw_entities WHERE extractor_id = ?1",
             params![extractor_id],
         )?;
         tx.execute(
-            "DELETE FROM raw_relations WHERE extractor_id = ?1",
+            "DELETE FROM main.raw_relations WHERE extractor_id = ?1",
             params![extractor_id],
         )?;
         tx.commit()?;
@@ -603,15 +622,15 @@ impl FactStore {
         // 1. Clear all dirty scopes up front so moved entities never collide with stale rows
         {
             let mut del_ent = tx.prepare_cached(
-                "DELETE FROM raw_entities WHERE extractor_id = ?1 AND scope_key = ?2",
+                "DELETE FROM main.raw_entities WHERE extractor_id = ?1 AND scope_key = ?2",
             )?;
             let mut del_rel = tx.prepare_cached(
-                "DELETE FROM raw_relations WHERE extractor_id = ?1 AND scope_key = ?2",
+                "DELETE FROM main.raw_relations WHERE extractor_id = ?1 AND scope_key = ?2",
             )?;
             // Partial API writes replace unversioned facts too. A prior version's
             // hash must never survive that replacement. Full runs already pruned it.
             let mut del_old = tx.prepare_cached(
-                "DELETE FROM cache_entries WHERE extractor_id = ?1 AND scope_key = ?2
+                "DELETE FROM main.cache_entries WHERE extractor_id = ?1 AND scope_key = ?2
                  AND extractor_version != 'manual' AND extractor_version != ?3",
             )?;
             for (scope_key, _, _) in batches {
@@ -628,15 +647,15 @@ impl FactStore {
         let mut relations_count = 0usize;
         {
             let mut ins_ent = tx.prepare_cached(
-                "INSERT OR REPLACE INTO raw_entities (extractor_id, scope_key, id, fact_type, attrs_json, source_file, line)
+                "INSERT OR REPLACE INTO main.raw_entities (extractor_id, scope_key, id, fact_type, attrs_json, source_file, line)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?;
             let mut ins_rel = tx.prepare_cached(
-                "INSERT INTO raw_relations (extractor_id, scope_key, name, from_id, to_json, source_file, line)
+                "INSERT INTO main.raw_relations (extractor_id, scope_key, name, from_id, to_json, source_file, line)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?;
             let mut ins_cache = tx.prepare_cached(
-                "INSERT OR REPLACE INTO cache_entries (extractor_id, extractor_version, scope_key, content_hash)
+                "INSERT OR REPLACE INTO main.cache_entries (extractor_id, extractor_version, scope_key, content_hash)
                  VALUES (?1, ?2, ?3, ?4)",
             )?;
 
@@ -970,13 +989,17 @@ fn clear_non_manual_extractor_in_tx(
     }
     for s in scopes {
         tx.prepare_cached(
-            "DELETE FROM cache_entries WHERE extractor_id = ?1 AND extractor_version != 'manual' AND scope_key = ?2",
+            "DELETE FROM main.cache_entries WHERE extractor_id = ?1 AND extractor_version != 'manual' AND scope_key = ?2",
         )?
         .execute(params![extractor_id, s])?;
-        tx.prepare_cached("DELETE FROM raw_entities WHERE extractor_id = ?1 AND scope_key = ?2")?
-            .execute(params![extractor_id, s])?;
-        tx.prepare_cached("DELETE FROM raw_relations WHERE extractor_id = ?1 AND scope_key = ?2")?
-            .execute(params![extractor_id, s])?;
+        tx.prepare_cached(
+            "DELETE FROM main.raw_entities WHERE extractor_id = ?1 AND scope_key = ?2",
+        )?
+        .execute(params![extractor_id, s])?;
+        tx.prepare_cached(
+            "DELETE FROM main.raw_relations WHERE extractor_id = ?1 AND scope_key = ?2",
+        )?
+        .execute(params![extractor_id, s])?;
     }
     Ok(())
 }
@@ -1029,13 +1052,17 @@ fn prune_missing_scopes_in_tx(
     }
     for s in to_prune {
         tx.prepare_cached(
-            "DELETE FROM cache_entries WHERE extractor_id = ?1 AND extractor_version != 'manual' AND scope_key = ?2",
+            "DELETE FROM main.cache_entries WHERE extractor_id = ?1 AND extractor_version != 'manual' AND scope_key = ?2",
         )?
         .execute(params![extractor_id, s])?;
-        tx.prepare_cached("DELETE FROM raw_entities WHERE extractor_id = ?1 AND scope_key = ?2")?
-            .execute(params![extractor_id, s])?;
-        tx.prepare_cached("DELETE FROM raw_relations WHERE extractor_id = ?1 AND scope_key = ?2")?
-            .execute(params![extractor_id, s])?;
+        tx.prepare_cached(
+            "DELETE FROM main.raw_entities WHERE extractor_id = ?1 AND scope_key = ?2",
+        )?
+        .execute(params![extractor_id, s])?;
+        tx.prepare_cached(
+            "DELETE FROM main.raw_relations WHERE extractor_id = ?1 AND scope_key = ?2",
+        )?
+        .execute(params![extractor_id, s])?;
     }
     Ok(())
 }

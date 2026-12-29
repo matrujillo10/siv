@@ -32,9 +32,8 @@ const EXTRACTOR_STDERR_EXCERPT: usize = 4096;
 /// targets. Generation 3 also retires plans from hosts that could fingerprint one executable
 /// and run another by name, or expose a different `argv[0]` to custom tools.
 ///
-/// Bump this generation — rather than [`crate::CACHE_SCHEMA_VERSION`], whose rebuild drops all
-/// tables including manual `siv ingest` facts — whenever host-side scope selection, target
-/// normalization, overlap rejection, or fact attribution semantics change. Because the tag is
+/// Bump this generation whenever host-side scope selection, target normalization,
+/// overlap rejection, or fact attribution semantics change. Because the tag is
 /// folded into `cache_entries.content_hash`, upgrade re-extraction is verified before replacing
 /// and committed atomically together with the refreshed facts inside `replace_scopes_and_prune`,
 /// manual (`extractor_version = 'manual'`) scopes are untouched, and subsequent runs on the same

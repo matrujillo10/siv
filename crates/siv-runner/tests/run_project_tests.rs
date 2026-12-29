@@ -632,13 +632,20 @@ fn mixed_versions_keep_the_violating_hit_and_prune_only_retired_scopes() {
         assert_eq!(clean.exit_code, ExitCode::Fail);
         assert_eq!(clean.verdicts[0].findings.len(), 1);
         let expected = stored_rows(&db, ext);
-        assert_eq!(expected[0].len(), 3);
+        assert_eq!(expected[0].len(), 2);
+        assert_eq!(
+            FactStore::open_project(&root)
+                .unwrap()
+                .manual_scope_keys(ext)
+                .unwrap(),
+            ["m"]
+        );
         // A partial API writer owns only "other". "app" remains a valid hit.
         store
             .replace_scope_facts(ext, "old", "other", "stale", &[])
             .unwrap();
         let prior = stored_rows(&db, ext);
-        assert_eq!(prior[0].len(), 3);
+        assert_eq!(prior[0].len(), 2);
         store
             .connection()
             .execute_batch(
@@ -856,7 +863,7 @@ fn historical_upgrade_recovers_verdicts_and_coverage_and_guards_manual_collision
     assert_eq!(upgraded_report.exit_code, ExitCode::Fail);
     assert_eq!(upgraded_report.verdicts, clean_report.verdicts);
     let upgraded = {
-        let store = FactStore::open(&db_path).unwrap();
+        let store = FactStore::open_project(&root).unwrap();
         let ver: i32 = store
             .connection()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -898,7 +905,7 @@ fn historical_upgrade_recovers_verdicts_and_coverage_and_guards_manual_collision
     let warm_report = run_project(&RunOptions::new(&root)).expect("subsequent warm run");
     assert_eq!(warm_report.exit_code, ExitCode::Fail);
     assert_eq!(warm_report.verdicts, clean_report.verdicts);
-    assert_eq!(snapshot(&FactStore::open(&db_path).unwrap()), upgraded);
+    assert_eq!(snapshot(&FactStore::open_project(&root).unwrap()), upgraded);
 
     // 5. Historical exact manual/automatic collision on `("python-transactions", "app")` fails
     //    closed (exit 3) without altering any SQLite rows.
@@ -918,7 +925,7 @@ fn historical_upgrade_recovers_verdicts_and_coverage_and_guards_manual_collision
         .expect_err("exact manual/automatic scope collision must fail closed");
     assert_eq!(err.exit_code, ExitCode::Error);
     assert!(
-        err.message.contains("also deletes all manual scopes"),
+        err.message.contains("Back up conflicting legacy stores"),
         "{}",
         err.message
     );

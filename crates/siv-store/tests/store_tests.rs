@@ -4168,3 +4168,105 @@ fn reject_invalid_ids_on_entities_and_relation_endpoints_before_write() {
         }
     }
 }
+
+#[test]
+fn legacy_scope_move_is_retryable_and_preserves_relation_multiplicity() {
+    let root = scratch_db("manual_retry").with_extension("project");
+    let cache = FactStore::default_db_path(&root);
+    let edge =
+        r#"{"kind":"relation","name":"T.link","from":"a","to":"a","source_file":"a","line":2}"#;
+    let facts = format!("{ONE_ENTITY}\n{edge}\n{edge}");
+    {
+        let mut store = FactStore::open(&cache).unwrap();
+        ingest_jsonl(&mut store, Cursor::new(&facts), "x", "m").unwrap();
+        store
+            .replace_scope_facts("x", "v1", "a", "hash", &[])
+            .unwrap();
+        store
+            .connection()
+            .execute_batch(
+                "CREATE TRIGGER interrupted BEFORE DELETE ON cache_entries
+            BEGIN SELECT RAISE(ABORT,'interrupted after durable commit'); END;",
+            )
+            .unwrap();
+    }
+    assert!(FactStore::open_project(&root).is_err());
+    {
+        let old = FactStore::open(&cache).unwrap();
+        assert_eq!(old.stats().unwrap().total_relations, 2);
+        old.connection()
+            .execute_batch("DROP TRIGGER interrupted")
+            .unwrap();
+    }
+    {
+        let store = FactStore::open_project(&root).unwrap();
+        assert_eq!(store.stats().unwrap().total_entities, 1);
+        assert_eq!(store.load_all_relations().unwrap().len(), 2);
+        assert!(store.is_cached("x", "v1", "a", "hash").unwrap());
+        assert!(
+            store
+                .check_automatic_manual_collisions("x", &["m"])
+                .is_err()
+        );
+        let cache_only = FactStore::open(&cache).unwrap();
+        assert_eq!(cache_only.stats().unwrap().total_entities, 0);
+        assert_eq!(cache_only.stats().unwrap().total_relations, 0);
+        assert!(cache_only.manual_scope_keys("x").unwrap().is_empty());
+    }
+    {
+        let mut store = FactStore::open_ingest(&root).unwrap();
+        let collision = ingest_jsonl(&mut store, Cursor::new(&facts), "x", "a");
+        assert!(matches!(
+            collision,
+            Err(StoreError::ManualScopeCollision { .. })
+        ));
+    }
+    std::fs::remove_dir_all(root.join(".siv/cache")).unwrap();
+    let mut store = FactStore::open_project(&root).unwrap();
+    assert_eq!(store.load_all_relations().unwrap().len(), 2);
+    store.clear_extractor("x").unwrap();
+    store.clear_all().unwrap();
+    assert_eq!(store.stats().unwrap().total_entities, 1);
+    drop(store);
+    let mut durable = FactStore::open_ingest(&root).unwrap();
+    ingest_jsonl(&mut durable, Cursor::new(ONE_ENTITY), "x", "m").unwrap();
+    assert_eq!(durable.stats().unwrap().total_relations, 0);
+    assert_eq!(durable.stats().unwrap().total_entities, 1);
+}
+
+#[test]
+fn manual_data_cannot_be_rebuilt_as_cache_or_silently_overwritten() {
+    let root = scratch_db("manual_conflict").with_extension("project");
+    let cache = FactStore::default_db_path(&root);
+    let path = FactStore::ingest_db_path(&root);
+    {
+        let mut manual = FactStore::open_ingest(&root).unwrap();
+        ingest_jsonl(&mut manual, Cursor::new(ONE_ENTITY), "x", "m").unwrap();
+        assert!(!cache.exists());
+    }
+    assert!(FactStore::open(&path).is_err());
+    {
+        let mut legacy = FactStore::open(&cache).unwrap();
+        ingest_jsonl(&mut legacy, Cursor::new(""), "x", "m").unwrap();
+    }
+    assert!(matches!(
+        FactStore::open_project(&root),
+        Err(StoreError::ManualMigration(_))
+    ));
+    assert_eq!(
+        FactStore::open(&cache)
+            .unwrap()
+            .manual_scope_keys("x")
+            .unwrap(),
+        ["m"]
+    );
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("PRAGMA user_version=1").unwrap();
+    assert!(FactStore::open_ingest(&root).is_err());
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM raw_entities", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}

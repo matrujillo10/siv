@@ -134,7 +134,7 @@ enum Command {
         check: bool,
     },
 
-    /// Ingest Fact IR or Event IR (JSONL) directly into the Fact Store (manual scopes persist until `siv cache clear` or re-ingesting the same scope)
+    /// Store manual JSONL in .siv/data/ingest.db. Re-ingesting the same scope replaces its facts.
     Ingest {
         /// Path to JSONL file or '-' for stdin
         source: String,
@@ -712,8 +712,8 @@ fn cmd_ingest(
     extractor_id: &str,
     scope_override: Option<&str>,
 ) -> ExitCode {
-    let db_path = FactStore::default_db_path(project_root);
-    let mut store = match FactStore::open(&db_path) {
+    let db_path = FactStore::ingest_db_path(project_root);
+    let mut store = match FactStore::open_ingest(project_root) {
         Ok(s) => s,
         Err(e) => {
             emit_cli_error(format, ExitCode::Error, &e.to_string());
@@ -766,8 +766,13 @@ fn cmd_ingest(
 
 fn cmd_facts_stats(project_root: &Path, format: OutputFormat) -> ExitCode {
     let db_path = FactStore::default_db_path(project_root);
-    let (stats, exists) = if db_path.is_file() {
-        let store = match FactStore::open(&db_path) {
+    let manual = FactStore::ingest_db_path(project_root);
+    let (stats, exists) = if db_path.is_file() || manual.is_file() {
+        let store = match if db_path.is_file() {
+            FactStore::open_project(project_root)
+        } else {
+            FactStore::open_ingest(project_root)
+        } {
             Ok(s) => s,
             Err(e) => {
                 emit_cli_error(format, ExitCode::Error, &e.to_string());
@@ -800,8 +805,9 @@ fn cmd_facts_stats(project_root: &Path, format: OutputFormat) -> ExitCode {
         OutputFormat::Human => {
             let suffix = if exists { "" } else { " (no cache yet)" };
             println!(
-                "Fact Store Stats ({}){suffix} — entities={} relations={}",
+                "Fact Store Stats ({} + {}){suffix} — entities={} relations={}",
                 db_path.display(),
+                manual.display(),
                 stats.total_entities,
                 stats.total_relations
             );
@@ -854,7 +860,7 @@ fn cmd_cache_clear(project_root: &Path, format: OutputFormat, extractor: Option<
         }
         return ExitCode::Pass;
     }
-    let mut store = match FactStore::open(&db_path) {
+    let mut store = match FactStore::open_project(project_root) {
         Ok(s) => s,
         Err(e) => {
             emit_cli_error(format, ExitCode::Error, &e.to_string());

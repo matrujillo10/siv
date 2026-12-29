@@ -215,11 +215,11 @@ pub(crate) fn run_loaded_project(
         }
     }
 
-    let db_path = scratch.map_or_else(
-        || FactStore::default_db_path(project_root),
-        evaluation_db_path,
-    );
-    let mut store = FactStore::open(&db_path).map_err(RunProjectError::error)?;
+    let mut store = match scratch {
+        Some(dir) => FactStore::open(&evaluation_db_path(dir)),
+        None => FactStore::open_project(project_root),
+    }
+    .map_err(RunProjectError::error)?;
 
     // Check read-only for exact `(extractor_id, scope_key)` collisions between manual
     // (`siv ingest`) entries and either active or removed automatic extractors BEFORE spawning
