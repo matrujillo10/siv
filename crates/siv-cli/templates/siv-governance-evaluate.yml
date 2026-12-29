@@ -1,5 +1,5 @@
-# Require code owner review for all workflows. Configure SIV_BINARY_URL and SIV_BINARY_SHA256.
-# This job trusts native verifiers. They can modify the unsigned report before upload.
+# Configure SIV_BINARY_URL and SIV_BINARY_SHA256. Require code owner review for workflows,
+# native verifiers, dependencies and setup scripts. PR changes to them can forge the report.
 name: SIV governance evaluation
 on:
   pull_request:
@@ -33,6 +33,7 @@ jobs:
           echo "$SHA  $RUNNER_TEMP/siv" | sha256sum --check --strict
           chmod +x "$RUNNER_TEMP/siv"
       # Provision extractor dependencies for both snapshots here, without approval credentials.
+      # Add --strict-coverage and/or --l1 (requires Z3) to the command below if required.
       # Authorization enforces the validation exit code from this same comparison.
       # A successful producer job only means the report is available for review.
       - name: Validate the merge and compare both verifiers

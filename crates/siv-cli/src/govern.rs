@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use siv_governance::{
     authorization::{AuthorizationContext, Mode, authorize},
     policy::Decision,
-    report::EvaluationReport,
+    report::{EvaluationReport, ValidationOptions},
 };
 use siv_governance_eval::{Options, PullRequest, evaluate};
 use std::{
@@ -33,6 +33,12 @@ pub struct EvaluateArgs {
     /// Bypass the ordinary cache. Governance always uses fresh, independent stores.
     #[arg(long)]
     pub no_cache: bool,
+    /// Treat zero or unknown coverage and dangling relation endpoints as blocking NO_EVIDENCE.
+    #[arg(long)]
+    pub strict_coverage: bool,
+    /// Include the project's L1 consistency analysis (Z3) in the application verdict.
+    #[arg(long)]
+    pub l1: bool,
 }
 #[derive(Debug, Args)]
 #[command(args_conflicts_with_subcommands = true)]
@@ -128,7 +134,7 @@ pub fn finish(result: Result<ExitCode>, fmt: CliFormat) -> ExitCode {
 }
 pub fn cmd(project: &Path, fmt: CliFormat, args: Govern) -> Result<ExitCode> {
     match args.action.unwrap_or(Action::Evaluate(args.evaluation)) {
-        Action::Evaluate(args) => local(project, fmt, args, None),
+        Action::Evaluate(args) => local(project, fmt, args, Invocation::Evaluate),
         Action::Authorize {
             evaluation,
             repository,
@@ -166,40 +172,39 @@ pub fn cmd(project: &Path, fmt: CliFormat, args: Govern) -> Result<ExitCode> {
         }
     }
 }
-pub fn combined(
-    project: &Path,
-    fmt: CliFormat,
-    args: EvaluateArgs,
-    strict: bool,
-    l1: bool,
-    allow_stale: bool,
-) -> ExitCode {
+pub fn combined(project: &Path, fmt: CliFormat, args: EvaluateArgs, allow_stale: bool) -> ExitCode {
     finish(
-        local(project, fmt, args, Some((strict, l1, allow_stale))),
+        local(project, fmt, args, Invocation::Run { allow_stale }),
         fmt,
     )
+}
+
+enum Invocation {
+    Evaluate,
+    Run { allow_stale: bool },
 }
 
 fn local(
     project: &Path,
     fmt: CliFormat,
     args: EvaluateArgs,
-    run: Option<(bool, bool, bool)>,
+    invocation: Invocation,
 ) -> Result<ExitCode> {
     ensure!(
         !matches!(fmt, CliFormat::Sarif),
         "governance accepts human, json or markdown output"
     );
-    let (strict_coverage, l1, allow_stale) = run.unwrap_or_default();
     let result = evaluate(&Options {
         project: project.into(),
         against: args.against,
         pull_request: pr_event()?,
         reference_path: args.reference_path,
         proposed_path: args.proposed_path,
-        strict_coverage,
-        l1,
-        allow_stale,
+        validation_options: ValidationOptions {
+            strict_coverage: args.strict_coverage,
+            l1: args.l1,
+            allow_stale: matches!(invocation, Invocation::Run { allow_stale: true }),
+        },
     })?;
     let mut data = json!(result.report);
     let has = |d| {
@@ -221,7 +226,7 @@ fn local(
     data["status"] = json!(status);
     save(args.report.as_deref(), &data)?;
     let mut validation = ExitCode::Pass;
-    if run.is_some()
+    if matches!(invocation, Invocation::Run { .. })
         && let Some(report) = &result.validation
     {
         validation = report.exit_code;
@@ -238,7 +243,7 @@ fn local(
         status,
         result.report.validation_exit_code,
     );
-    if run.is_none() {
+    if matches!(invocation, Invocation::Evaluate) {
         return Ok(ExitCode::Pass);
     }
     Ok(if validation.as_i32() > code.as_i32() {
@@ -271,7 +276,12 @@ fn render(fmt: CliFormat, data: &Value, phase: &str, status: &str, validation: O
         Some(ExitCode::Error) => "ERROR",
         None => "UNAVAILABLE",
     };
-    println!("Candidate validation · {validation}\n");
+    println!("Candidate validation · {validation}");
+    let options = &data["validation_options"];
+    println!(
+        "Strict coverage: {} · L1: {} · Allow stale baselines: {}\n",
+        options["strict_coverage"], options["l1"], options["allow_stale"]
+    );
     for d in data["diagnostics"].as_array().into_iter().flatten() {
         println!("- {}", d.as_str().unwrap_or_default());
     }

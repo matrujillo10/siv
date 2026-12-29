@@ -102,7 +102,10 @@ In a build from this branch, `siv init` creates `siv/governance.siv`. Use `siv g
 
 The default policy uses `behavioral` protection and allows eligible authors to approve their own changes. A rule edit can escape review if it affects only cases missing from the evidence. For independent review, use `protection strict`, set `allow_self_approval false` and give agents separate accounts outside the approver groups.
 
-**CI trust boundary.** Native verifier code can alter the unsigned evaluation report. Use the templates only with trusted verifier code and runners. Protect all workflows with required code owner review and pin the expected GitHub App for the required `siv/governance` status.
+**Before requiring `siv/governance` in CI**
+
+- A PR that changes native extractors, helpers, backends, dependencies or setup scripts can forge the unsigned report. Require code owner review for those paths, all workflows and the CODEOWNERS file.
+- Require the expected GitHub App as the status source. GitHub Actions shares its identity across workflows. If untrusted writers can run workflows that publish statuses, restrict that permission or use a dedicated app for both pending and final updates and require that app instead.
 
 Existing extractors must declare `dependencies` under `[extractor]`, even when the list is empty. See [ADR-014](docs/adr/014-verifier-governance.md) for migration and the optional GitHub Actions templates installed by `siv init --ci github`.
 

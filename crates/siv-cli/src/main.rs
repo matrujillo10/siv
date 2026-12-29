@@ -101,13 +101,6 @@ enum Command {
         /// Evaluate governance and block on outstanding approvals as well as validation failures.
         #[arg(long)]
         govern: bool,
-        /// Treat 0-entity / unknown-coverage rules and dangling relation endpoints as blocking NO_EVIDENCE (exit code 2)
-        #[arg(long)]
-        strict_coverage: bool,
-        /// Also run the L1 consistency analysis (Z3) of the project and report its status
-        /// (without it the Guarantee Report states `L1 consistency: NOT RUN`); same as `siv verify`
-        #[arg(long)]
-        l1: bool,
         /// Do not fail a rule because its baseline has stale entries (ADR-013)
         #[arg(long)]
         allow_stale: bool,
@@ -232,20 +225,11 @@ fn dispatch(cli: Cli) -> ExitCode {
             r#static: _,
             evaluation,
             govern,
-            strict_coverage,
-            l1,
             allow_stale,
             include_baselined,
         } => {
             if govern {
-                return govern::combined(
-                    &cli.project,
-                    cli.format,
-                    evaluation,
-                    strict_coverage,
-                    l1,
-                    allow_stale,
-                );
+                return govern::combined(&cli.project, cli.format, evaluation, allow_stale);
             }
             if evaluation.governance_only() {
                 emit_cli_error(
@@ -259,8 +243,8 @@ fn dispatch(cli: Cli) -> ExitCode {
                 &cli.project,
                 cli.format,
                 evaluation.no_cache,
-                strict_coverage,
-                l1,
+                evaluation.strict_coverage,
+                evaluation.l1,
                 allow_stale,
                 include_baselined,
             )

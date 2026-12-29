@@ -348,45 +348,13 @@ fn facts(r: &Repo, id: &str) {
     );
 }
 #[cfg(unix)]
-#[test]
-fn ci_authorization_enforces_the_compared_run_even_when_a_later_run_passes() {
+fn mock_authorizer(
+    r: &Repo,
+    base: String,
+    head: String,
+    merge: String,
+) -> impl Fn(i32) -> Value + '_ {
     use std::os::unix::fs::PermissionsExt;
-
-    let r = extracted_project("ci-validation");
-    r.file(
-        "siv/runtime.toml",
-        "[extractors.facts]\ntargets=['data']\npass_env=['SIV_TEST_DATASET']\n",
-    );
-    let sample = r#"{"kind":"entity","type":"raw.Thing","id":"keep","attrs":{"name":"ok"},"source_file":"data/rows.jsonl","line":1}"#;
-    r.file("extractor/l2/fixtures/ok/input/data/rows.jsonl", sample);
-    r.file("extractor/l2/fixtures/ok/expected.facts.jsonl", sample);
-    let (mut cmd, base, head, merge) = merge_evaluation(&r, |r| {
-        r.file(
-            "helper.py",
-            "import os\ndef emit(fact): return os.getenv('SIV_TEST_DATASET') != 'subset' or fact['attrs']['name'] == 'ok'\n",
-        );
-    });
-    let out = cmd
-        .env("SIV_TEST_DATASET", "all")
-        .args(["--format", "markdown", "--report", "evaluation.json"])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stdout).contains("Candidate validation · FAIL"));
-    let mut report: Value =
-        serde_json::from_slice(&fs::read(r.0.join("evaluation.json")).unwrap()).unwrap();
-    assert_eq!(report["requests"], json!([]), "{report}");
-    assert_eq!(report["validation_exit_code"], 1);
-
-    // Same revision, different job environment. Its success cannot replace the merge verdict.
-    checked(
-        r.command()
-            .args(["run", "--format", "json"])
-            .env("SIV_TEST_DATASET", "subset")
-            .output()
-            .unwrap(),
-        0,
-    );
     let pull = json!({"number":42,"base":{"repo":{"full_name":"org/name"},"sha":base},
         "head":{"sha":head},"merge_commit_sha":merge,"user":{"id":1,"login":"author"}});
     let decision = json!({"data":{"repository":{"pullRequest":{
@@ -404,7 +372,7 @@ esac
         ),
     );
     fs::set_permissions(r.0.join("gh"), fs::Permissions::from_mode(0o700)).unwrap();
-    let authorize = |exit| {
+    move |exit| {
         checked(
             r.command()
                 .args([
@@ -423,10 +391,117 @@ esac
                 .unwrap(),
             exit,
         )
-    };
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ci_authorization_applies_opt_in_validation_to_the_compared_candidate() {
+    // With no entities both rules pass vacuously. Strict coverage catches the empty
+    // domain, while L1 detects the contradictory constraints without needing any facts.
+    for (flag, code, status) in [
+        ("--strict-coverage", 2, "INCONCLUSIVE"),
+        ("--l1", 1, "DENIED"),
+    ] {
+        let r = Repo::new(flag);
+        r.package();
+        r.rule("first", "==", "forbidden");
+        let (mut cmd, base, head, merge) = merge_evaluation(&r, |r| r.file("README.md", "docs"));
+        let options = json!({
+            "strict_coverage": flag == "--strict-coverage",
+            "l1": flag == "--l1",
+            "allow_stale": false,
+        });
+        let plain = r.evaluate();
+        assert_eq!(plain["validation_exit_code"], 0, "{plain}");
+        assert_eq!(
+            plain["validation_options"],
+            json!({"strict_coverage":false,"l1":false,"allow_stale":false})
+        );
+        let evaluated = checked(
+            cmd.args([flag, "--format", "json", "--report", "evaluation.json"])
+                .output()
+                .unwrap(),
+            0,
+        );
+        assert_eq!(evaluated["validation_exit_code"], code, "{evaluated}");
+        assert_eq!(evaluated["requests"], json!([]));
+        assert_eq!(evaluated["validation_options"], options);
+        let result = mock_authorizer(&r, base, head, merge)(code);
+        assert_eq!(result["status"], status, "{result}");
+        assert_eq!(result["validation_options"], options);
+        assert_eq!(result["validation_exit_code"], code);
+
+        let alias = r.cli(&["govern", flag, "--against", "HEAD"], 0);
+        assert_eq!(alias["validation_exit_code"], code);
+        let combined = r.cli(&["run", "--govern", flag, "--against", "HEAD"], code);
+        assert_eq!(combined["validation_options"], options);
+        assert_eq!(combined["validation"]["exit_code"], code);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ci_authorization_enforces_the_compared_run_even_when_a_later_run_passes() {
+    let r = extracted_project("ci-validation");
+    r.file(
+        "siv/runtime.toml",
+        "[extractors.facts]\ntargets=['data']\npass_env=['SIV_TEST_DATASET']\n",
+    );
+    let sample = r#"{"kind":"entity","type":"raw.Thing","id":"keep","attrs":{"name":"ok"},"source_file":"data/rows.jsonl","line":1}"#;
+    r.file("extractor/l2/fixtures/ok/input/data/rows.jsonl", sample);
+    r.file("extractor/l2/fixtures/ok/expected.facts.jsonl", sample);
+    let (mut cmd, base, head, merge) = merge_evaluation(&r, |r| {
+        r.file(
+            "helper.py",
+            "import os\ndef emit(fact): return os.getenv('SIV_TEST_DATASET') != 'subset' or fact['attrs']['name'] == 'ok'\n",
+        );
+    });
+    cmd.env("SIV_TEST_DATASET", "all");
+    cmd.args(["--report", "evaluation.json"]);
+    assert!(cmd.output().unwrap().status.success());
+    let default: Value =
+        serde_json::from_slice(&fs::read(r.0.join("evaluation.json")).unwrap()).unwrap();
+    assert_eq!(default["validation_exit_code"], 1);
+    assert_eq!(default["requests"], json!([]));
+    let out = cmd
+        .args(["--strict-coverage", "--l1", "--format", "markdown"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let summary = String::from_utf8_lossy(&out.stdout);
+    assert!(summary.contains("Candidate validation · FAIL"));
+    assert!(summary.contains("Strict coverage: true · L1: true"));
+    let mut report: Value =
+        serde_json::from_slice(&fs::read(r.0.join("evaluation.json")).unwrap()).unwrap();
+    assert_eq!(report["requests"], json!([]), "{report}");
+    assert_eq!(report["validation_exit_code"], 1);
+
+    // Same revision, different job environment. Its success cannot replace the merge verdict.
+    checked(
+        r.command()
+            .args(["run", "--format", "json"])
+            .env("SIV_TEST_DATASET", "subset")
+            .output()
+            .unwrap(),
+        0,
+    );
+    let authorize = mock_authorizer(&r, base, head, merge);
     let result = authorize(1);
     assert_eq!(result["status"], "DENIED", "{result}");
     assert_eq!(result["validation_exit_code"], 1);
+    assert_eq!(
+        result["validation_options"],
+        json!({"strict_coverage": true, "l1": true, "allow_stale": false})
+    );
+
+    let mut missing_options = report.clone();
+    missing_options
+        .as_object_mut()
+        .unwrap()
+        .remove("validation_options");
+    r.file("evaluation.json", &missing_options.to_string());
+    assert_eq!(authorize(3)["status"], "ERROR");
 
     report
         .as_object_mut()

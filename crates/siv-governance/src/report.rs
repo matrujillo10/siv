@@ -17,12 +17,21 @@ pub struct RevisionContext {
     pub merge_sha: Option<String>,
 }
 
+/// Application checks selected for the candidate run, separate from governance policy.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct ValidationOptions {
+    pub strict_coverage: bool,
+    pub l1: bool,
+    pub allow_stale: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EvaluationReport {
     pub schema_version: u32,
     pub context: RevisionContext,
     pub evaluated_at: Option<String>,
     pub complete: bool,
+    pub validation_options: ValidationOptions,
     /// Application verdict from the candidate execution used for comparison.
     /// Absent when that execution could not produce a verdict.
     pub validation_exit_code: Option<ExitCode>,
@@ -38,6 +47,7 @@ impl EvaluationReport {
             context,
             evaluated_at: utc_now(),
             complete: true,
+            validation_options: ValidationOptions::default(),
             validation_exit_code: None,
             affected: Vec::new(),
             diagnostics: Vec::new(),

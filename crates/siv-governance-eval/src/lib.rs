@@ -7,7 +7,7 @@ use impact::{catalog, graph, hash, structural};
 use serde_json::{Value, json};
 use siv_governance::{
     policy::{Decision, Policy, PolicyCatalog, Protection, RequestPolicy},
-    report::{EvaluationReport, RevisionContext},
+    report::{EvaluationReport, RevisionContext, ValidationOptions},
     requests::{Request, Scope},
 };
 use siv_ir::verdict::GuaranteeReport;
@@ -29,9 +29,7 @@ pub struct Options {
     pub pull_request: Option<PullRequest>,
     pub reference_path: Option<OsString>,
     pub proposed_path: Option<OsString>,
-    pub strict_coverage: bool,
-    pub allow_stale: bool,
-    pub l1: bool,
+    pub validation_options: ValidationOptions,
 }
 #[derive(Debug)]
 pub struct PullRequest {
@@ -89,6 +87,7 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
         validation: None,
     };
     let report = &mut output.report;
+    report.validation_options = opts.validation_options;
     macro_rules! evidence {
         ($expr:expr) => {
             match $expr {
@@ -195,9 +194,9 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
     let mut run_b = EvaluationOptions::new(&candidate.root, system);
     run_b.path = opts.proposed_path.clone();
     run_b.temp_dir = Some(temp.clone());
-    run_b.strict_coverage = opts.strict_coverage;
-    run_b.allow_stale = opts.allow_stale;
-    run_b.l1 = opts.l1;
+    run_b.strict_coverage = report.validation_options.strict_coverage;
+    run_b.allow_stale = report.validation_options.allow_stale;
+    run_b.l1 = report.validation_options.l1;
     let reference = evaluate_project(base, &run_a);
     let proposed_run = evaluate_project(candidate, &run_b);
     match (&reference, &proposed_run) {

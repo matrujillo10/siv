@@ -1,5 +1,7 @@
 use crate::policy::{ApprovalMode, ApproverGroup, Decision, RequestPolicy};
-use crate::report::{EvaluationReport, ExitCode, RevisionContext, SCHEMA_VERSION};
+use crate::report::{
+    EvaluationReport, ExitCode, RevisionContext, SCHEMA_VERSION, ValidationOptions,
+};
 use crate::requests::{Request, Scope};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -57,6 +59,7 @@ pub struct AuthorizationResult {
     pub evaluated_at: Option<String>,
     pub mode: Mode,
     pub complete: bool,
+    pub validation_options: ValidationOptions,
     pub validation_exit_code: Option<ExitCode>,
     pub status: Status,
     pub counts: StatusCounts,
@@ -72,6 +75,7 @@ impl AuthorizationResult {
             evaluated_at: report.evaluated_at.clone(),
             mode,
             complete: report.complete,
+            validation_options: report.validation_options,
             validation_exit_code: report.validation_exit_code,
             status: Status::Passed,
             counts: StatusCounts::default(),
