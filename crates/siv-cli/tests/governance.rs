@@ -1,0 +1,1071 @@
+//! Black-box governance checks. No GitHub access or credentials are needed.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+};
+
+struct Repo(PathBuf);
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+impl Repo {
+    fn new(label: &str) -> Self {
+        let r = Self(
+            std::env::temp_dir().join(format!("siv-cli-govern-{label}-{}", std::process::id())),
+        );
+        fs::create_dir(&r.0).unwrap();
+        r.git(&["init", "-q", "-b", "main"]);
+        r.git(&["commit", "-qm", "blank", "--allow-empty"]);
+        r.cli(&["init"], 0);
+        r
+    }
+    fn file(&self, name: &str, content: &str) {
+        let p = self.0.join(name);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, content).unwrap();
+    }
+    fn git(&self, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "-c",
+                "commit.gpgSign=false",
+            ])
+            .args(args)
+            .current_dir(&self.0)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().into()
+    }
+    fn commit(&self) {
+        self.git(&["add", "."]);
+        self.git(&["commit", "-qm", "snapshot"]);
+    }
+    fn command(&self) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_siv"));
+        c.current_dir(&self.0)
+            .env_remove("GITHUB_EVENT_NAME")
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN");
+        c
+    }
+    fn cli(&self, args: &[&str], code: i32) -> Value {
+        checked(
+            self.command()
+                .args(["--format", "json"])
+                .args(args)
+                .output()
+                .unwrap(),
+            code,
+        )
+    }
+    fn evaluate(&self) -> Value {
+        self.cli(&["govern", "evaluate", "--against", "HEAD"], 0)
+    }
+    fn package(&self) {
+        self.file("siv/deps.toml", "[rulesets]\nsecurity = {path='../pkg'}\n");
+        self.file(
+            "siv/ruleset.siv",
+            "ruleset p { use app.first use app.second }",
+        );
+        self.file("pkg/siv.ruleset.toml","[package]\nname='other-name'\nversion='1.0.0'\n[ruleset]\nrules=['first.siv','second.siv']\n");
+        self.file(
+            "pkg/metamodel.siv",
+            "metamodel M { entity T { name: String } }",
+        );
+        self.rule("first", "!=", "bad");
+        self.rule("second", "!=", "forbidden");
+        self.file(
+            "pkg/l2/negative/bad.siv",
+            r#"scenario bad on M expect fail { T t { name: "bad" } }"#,
+        );
+    }
+    fn rule(&self, rule: &str, op: &str, value: &str) {
+        self.file(
+            &format!("pkg/{rule}.siv"),
+            &format!(
+                r#"rule app.{rule} on M {{
+            summary "check name" docs "./rule.md"
+            invariant {{ for t: T assert t.name {op} "{value}" }}
+        }}"#
+            ),
+        );
+    }
+}
+fn checked(out: Output, code: i32) -> Value {
+    let body = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(code),
+        "{body}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_str(&body).unwrap()
+}
+
+#[test]
+fn bootstrap_and_local_enforcement_are_distinct_from_ci_authorization() {
+    let r = Repo::new("bootstrap");
+    let v = r.cli(
+        &[
+            "govern",
+            "--against",
+            "HEAD",
+            "--report",
+            "governance-report.json",
+        ],
+        0,
+    );
+    assert_eq!(v["status"], "PENDING_APPROVAL");
+    assert_eq!(v["requests"][0]["operation"], "governance_changes");
+    assert_eq!(v["requests"][0]["policy"]["mode"], "explicit");
+    assert_eq!(
+        r.cli(&["run", "--govern", "--against", "HEAD"], 1)["validation"]["exit_code"],
+        0
+    );
+    let args = [
+        "govern",
+        "authorize",
+        "governance-report.json",
+        "--repository",
+        "org/repo",
+        "--pr",
+        "4",
+    ];
+    assert_eq!(r.cli(&args, 2)["status"], "INCONCLUSIVE");
+    assert_eq!(
+        r.cli(&[&args[..], &["--mode", "audit"]].concat(), 0)["status"],
+        "INCONCLUSIVE"
+    );
+    assert!(!r.0.join(".siv/cache/facts.db").exists());
+    r.cli(&["init", "--ci", "github"], 0);
+    let file = ".github/workflows/siv-governance-authorize.yml";
+    assert!(
+        !fs::read_to_string(r.0.join(file))
+            .unwrap()
+            .contains("actions/checkout")
+    );
+    r.file(file, "custom");
+    r.cli(&["init", "--ci", "github"], 0);
+    assert_eq!(fs::read_to_string(r.0.join(file)).unwrap(), "custom");
+    r.commit();
+    assert_eq!(
+        r.cli(&["run", "--govern", "--against", "HEAD"], 0)["status"],
+        "PASSED"
+    );
+    assert_eq!(
+        r.cli(&["run", "--govern", "--against", "unavailable"], 2)["status"],
+        "INCONCLUSIVE"
+    );
+    r.file(
+        "siv/governance.siv",
+        "governance p { governance_changes allow }",
+    );
+    r.cli(&["govern", "--against", "HEAD"], 3);
+}
+
+#[test]
+fn original_negative_must_witness_the_exact_rule_and_mutants_are_protected() {
+    let r = Repo::new("negative");
+    r.package();
+    r.file(
+        "pkg/l2/mutants/mutant.siv",
+        r#"scenario mutant on M expect fail { T x { name: "bad" } }"#,
+    );
+    r.commit();
+    r.rule("first", "!=", "bad");
+    r.rule("second", "!=", "new");
+    let v = r.evaluate();
+    assert_eq!(v["complete"], true, "{v}");
+    assert_eq!(v["requests"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["requests"][0]["rule"], "app.second");
+    assert_eq!(
+        v["requests"][0]["evidence"]["l2"]["scenarios"]["negative_evidence"],
+        false
+    );
+    r.rule("second", "!=", "forbidden");
+    r.rule("first", "!=", "other");
+    let v = r.evaluate();
+    let cases = &v["requests"][0]["evidence"]["l2"]["scenarios"];
+    assert_eq!(cases["negative_evidence"], true, "{v}");
+    assert_eq!(cases["losses"].as_object().unwrap().len(), 2);
+    r.rule("first", "!=", "bad");
+    fs::remove_file(r.0.join("pkg/l2/mutants/mutant.siv")).unwrap();
+    let v = r.evaluate();
+    assert!(
+        v["affected"][0]["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("protected_test_changed")),
+        "{v}"
+    );
+}
+
+#[test]
+fn protected_alias_policy_applies_to_changes_including_new_debt() {
+    let r = Repo::new("debt");
+    r.package();
+    r.file("siv/binder.siv", "binder p {bind things: raw.Thing as M.T}");
+    r.file(
+        "siv/governance.siv",
+        r#"governance p { ruleset "security" { exceptions deny baselines deny } }"#,
+    );
+    r.commit();
+    let exception = r#"exceptions p {except legacy on app.first for things because "old"}"#;
+    r.file("siv/exceptions.siv", exception);
+    r.file(
+        "siv/governance.siv",
+        "governance p { default { exceptions allow } }",
+    );
+    let v = r.evaluate();
+    assert_eq!(v["status"], "DENIED", "{v}");
+    assert_eq!(v["requests"].as_array().unwrap().len(), 2);
+    r.commit();
+    r.file("siv/exceptions.siv",r#"exceptions p {except legacy on app.first for things because "new" metadata {expires = "2020"} comment "today" by "ana" "ok"}"#);
+    assert_eq!(r.evaluate()["requests"], json!([]));
+    r.file(
+        "siv/exceptions.siv",
+        &exception.replace("legacy", "renamed"),
+    );
+    assert_eq!(r.evaluate()["requests"][0]["policy"]["decision"], "ALLOW");
+    r.file(
+        "siv/deps.toml",
+        "[rulesets]\nsecurity={git='https://example.invalid/pkg',rev='main'}",
+    );
+    let v = r.evaluate();
+    assert_eq!(v["complete"], false);
+    assert!(
+        v["diagnostics"][0]
+            .as_str()
+            .unwrap()
+            .contains("full commit SHA")
+    );
+}
+
+fn merge_evaluation(r: &Repo, change: impl FnOnce(&Repo)) -> (Command, String, String, String) {
+    r.commit();
+    let base = r.git(&["rev-parse", "HEAD"]);
+    r.git(&["switch", "-qc", "feature"]);
+    change(r);
+    r.commit();
+    let head = r.git(&["rev-parse", "HEAD"]);
+    r.git(&["switch", "-q", "main"]);
+    r.git(&["merge", "--no-ff", "-qm", "merge", "feature"]);
+    let merge = r.git(&["rev-parse", "HEAD"]);
+    r.file(
+        "event.json",
+        &json!({"number":42,"pull_request":{"base":{"sha":base},"head":{"sha":head}}}).to_string(),
+    );
+    let mut cmd = r.command();
+    cmd.args(["govern", "evaluate"])
+        .env("GITHUB_EVENT_NAME", "pull_request")
+        .env("GITHUB_EVENT_PATH", r.0.join("event.json"))
+        .env("GITHUB_REPOSITORY", "org/name")
+        .env("GITHUB_SHA", &merge);
+    (cmd, base, head, merge)
+}
+
+#[test]
+fn compares_a_merges_two_parents_and_ignores_uncommitted_verifier_edits() {
+    let r = Repo::new("merge");
+    let (mut cmd, base, head, merge) = merge_evaluation(&r, |r| {
+        r.file(
+            "siv/governance.siv",
+            "governance p {approvals { mode implicit }}",
+        );
+    });
+    r.file("siv/governance.siv", "invalid syntax");
+    let v = checked(cmd.args(["--format", "json"]).output().unwrap(), 0);
+    assert_eq!(
+        v["context"],
+        json!({"pr":42,"repository":"org/name","base_sha":base,"head_sha":head,"merge_sha":merge})
+    );
+    assert_eq!(v["requests"][0]["policy"]["mode"], "explicit", "{v}");
+}
+
+fn extracted_project(label: &str) -> Repo {
+    let r = Repo::new(label);
+    r.package();
+    r.file(
+        "siv/deps.toml",
+        "[rulesets]\nsecurity={path='../pkg'}\n[extractors]\nfacts={path='../extractor'}\n",
+    );
+    r.file(
+        "siv/binder.siv",
+        "binder p { bind things: raw.Thing as M.T }",
+    );
+    r.file("siv/runtime.toml", "[extractors.facts]\ntargets=['data']\n");
+    r.file(
+        "extractor/siv.extractor.toml",
+        r#"[package]
+name='facts'
+version='1.0.0'
+[extractor]
+dependencies=['../helper.py']
+schema='schema.siv'
+cache_scope='directory'
+file_patterns=['**/*.jsonl']
+command=['python3','extract.py']
+"#,
+    );
+    r.file(
+        "extractor/schema.siv",
+        "metamodel raw { entity Thing { name: String } }",
+    );
+    r.file(
+        "extractor/extract.py",
+        r#"import sys, json
+from pathlib import Path
+exec(Path('helper.py').read_text())
+for target in json.load(sys.stdin)['targets']:
+    for path in target['files']:
+        for line in Path(path).read_text().splitlines():
+            if emit(json.loads(line)):
+                print(line)
+"#,
+    );
+    r.file("helper.py", "def emit(fact): return True\n");
+    facts(&r, "x");
+    r
+}
+fn facts(r: &Repo, id: &str) {
+    let row = |id: &str, name: &str| json!({"kind":"entity","type":"raw.Thing","id":id,"attrs":{"name":name},"source_file":"data/rows.jsonl","line":1});
+    r.file(
+        "data/rows.jsonl",
+        &format!("{}\n{}\n", row(id, "bad"), row("keep", "ok")),
+    );
+}
+#[cfg(unix)]
+fn mock_authorizer(
+    r: &Repo,
+    base: String,
+    head: String,
+    merge: String,
+) -> impl Fn(i32) -> Value + '_ {
+    use std::os::unix::fs::PermissionsExt;
+    let pull = json!({"number":42,"base":{"repo":{"full_name":"org/name"},"sha":base},
+        "head":{"sha":head},"merge_commit_sha":merge,"user":{"id":1,"login":"author"}});
+    let decision = json!({"data":{"repository":{"pullRequest":{
+        "reviewDecision":"APPROVED","baseRefOid":base,"headRefOid":head}}}});
+    r.file(
+        "gh",
+        &format!(
+            r#"#!/bin/sh
+case "$*" in
+    *repos/org/name/pulls/42) echo '{pull}' ;;
+    *graphql*) echo '{decision}' ;;
+    *) exit 1 ;;
+esac
+"#
+        ),
+    );
+    fs::set_permissions(r.0.join("gh"), fs::Permissions::from_mode(0o700)).unwrap();
+    move |exit| {
+        checked(
+            r.command()
+                .args([
+                    "govern",
+                    "authorize",
+                    "evaluation.json",
+                    "--repository",
+                    "org/name",
+                    "--pr",
+                    "42",
+                    "--format",
+                    "json",
+                ])
+                .env("PATH", &r.0)
+                .output()
+                .unwrap(),
+            exit,
+        )
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ci_authorization_applies_opt_in_validation_to_the_compared_candidate() {
+    // With no entities both rules pass vacuously. Strict coverage catches the empty
+    // domain, while L1 detects the contradictory constraints without needing any facts.
+    for (flag, code, status) in [
+        ("--strict-coverage", 2, "INCONCLUSIVE"),
+        ("--l1", 1, "DENIED"),
+    ] {
+        let r = Repo::new(flag);
+        r.package();
+        r.rule("first", "==", "forbidden");
+        let (mut cmd, base, head, merge) = merge_evaluation(&r, |r| r.file("README.md", "docs"));
+        let options = json!({
+            "strict_coverage": flag == "--strict-coverage",
+            "l1": flag == "--l1",
+            "allow_stale": false,
+        });
+        let plain = r.evaluate();
+        assert_eq!(plain["validation_exit_code"], 0, "{plain}");
+        assert_eq!(
+            plain["validation_options"],
+            json!({"strict_coverage":false,"l1":false,"allow_stale":false})
+        );
+        let evaluated = checked(
+            cmd.args([flag, "--format", "json", "--report", "evaluation.json"])
+                .output()
+                .unwrap(),
+            0,
+        );
+        assert_eq!(evaluated["validation_exit_code"], code, "{evaluated}");
+        assert_eq!(evaluated["requests"], json!([]));
+        assert_eq!(evaluated["validation_options"], options);
+        let result = mock_authorizer(&r, base, head, merge)(code);
+        assert_eq!(result["status"], status, "{result}");
+        assert_eq!(result["validation_options"], options);
+        assert_eq!(result["validation_exit_code"], code);
+
+        let alias = r.cli(&["govern", flag, "--against", "HEAD"], 0);
+        assert_eq!(alias["validation_exit_code"], code);
+        let combined = r.cli(&["run", "--govern", flag, "--against", "HEAD"], code);
+        assert_eq!(combined["validation_options"], options);
+        assert_eq!(combined["validation"]["exit_code"], code);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ci_authorization_enforces_the_compared_run_even_when_a_later_run_passes() {
+    let r = extracted_project("ci-validation");
+    r.file(
+        "siv/runtime.toml",
+        "[extractors.facts]\ntargets=['data']\npass_env=['SIV_TEST_DATASET']\n",
+    );
+    let sample = r#"{"kind":"entity","type":"raw.Thing","id":"keep","attrs":{"name":"ok"},"source_file":"data/rows.jsonl","line":1}"#;
+    r.file("extractor/l2/fixtures/ok/input/data/rows.jsonl", sample);
+    r.file("extractor/l2/fixtures/ok/expected.facts.jsonl", sample);
+    let (mut cmd, base, head, merge) = merge_evaluation(&r, |r| {
+        r.file(
+            "helper.py",
+            "import os\ndef emit(fact): return os.getenv('SIV_TEST_DATASET') != 'subset' or fact['attrs']['name'] == 'ok'\n",
+        );
+    });
+    cmd.env("SIV_TEST_DATASET", "all");
+    cmd.args(["--report", "evaluation.json"]);
+    assert!(cmd.output().unwrap().status.success());
+    let default: Value =
+        serde_json::from_slice(&fs::read(r.0.join("evaluation.json")).unwrap()).unwrap();
+    assert_eq!(default["validation_exit_code"], 1);
+    assert_eq!(default["requests"], json!([]));
+    let out = cmd
+        .args(["--strict-coverage", "--l1", "--format", "markdown"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let summary = String::from_utf8_lossy(&out.stdout);
+    assert!(summary.contains("Candidate validation · FAIL"));
+    assert!(summary.contains("Strict coverage: true · L1: true"));
+    let mut report: Value =
+        serde_json::from_slice(&fs::read(r.0.join("evaluation.json")).unwrap()).unwrap();
+    assert_eq!(report["requests"], json!([]), "{report}");
+    assert_eq!(report["validation_exit_code"], 1);
+
+    // Same revision, different job environment. Its success cannot replace the merge verdict.
+    checked(
+        r.command()
+            .args(["run", "--format", "json"])
+            .env("SIV_TEST_DATASET", "subset")
+            .output()
+            .unwrap(),
+        0,
+    );
+    let authorize = mock_authorizer(&r, base, head, merge);
+    let result = authorize(1);
+    assert_eq!(result["status"], "DENIED", "{result}");
+    assert_eq!(result["validation_exit_code"], 1);
+    assert_eq!(
+        result["validation_options"],
+        json!({"strict_coverage": true, "l1": true, "allow_stale": false})
+    );
+
+    let mut missing_options = report.clone();
+    missing_options
+        .as_object_mut()
+        .unwrap()
+        .remove("validation_options");
+    r.file("evaluation.json", &missing_options.to_string());
+    assert_eq!(authorize(3)["status"], "ERROR");
+
+    report
+        .as_object_mut()
+        .unwrap()
+        .remove("validation_exit_code");
+    r.file("evaluation.json", &report.to_string());
+    assert_eq!(authorize(2)["status"], "INCONCLUSIVE");
+}
+
+#[test]
+fn helper_change_invalidates_cache_and_cannot_hide_an_application_violation() {
+    let r = extracted_project("helper");
+    r.commit();
+    facts(&r, "replacement");
+    let v = r.evaluate();
+    assert_eq!(v["requests"], json!([]), "{v}");
+    r.cli(&["run"], 1);
+    r.file(
+        "helper.py",
+        "def emit(fact): return fact['attrs']['name'] != 'bad'\n",
+    );
+    r.cli(&["run"], 0);
+    let v = r.evaluate();
+    assert_eq!(v["complete"], true, "{v}");
+    let weakened = v["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["rule"] == "app.first" && q["operation"] == "verifier_weakening")
+        .unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(weakened["evidence"]["violations_lost"]["count"], 1, "{v}");
+    assert_eq!(weakened["evidence"]["coverage_lost"]["count"], 1, "{v}");
+}
+#[test]
+fn newly_accepted_debt_is_governed_even_when_the_rule_does_not_change() {
+    let r = extracted_project("baselines");
+    r.file(
+        "siv/governance.siv",
+        "governance p { ruleset \"security\" { baselines deny } }",
+    );
+    r.commit();
+    let freeze = r
+        .command()
+        .args(["baseline", "freeze", "--rule", "app.first"])
+        .output()
+        .unwrap();
+    assert!(freeze.status.success(), "{freeze:?}");
+    let v = r.evaluate();
+    assert_eq!(v["status"], "DENIED", "{v}");
+    assert_eq!(v["requests"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["requests"][0]["operation"], "baselines");
+    assert_eq!(v["requests"][0]["evidence"]["accepted"]["count"], 1);
+}
+
+#[test]
+fn unchanged_exception_can_cover_new_debt_or_become_stale() {
+    let r = extracted_project("exemption-growth");
+    r.file(
+        "siv/exceptions.siv",
+        r#"exceptions p { except existing on app.first for things because "historic debt" }"#,
+    );
+    r.commit();
+    r.rule("first", "!=", "never");
+    let v = r.evaluate();
+    assert_eq!(v["status"], "DENIED", "{v}");
+    assert!(
+        v["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|q| q["operation"] == "stale_exceptions" && q["policy"]["decision"] == "DENY"),
+        "{v}"
+    );
+    r.rule("first", "==", "never");
+    let v = r.evaluate();
+    let growth = v["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["operation"] == "exceptions")
+        .unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(growth["evidence"]["new_exemptions"]["count"], 1, "{v}");
+    assert_eq!(growth["change"]["edits"], Value::Null);
+}
+
+impl Repo {
+    fn extractor(&self) {
+        self.file("siv/deps.toml", "[rulesets]\nchecks = { path = '../pkg' }\n\n[extractors]\ntoy = { path = '../extractor' }\n");
+        self.file(
+            "siv/runtime.toml",
+            "[extractors.toy]\ntargets=['app']\ntrusted=true\n",
+        );
+        self.file("app/main.txt", "app\n");
+        self.file("siv/ruleset.siv", "ruleset p { use app.check }\n");
+        self.file(
+            "pkg/siv.ruleset.toml",
+            "[package]\nname='checks'\nversion='0.1.0'\n\n[ruleset]\nrules=['rule.siv']\n",
+        );
+        self.file(
+            "pkg/metamodel.siv",
+            "metamodel Demo { entity Item { text: String } }\n",
+        );
+        self.file("pkg/rule.siv", "rule app.check on Demo { summary \"nonempty item\" docs \"./rule.md\" invariant { for i: Item assert i.text != \"\" } }\n");
+        self.file("extractor/siv.extractor.toml", "[package]\nname='toy'\nversion='0.1.0'\n\n[extractor]\ndependencies=[]\nschema='schema.siv'\ncache_scope='per_file'\nfile_patterns=['**/*.txt']\ncommand=['python3','src/extract.py']\n");
+        self.file(
+            "extractor/schema.siv",
+            "metamodel Demo { entity Item { text: String } }\n",
+        );
+        self.file("extractor/src/extract.py", r#"import json, os, sys
+p = json.loads(sys.stdin.read() or "{}")
+print(json.dumps({"kind":"header","schema_version":1}))
+for target in p.get("targets", []):
+    path = target["path"]
+    rel = os.path.relpath(path, p["project_root"]).replace(os.sep, "/")
+    with open(path) as f: text = f.read().strip()
+    print(json.dumps({"kind":"entity","id":"item:" + os.path.basename(path),"type":"Demo.Item","attrs":{"text":text},"source_file":rel,"line":1}))
+"#);
+        self.fixture("small", "alpha");
+    }
+    fn fixture(&self, size: &str, text: &str) {
+        self.file(
+            &format!("extractor/l2/fixtures/{size}/input/a.txt"),
+            &format!("{text}\n"),
+        );
+        self.file(&format!("extractor/l2/fixtures/{size}/expected.facts.jsonl"), &format!("{{\"kind\":\"entity\",\"id\":\"item:a.txt\",\"type\":\"Demo.Item\",\"attrs\":{{\"text\":\"{text}\"}},\"source_file\":\"a.txt\",\"line\":1}}\n"));
+    }
+}
+
+#[test]
+fn editing_a_protected_extractor_fixture_requests_review_but_adding_one_does_not() {
+    let edited = Repo::new("edited");
+    edited.extractor();
+    edited.commit();
+    edited.fixture("small", "changed");
+    let report = edited.evaluate();
+    assert_eq!(report["complete"], true, "{report}");
+    assert!(
+        report["requests"]
+            .as_array()
+            .is_some_and(|requests| !requests.is_empty()),
+        "{report}"
+    );
+
+    let added = Repo::new("added");
+    added.extractor();
+    added.commit();
+    added.fixture("medium", "new fixture");
+    let report = added.evaluate();
+    assert_eq!(report["complete"], true, "{report}");
+    assert_eq!(report["requests"], serde_json::json!([]), "{report}");
+
+    let appended = Repo::new("append-input");
+    appended.extractor();
+    appended.commit();
+    appended.file("extractor/l2/fixtures/small/input/b.txt", "beta\n");
+    let report = appended.evaluate();
+    assert_eq!(report["complete"], true, "{report}");
+    assert!(
+        report["requests"]
+            .as_array()
+            .is_some_and(|requests| !requests.is_empty()),
+        "{report}"
+    );
+}
+
+#[test]
+fn monorepo_uses_the_same_project_subdirectory_and_ignores_nonsemantic_edits() {
+    let r = Repo::new("monorepo");
+    r.package();
+    let project = "services/órdenes";
+    fs::create_dir_all(r.0.join(project)).unwrap();
+    fs::rename(r.0.join("siv"), r.0.join(project).join("siv")).unwrap();
+    r.file(
+        "services/órdenes/siv/deps.toml",
+        "[rulesets]\nsecurity={path='../../../pkg'}\n",
+    );
+    r.commit();
+    let rule = fs::read_to_string(r.0.join("pkg/first.siv")).unwrap();
+    r.file("pkg/first.siv", &format!("\n\n{rule}\n"));
+    let evaluate = || r.cli(&["--project", project, "govern", "--against", "HEAD"], 0);
+    let report = evaluate();
+    assert_eq!(report["status"], "PASSED", "{report}");
+    assert_eq!(report["affected"], json!([]), "{report}");
+    r.rule("first", "!=", "other");
+    let report = evaluate();
+    assert_eq!(report["requests"][0]["rule"], "app.first", "{report}");
+}
+
+#[test]
+fn fixture_replay_explains_an_attribute_change_without_a_count_change() {
+    let r = Repo::new("replay-attribute");
+    r.extractor();
+    r.commit();
+    let path = "extractor/src/extract.py";
+    let source = fs::read_to_string(r.0.join(path)).unwrap();
+    r.file(
+        path,
+        &source.replace(
+            "f.read().strip()",
+            "f.read().strip().replace('alpha', 'beta')",
+        ),
+    );
+    let v = r.evaluate();
+    assert_eq!(v["complete"], true, "{v}");
+    let changes = &v["requests"][0]["evidence"]["l2"]["extractors"]["toy"]["small"];
+    assert_eq!(changes["count"], 1, "{v}");
+    let record = &changes["sample"][0];
+    assert_eq!(record["kind"], "modified", "{v}");
+    assert!(record["before"].to_string().contains("alpha"), "{v}");
+    assert!(record["after"].to_string().contains("beta"), "{v}");
+}
+
+#[test]
+fn deleting_a_raw_or_transitive_relation_binding_is_reviewed_without_data_loss() {
+    for level in ["behavioral", "strict"] {
+        let r = Repo::new(level);
+        r.package();
+        r.file(
+            "siv/governance.siv",
+            &format!("governance p {{ default {{ protection {level} }} }}"),
+        );
+        r.file(
+            "pkg/metamodel.siv",
+            "metamodel M { entity T { name: String } relation T.edge(T) relation T.link(T) }",
+        );
+        r.file("pkg/first.siv",r#"rule app.first on M { summary "graph" docs "./graph" invariant { for a: T, b: T when a.edge(b) assert false } }"#);
+        r.file("siv/binder.siv","binder p { bind things: raw.Thing as M.T bind relation raw.Thing.calls as M.T.link bind relation M.T.link as M.T.edge }");
+        r.commit();
+        assert_eq!(r.evaluate()["requests"], json!([]));
+        r.file(
+            "siv/binder.siv",
+            "binder p { bind things: raw.Thing as M.T bind relation M.T.link as M.T.edge }",
+        );
+        let v = r.evaluate();
+        assert_eq!(v["complete"], true, "{v}");
+        // app.first reads the edge. app.second reads T, which the binding can populate.
+        let requests = v["requests"].as_array().unwrap();
+        assert_eq!(requests.len(), 2, "{v}");
+        for rule in ["app.first", "app.second"] {
+            assert!(
+                requests.iter().any(|q| q["rule"] == rule
+                    && q["change"]["binding:relation:raw.Thing.calls->M.T.link"]["before"]
+                        .is_string()),
+                "{v}"
+            );
+        }
+    }
+}
+
+#[test]
+fn strict_tracks_relation_endpoints_already_present_in_the_rule() {
+    let r = Repo::new("endpoint");
+    r.package();
+    r.file(
+        "siv/governance.siv",
+        "governance p { default { protection strict } }",
+    );
+    let model = "metamodel M { entity T { name: String } subset S of T relation T.edge(S) }";
+    r.file("pkg/metamodel.siv", model);
+    r.file("pkg/first.siv",r#"rule app.first on M { summary "graph" docs "./graph" invariant { for a: T, b: S when a.edge(b) assert false } }"#);
+    r.commit();
+    r.file("pkg/metamodel.siv", &model.replace("edge(S)", "edge(T)"));
+    let v = r.evaluate();
+    assert!(
+        v["requests"][0]["change"]["relation:M.T.edge"]["before"].is_string(),
+        "{v}"
+    );
+}
+
+#[test]
+fn bad_schema_cannot_hide_an_active_extractor() {
+    let r = extracted_project("wrong-schema");
+    r.file(
+        "siv/governance.siv",
+        "governance p { default { protection strict } }",
+    );
+    r.commit();
+    r.file(
+        "extractor/schema.siv",
+        "metamodel raw { entity Other { name: String } }",
+    );
+    let v = r.evaluate();
+    assert_eq!(v["complete"], false, "{v}");
+    assert!(v["diagnostics"].to_string().contains("raw.Thing"), "{v}");
+}
+
+#[test]
+fn no_original_fixture_means_the_changed_extractor_needs_review() {
+    let r = extracted_project("missing-fixture");
+    r.commit();
+    r.file(
+        "helper.py",
+        "def emit(fact): return fact['attrs']['name'] != 'future'\n",
+    );
+    let v = r.evaluate();
+    assert_eq!(v["status"], "PENDING_APPROVAL", "{v}");
+    assert_eq!(v["complete"], true, "{v}");
+}
+
+#[test]
+fn removing_a_rule_does_not_make_another_rules_replay_inconclusive() {
+    let r = Repo::new("removed-rule");
+    r.package();
+    r.commit();
+    r.file("siv/ruleset.siv", "ruleset p { use app.first }");
+    r.rule("first", "!=", "other");
+    let v = r.evaluate();
+    assert_eq!(v["complete"], true, "{v}");
+    assert_eq!(v["status"], "PENDING_APPROVAL", "{v}");
+    assert_eq!(v["requests"].as_array().unwrap().len(), 2, "{v}");
+}
+
+#[test]
+fn only_the_rule_witnessed_by_the_deleted_scenario_needs_review() {
+    let r = Repo::new("scenario-attribution");
+    r.package();
+    r.commit();
+    fs::remove_file(r.0.join("pkg/l2/negative/bad.siv")).unwrap();
+    let v = r.evaluate();
+    assert_eq!(v["complete"], true, "{v}");
+    assert_eq!(v["requests"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["requests"][0]["rule"], "app.first", "{v}");
+}
+
+#[test]
+fn escaped_binder_imports_and_command_scripts_are_inconclusive() {
+    let outer = Repo::new("outside");
+    let r = extracted_project("inside");
+    r.commit();
+    outer.file("other.siv", "binder elsewhere {}");
+    let other = outer.0.file_name().unwrap().to_str().unwrap();
+    r.file(
+        "siv/binder.siv",
+        &format!("binder p {{ import \"../../{other}/other.siv\" }}"),
+    );
+    let v = r.evaluate();
+    assert_eq!(v["complete"], false, "{v}");
+    assert!(v["diagnostics"].to_string().contains("snapshot"), "{v}");
+    r.git(&["restore", "siv/binder.siv"]);
+    outer.file(
+        "external.py",
+        "from pathlib import Path\nPath('was-called').touch()\n",
+    );
+    let manifest = "extractor/siv.extractor.toml";
+    let command = fs::read_to_string(r.0.join(manifest)).unwrap();
+    for script in [
+        outer.0.join("external.py").display().to_string(),
+        format!("../../{other}/external.py"),
+    ] {
+        r.file(manifest, &command.replace("extract.py", &script));
+        let v = r.evaluate();
+        assert_eq!(v["complete"], false, "{v}");
+        assert!(v["diagnostics"].to_string().contains("snapshot"), "{v}");
+        assert!(!r.0.join("was-called").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn verifier_path_hashes_the_invoked_binary_and_replays_the_original_fixtures() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new("path-env");
+    r.extractor();
+    let manifest = "extractor/siv.extractor.toml";
+    let command = fs::read_to_string(r.0.join(manifest)).unwrap();
+    r.file(
+        manifest,
+        &command.replace("'python3','src/extract.py'", "'project-tool'"),
+    );
+    r.file(
+        "siv/governance.siv",
+        "governance p { default { protection strict } }",
+    );
+    r.commit();
+    let tools = Repo::new("bin-paths");
+    let program = format!(
+        "#!/usr/bin/env python3\n{}",
+        fs::read_to_string(r.0.join("extractor/src/extract.py")).unwrap()
+    );
+    let install = |name: &str, code: &str| {
+        let target = format!("{name}/project-tool");
+        tools.file(&target, code);
+        fs::set_permissions(tools.0.join(&target), fs::Permissions::from_mode(0o755)).unwrap();
+        format!(
+            "{}:{}",
+            tools.0.join(name).display(),
+            std::env::var("PATH").unwrap()
+        )
+    };
+    let reference = install("a", &program);
+    let proposed = install("b", &program);
+    let check = || {
+        r.cli(
+            &[
+                "govern",
+                "--against",
+                "HEAD",
+                "--reference-path",
+                &reference,
+                "--proposed-path",
+                &proposed,
+            ],
+            0,
+        )
+    };
+    let v = check();
+    assert_eq!(v["status"], "PASSED", "{v}");
+    install(
+        "b",
+        &program.replace(
+            "f.read().strip()",
+            "f.read().strip().replace('alpha','beta')",
+        ),
+    );
+    let v = check();
+    assert_eq!(v["status"], "PENDING_APPROVAL", "{v}");
+    assert_eq!(
+        v["requests"][0]["evidence"]["l2"]["extractors"]["toy"]["small"]["count"], 1,
+        "{v}"
+    );
+}
+
+#[test]
+fn authorization_persists_validation_errors_without_calling_the_provider() {
+    let r = Repo::new("invalid-report");
+    let mut report = r.evaluate();
+    report["requests"][0]["fingerprint"] = json!("invalid");
+    r.file("report.json", &report.to_string());
+    let v = r.cli(
+        &[
+            "govern",
+            "authorize",
+            "report.json",
+            "--report",
+            "result.json",
+        ],
+        3,
+    );
+    assert_eq!(v["status"], "ERROR");
+    let saved: Value = serde_json::from_slice(&fs::read(r.0.join("result.json")).unwrap()).unwrap();
+    assert_eq!(saved, v);
+}
+
+#[test]
+fn removing_the_formal_half_of_a_hybrid_rule_is_reviewable() {
+    let r = extracted_project("hybrid-removed");
+    r.file(
+        "pkg/backends/native/backend.toml",
+        r#"id = "native"
+rule = "app.first"
+kind = "formal"
+regime = "exact_static"
+command = ["sh", "check.sh"]
+timeout_ms = 3000
+"#,
+    );
+    r.file(
+        "pkg/backends/native/check.sh",
+        r#"cat >/dev/null
+printf '%s\n' '{"kind":"done","status":"pass"}'
+"#,
+    );
+    r.commit();
+    let control = r.evaluate();
+    assert_eq!(control["status"], "PASSED", "{control}");
+    r.file(
+        "siv/exceptions.siv",
+        r#"exceptions p { except present on app.first for things because "legacy" }"#,
+    );
+    let exempt = r.evaluate();
+    assert_eq!(exempt["requests"].as_array().unwrap().len(), 1, "{exempt}");
+    assert_eq!(exempt["requests"][0]["backend"], "declarative", "{exempt}");
+    r.file("siv/exceptions.siv", "exceptions p {}");
+    fs::remove_dir_all(r.0.join("pkg/backends/native")).unwrap();
+    let v = r.evaluate();
+    assert_eq!(v["status"], "PENDING_APPROVAL", "{v}");
+    assert_eq!(v["complete"], true, "{v}");
+    assert!(
+        v["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|q| q["backend"] == "native" && q["operation"] == "verifier_weakening"),
+        "{v}"
+    );
+}
+
+#[test]
+fn strict_tracks_promoted_relation_endpoints_even_without_a_relation_read() {
+    for (receiver, param) in [("Link", "Tagged"), ("Tagged", "Link")] {
+        let r = extracted_project("promoted-endpoints");
+        r.file(
+            "siv/governance.siv",
+            "governance p { default { protection strict } }",
+        );
+        r.file(
+            "pkg/metamodel.siv",
+            &format!(
+                "metamodel M {{
+            entity T {{ name: String }}
+            entity Link {{ name: String }}
+            entity Policy {{ name: String }}
+            subset Tagged of Policy
+            relation {receiver}.protects({param})
+        }}"
+            ),
+        );
+        r.file(
+            "pkg/first.siv",
+            r#"rule app.first on M {
+            summary "matching policy" docs "./rule.md"
+            invariant { for t: T assert exists p: Policy where p.name == t.name }
+        }"#,
+        );
+        r.file(
+            "extractor/schema.siv",
+            "metamodel raw { entity Thing { name: String } entity Policy { name: String } }",
+        );
+        r.file("data/rows.jsonl", r#"{"kind":"entity","type":"raw.Thing","id":"t","attrs":{"name":"orders"},"source_file":"data/rows.jsonl","line":1}
+{"kind":"entity","type":"raw.Policy","id":"p","attrs":{"name":"orders"},"source_file":"data/rows.jsonl","line":2}
+"#);
+        let base = "bind things: raw.Thing as M.T bind policies: raw.Policy as M.Policy";
+        r.file("siv/binder.siv", &format!("binder p {{ {base} }}"));
+        r.commit();
+        r.cli(&["run"], 0);
+
+        // Only the relation can promote these otherwise unrelated facts into Policy.
+        r.file("siv/extractors/shadow/siv.extractor.toml", "[package]\nname='shadow'\nversion='1.0.0'\n[extractor]\ndependencies=[]\ncache_scope='directory'\nfile_patterns=['**/*.jsonl']\ncommand=['python3','extract.py']\n");
+        r.file(
+            "siv/extractors/shadow/schema.siv",
+            "metamodel dummy { entity Node { name: String } relation Node.edge(Node) }",
+        );
+        let script = r#"print('{"kind":"entity","type":"dummy.Node","id":"shadow","attrs":{"name":"orders"},"source_file":"data/rows.jsonl","line":1}')
+print('{"kind":"relation","name":"dummy.Node.edge","from":"shadow","to":["shadow"],"source_file":"data/rows.jsonl","line":1}')
+"#;
+        r.file("siv/extractors/shadow/extract.py", script);
+        r.file(
+            "siv/runtime.toml",
+            "[extractors.facts]\ntargets=['data']\n[extractors.shadow]\ntargets=['data']\n",
+        );
+        let relation = format!("M.{receiver}.protects");
+        r.file(
+            "siv/binder.siv",
+            &format!("binder p {{ {base} bind relation dummy.Node.edge as {relation} }}"),
+        );
+        let check = |v: &Value| {
+            assert_eq!(v["status"], "PENDING_APPROVAL", "{v}");
+            // app.second reads T only and must remain unaffected.
+            assert_eq!(v["requests"].as_array().unwrap().len(), 1, "{v}");
+            assert_eq!(v["requests"][0]["rule"], "app.first", "{v}");
+            assert!(
+                v["requests"][0]["change"]["extractor:shadow"]["after"].is_string(),
+                "{v}"
+            );
+        };
+        let v = r.evaluate();
+        check(&v);
+        let key = format!("binding:relation:dummy.Node.edge->{relation}");
+        assert!(v["requests"][0]["change"][key]["after"].is_string(), "{v}");
+        r.commit();
+        r.file(
+            "siv/extractors/shadow/extract.py",
+            &script.replace("orders", "invoices"),
+        );
+        check(&r.evaluate());
+    }
+}

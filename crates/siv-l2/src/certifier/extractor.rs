@@ -1,11 +1,11 @@
 //! Extractor-package certification: fact-schema validation, fixture comparison and the
-//! incremental-determinism check (see [`super::incremental`]).
+//! determinism checks (see [`super::incremental`]).
 
-use super::incremental::run_incremental_determinism_check;
+use super::incremental::run_determinism_check;
 use super::report::{ExtractorFixtureSummary, ExtractorL2Report};
 use crate::error::{L2Error, Result};
 use siv_ir::fact::FactRecord;
-use siv_ir::manifest::{CacheScope, ExtractorRuntimeConfig};
+use siv_ir::manifest::ExtractorRuntimeConfig;
 use siv_lang::{TypeEnv, typecheck_files};
 use siv_pkg::load_extractor_package;
 use siv_store::{FactStore, parse_jsonl, run_cli_extractor};
@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 /// Runs L2 certification on an Extractor package (`siv.extractor.toml`, ADR-007 & ADR-012):
 /// 1. Validates declared `schema.siv` (if present) and checks every emitted entity/attribute/relation against it.
 /// 2. Verifies `l2/fixtures/{small,medium,large}/` against `expected.facts.jsonl`.
-/// 3. Runs automatic incremental determinism testing for `cache_scope = "per_file"`.
+/// 3. Checks identity across clean roots, creation orders and cached runs, with additional
+///    single-file edit checks for `cache_scope = "per_file"`.
 pub fn certify_extractor_package(pkg_dir: &Path) -> Result<ExtractorL2Report> {
     let ext = load_extractor_package(pkg_dir)?;
     let schema_env = match &ext.schema_file {
@@ -109,19 +110,13 @@ pub fn certify_extractor_package(pkg_dir: &Path) -> Result<ExtractorL2Report> {
         });
     }
 
-    // Automatic incremental determinism test for `per_file` extractors (ADR-007)
-    let (incremental_determinism_passed, incremental_determinism_detail) = if ext
-        .manifest
-        .extractor
-        .cache_scope
-        == CacheScope::PerFile
-        && !fixture_inputs.is_empty()
-    {
-        let outcome = run_incremental_determinism_check(&ext.root, &ext.manifest, &fixture_inputs)?;
-        (Some(outcome.passed), Some(outcome.detail))
-    } else {
-        (None, None)
-    };
+    let (incremental_determinism_passed, incremental_determinism_detail) =
+        if fixture_inputs.is_empty() {
+            (None, None)
+        } else {
+            let outcome = run_determinism_check(&ext.root, &ext.manifest, &fixture_inputs)?;
+            (Some(outcome.passed), Some(outcome.detail))
+        };
 
     let certified = !fixtures.is_empty()
         && fixtures.iter().all(|f| f.passed)

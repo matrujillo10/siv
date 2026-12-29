@@ -132,7 +132,7 @@ pub struct ExtractorL2Report {
     pub schema_violations: Vec<String>,
     pub fixtures: Vec<ExtractorFixtureSummary>,
     pub incremental_determinism_passed: Option<bool>,
-    /// What the incremental determinism check did, or why it failed (`per_file` extractors).
+    /// Identity checks for both scopes and incremental edits for `per_file` extractors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incremental_determinism_detail: Option<String>,
     pub certified: bool,

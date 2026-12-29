@@ -107,38 +107,48 @@ pub fn project_binder_to_sqlite(
     env: &TypeEnv,
     binder: &ResolvedBinder,
 ) -> Result<ProjectionResult> {
+    project_binder(store, env, binder, false)
+}
+
+pub(crate) fn project_binder(
+    store: &mut FactStore,
+    env: &TypeEnv,
+    binder: &ResolvedBinder,
+    comparable: bool,
+) -> Result<ProjectionResult> {
     let raw_entities = store.load_all_entities()?;
     let raw_relations = store.load_all_relations()?;
 
     let conn = store.connection_mut();
-    conn.execute_batch(
+    let schema = if comparable { "main" } else { "temp" };
+    conn.execute_batch(&format!(
         r#"
-        DROP TABLE IF EXISTS temp.mm_entities;
-        DROP TABLE IF EXISTS temp.mm_members;
-        DROP TABLE IF EXISTS temp.mm_bound_classes;
-        DROP TABLE IF EXISTS temp.mm_attrs;
-        DROP TABLE IF EXISTS temp.mm_rels;
+        DROP TABLE IF EXISTS {schema}.mm_entities;
+        DROP TABLE IF EXISTS {schema}.mm_members;
+        DROP TABLE IF EXISTS {schema}.mm_bound_classes;
+        DROP TABLE IF EXISTS {schema}.mm_attrs;
+        DROP TABLE IF EXISTS {schema}.mm_rels;
 
-        CREATE TEMP TABLE mm_entities (
+        CREATE TABLE {schema}.mm_entities (
             id TEXT PRIMARY KEY,
             source_file TEXT NOT NULL,
             line INTEGER NOT NULL
         );
 
-        CREATE TEMP TABLE mm_members (
+        CREATE TABLE {schema}.mm_members (
             canonical_type TEXT NOT NULL,
             entity_id TEXT NOT NULL,
             PRIMARY KEY (canonical_type, entity_id)
         );
-        CREATE INDEX temp.idx_mm_members_entity ON mm_members (entity_id);
+        CREATE INDEX {schema}.idx_mm_members_entity ON mm_members (entity_id);
 
-        CREATE TEMP TABLE mm_bound_classes (
+        CREATE TABLE {schema}.mm_bound_classes (
             bc_id TEXT NOT NULL,
             entity_id TEXT NOT NULL,
             PRIMARY KEY (bc_id, entity_id)
         );
 
-        CREATE TEMP TABLE mm_attrs (
+        CREATE TABLE {schema}.mm_attrs (
             entity_id TEXT NOT NULL,
             attr_name TEXT NOT NULL,
             val_text TEXT,
@@ -147,15 +157,15 @@ pub fn project_binder_to_sqlite(
             PRIMARY KEY (entity_id, attr_name)
         );
 
-        CREATE TEMP TABLE mm_rels (
+        CREATE TABLE {schema}.mm_rels (
             canonical_rel TEXT NOT NULL,
             from_id TEXT NOT NULL,
             to_id TEXT NOT NULL
         );
-        CREATE INDEX temp.idx_mm_rels_lookup ON mm_rels (canonical_rel, from_id, to_id);
-        CREATE INDEX temp.idx_mm_rels_rev ON mm_rels (canonical_rel, to_id, from_id);
-        "#,
-    )?;
+        CREATE INDEX {schema}.idx_mm_rels_lookup ON mm_rels (canonical_rel, from_id, to_id);
+        CREATE INDEX {schema}.idx_mm_rels_rev ON mm_rels (canonical_rel, to_id, from_id);
+        "#
+    ))?;
 
     let all_mms: Vec<String> = Vec::new();
     // Pre-resolve binding target canonical names

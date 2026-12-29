@@ -38,3 +38,28 @@ Use the [baseline commands](baselines.md) to track known violations separately f
 ## Verdicts and coverage
 
 A rule may pass, fail, encounter a technical error, lack evidence or be skipped. A report can contain several verdicts and has one process exit code. For example, a misspelled layer can match no modules. With strict coverage, SIV reports `NO_EVIDENCE` for that check. Inspect the indexed names before accepting any result.
+
+## Verifier governance
+
+Use a source build that includes `siv govern`. The packaged 0.1.1 CLI predates governance. Before comparing revisions, update the [extractor manifests](extractor-contract.md) on both sides.
+
+`siv init` creates the project policy in `siv/governance.siv`. In a Git checkout, run `siv govern --against origin/main` to see which changes require approval. Both verifiers inspect the same candidate code. Use `siv run --govern` to include this check in local validation. Ordinary `siv run` skips governance.
+
+For CI, `siv init --ci github` installs two optional workflow templates. Keep approval credentials in the authorization workflow. Add any required validation flags directly to the protected evaluation command. The following example requires strict coverage and L1 consistency. Install Z3 in the evaluation job first.
+
+```sh
+siv govern evaluate --strict-coverage --l1 --report governance-report.json
+```
+
+Both flags are optional and work with `siv govern` and `siv run --govern` too. A separate run can give a different verdict. Only the checks selected during evaluation contribute to the application verdict used for authorization.
+
+- `siv govern evaluate --report governance-report.json` records both the governance comparison and the application exit code from the same candidate run. Exit 0 means the report was produced. Check `validation_options` and `validation_exit_code` even when the comparison status is `PASSED`.
+- `siv govern authorize governance-report.json` checks that application verdict, the live PR and its approvals. A vote cannot override a failing application. Regenerate reports missing the options or verdict. In the default enforcement mode, only `PASSED` exits 0. Pending or denied requests exit 1, incomplete evidence exits 2 and technical errors exit 3.
+
+Both commands support human, JSON and Markdown output. Use `--report` for a JSON file independent of the console format.
+
+### Before requiring the status
+
+Require code owner review for all workflows, CODEOWNERS and the native verifier paths. Changes to extractors, helpers, backends, dependencies or scripts run during setup can forge the unsigned evaluation report.
+
+Test the templates on a PR and require `siv/governance` from the expected GitHub App. Code owner review gates merging. It does not prevent a branch workflow from running. If untrusted writers can run workflows with status write access, selecting GitHub Actions as the source still trusts those workflows. Restrict their status permissions or publish pending and final statuses through a dedicated app accessible only to trusted authorization jobs and require that app as the source.

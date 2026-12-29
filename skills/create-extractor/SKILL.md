@@ -129,6 +129,7 @@ description = "<one-line summary of what artifacts and facts this extractor cove
 license = "Apache-2.0"
 
 [extractor]
+dependencies = []
 schema = "schema.siv"
 cache_scope = "per_file"             # or "directory" for cumulative/cross-file extractors
 file_patterns = ["**/*.py"]          # globs scoping both discovery and cache hashing

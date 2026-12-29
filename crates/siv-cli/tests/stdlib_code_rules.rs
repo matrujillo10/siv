@@ -289,11 +289,14 @@ fn the_example_reports_exactly_the_intentional_violations_and_exits_one() {
         "{spots:?}"
     );
 
-    // The documented exception: `domain.legacy_bridge` imports and uses the SQL adapter but is
-    // excepted, so it is in no finding.
+    // Both legacy violations remain visible only in the exempted partition.
+    assert!(!report["findings"].to_string().contains("legacy_bridge"));
+    let exemptions = report["exempted_findings"].as_array().unwrap();
+    assert_eq!(exemptions.len(), 2);
     assert!(
-        !stdout.contains("legacy_bridge"),
-        "the excepted module must not be reported: {stdout}"
+        exemptions
+            .iter()
+            .all(|e| e.to_string().contains("legacy_bridge"))
     );
 
     // Relations are stored under the extractor's qualified names.
@@ -707,7 +710,10 @@ fn layer_isolation_and_layer_calls_partial_explicit_and_gapped_slots_on_orderdes
   use arch.layer_calls(layer: "orderdesk.domain", forbidden_1: "orderdesk.api")
 "#,
     );
-    assert_eq!(code, Some(0), "{report:#}");
+    // Neither rule forbids adapters in this configuration, so both original
+    // exceptions have become stale. No raw violation exists for either rule.
+    assert_eq!(code, Some(1), "{report:#}");
+    assert_eq!(report["stale_exceptions"].as_array().unwrap().len(), 2);
     assert!(rule_tuples(&report).is_empty(), "{report:#}");
 
     // Explicit _2, gapped _3 (_2 omitted), and gapped _4 (_2 and _3 omitted) must match.

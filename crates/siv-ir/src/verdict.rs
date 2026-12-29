@@ -192,8 +192,7 @@ pub struct Finding {
     /// (the fingerprint then falls back to `[entity_id]`; a tuple is never invented).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tuple: Vec<String>,
-    /// `sha256:<hex>` violation fingerprint (ADR-013), stamped by the host after exceptions and
-    /// reconciliation. Empty only on findings that have not been through the host yet.
+    /// `sha256:<hex>` violation fingerprint (ADR-013), stamped by the host before applying tolerances. Empty only on findings that have not been through the host yet.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fingerprint: String,
     pub message: String,
@@ -442,6 +441,20 @@ impl L1Report {
     }
 }
 
+/// Raw finding tolerated by one or more exceptions, before baseline matching.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExemptedFinding {
+    pub backend_id: String,
+    pub finding: Finding,
+    pub exceptions: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaleException {
+    pub rule: String,
+    pub name: String,
+}
+
 /// Top-level Guarantee Report produced by `siv run` (ADR-010 / ADR-011).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GuaranteeReport {
@@ -463,6 +476,10 @@ pub struct GuaranteeReport {
     /// Total number of stale baseline entries over all invariants.
     #[serde(default)]
     pub stale_baseline_entries: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exempted_findings: Vec<ExemptedFinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale_exceptions: Vec<StaleException>,
     pub opaque_rules: Vec<String>,
     /// L1 consistency status (`not_run` unless `siv run --l1`, ADR-010 amendment 7).
     #[serde(default = "L1Report::not_run")]

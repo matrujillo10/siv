@@ -5,6 +5,7 @@ description = "Python transaction scopes (SQLAlchemy, Django atomic, configurabl
 license = "Apache-2.0"
 
 [extractor]
+dependencies = []
 schema = "schema.siv"
 # The call graph spans files, so a scope is a whole source directory.
 cache_scope = "directory"

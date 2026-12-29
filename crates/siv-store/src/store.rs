@@ -538,6 +538,30 @@ impl FactStore {
         batches: &[(&str, &str, &[FactRecord])],
         active_scopes: Option<&[String]>,
     ) -> Result<(usize, usize)> {
+        let validate_id = |id: &str| {
+            if id.trim().is_empty() || id == "__system__" || id.chars().any(char::is_control) {
+                Err(StoreError::InvalidId {
+                    extractor: extractor_id.to_owned(),
+                    id: id.to_owned(),
+                })
+            } else {
+                Ok(())
+            }
+        };
+        for (_, _, records) in batches {
+            for record in *records {
+                match record {
+                    FactRecord::Entity { id, .. } => validate_id(id)?,
+                    FactRecord::Relation { from, to, .. } => {
+                        validate_id(from)?;
+                        for endpoint in to {
+                            validate_id(endpoint)?;
+                        }
+                    }
+                    FactRecord::Header { .. } => {}
+                }
+            }
+        }
         let tx = self.conn.transaction()?;
 
         // 0. When committing a full extractor run, prune stale versions and deleted scopes inside

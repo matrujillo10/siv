@@ -1,6 +1,6 @@
 use siv_ir::backend::{BACKEND_SCHEMA_VERSION, BackendInput};
 use siv_ir::fact::FactRecord;
-use siv_ir::manifest::{BackendExecution, BackendManifest};
+use siv_ir::manifest::{BackendExecution, BackendManifest, ExtractorRuntimeConfig};
 use siv_ir::verdict::{BackendVerdict, ErrorKind, L2Tier, Regime, VerdictStatus};
 use siv_l2::synth::z3_model_to_facts;
 use siv_l2::{
@@ -10,6 +10,7 @@ use siv_l2::{
 use siv_runner::{run_formal_backend, run_wasm_backend};
 use siv_solver::merger::MergedModel;
 use siv_solver::{SolverConfig, merge_l0_package, synthesize_models};
+use siv_store::FactStore;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -476,6 +477,7 @@ name = "bad-schema-ext"
 version = "0.1.0"
 
 [extractor]
+dependencies = []
 schema = "schema.siv"
 cache_scope = "per_file"
 file_patterns = ["**/*.txt"]
@@ -1001,7 +1003,7 @@ fn write_toy_extractor(dir: &Path, attrs_expr: &str, line_expr: &str, expected: 
     std::fs::create_dir_all(dir.join("l2/fixtures/small/input")).unwrap();
     std::fs::write(
         dir.join("siv.extractor.toml"),
-        "[package]\nname = \"toy-extractor\"\nversion = \"0.1.0\"\n\n[extractor]\nschema = \"schema.siv\"\ncache_scope = \"per_file\"\nfile_patterns = [\"**/*.txt\"]\ncommand = [\"python3\", \"src/extract.py\"]\n",
+        "[package]\nname = \"toy-extractor\"\nversion = \"0.1.0\"\n\n[extractor]\ndependencies = []\nschema = \"schema.siv\"\ncache_scope = \"per_file\"\nfile_patterns = [\"**/*.txt\"]\ncommand = [\"python3\", \"src/extract.py\"]\n",
     )
     .unwrap();
     std::fs::write(
@@ -1060,6 +1062,96 @@ fn extractor_determinism_passes_for_a_pure_per_file_extractor() {
     let detail = report.incremental_determinism_detail.as_deref().unwrap();
     assert!(detail.contains("2 input file(s)"), "{detail}");
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn extractor_identity_determinism_is_root_order_and_cache_independent() {
+    let root_a = std::env::temp_dir().join(format!("siv_l2_roots_a_{}", std::process::id()));
+    let root_b = std::env::temp_dir().join(format!("siv_l2_roots_b_{}", std::process::id()));
+    let expected = expected_widgets(5, 5);
+    write_toy_extractor(&root_a, "{\"n\": len(name)}", "1", &expected);
+    write_toy_extractor(&root_b, "{\"n\": len(name)}", "1", &expected);
+    let input_b = root_b.join("l2/fixtures/small/input");
+    let a = std::fs::read(input_b.join("a.txt")).unwrap();
+    let b = std::fs::read(input_b.join("b.txt")).unwrap();
+    std::fs::remove_file(input_b.join("a.txt")).unwrap();
+    std::fs::remove_file(input_b.join("b.txt")).unwrap();
+    std::fs::write(input_b.join("b.txt"), b).unwrap();
+    std::fs::write(input_b.join("a.txt"), a).unwrap();
+
+    let run = |root: &Path, no_cache: bool| {
+        let pkg = siv_pkg::load_extractor_package(root).unwrap();
+        let input = root.join("l2/fixtures/small/input");
+        let rt = ExtractorRuntimeConfig {
+            targets: vec![".".into()],
+            trusted: true,
+            ..Default::default()
+        };
+        let mut store = FactStore::open_in_memory().unwrap();
+        siv_store::run_cli_extractor(&pkg.root, &pkg.manifest, &rt, &input, &mut store, no_cache)
+            .unwrap();
+        let mut facts = store
+            .load_all_entities()
+            .unwrap()
+            .into_iter()
+            .map(|e| {
+                format!(
+                    "{}|{}|{}",
+                    e.id,
+                    e.fact_type,
+                    serde_json::to_string(&e.attrs).unwrap()
+                )
+            })
+            .collect::<Vec<_>>();
+        facts.extend(
+            store
+                .load_all_relations()
+                .unwrap()
+                .into_iter()
+                .map(|r| format!("{}|{}|{}", r.name, r.from_id, r.to_ids.join(","))),
+        );
+        facts.sort();
+        facts
+    };
+    let clean_a = run(&root_a, true);
+    let clean_b = run(&root_b, true);
+    assert_eq!(
+        clean_a, clean_b,
+        "clean roots and reversed file-creation order must agree on identity, types, attributes and endpoints"
+    );
+    assert_eq!(
+        clean_a,
+        run(&root_a, false),
+        "cached cold execution must equal uncached execution"
+    );
+    assert_eq!(
+        clean_a,
+        run(&root_a, false),
+        "cached repeat execution must preserve facts"
+    );
+    for root in [&root_a, &root_b] {
+        let manifest_path = root.join("siv.extractor.toml");
+        let manifest = std::fs::read_to_string(&manifest_path).unwrap();
+        std::fs::write(&manifest_path, manifest.replace("per_file", "directory")).unwrap();
+    }
+    let directory_clean_a = run(&root_a, true);
+    let directory_clean_b = run(&root_b, true);
+    assert_eq!(
+        directory_clean_a, directory_clean_b,
+        "directory extractors must be independent of clean root and file-creation order"
+    );
+    assert_eq!(
+        directory_clean_a,
+        run(&root_a, false),
+        "cached directory execution must equal uncached execution"
+    );
+    assert_eq!(
+        directory_clean_a,
+        run(&root_a, false),
+        "cached directory repeat must preserve facts"
+    );
+    let _ = std::fs::remove_dir_all(root_a);
+    let _ = std::fs::remove_dir_all(root_b);
 }
 
 #[test]

@@ -268,6 +268,7 @@ fn extractor_code_change_busts_cache_and_timeout_and_per_file_attribution_enforc
             repository: None,
         },
         extractor: ExtractorConfig {
+            dependencies: vec![],
             schema: None,
             cache_scope: CacheScope::PerFile,
             file_patterns: vec!["**/*.sql".into()],
@@ -471,9 +472,10 @@ fn walker_respects_gitignore_skips_vcs_and_build_dirs_and_is_sorted() {
             "src/a.sql",
             "src/b.sql",
             "src/nested/c.sql",
+            "src/target/t2.sql",
         ],
         "root .gitignore (`*.gen.sql`) and nested .gitignore (`local.sql`) apply; \
-         `.git/`, `.siv/`, `target/` are never walked; dot-files are kept; order is sorted"
+         `.git/`, `.siv/` are never walked; dot-files are kept; order is sorted"
     );
 
     // The whole project: ignored/VCS/build dirs stay out, nothing outside `target` leaks in.
@@ -487,11 +489,12 @@ fn walker_respects_gitignore_skips_vcs_and_build_dirs_and_is_sorted() {
                 .replace('\\', "/")
         })
         .collect();
-    assert!(rel_all.iter().all(|p| !p.starts_with("vendor/")
-        && !p.starts_with(".git/")
-        && !p.starts_with(".siv/")
-        && !p.starts_with("target/")
-        && !p.contains("/target/")));
+    assert!(
+        rel_all.iter().all(|p| !p.starts_with("vendor/")
+            && !p.starts_with(".git/")
+            && !p.starts_with(".siv/"))
+    );
+    assert!(rel_all.contains(&"target/debug/t.sql".into()));
     let mut sorted = rel_all.clone();
     sorted.sort();
     assert_eq!(rel_all, sorted);
@@ -542,6 +545,7 @@ for t in req["targets"]:
             repository: None,
         },
         extractor: ExtractorConfig {
+            dependencies: vec![],
             schema: None,
             cache_scope: CacheScope::PerFile,
             file_patterns: vec!["**/*.sql".into()],
@@ -602,6 +606,7 @@ fn host_manifest(tag: &str) -> siv_ir::manifest::ExtractorManifest {
             repository: None,
         },
         extractor: ExtractorConfig {
+            dependencies: vec![],
             schema: None,
             cache_scope: CacheScope::PerFile,
             file_patterns: vec!["**/*.sql".into()],
@@ -1341,7 +1346,7 @@ fn directory_scope_preserves_historical_selection_skips_siv_and_honors_explicit_
         .collect();
     assert_eq!(explicit, vec!["g.sql"]);
 
-    // `per_file` (`walk_target_files`) skips `.git`, `.siv`, and `target` below a target (and
+    // `per_file` (`walk_target_files`) skips `.git`, `.siv`, below a target (and
     // enters `target/gen` when explicitly targeted), while preserving compatibility for
     // non-gitignored `node_modules`/`.venv`/`venv`/`__pycache__` directories unless `.gitignore`
     // excludes them.
@@ -1362,6 +1367,8 @@ fn directory_scope_preserves_historical_selection_skips_siv_and_honors_explicit_
             "__pycache__/x.sql",
             "node_modules/x.sql",
             "src/app.sql",
+            "target/gen/g.sql",
+            "target/x.sql",
             "venv/x.sql",
         ]
     );
@@ -1394,7 +1401,10 @@ fn directory_scope_preserves_historical_selection_skips_siv_and_honors_explicit_
                 .replace('\\', "/")
         })
         .collect();
-    assert_eq!(pf_ignored, vec!["src/app.sql"]);
+    assert_eq!(
+        pf_ignored,
+        vec!["src/app.sql", "target/gen/g.sql", "target/x.sql"]
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -3945,6 +3955,23 @@ fn each_host_uses_its_own_companions_even_with_a_conflicting_path() {
         for name in NAMES {
             manifest.package.name = name.into();
             manifest.extractor.command = vec![name.into()];
+            // Governance must fingerprint the same companion that preflight selects.
+            let resolved = siv_store::resolve_extractor_program(
+                name,
+                name,
+                &proj,
+                &siv_process::EnvPolicy::default(),
+            );
+            if label == "broken" {
+                assert!(resolved.is_err());
+            } else {
+                assert_eq!(
+                    resolved.unwrap(),
+                    siv_store::extractor::extractor_bin_dir()
+                        .unwrap()
+                        .join(name)
+                );
+            }
             for uncached in [false, true] {
                 let prepared = prepare_cli_extractor(&ext, &manifest, &rt, &proj, uncached);
                 if label == "broken" {
@@ -4091,4 +4118,53 @@ fn prepared_custom_commands_do_not_search_path_twice() {
     assert!(err.to_string().contains("changed since preflight"), "{err}");
     assert!(fresh.load_all_entities().unwrap().is_empty());
     fs::remove_dir_all(ext.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn tracked_ignored_inputs_still_count_but_untracked_ignored_files_do_not() {
+    use std::process::Command;
+    let root = std::env::temp_dir().join(format!("siv-tracked-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("generated")).unwrap();
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    git(&["init", "-q"]);
+    std::fs::write(root.join("generated/a.sql"), "a").unwrap();
+    git(&["add", "generated/a.sql"]);
+    std::fs::write(root.join(".gitignore"), "generated/\n*.sql\n").unwrap();
+    std::fs::write(root.join("generated/b.sql"), "b").unwrap();
+    let files = siv_store::walk_target_files(&root, &root).unwrap();
+    assert!(files.contains(&root.join("generated/a.sql")));
+    assert!(!files.contains(&root.join("generated/b.sql")));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("generated", root.join("alias")).unwrap();
+        let files = siv_store::walk_target_files(&root, &root.join("alias")).unwrap();
+        assert_eq!(files, [root.join("alias/a.sql")]);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn reject_invalid_ids_on_entities_and_relation_endpoints_before_write() {
+    let mut store = FactStore::open_in_memory().unwrap();
+    for id in ["", "   ", "__system__", "a\tb"] {
+        for fact in [
+            serde_json::json!({"kind":"entity","id":id,"type":"X","attrs":{},"source_file":"s","line":1}),
+            serde_json::json!({"kind":"relation","from":id,"name":"r","to":["x"],"source_file":"s","line":1}),
+            serde_json::json!({"kind":"relation","from":"x","name":"r","to":[id],"source_file":"s","line":1}),
+        ] {
+            assert!(matches!(
+                ingest_jsonl(&mut store, Cursor::new(fact.to_string()), "e", "s"),
+                Err(StoreError::InvalidId { .. })
+            ));
+        }
+    }
 }

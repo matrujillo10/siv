@@ -5,9 +5,11 @@ pub mod baseline;
 pub mod certification;
 pub mod declarative;
 pub mod error;
+pub mod evidence;
 pub mod formal;
 pub mod projector;
 pub mod run;
+mod tolerances;
 pub mod wasm;
 
 pub use aggregator::{
@@ -27,6 +29,10 @@ pub use certification::{
 };
 pub use declarative::{eval_declarative_rule, register_checked_arithmetic};
 pub use error::{Result, RunnerError};
+pub use evidence::{
+    BackendComparison, EvaluationOptions, EvaluationRun, EvidenceState, IdentityDelta, IdentitySet,
+    RunComparison, compare_evaluations, evaluate_project,
+};
 pub use formal::run_formal_backend;
 pub use projector::{
     FilterError, MAX_DQ_EXAMPLES, ProjectionResult, canonicalize_entity_enum_attrs,

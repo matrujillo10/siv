@@ -7,14 +7,14 @@ use crate::aggregator::{
 };
 use crate::attribution;
 use crate::backend_input::build_least_privilege_input;
-use crate::baseline::{
-    BaselineState, apply_baselines, load_baselines, params_hash, stamp_fingerprints,
-};
-use crate::certification::{RuleSubject, resolve_backend_tier};
-use crate::declarative::eval_declarative_rule;
-use crate::formal::run_formal_backend;
-use crate::projector::{data_quality_verdict_for_rule, project_binder_to_sqlite};
-use crate::wasm::run_wasm_backend;
+use crate::baseline::{BaselineState, apply_baselines, load_baselines, params_hash};
+use crate::certification::{RuleSubject, resolve_backend_tier_in};
+use crate::declarative::eval_declarative_evidence;
+use crate::evidence::{EvaluationOptions, RunEvidence, evaluation_db_path};
+use crate::formal::{FormalEnvironment, run_formal_backend_in};
+use crate::projector::{data_quality_verdict_for_rule, project_binder};
+use crate::tolerances::{EntityExemptions, Exceptions};
+use crate::wasm::{WasmRunOptions, run_wasm_backend, run_wasm_backend_with};
 use siv_ir::ast::{Declaration, OpaqueRuleDecl, RuleDecl};
 use siv_ir::manifest::BackendExecution;
 use siv_ir::verdict::{
@@ -22,11 +22,14 @@ use siv_ir::verdict::{
     L1Report, L1Severity, L1State, VerdictStatus,
 };
 use siv_lang::TypeEnv;
-use siv_pkg::{LoadedBackend, PkgError, load_project};
+use siv_pkg::{LoadedBackend, LoadedProject, PkgError, load_project};
 use siv_solver::{
     FindingSeverity, MergedModel, SolverConfig, VerificationLevel, analyze_model, merge_l1_project,
 };
-use siv_store::{FactStore, execute_prepared_extractor, prepare_cli_extractor};
+use siv_store::{
+    ExtractorSchema, FactStore, execute_prepared_extractor, prepare_cli_extractor,
+    prepare_cli_extractor_for_verifier,
+};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -72,7 +75,7 @@ pub struct RunProjectError {
 }
 
 impl RunProjectError {
-    fn error(message: impl ToString) -> Self {
+    pub(crate) fn error(message: impl ToString) -> Self {
         Self {
             exit_code: ExitCode::Error,
             message: message.to_string(),
@@ -108,8 +111,32 @@ pub fn run_project_detailed(
         }
     })?;
 
+    let mut evaluation = EvaluationOptions::new(project_root, project_root);
+    evaluation.strict_coverage = opts.strict_coverage;
+    evaluation.allow_stale = opts.allow_stale;
+    evaluation.l1 = opts.l1;
+    run_loaded_project(&project, &evaluation, None, opts.no_cache)
+        .map(|(report, baseline, _, _)| (report, baseline))
+}
+
+pub(crate) fn run_loaded_project(
+    project: &LoadedProject,
+    opts: &EvaluationOptions,
+    scratch: Option<&Path>,
+    no_cache: bool,
+) -> Result<(GuaranteeReport, BaselineState, MergedModel, RunEvidence), RunProjectError> {
+    let project_root = opts.verification_root.as_path();
+    let comparable = scratch.is_some();
+    let subprocess_tmp = scratch.map(|path| path.join("tmp"));
+    if let Some(path) = &subprocess_tmp {
+        std::fs::create_dir(path).map_err(RunProjectError::error)?;
+    }
+
     // Committed baselines (ADR-013): invalid or unknown-schema files fail before any extractor runs.
-    let baseline_files = load_baselines(project_root).map_err(RunProjectError::error)?;
+    let mut baseline_state = BaselineState {
+        files: load_baselines(project_root).map_err(RunProjectError::error)?,
+        ..BaselineState::default()
+    };
 
     // Fail closed on misconfigured extractors between siv/deps.toml and siv/runtime.toml (ADR-009 / ADR-012)
     for dep_ext in project.deps.extractors.keys() {
@@ -152,16 +179,34 @@ pub fn run_project_detailed(
     let mut prepared_extractors = Vec::new();
     for (ext_name, ext_pkg) in &project.extractors {
         if let Some(rt_cfg) = project.runtime.extractors.get(ext_name) {
-            let prepared = prepare_cli_extractor(
-                &ext_pkg.root,
-                &ext_pkg.manifest,
-                rt_cfg,
-                project_root,
-                opts.no_cache,
-            )
-            .map_err(|err| {
+            let prepared = if comparable {
+                prepare_cli_extractor_for_verifier(
+                    &ext_pkg.root,
+                    &ext_pkg.manifest,
+                    rt_cfg,
+                    &opts.system_root,
+                    no_cache,
+                    project_root,
+                    opts.path.as_deref(),
+                )
+            } else {
+                prepare_cli_extractor(
+                    &ext_pkg.root,
+                    &ext_pkg.manifest,
+                    rt_cfg,
+                    project_root,
+                    no_cache,
+                )
+            };
+            let mut prepared = prepared.map_err(|err| {
                 format_extractor_store_error(ext_name, &ext_pkg.manifest.package.name, err)
             })?;
+            if let Some(schema) = &ext_pkg.schema_file {
+                prepared.set_schema(ExtractorSchema::from_file(schema));
+            }
+            if let Some(temp_dir) = &subprocess_tmp {
+                prepared.set_temp_dir(temp_dir);
+            }
             prepared_extractors.push((
                 ext_name.as_str(),
                 ext_pkg.manifest.package.name.as_str(),
@@ -170,7 +215,10 @@ pub fn run_project_detailed(
         }
     }
 
-    let db_path = FactStore::default_db_path(project_root);
+    let db_path = scratch.map_or_else(
+        || FactStore::default_db_path(project_root),
+        evaluation_db_path,
+    );
     let mut store = FactStore::open(&db_path).map_err(RunProjectError::error)?;
 
     // Check read-only for exact `(extractor_id, scope_key)` collisions between manual
@@ -195,7 +243,7 @@ pub fn run_project_detailed(
 
     // Run configured external CLI extractors (per-extractor atomic commits via `replace_scopes_and_prune`)
     for (ext_name, pkg_name, prepared) in prepared_extractors {
-        execute_prepared_extractor(prepared, &mut store, opts.no_cache)
+        execute_prepared_extractor(prepared, &mut store, no_cache)
             .map_err(|err| format_extractor_store_error(ext_name, pkg_name, err))?;
     }
 
@@ -267,9 +315,25 @@ pub fn run_project_detailed(
     )
     .map_err(RunProjectError::error)?;
 
-    // Project raw SQLite facts through Binder into TEMP metamodel tables
-    let proj = project_binder_to_sqlite(&mut store, &project.type_env, &project.resolved_binder)
-        .map_err(RunProjectError::error)?;
+    let proj = project_binder(
+        &mut store,
+        &project.type_env,
+        &project.resolved_binder,
+        comparable,
+    )
+    .map_err(RunProjectError::error)?;
+    let mut evidence = RunEvidence::default();
+    let mut exceptions = Exceptions::new(&merged, project.exceptions.as_ref());
+    if comparable {
+        RunEvidence::initialize(store.connection(), &baseline_state)
+            .map_err(RunProjectError::error)?;
+        if !proj.dangling_endpoints.is_empty() {
+            evidence.diagnostics.push(format!(
+                "{} unresolved relation endpoint(s) compromise the comparison",
+                proj.dangling_endpoints.len()
+            ));
+        }
+    }
 
     // Evaluate all active declarative rules + any attached WASM/formal Back-ends
     let mut metas = Vec::new();
@@ -288,42 +352,45 @@ pub fn run_project_detailed(
             for mm in &rule.metamodels {
                 covered_dq_mms.insert(mm.clone());
             }
+            if comparable {
+                record_unavailable_backends(&mut evidence, &dq_bv, &custom_backends, true);
+            }
             backend_verdicts.push(dq_bv);
             metas.push(meta);
             continue;
         }
-        let declarative = eval_declarative_rule(store.connection(), &merged, rule, &meta.summary)
+        let raw = eval_declarative_evidence(store.connection(), &merged, rule, &meta.summary)
             .map_err(RunProjectError::error)?;
-        let mut custom = Vec::new();
+        let (declarative, exemptions) = exceptions
+            .declarative(
+                store.connection(),
+                comparable.then_some(&mut evidence),
+                &merged,
+                raw,
+            )
+            .map_err(RunProjectError::error)?;
+        backend_verdicts.push(declarative);
         if let Some(lbs) = custom_backends.get(&rule.name) {
-            custom = run_custom_backends(
-                project_root,
+            for backend in run_custom_backends(
+                opts,
+                subprocess_tmp.as_deref(),
                 &store,
                 lbs,
                 RuleSubject::Formal(rule),
                 &merged.env,
                 &rule.params,
-            );
-            if !rule.exception_indices.is_empty()
-                && matches!(
-                    declarative.status,
-                    VerdictStatus::Pass | VerdictStatus::Fail
-                )
-                && custom.iter().any(|v| v.status == VerdictStatus::Fail)
-            {
-                // Backends see the original facts: removing an exempt entity could
-                // also remove a witness or a path needed to check another tuple.
-                // Evaluate the unguarded rule only when a finding needs attribution.
-                let mut original = rule.clone();
-                original.exception_indices.clear();
-                let before =
-                    eval_declarative_rule(store.connection(), &merged, &original, &meta.summary)
-                        .map_err(RunProjectError::error)?;
-                reconcile_exceptions(&before, &declarative, &mut custom);
+            ) {
+                let backend = exceptions
+                    .external(
+                        store.connection(),
+                        comparable.then_some(&mut evidence),
+                        backend,
+                        &exemptions,
+                    )
+                    .map_err(RunProjectError::error)?;
+                backend_verdicts.push(backend);
             }
         }
-        backend_verdicts.push(declarative);
-        backend_verdicts.extend(custom);
         metas.push(meta);
     }
     for op in &merged.opaque_rules {
@@ -335,12 +402,16 @@ pub fn run_project_detailed(
             for mm in &mms {
                 covered_dq_mms.insert(mm.clone());
             }
+            if comparable {
+                record_unavailable_backends(&mut evidence, &dq_bv, &custom_backends, false);
+            }
             backend_verdicts.push(dq_bv);
             continue;
         }
-        if let Some(lbs) = custom_backends.get(op) {
-            backend_verdicts.extend(run_custom_backends(
-                project_root,
+        let custom = custom_backends.get(op).map_or_else(Vec::new, |lbs| {
+            run_custom_backends(
+                opts,
+                subprocess_tmp.as_deref(),
                 &store,
                 lbs,
                 RuleSubject::Opaque {
@@ -349,7 +420,25 @@ pub fn run_project_detailed(
                 },
                 &merged.env,
                 &BTreeMap::new(),
-            ));
+            )
+        });
+        if comparable && custom.is_empty() {
+            evidence.unavailable(
+                op,
+                "opaque",
+                "active opaque rule has no backend".to_string(),
+            );
+        }
+        for backend in custom {
+            let backend = exceptions
+                .external(
+                    store.connection(),
+                    comparable.then_some(&mut evidence),
+                    backend,
+                    &EntityExemptions::default(),
+                )
+                .map_err(RunProjectError::error)?;
+            backend_verdicts.push(backend);
         }
     }
 
@@ -368,11 +457,7 @@ pub fn run_project_detailed(
         .cloned()
         .collect();
 
-    // Fingerprints are computed here, once, after exceptions and reconciliation (ADR-013).
-    let mut baseline_state = BaselineState {
-        files: baseline_files,
-        ..BaselineState::default()
-    };
+    // Raw fingerprints were recorded before exceptions. The baseline ratchet sees the remaining failures.
     for rule in &merged.rules {
         baseline_state.active_rules.insert(rule.name.clone());
         baseline_state
@@ -385,7 +470,6 @@ pub fn run_project_detailed(
             .params_hashes
             .insert(op.clone(), params_hash(&BTreeMap::new()));
     }
-    stamp_fingerprints(&mut backend_verdicts, &baseline_state.params_hashes);
 
     let mut consolidated = aggregate_verdicts(&metas, &backend_verdicts);
     if opts.strict_coverage {
@@ -397,6 +481,23 @@ pub fn run_project_detailed(
         &mut baseline_state,
         opts.allow_stale,
     );
+    let stale_exceptions = if proj.dangling_endpoints.is_empty() {
+        exceptions.stale(&baseline_state.conclusive)
+    } else {
+        Vec::new()
+    };
+    for verdict in &mut consolidated {
+        if stale_exceptions
+            .iter()
+            .any(|exception| exception.rule == verdict.rule)
+            && matches!(
+                verdict.status,
+                VerdictStatus::Pass | VerdictStatus::Baselined
+            )
+        {
+            verdict.status = VerdictStatus::Fail;
+        }
+    }
     let baseline_warnings = baseline_state.warnings();
     for warning in &baseline_warnings {
         eprintln!("warning: {warning}");
@@ -462,9 +563,16 @@ pub fn run_project_detailed(
     report.dangling_endpoints = proj.dangling_endpoints;
     report.unbound_relations = proj.unbound_relations;
     report.baseline_warnings = baseline_warnings;
+    report.stale_exceptions = stale_exceptions;
+    report.exempted_findings = exceptions.exempted;
     report.extractors = extractor_reports;
     if opts.l1 {
-        let l1 = run_l1(&merged, &project.runtime.solver);
+        let l1 = run_l1(
+            &merged,
+            &project.runtime.solver,
+            opts,
+            subprocess_tmp.as_deref(),
+        );
         match l1.status {
             L1State::Error => report.exit_code = ExitCode::Error,
             L1State::Fail if report.exit_code != ExitCode::Error => {
@@ -481,18 +589,47 @@ pub fn run_project_detailed(
         }
     }
     if !uncovered_dq.is_empty() {
+        if comparable {
+            evidence.diagnostics.push(
+                "projection data-quality errors could not be attributed to a rule".to_string(),
+            );
+        }
         report.errors += uncovered_dq.len();
         report.data_quality_unattributed = uncovered_dq;
         report.exit_code = ExitCode::Error;
     }
-    Ok((report, baseline_state))
+    Ok((report, baseline_state, merged, evidence))
 }
 
 /// Runs the L1 analysis (ADR-008) over the merged project model and condenses it into the
 /// report's L1 status. A solver failure (missing binary, crash, timeout) is `error`, never a pass.
-fn run_l1(merged: &MergedModel, solver: &siv_ir::manifest::SolverRuntimeConfig) -> L1Report {
+fn run_l1(
+    merged: &MergedModel,
+    solver: &siv_ir::manifest::SolverRuntimeConfig,
+    opts: &EvaluationOptions,
+    scratch: Option<&Path>,
+) -> L1Report {
+    let mut binary = solver.binary.clone();
+    if let Some(scratch) = scratch {
+        let environment = FormalEnvironment {
+            verification_root: &opts.verification_root,
+            system_root: &opts.system_root,
+            scratch,
+            path: opts.path.as_deref(),
+        };
+        match environment.resolve_verifier_program(&opts.verification_root, &binary) {
+            Ok(program) => binary = program.to_string_lossy().into_owned(),
+            Err(e) => {
+                return L1Report {
+                    status: L1State::Error,
+                    reason: Some(format!("could not resolve L1 solver: {e}")),
+                    ..L1Report::default()
+                };
+            }
+        }
+    }
     let cfg = SolverConfig {
-        binary: solver.binary.clone(),
+        binary,
         scope: solver.default_scope,
         timeout_ms: solver.timeout_ms,
     };
@@ -541,37 +678,28 @@ fn run_l1(merged: &MergedModel, solver: &siv_ir::manifest::SolverRuntimeConfig) 
     }
 }
 
-/// Back-end findings are keyed by their `entity_id`, the first quantified entity of the violating
-/// tuple (a Back-end reports no further tuple members, ADR-013). Only waive a backend finding if
-/// SQL proves that *all* tuples starting with that entity disappeared (a tuple of the declarative
-/// verdict that survives keeps its first entity unwaived).
-/// An unrelated finding, an undecided comparison or a backend error stays visible.
-fn reconcile_exceptions(
-    before: &BackendVerdict,
-    after: &BackendVerdict,
-    custom: &mut [BackendVerdict],
+fn record_unavailable_backends(
+    evidence: &mut RunEvidence,
+    error: &BackendVerdict,
+    configured: &BTreeMap<String, Vec<LoadedBackend>>,
+    declarative: bool,
 ) {
-    if before.status != VerdictStatus::Fail {
-        return;
+    let reason = error.error.as_ref().map_or_else(
+        || "projection failed".to_string(),
+        |detail| detail.stderr_excerpt.clone(),
+    );
+    if declarative {
+        evidence.unavailable(&error.rule, "declarative", reason.clone());
     }
-    let mut waived: HashSet<_> = before
-        .findings
-        .iter()
-        .map(|f| f.entity_id.as_str())
-        .collect();
-    for finding in &after.findings {
-        waived.remove(finding.entity_id.as_str());
+    let mut has_custom = false;
+    for backend in configured.get(&error.rule).into_iter().flatten() {
+        if !matches!(backend.manifest.execution, BackendExecution::Declarative) {
+            evidence.unavailable(&error.rule, &backend.manifest.id, reason.clone());
+            has_custom = true;
+        }
     }
-    for verdict in custom {
-        if verdict.status != VerdictStatus::Fail || verdict.findings.is_empty() {
-            continue;
-        }
-        verdict
-            .findings
-            .retain(|f| !waived.contains(f.entity_id.as_str()));
-        if verdict.findings.is_empty() {
-            verdict.status = VerdictStatus::Pass;
-        }
+    if !declarative && !has_custom {
+        evidence.unavailable(&error.rule, "opaque", reason);
     }
 }
 
@@ -583,7 +711,8 @@ fn reconcile_exceptions(
 /// Failing to build a Back-end's input is a technical `ERROR` for that rule (fail closed),
 /// never a silently dropped Back-end.
 fn run_custom_backends(
-    project_root: &Path,
+    opts: &EvaluationOptions,
+    scratch: Option<&Path>,
     store: &FactStore,
     backends: &[LoadedBackend],
     subject: RuleSubject<'_>,
@@ -595,7 +724,20 @@ fn run_custom_backends(
         if matches!(lb.manifest.execution, BackendExecution::Declarative) {
             continue;
         }
-        let resolution = resolve_backend_tier(project_root, &lb.dir, &lb.manifest, subject, env);
+        let execution = scratch.map(|scratch| FormalEnvironment {
+            verification_root: &opts.verification_root,
+            system_root: &opts.system_root,
+            scratch,
+            path: opts.path.as_deref(),
+        });
+        let resolution = resolve_backend_tier_in(
+            &opts.verification_root,
+            &lb.dir,
+            &lb.manifest,
+            subject,
+            env,
+            execution.as_ref(),
+        );
         if let Some(warning) = &resolution.warning {
             eprintln!("warning: {warning}");
         }
@@ -629,11 +771,20 @@ fn run_custom_backends(
                 }
             };
         out.push(match &lb.manifest.execution {
-            BackendExecution::Programmatic { .. } => {
-                run_wasm_backend(&lb.dir, &lb.manifest, &input, tier)
-            }
+            BackendExecution::Programmatic { .. } => match scratch {
+                Some(scratch) => run_wasm_backend_with(
+                    &lb.dir,
+                    &lb.manifest,
+                    &input,
+                    tier,
+                    &WasmRunOptions {
+                        module_cache_dir: Some(scratch.join("wasm")),
+                    },
+                ),
+                None => run_wasm_backend(&lb.dir, &lb.manifest, &input, tier),
+            },
             BackendExecution::Formal { .. } => {
-                run_formal_backend(&lb.dir, &lb.manifest, &input, tier)
+                run_formal_backend_in(&lb.dir, &lb.manifest, &input, tier, execution)
             }
             BackendExecution::Declarative => continue,
         });
@@ -691,7 +842,8 @@ mod tests {
         };
         let mms = vec!["M".to_string()];
         let verdicts = run_custom_backends(
-            &tmp,
+            &EvaluationOptions::new(&tmp, &tmp),
+            None,
             &store,
             &[lb],
             RuleSubject::Opaque {

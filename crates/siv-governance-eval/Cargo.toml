@@ -1,0 +1,21 @@
+[package]
+name = "siv-governance-eval"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+anyhow = "1"
+siv-governance.workspace = true
+siv-pkg.workspace = true
+siv-runner.workspace = true
+siv-l2.workspace = true
+siv-store.workspace = true
+siv-process.workspace = true
+siv-solver.workspace = true
+siv-lang.workspace = true
+siv-ir.workspace = true
+toml.workspace = true
