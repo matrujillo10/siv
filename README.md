@@ -74,6 +74,8 @@ Tested on Debian 12.15 under amd64 emulation. [Build from source](docs/tutorial.
 
 ## Try it
 
+For the packaged 0.1.1 CLI, use the [compatible example snapshot](https://github.com/matrujillo10/siv/tree/00b169201fac10c0a8cfafe3546e4729f9a58c81/examples/python-layers). The manifests on this branch declare extractor dependencies and require a matching source build.
+
 With SIV and Python 3.10+ installed, review the [local extractor](examples/python-layers/extractor/extract.py) and run from the repository root. No database or app server required.
 
 ```sh
@@ -93,5 +95,18 @@ python3 examples/python-layers/test_example.py
 Run `siv doctor` to identify starter rules and extractors. Once configured, use `siv run` while you code or ask your agent to run it after each change.
 
 Add [`siv run --strict-coverage`](docs/reference/cli.md) to your pre-commit hook and CI workflow to catch gaps in coverage. A [baseline](docs/reference/baselines.md) lets you block new violations while fixing existing ones.
+
+### Review changes to the verifier
+
+In a build from this branch, `siv init` creates `siv/governance.siv`. Use `siv govern --against origin/main` in a Git checkout to see which changes need approval, or `siv run --govern` to check your code and verifier together.
+
+The default policy uses `behavioral` protection and allows eligible authors to approve their own changes. A rule edit can escape review if it affects only cases missing from the evidence. For independent review, use `protection strict`, set `allow_self_approval false` and give agents separate accounts outside the approver groups.
+
+**Before requiring `siv/governance` in CI**
+
+- A PR that changes native extractors, helpers, backends, dependencies or setup scripts can forge the unsigned report. Require code owner review for those paths, all workflows and the CODEOWNERS file.
+- Require the expected GitHub App as the status source. GitHub Actions shares its identity across workflows. If untrusted writers can run workflows that publish statuses, restrict that permission or use a dedicated app for both pending and final updates and require that app instead.
+
+Existing extractors must declare `dependencies` under `[extractor]`, even when the list is empty. See [ADR-014](docs/adr/014-verifier-governance.md) for migration and the optional GitHub Actions templates installed by `siv init --ci github`.
 
 [SQL schemas](stdlib/examples/data/) · [Kubernetes](stdlib/examples/infra/) · [Transactions and S3](docs/tutorial.md) · [Architecture](docs/architecture.md) · [Apache 2.0](LICENSE)

@@ -5,6 +5,7 @@ description = "siv-stdlib Data extractor: replays SQL DDL/migration directories 
 license = "Apache-2.0"
 
 [extractor]
+dependencies = []
 schema = "schema.siv"
 cache_scope = "directory"
 file_patterns = ["**/*.sql"]

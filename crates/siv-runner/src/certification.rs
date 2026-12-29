@@ -9,11 +9,12 @@
 //! [`L2Tier::Uncertified`]. These are local cache consistency and staleness checks, not
 //! cryptographic signatures against a party with write access to `.siv/cache/l2/`.
 
+use crate::formal::FormalEnvironment;
 use serde::{Deserialize, Serialize};
 use siv_ir::manifest::{BackendExecution, BackendManifest};
 use siv_ir::verdict::L2Tier;
 use siv_lang::TypeEnv;
-use siv_process::{EnvPolicy, SubprocessSpec, resolve_program};
+use siv_process::{EnvPolicy, SubprocessError, SubprocessSpec, resolve_program};
 use siv_solver::merger::MergedRule;
 use siv_store::{StoreError, fingerprint_package_dir, sha256_hex};
 use std::collections::BTreeMap;
@@ -60,6 +61,8 @@ pub enum CertificationError {
     },
     #[error("could not fingerprint Back-end package: {0}")]
     Fingerprint(#[from] StoreError),
+    #[error("could not resolve Back-end executable: {0}")]
+    Program(#[from] SubprocessError),
     #[error("could not serialize certification data: {0}")]
     Json(#[from] serde_json::Error),
     #[error("tier '{0}' cannot be persisted as a certification artifact")]
@@ -143,6 +146,16 @@ impl CertificationInputs {
         subject: RuleSubject<'_>,
         env: &TypeEnv,
     ) -> Result<Self, CertificationError> {
+        Self::compute_in(backend_dir, manifest, subject, env, None)
+    }
+
+    fn compute_in(
+        backend_dir: &Path,
+        manifest: &BackendManifest,
+        subject: RuleSubject<'_>,
+        env: &TypeEnv,
+        environment: Option<&FormalEnvironment<'_>>,
+    ) -> Result<Self, CertificationError> {
         let metamodels: &[String] = match subject {
             RuleSubject::Formal(r) => &r.metamodels,
             RuleSubject::Opaque { metamodels, .. } => metamodels,
@@ -172,7 +185,7 @@ impl CertificationInputs {
             rule: subject.name().to_string(),
             rule_kind,
             backend_id: manifest.id.clone(),
-            backend_fingerprint: backend_fingerprint(backend_dir, manifest)?,
+            backend_fingerprint: backend_fingerprint(backend_dir, manifest, environment)?,
             rule_digest,
             schema_digest,
             params,
@@ -247,7 +260,21 @@ pub fn metamodel_schema_digest(env: &TypeEnv, metamodels: &[String]) -> String {
 fn backend_fingerprint(
     backend_dir: &Path,
     manifest: &BackendManifest,
+    environment: Option<&FormalEnvironment<'_>>,
 ) -> Result<String, CertificationError> {
+    if let (Some(environment), BackendExecution::Formal { command }) =
+        (environment, &manifest.execution)
+        && let Some((program, args)) = command.split_first()
+    {
+        let referenced: Vec<_> =
+            std::iter::once(environment.resolve_verifier_program(backend_dir, program)?)
+                .chain(
+                    args.iter()
+                        .filter_map(|arg| environment.verifier_file(backend_dir, arg)),
+                )
+                .collect();
+        return Ok(fingerprint_package_dir(backend_dir, &referenced)?);
+    }
     backend_fingerprint_with_env(backend_dir, manifest, &EnvPolicy::default())
 }
 
@@ -410,21 +437,33 @@ pub fn resolve_backend_tier(
     subject: RuleSubject<'_>,
     env: &TypeEnv,
 ) -> TierResolution {
+    resolve_backend_tier_in(project_root, backend_dir, manifest, subject, env, None)
+}
+
+pub(crate) fn resolve_backend_tier_in(
+    project_root: &Path,
+    backend_dir: &Path,
+    manifest: &BackendManifest,
+    subject: RuleSubject<'_>,
+    env: &TypeEnv,
+    environment: Option<&FormalEnvironment<'_>>,
+) -> TierResolution {
     if matches!(manifest.execution, BackendExecution::Declarative) {
         return TierResolution {
             tier: L2Tier::DeclarativeExact,
             warning: None,
         };
     }
-    let inputs = match CertificationInputs::compute(backend_dir, manifest, subject, env) {
-        Ok(i) => i,
-        Err(e) => {
-            return TierResolution::uncertified(Some(format!(
-                "cannot compute L2 certification key for Back-end '{}': {e}",
-                manifest.id
-            )));
-        }
-    };
+    let inputs =
+        match CertificationInputs::compute_in(backend_dir, manifest, subject, env, environment) {
+            Ok(i) => i,
+            Err(e) => {
+                return TierResolution::uncertified(Some(format!(
+                    "cannot compute L2 certification key for Back-end '{}': {e}",
+                    manifest.id
+                )));
+            }
+        };
     let key = inputs.key();
     let path = artifact_path(project_root, &key);
     let raw = match fs::read_to_string(&path) {

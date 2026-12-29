@@ -6,7 +6,7 @@ use siv_ir::verdict::{
     BackendVerdict, ErrorDetail, ErrorKind, Finding, L2Tier, Regime, VerdictStatus,
 };
 use siv_lang::typecheck::Ty;
-use siv_solver::merger::{AppliedException, MergedModel, MergedRule};
+use siv_solver::merger::{MergedModel, MergedRule};
 use std::collections::{BTreeMap, HashMap};
 
 mod graph;
@@ -189,35 +189,68 @@ pub fn eval_declarative_rule(
     rule: &MergedRule,
     summary: &str,
 ) -> Result<BackendVerdict> {
+    let mut evaluation = eval_declarative_evidence(conn, model, rule, summary)?;
+    let mut matches = evaluation.matched.into_iter();
+    evaluation.raw.findings.retain(|_| {
+        matches
+            .next()
+            .expect("one match list per finding")
+            .is_empty()
+    });
+    if evaluation.raw.status == VerdictStatus::Fail && evaluation.raw.findings.is_empty() {
+        evaluation.raw.status = VerdictStatus::Pass;
+    }
+    Ok(evaluation.raw)
+}
+
+/// The unfiltered declarative findings, and the matching scope exceptions for each finding.
+pub(crate) struct DeclarativeEvaluation {
+    pub raw: BackendVerdict,
+    pub matched: Vec<Vec<usize>>,
+    pub raw_domain_nonempty: bool,
+    pub enumerable_domain: bool,
+}
+
+pub(crate) fn eval_declarative_evidence(
+    conn: &Connection,
+    model: &MergedModel,
+    rule: &MergedRule,
+    summary: &str,
+) -> Result<DeclarativeEvaluation> {
     register_checked_arithmetic(conn)?;
-    let mut ctx = SqlCtx {
-        model,
-        next_alias: 0,
-        reach_tables: BTreeMap::new(),
-        cyc_tables: BTreeMap::new(),
-        prep: Vec::new(),
-        seed_all_depth: 0,
-    };
+    let mut ctx = SqlCtx::new(model, "", "");
 
     let sql = ctx.build_violation_query(rule)?;
-    let cov_sql = ctx.build_coverage_query(rule)?;
-    for step in &ctx.prep {
-        match step {
-            Prep::Sql(ddl) => conn.execute_batch(ddl)?,
-            Prep::CyclicNodes { table, rel } => materialize_cyclic_nodes(conn, table, rel)?,
-        }
-    }
+    let coverage = ctx.build_coverage_query(rule)?;
+    let raw_domain_check = if rule.exception_indices.is_empty() {
+        None
+    } else {
+        let domain = ctx.raw_domain(rule)?;
+        Some(format!("SELECT EXISTS ({})", domain.select("1", None)))
+    };
+    ctx.prepare(conn)?;
 
-    let (mut findings, entities_evaluated) =
-        match run_rule_queries(conn, rule, summary, &sql, cov_sql.as_deref()) {
-            Ok(r) => r,
-            Err(e) => {
-                return match overflow_detail(&e) {
-                    Some(detail) => Ok(overflow_verdict(rule, &detail)),
-                    None => Err(e.into()),
-                };
-            }
-        };
+    let queries = || -> rusqlite::Result<_> {
+        let results = run_rule_queries(conn, rule, summary, &sql, coverage.as_deref())?;
+        let raw_domain_nonempty = raw_domain_check
+            .as_deref()
+            .map_or(Ok(false), |sql| conn.query_row(sql, [], |row| row.get(0)))?;
+        Ok((results, raw_domain_nonempty))
+    };
+    let ((mut findings, matched, entities_evaluated), raw_domain_nonempty) = match queries() {
+        Ok(r) => r,
+        Err(e) => {
+            return match overflow_detail(&e) {
+                Some(detail) => Ok(DeclarativeEvaluation {
+                    raw: overflow_verdict(rule, &detail),
+                    matched: Vec::new(),
+                    raw_domain_nonempty: false,
+                    enumerable_domain: !rule.for_vars.is_empty(),
+                }),
+                None => Err(e.into()),
+            };
+        }
+    };
     if !findings.is_empty() {
         append_cycle_witnesses(conn, rule, &mut findings)?;
     }
@@ -228,85 +261,95 @@ pub fn eval_declarative_rule(
         VerdictStatus::Fail
     };
 
-    Ok(BackendVerdict {
-        backend_id: format!("declarative:{}", rule.name),
-        rule: rule.name.clone(),
-        regime: Regime::ExactStatic,
-        l2_tier: L2Tier::DeclarativeExact,
-        status,
-        blocking_no_evidence: false,
-        findings,
-        error: None,
-        blind_spots: Vec::new(),
-        entities_evaluated,
+    Ok(DeclarativeEvaluation {
+        raw: BackendVerdict {
+            backend_id: format!("declarative:{}", rule.name),
+            rule: rule.name.clone(),
+            regime: Regime::ExactStatic,
+            l2_tier: L2Tier::DeclarativeExact,
+            status,
+            blocking_no_evidence: false,
+            findings,
+            error: None,
+            blind_spots: Vec::new(),
+            entities_evaluated,
+        },
+        matched,
+        raw_domain_nonempty,
+        enumerable_domain: !rule.for_vars.is_empty(),
     })
 }
 
-/// Runs the violation query and the coverage query; any SQL failure is returned unclassified.
+type RuleQueryResult = (Vec<Finding>, Vec<Vec<usize>>, Option<usize>);
+
+/// Runs both queries. Each matching condition is selected independently for each raw violation.
 fn run_rule_queries(
     conn: &Connection,
     rule: &MergedRule,
     summary: &str,
     sql: &str,
-    cov_sql: Option<&str>,
-) -> rusqlite::Result<(Vec<Finding>, Option<usize>)> {
+    coverage: Option<&str>,
+) -> rusqlite::Result<RuleQueryResult> {
     let mut stmt = conn.prepare(sql)?;
-    // Columns: one id per top-level `for` variable (none for a global rule, which selects the
-    // `__system__` marker instead), then the first entity's `source_file` and `line`.
     let arity = rule.for_vars.len().max(1);
     let rows = stmt.query_map([], |row| {
         let ids = (0..arity)
             .map(|i| row.get::<_, String>(i))
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut matched = Vec::new();
+        for (i, &index) in rule.exception_indices.iter().enumerate() {
+            if row.get::<_, bool>(arity + 2 + i)? {
+                matched.push(index);
+            }
+        }
         Ok((
             ids,
             row.get::<_, String>(arity)?,
             row.get::<_, i64>(arity + 1)?.max(0) as usize,
+            matched,
         ))
     })?;
 
     let mut findings = Vec::new();
-    for r in rows {
-        let (mut ids, source_file, line) = r?;
+    let mut exceptions = Vec::new();
+    for row in rows {
+        let (ids, source_file, line, matched) = row?;
         let entity_id = ids[0].clone();
-        let (message, tuple) = if rule.for_vars.is_empty() {
-            (
-                format!("{summary} (violating entity: {entity_id})"),
-                Vec::new(),
-            )
-        } else if ids.len() == 1 {
-            (
-                format!("{summary} (violating entity: {entity_id})"),
-                std::mem::take(&mut ids),
-            )
+        let message = if ids.len() <= 1 {
+            format!("{summary} (violating entity: {entity_id})")
         } else {
-            (
-                format!(
-                    "{summary} (violating entity: {entity_id}; tuple: {})",
-                    ids.join(", ")
-                ),
-                std::mem::take(&mut ids),
+            format!(
+                "{summary} (violating entity: {entity_id}; tuple: {})",
+                ids.join(", ")
             )
         };
         findings.push(Finding {
             rule: rule.name.clone(),
             entity_id,
-            tuple,
+            tuple: if rule.for_vars.is_empty() {
+                Vec::new()
+            } else {
+                ids
+            },
             fingerprint: String::new(),
             message,
             source_file,
             line,
         });
+        exceptions.push(matched);
     }
 
-    let entities_evaluated = match cov_sql {
-        Some(q) => {
-            let n: i64 = conn.query_row(q, [], |row| row.get(0))?;
-            Some(n.max(0) as usize)
-        }
+    let entities_evaluated = match coverage {
+        Some(query) => Some(conn.query_row(query, [], read_count)?),
         None => None,
     };
-    Ok((findings, entities_evaluated))
+    Ok((findings, exceptions, entities_evaluated))
+}
+
+/// SQLite returns COUNT(*) as a signed 64-bit integer.
+pub(crate) fn read_count(row: &rusqlite::Row<'_>) -> rusqlite::Result<usize> {
+    let count: i64 = row.get(0)?;
+    usize::try_from(count).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, count))
 }
 
 /// Work to do before the rule's queries run, in order.
@@ -323,6 +366,8 @@ type ReachKey = (String, Option<String>, Option<String>);
 
 struct SqlCtx<'a> {
     model: &'a MergedModel,
+    schema: &'static str,
+    prefix: &'static str,
     next_alias: usize,
     reach_tables: BTreeMap<ReachKey, String>,
     cyc_tables: BTreeMap<String, String>,
@@ -334,9 +379,10 @@ struct SqlCtx<'a> {
 }
 
 /// Loads the edges of relation `rel` and returns the graph over them.
-fn load_graph(conn: &Connection, rel: &str) -> rusqlite::Result<graph::Graph> {
-    let mut stmt =
-        conn.prepare_cached("SELECT from_id, to_id FROM mm_rels WHERE canonical_rel = ?1")?;
+fn load_graph(conn: &Connection, schema: &str, rel: &str) -> rusqlite::Result<graph::Graph> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT from_id, to_id FROM {schema}mm_rels WHERE canonical_rel = ?1"
+    ))?;
     let edges = stmt
         .query_map([rel], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
@@ -347,8 +393,13 @@ fn load_graph(conn: &Connection, rel: &str) -> rusqlite::Result<graph::Graph> {
 
 /// Creates temp table `table(id)` holding every node of `rel` that lies on a directed cycle
 /// (self-loops included): exactly the `x` with `reaches(x, x, via: rel)`.
-fn materialize_cyclic_nodes(conn: &Connection, table: &str, rel: &str) -> rusqlite::Result<()> {
-    let g = load_graph(conn, rel)?;
+fn materialize_cyclic_nodes(
+    conn: &Connection,
+    schema: &str,
+    table: &str,
+    rel: &str,
+) -> rusqlite::Result<()> {
+    let g = load_graph(conn, schema, rel)?;
     let cyclic = g.cyclic_nodes();
     conn.execute_batch(&format!(
         "DROP TABLE IF EXISTS temp.{table}; \
@@ -428,7 +479,7 @@ fn append_cycle_witnesses(
     acyclic.dedup();
     let mut witnesses = Vec::new();
     for (rel, ty) in &acyclic {
-        let g = load_graph(conn, rel)?;
+        let g = load_graph(conn, "", rel)?;
         let cyclic = g.cyclic_nodes();
         let mut members = conn.prepare_cached(
             "SELECT 1 FROM mm_members WHERE canonical_type = ?1 AND entity_id = ?2",
@@ -452,208 +503,251 @@ fn append_cycle_witnesses(
     Ok(())
 }
 
+/// One row per ordered top-level tuple satisfying the rule's guard.
+/// A global rule has no enumerable coverage domain.
+pub(crate) struct CoverageDomain {
+    pub(crate) ids: Vec<String>,
+    tables: Vec<String>,
+    conditions: Vec<String>,
+}
+
+impl CoverageDomain {
+    pub(crate) fn select(&self, columns: &str, filter: Option<String>) -> String {
+        let from = if self.tables.is_empty() {
+            String::new()
+        } else {
+            format!(" FROM {}", self.tables.join(" CROSS JOIN "))
+        };
+        let mut conditions = self.conditions.clone();
+        conditions.extend(filter);
+        let qualified = if conditions.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", conditions.join(" AND "))
+        };
+        format!("SELECT {columns}{from}{qualified}")
+    }
+}
+
+pub(crate) fn coverage_domain(
+    conn: &Connection,
+    model: &MergedModel,
+    rule: &MergedRule,
+    schema: &'static str,
+    prefix: &'static str,
+) -> Result<CoverageDomain> {
+    let mut ctx = SqlCtx::new(model, schema, prefix);
+    let domain = ctx.raw_domain(rule)?;
+    ctx.prepare(conn)?;
+    Ok(domain)
+}
+
+type TupleBindings = (
+    CoverageDomain,
+    HashMap<String, String>,
+    HashMap<String, String>,
+);
+
 impl<'a> SqlCtx<'a> {
+    fn new(model: &'a MergedModel, schema: &'static str, prefix: &'static str) -> Self {
+        Self {
+            model,
+            schema,
+            prefix,
+            next_alias: 0,
+            reach_tables: BTreeMap::new(),
+            cyc_tables: BTreeMap::new(),
+            prep: Vec::new(),
+            seed_all_depth: 0,
+        }
+    }
+
+    fn prepare(&self, conn: &Connection) -> Result<()> {
+        for step in &self.prep {
+            match step {
+                Prep::Sql(ddl) => conn.execute_batch(ddl)?,
+                Prep::CyclicNodes { table, rel } => {
+                    materialize_cyclic_nodes(conn, self.schema, table, rel)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn fresh(&mut self, prefix: &str) -> String {
         let id = self.next_alias;
         self.next_alias += 1;
-        format!("{prefix}_{id}")
+        format!("{}{prefix}_{id}", self.prefix)
     }
 
-    /// Counts the rule's actual evaluation domain: tuples over leading `Forall` quantifiers that
-    /// are not exempted and satisfy any `when` guard. For bare invariants with no top-level
-    /// `Forall` (e.g. `assert not exists ...`), returns `None` (unknown coverage) so
-    /// `--strict-coverage` fails closed instead of reporting a misleading metamodel union count.
+    fn domains_of(&mut self, vars: &[(String, String)]) -> TupleBindings {
+        let mut columns = HashMap::new();
+        let mut types = HashMap::new();
+        let mut domain = CoverageDomain {
+            ids: Vec::new(),
+            tables: Vec::new(),
+            conditions: Vec::new(),
+        };
+        for (var, ty) in vars {
+            let alias = self.fresh("m");
+            let id = format!("{alias}.entity_id");
+            domain
+                .tables
+                .push(format!("{}mm_members {alias}", self.schema));
+            domain
+                .conditions
+                .push(format!("{alias}.canonical_type = {}", sql_str(ty)));
+            domain.ids.push(id.clone());
+            columns.insert(var.clone(), id);
+            types.insert(var.clone(), ty.clone());
+        }
+        (domain, columns, types)
+    }
+
+    fn raw_domain(&mut self, rule: &MergedRule) -> Result<CoverageDomain> {
+        let (mut domain, cols, types) = self.domains_of(&rule.for_vars);
+        self.add_when_guard(rule, &mut domain, &cols, &types)?;
+        Ok(domain)
+    }
+
+    fn add_when_guard(
+        &mut self,
+        rule: &MergedRule,
+        domain: &mut CoverageDomain,
+        var_cols: &HashMap<String, String>,
+        var_types: &HashMap<String, String>,
+    ) -> Result<()> {
+        if let Some(when) = &rule.when_guard {
+            let sql = self.lower_formula(when, var_cols, var_types)?;
+            domain.conditions.push(format!("COALESCE(({sql}), 0) != 0"));
+        }
+        Ok(())
+    }
+
+    fn exception_conditions(
+        &mut self,
+        rule: &MergedRule,
+        var_cols: &HashMap<String, String>,
+        var_types: &HashMap<String, String>,
+    ) -> Result<Vec<String>> {
+        let mut conditions = Vec::with_capacity(rule.exception_indices.len());
+        for &idx in &rule.exception_indices {
+            let exc = &self.model.exceptions[idx];
+            let Some(col) = var_cols.get(&exc.target_var) else {
+                conditions.push("0".to_string());
+                continue;
+            };
+            let bc_check = format!(
+                "EXISTS (SELECT 1 FROM {}mm_bound_classes bc WHERE bc.bc_id = {} AND bc.entity_id = {col})",
+                self.schema,
+                sql_str(&exc.bound_class_id)
+            );
+            if let Some(when) = &exc.when_guard {
+                let mut exc_types = var_types.clone();
+                if let Some(bc) = self
+                    .model
+                    .bound_classes
+                    .iter()
+                    .find(|b| b.id == exc.bound_class_id)
+                    && let Some(ty) = bc.targets.first()
+                {
+                    exc_types.insert(exc.target_var.clone(), ty.clone());
+                }
+                self.seed_all_depth += 1;
+                let guard = self.lower_formula(when, var_cols, &exc_types);
+                self.seed_all_depth -= 1;
+                // Only evaluate the guard on members of its binding. The guard is typechecked
+                // against this binding, and an arithmetic function in it can fail.
+                conditions.push(format!(
+                    "CASE WHEN {bc_check} THEN (COALESCE(({}), 0) != 0) ELSE 0 END",
+                    guard?
+                ));
+            } else {
+                conditions.push(bc_check);
+            }
+        }
+        Ok(conditions)
+    }
+
+    /// Ordinary coverage retains the existing counts, including existential witnesses and
+    /// subtraction of typed scopes. Comparison coverage uses the ordered raw identity instead.
     fn build_coverage_query(&mut self, rule: &MergedRule) -> Result<Option<String>> {
         let mut inner = &rule.formula;
-        let mut peeled = Vec::new();
+        let mut vars = Vec::new();
         while let CoreFormula::Forall { var, ty, body } = inner {
-            peeled.push((var.clone(), ty.clone()));
+            vars.push((var.clone(), ty.clone()));
             inner = body.as_ref();
         }
 
-        if peeled.is_empty() {
-            // Top-level unnegated existential (`assert exists x: T where P`): count matching witnesses
-            let mut ex_inner = &rule.formula;
-            let mut ex_peeled = Vec::new();
-            while let CoreFormula::Exists { var, ty, body } = ex_inner {
-                ex_peeled.push((var.clone(), ty.clone()));
-                ex_inner = body.as_ref();
+        if vars.is_empty() {
+            while let CoreFormula::Exists { var, ty, body } = inner {
+                vars.push((var.clone(), ty.clone()));
+                inner = body.as_ref();
             }
-            if ex_peeled.is_empty() {
+            if vars.is_empty() {
                 return Ok(None);
             }
-            let mut var_cols: HashMap<String, String> = HashMap::new();
-            let mut var_types: HashMap<String, String> = HashMap::new();
-            let mut from_parts = Vec::new();
-            let mut where_parts = Vec::new();
-            for (vname, vty) in &ex_peeled {
-                let alias = self.fresh("em");
-                from_parts.push(format!("mm_members {alias}"));
-                where_parts.push(format!("{alias}.canonical_type = {}", sql_str(vty)));
-                var_cols.insert(vname.clone(), format!("{alias}.entity_id"));
-                var_types.insert(vname.clone(), vty.clone());
-            }
-            let body_sql = self.lower_formula(ex_inner, &var_cols, &var_types)?;
-            where_parts.push(format!("(COALESCE(({body_sql}), 0) != 0)"));
-            return Ok(Some(format!(
-                "SELECT COUNT(*) FROM {} WHERE {}",
-                from_parts.join(" CROSS JOIN "),
-                where_parts.join(" AND ")
-            )));
+            let (mut domain, cols, types) = self.domains_of(&vars);
+            let predicate = self.lower_formula(inner, &cols, &types)?;
+            domain
+                .conditions
+                .push(format!("COALESCE(({predicate}), 0) != 0"));
+            return Ok(Some(domain.select("COUNT(*)", None)));
         }
 
-        let mut var_cols: HashMap<String, String> = HashMap::new();
-        let mut var_types: HashMap<String, String> = HashMap::new();
-        let mut from_parts = Vec::new();
-        let mut where_parts = Vec::new();
-
-        for (vname, vty) in &peeled {
-            let alias = self.fresh("cm");
-            from_parts.push(format!("mm_members {alias}"));
-            where_parts.push(format!("{alias}.canonical_type = {}", sql_str(vty)));
-            var_cols.insert(vname.clone(), format!("{alias}.entity_id"));
-            var_types.insert(vname.clone(), vty.clone());
-        }
-
-        for &eidx in &rule.exception_indices {
-            let exc: &AppliedException = &self.model.exceptions[eidx];
-            if let Some(col_expr) = var_cols.get(&exc.target_var) {
-                let bc_check = format!(
-                    "EXISTS (SELECT 1 FROM mm_bound_classes bc WHERE bc.bc_id = {} AND bc.entity_id = {col_expr})",
-                    sql_str(&exc.bound_class_id)
-                );
-                let exc_cond = if let Some(ref w) = exc.when_guard {
-                    let mut exc_vtypes = var_types.clone();
-                    if let Some(bc) = self
-                        .model
-                        .bound_classes
-                        .iter()
-                        .find(|b| b.id == exc.bound_class_id)
-                        && let Some(t0) = bc.targets.first()
-                    {
-                        exc_vtypes.insert(exc.target_var.clone(), t0.clone());
-                    }
-                    self.seed_all_depth += 1;
-                    let wsql = self.lower_formula(w, &var_cols, &exc_vtypes);
-                    self.seed_all_depth -= 1;
-                    let wsql = wsql?;
-                    format!("({bc_check} AND ({wsql}))")
-                } else {
-                    bc_check
-                };
-                where_parts.push(format!("NOT ({exc_cond})"));
-            }
-        }
-
-        if let Some(ref w) = rule.when_guard {
-            let wsql = self.lower_formula(w, &var_cols, &var_types)?;
-            where_parts.push(format!("(COALESCE(({wsql}), 0) != 0)"));
-        }
-
-        Ok(Some(format!(
-            "SELECT COUNT(*) FROM {} WHERE {}",
-            from_parts.join(" CROSS JOIN "),
-            where_parts.join(" AND ")
-        )))
+        let (mut domain, cols, types) = self.domains_of(&vars);
+        domain.conditions.extend(
+            self.exception_conditions(rule, &cols, &types)?
+                .into_iter()
+                .map(|cond| format!("NOT ({cond})")),
+        );
+        self.add_when_guard(rule, &mut domain, &cols, &types)?;
+        Ok(Some(domain.select("COUNT(*)", None)))
     }
 
     fn build_violation_query(&mut self, rule: &MergedRule) -> Result<String> {
-        // Peel top-level `Forall`s matching `rule.for_vars` so we select concrete violating entities
         let mut inner = &rule.formula;
-        let mut peeled = Vec::new();
+        let mut vars = Vec::new();
         for _ in 0..rule.for_vars.len() {
-            if let CoreFormula::Forall { var, ty, body } = inner {
-                peeled.push((var.clone(), ty.clone()));
-                inner = body.as_ref();
-            } else {
-                break;
-            }
+            let CoreFormula::Forall { var, ty, body } = inner else {
+                return Err(RunnerError::Lowering(format!(
+                    "rule '{}' declares {} top-level `for` variable(s) but its formula quantifies {}; the violating tuple cannot be reported",
+                    rule.name,
+                    rule.for_vars.len(),
+                    vars.len()
+                )));
+            };
+            vars.push((var.clone(), ty.clone()));
+            inner = body.as_ref();
         }
-
-        if peeled.len() != rule.for_vars.len() {
-            return Err(RunnerError::Lowering(format!(
-                "rule '{}' declares {} top-level `for` variable(s) but its formula quantifies {}; \
-                 the violating tuple cannot be reported",
-                rule.name,
-                rule.for_vars.len(),
-                peeled.len()
-            )));
-        }
-
-        let query_body = if peeled.is_empty() {
-            let cond = self.lower_formula(inner, &HashMap::new(), &HashMap::new())?;
-            format!("SELECT '{GLOBAL_ENTITY_ID}', '', 0 WHERE COALESCE(({cond}), 0) = 0")
+        let (mut domain, cols, types) = self.domains_of(&vars);
+        let inner_sql = self.lower_formula(inner, &cols, &types)?;
+        let exceptions = self.exception_conditions(rule, &cols, &types)?;
+        let mut selected = domain.ids.clone();
+        if let Some(first) = domain.ids.first() {
+            let alias = self.fresh("e");
+            let table = domain.tables.last_mut().expect("one source per variable");
+            table.push_str(&format!(
+                " LEFT JOIN {}mm_entities {alias} ON {alias}.id = {first}",
+                self.schema
+            ));
+            selected.push(format!("COALESCE({alias}.source_file, '')"));
+            selected.push(format!("COALESCE({alias}.line, 0)"));
         } else {
-            let mut var_cols: HashMap<String, String> = HashMap::new();
-            let mut var_types: HashMap<String, String> = HashMap::new();
-            let mut from_parts = Vec::new();
-            let mut where_parts = Vec::new();
-            let mut first_alias = String::new();
-
-            for (idx, (vname, vty)) in peeled.iter().enumerate() {
-                let alias = self.fresh("m");
-                if idx == 0 {
-                    first_alias = alias.clone();
-                }
-                from_parts.push(format!("mm_members {alias}"));
-                where_parts.push(format!("{alias}.canonical_type = {}", sql_str(vty)));
-                var_cols.insert(vname.clone(), format!("{alias}.entity_id"));
-                var_types.insert(vname.clone(), vty.clone());
-            }
-
-            // Apply attached typed exceptions (`exceptions.siv`)
-            for &eidx in &rule.exception_indices {
-                let exc: &AppliedException = &self.model.exceptions[eidx];
-                if let Some(col_expr) = var_cols.get(&exc.target_var) {
-                    let bc_check = format!(
-                        "EXISTS (SELECT 1 FROM mm_bound_classes bc WHERE bc.bc_id = {} AND bc.entity_id = {col_expr})",
-                        sql_str(&exc.bound_class_id)
-                    );
-                    let exc_cond = if let Some(ref w) = exc.when_guard {
-                        let mut exc_vtypes = var_types.clone();
-                        if let Some(bc) = self
-                            .model
-                            .bound_classes
-                            .iter()
-                            .find(|b| b.id == exc.bound_class_id)
-                            && let Some(t0) = bc.targets.first()
-                        {
-                            exc_vtypes.insert(exc.target_var.clone(), t0.clone());
-                        }
-                        self.seed_all_depth += 1;
-                        let wsql = self.lower_formula(w, &var_cols, &exc_vtypes);
-                        self.seed_all_depth -= 1;
-                        let wsql = wsql?;
-                        format!("({bc_check} AND ({wsql}))")
-                    } else {
-                        bc_check
-                    };
-                    where_parts.push(format!("NOT ({exc_cond})"));
-                }
-            }
-
-            let inner_sql = self.lower_formula(inner, &var_cols, &var_types)?;
-            where_parts.push(format!("COALESCE(({inner_sql}), 0) = 0"));
-
-            // One row per violating tuple: the ids of ALL top-level `for` variables, in
-            // declaration order (ADR-013), plus the first entity's location. Ordered so the
-            // report (and every fingerprint-derived file) is deterministic.
-            let ent_alias = self.fresh("e");
-            let id_cols: Vec<String> = peeled.iter().map(|(v, _)| var_cols[v].clone()).collect();
-            let ordinals: Vec<String> = (1..=id_cols.len()).map(|i| i.to_string()).collect();
-            format!(
-                "SELECT DISTINCT {}, COALESCE({ent_alias}.source_file, ''), COALESCE({ent_alias}.line, 0) \
-                 FROM {} \
-                 LEFT JOIN mm_entities {ent_alias} ON {ent_alias}.id = {first_alias}.entity_id \
-                 WHERE {} ORDER BY {}",
-                id_cols.join(", "),
-                from_parts.join(" CROSS JOIN "),
-                where_parts.join(" AND "),
-                ordinals.join(", ")
-            )
-        };
-
-        Ok(query_body)
+            selected.extend([sql_str(GLOBAL_ENTITY_ID), "''".into(), "0".into()]);
+        }
+        selected.extend(
+            exceptions
+                .into_iter()
+                .map(|condition| format!("({condition})")),
+        );
+        let filter = format!("COALESCE(({inner_sql}), 0) = 0");
+        let mut sql = domain.select(&selected.join(", "), Some(filter));
+        if !domain.ids.is_empty() {
+            let ordinals: Vec<_> = (1..=domain.ids.len()).map(|i| i.to_string()).collect();
+            sql.push_str(&format!(" ORDER BY {}", ordinals.join(", ")));
+        }
+        Ok(sql)
     }
 
     fn lower_formula(
@@ -662,6 +756,7 @@ impl<'a> SqlCtx<'a> {
         var_cols: &HashMap<String, String>,
         var_types: &HashMap<String, String>,
     ) -> Result<String> {
+        let schema = self.schema;
         match f {
             CoreFormula::BoolLit(b) => Ok(if *b { "1=1" } else { "1=0" }.to_string()),
             CoreFormula::Not(inner) => {
@@ -730,7 +825,7 @@ impl<'a> SqlCtx<'a> {
                         rest.join(" AND ")
                     };
                     return Ok(format!(
-                        "EXISTS (SELECT 1 FROM mm_rels {ra} CROSS JOIN mm_members {alias} \
+                        "EXISTS (SELECT 1 FROM {schema}mm_rels {ra} CROSS JOIN {schema}mm_members {alias} \
                          ON {alias}.canonical_type = {} AND {alias}.entity_id = {ra}.{new_side} \
                          WHERE {ra}.canonical_rel = {} AND {ra}.{bound_side} = {} AND ({rest}))",
                         sql_str(ty),
@@ -740,7 +835,7 @@ impl<'a> SqlCtx<'a> {
                 }
                 let bsql = self.lower_formula(body, &next_cols, &next_types)?;
                 Ok(format!(
-                    "EXISTS (SELECT 1 FROM mm_members {alias} WHERE {alias}.canonical_type = {} AND ({bsql}))",
+                    "EXISTS (SELECT 1 FROM {schema}mm_members {alias} WHERE {alias}.canonical_type = {} AND ({bsql}))",
                     sql_str(ty)
                 ))
             }
@@ -752,7 +847,7 @@ impl<'a> SqlCtx<'a> {
                 next_types.insert(var.clone(), ty.clone());
                 let bsql = self.lower_formula(body, &next_cols, &next_types)?;
                 Ok(format!(
-                    "NOT EXISTS (SELECT 1 FROM mm_members {alias} WHERE {alias}.canonical_type = {} AND (COALESCE(({bsql}), 0) = 0))",
+                    "NOT EXISTS (SELECT 1 FROM {schema}mm_members {alias} WHERE {alias}.canonical_type = {} AND (COALESCE(({bsql}), 0) = 0))",
                     sql_str(ty)
                 ))
             }
@@ -772,7 +867,7 @@ impl<'a> SqlCtx<'a> {
                 })?;
                 let ra = self.fresh("r");
                 Ok(format!(
-                    "EXISTS (SELECT 1 FROM mm_rels {ra} WHERE {ra}.canonical_rel = {} AND {ra}.from_id = {from_col} AND {ra}.to_id = {to_col})",
+                    "EXISTS (SELECT 1 FROM {schema}mm_rels {ra} WHERE {ra}.canonical_rel = {} AND {ra}.from_id = {from_col} AND {ra}.to_id = {to_col})",
                     sql_str(name)
                 ))
             }
@@ -818,7 +913,7 @@ impl<'a> SqlCtx<'a> {
                 let aa = self.fresh("h");
                 let val_col = self.resolve_attr_sql_col(var_types.get(var), field);
                 Ok(format!(
-                    "EXISTS (SELECT 1 FROM mm_attrs {aa} WHERE {aa}.entity_id = {col} AND {aa}.attr_name = {} AND {aa}.{val_col} IS NOT NULL)",
+                    "EXISTS (SELECT 1 FROM {schema}mm_attrs {aa} WHERE {aa}.entity_id = {col} AND {aa}.attr_name = {} AND {aa}.{val_col} IS NOT NULL)",
                     sql_str(field)
                 ))
             }
@@ -864,6 +959,7 @@ impl<'a> SqlCtx<'a> {
         var_cols: &HashMap<String, String>,
         var_types: &HashMap<String, String>,
     ) -> Result<String> {
+        let schema = self.schema;
         match t {
             CoreTerm::Attr { var, field } => {
                 let col = var_cols.get(var).ok_or_else(|| {
@@ -873,7 +969,7 @@ impl<'a> SqlCtx<'a> {
                 // Determine expected column (`val_int`, `val_bool`, `val_text`) from metamodel field type
                 let val_col = self.resolve_attr_sql_col(var_types.get(var), field);
                 Ok(format!(
-                    "(SELECT {aa}.{val_col} FROM mm_attrs {aa} WHERE {aa}.entity_id = {col} AND {aa}.attr_name = {})",
+                    "(SELECT {aa}.{val_col} FROM {schema}mm_attrs {aa} WHERE {aa}.entity_id = {col} AND {aa}.attr_name = {})",
                     sql_str(field)
                 ))
             }
@@ -915,7 +1011,7 @@ impl<'a> SqlCtx<'a> {
                     None => String::new(),
                 };
                 Ok(format!(
-                    "(SELECT COUNT(*) FROM mm_members {alias} WHERE {alias}.canonical_type = {}{extra})",
+                    "(SELECT COUNT(*) FROM {schema}mm_members {alias} WHERE {alias}.canonical_type = {}{extra})",
                     sql_str(ty)
                 ))
             }
@@ -944,7 +1040,7 @@ impl<'a> SqlCtx<'a> {
                     AggKind::Max => "COALESCE(MAX",
                 };
                 Ok(format!(
-                    "(SELECT {fn_name}({val_sql}), 0) FROM mm_members {alias} WHERE {alias}.canonical_type = {}{extra})",
+                    "(SELECT {fn_name}({val_sql}), 0) FROM {schema}mm_members {alias} WHERE {alias}.canonical_type = {}{extra})",
                     sql_str(ty)
                 ))
             }
@@ -980,7 +1076,7 @@ impl<'a> SqlCtx<'a> {
         if let Some(t) = self.cyc_tables.get(via) {
             return t.clone();
         }
-        let table = format!("mm_cyc_{}", self.cyc_tables.len());
+        let table = format!("{}mm_cyc_{}", self.prefix, self.cyc_tables.len());
         self.cyc_tables.insert(via.to_string(), table.clone());
         self.prep.push(Prep::CyclicNodes {
             table: table.clone(),
@@ -1009,16 +1105,19 @@ impl<'a> SqlCtx<'a> {
             return name.clone();
         }
         let idx = self.reach_tables.len();
-        let tbl = format!("mm_reach_{idx}");
+        let schema = self.schema;
+        let tbl = format!("{}mm_reach_{idx}", self.prefix);
         let cte_name = format!("{tbl}_cte");
         let rel = sql_str(via);
         let base = match &key.2 {
             Some(ty) => format!(
-                "SELECT e.from_id, e.to_id FROM mm_members s CROSS JOIN mm_rels e \
+                "SELECT e.from_id, e.to_id FROM {schema}mm_members s CROSS JOIN {schema}mm_rels e \
                  ON e.canonical_rel = {rel} AND e.from_id = s.entity_id WHERE s.canonical_type = {}",
                 sql_str(ty)
             ),
-            None => format!("SELECT from_id, to_id FROM mm_rels WHERE canonical_rel = {rel}"),
+            None => {
+                format!("SELECT from_id, to_id FROM {schema}mm_rels WHERE canonical_rel = {rel}")
+            }
         };
         // With `avoiding`, pre-filter the step edges (excluding edges out of `avoiding` nodes)
         // into an indexed temp table BEFORE the recursive CTE so SQLite never flips the recursive
@@ -1026,14 +1125,14 @@ impl<'a> SqlCtx<'a> {
         // `mm_rels` index directly.
         let (step_ddl, step_tbl, step_filter) = match avoiding {
             Some(av) => {
-                let step = format!("mm_step_{idx}");
+                let step = format!("{}mm_step_{idx}", self.prefix);
                 (
                     format!(
                         "DROP TABLE IF EXISTS temp.{step}; \
                          CREATE TEMP TABLE {step} (from_id TEXT NOT NULL, to_id TEXT NOT NULL, PRIMARY KEY (from_id, to_id)) WITHOUT ROWID; \
                          INSERT OR IGNORE INTO temp.{step} (from_id, to_id) \
-                         SELECT from_id, to_id FROM mm_rels WHERE canonical_rel = {rel} \
-                         AND NOT EXISTS (SELECT 1 FROM mm_members av WHERE av.canonical_type = {} AND av.entity_id = from_id); ",
+                         SELECT from_id, to_id FROM {schema}mm_rels WHERE canonical_rel = {rel} \
+                         AND NOT EXISTS (SELECT 1 FROM {schema}mm_members av WHERE av.canonical_type = {} AND av.entity_id = from_id); ",
                         sql_str(av)
                     ),
                     format!("temp.{step}"),
@@ -1043,7 +1142,7 @@ impl<'a> SqlCtx<'a> {
             // `mm_rels` holds every relation: restrict the step to this one.
             None => (
                 String::new(),
-                "mm_rels".to_string(),
+                format!("{schema}mm_rels"),
                 format!(" AND e.canonical_rel = {rel}"),
             ),
         };
@@ -1153,14 +1252,7 @@ mod tests {
         let file = siv_lang::parse_file("t.siv", &src).unwrap();
         let env = siv_lang::typecheck_files(std::slice::from_ref(&file)).unwrap();
         let merged = siv_solver::merge_l0_package(&env, &[file]).unwrap();
-        let mut ctx = SqlCtx {
-            model: &merged,
-            next_alias: 0,
-            reach_tables: BTreeMap::new(),
-            cyc_tables: BTreeMap::new(),
-            prep: Vec::new(),
-            seed_all_depth: 0,
-        };
+        let mut ctx = SqlCtx::new(&merged, "", "");
         ctx.build_violation_query(&merged.rules[0]).unwrap()
     }
 

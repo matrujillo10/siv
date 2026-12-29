@@ -21,7 +21,7 @@
 //!   from `base` down to the target and inside every walked subdirectory. `.gitignore` files are
 //!   honoured even outside a git work tree; `.gitignore` files above `base`, global/user git
 //!   excludes, and `.ignore` files are **not** consulted, so the file set never depends on the
-//!   developer's machine. Directories named `.git`, `.siv`, and `target` below the target are
+//!   developer's machine. Tracked files stay in scope even when ignored. Directories named `.git` and `.siv` below the target are
 //!   never entered (explicitly targeting a path inside one of them still enters it); non-gitignored
 //!   directories such as `venv/` or `node_modules/` remain included unless ignored by `.gitignore`.
 //!   A target directory that is itself matched by a `.gitignore` rule yields no files. Any target
@@ -44,7 +44,7 @@ use std::path::{Component, Path, PathBuf};
 
 /// Directory names never entered below a target while walking `per_file` scopes (which also
 /// honour `.gitignore` from `base` downward; explicitly targeting inside one still enters it).
-const PER_FILE_SKIPPED_DIRS: &[&str] = &[".git", ".siv", "target"];
+const PER_FILE_SKIPPED_DIRS: &[&str] = &[".git", ".siv"];
 
 /// Directory names never entered below a target while walking `directory` scopes (which do not
 /// honour `.gitignore`; explicitly targeting inside `.siv` still enters it).
@@ -447,10 +447,82 @@ pub fn walk_target_files(base: &Path, target: &Path) -> Result<Vec<PathBuf>> {
     // from `walk_target` using an explicit `.gitignore` stack rooted at `base` so root and
     // intermediate `.gitignore` files (never above `base`) apply uniformly alongside `.gitignore`
     // files inside `walk_target` and its subdirectories, while preserving logical symlink aliases.
-    if checked.saw_symlink || !walk_target.starts_with(base) {
-        return walk_symlinked_target_with_gitignore(base, &walk_target, &checked.canon_root);
+    let mut files = if checked.saw_symlink || !walk_target.starts_with(base) {
+        walk_symlinked_target_with_gitignore(base, &walk_target, &checked.canon_root)?
+    } else {
+        walk_regular_target_with_gitignore(base, &walk_target, &checked.canon_root)?
+    };
+    // A tracked path can lie beneath an ignored directory. Consult the index
+    // separately, retaining only existing, contained files in the selected subtree.
+    let logical = walk_target.strip_prefix(base).ok();
+    let physical = checked.canon_target.strip_prefix(&checked.canon_root).ok();
+    if base
+        .ancestors()
+        .any(|d| d.join(".git/HEAD").is_file() || d.join(".git").is_file())
+    {
+        let io = |source| StoreError::Io {
+            path: base.into(),
+            source,
+        };
+        let mut git = std::process::Command::new("git");
+        git.current_dir(base)
+            .args(["ls-files", "--cached", "-z", "--", "."]);
+        // A Git hook can point at another worktree, index, or object store.
+        // Discover the repository from the selected project directory.
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") {
+                git.env_remove(name);
+            }
+        }
+        let output = git.output().map_err(io)?;
+        if !output.status.success() {
+            return Err(io(std::io::Error::other(
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            )));
+        }
+        for raw in output.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+            #[cfg(unix)]
+            let rel = {
+                use std::os::unix::ffi::OsStrExt;
+                Path::new(std::ffi::OsStr::from_bytes(raw))
+            };
+            #[cfg(not(unix))]
+            let rel =
+                Path::new(std::str::from_utf8(raw).map_err(|e| io(std::io::Error::other(e)))?);
+            let relative = |prefix| rel.strip_prefix(prefix).ok();
+            let Some(subpath) = logical
+                .and_then(relative)
+                .or_else(|| physical.and_then(relative))
+            else {
+                continue;
+            };
+            let path = walk_target.join(subpath);
+            if subpath
+                .components()
+                .any(|c| c.as_os_str() == ".siv" || c.as_os_str() == ".git")
+            {
+                continue;
+            }
+            if path.is_file()
+                && path
+                    .canonicalize()
+                    .is_ok_and(|p| p.starts_with(&checked.canon_root))
+            {
+                files.push(path);
+            }
+        }
     }
-    let target_owned = walk_target.clone();
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+fn walk_regular_target_with_gitignore(
+    base: &Path,
+    walk_target: &Path,
+    canon_root: &Path,
+) -> Result<Vec<PathBuf>> {
+    let target_owned = walk_target.to_path_buf();
 
     let mut builder = WalkBuilder::new(base);
     builder
@@ -479,20 +551,17 @@ pub fn walk_target_files(base: &Path, target: &Path) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for entry in builder.build() {
         let entry = entry.map_err(|e| StoreError::Io {
-            path: walk_target.clone(),
+            path: walk_target.to_path_buf(),
             source: std::io::Error::other(e.to_string()),
         })?;
         let path = entry.path();
-        if !path.starts_with(&walk_target) {
+        if !path.starts_with(walk_target) {
             continue;
         }
         let is_file = match entry.file_type() {
             Some(t) if t.is_file() => true,
             Some(t) if t.is_symlink() => {
-                path.is_file()
-                    && path
-                        .canonicalize()
-                        .is_ok_and(|c| c.starts_with(&checked.canon_root))
+                path.is_file() && path.canonicalize().is_ok_and(|c| c.starts_with(canon_root))
             }
             _ => false,
         };
@@ -500,7 +569,6 @@ pub fn walk_target_files(base: &Path, target: &Path) -> Result<Vec<PathBuf>> {
             files.push(path.to_path_buf());
         }
     }
-    files.sort();
     Ok(files)
 }
 

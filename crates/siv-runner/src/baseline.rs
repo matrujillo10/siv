@@ -115,6 +115,10 @@ pub fn params_hash(params: &BTreeMap<String, serde_json::Value>) -> String {
 /// baseline file header as audit metadata) so changing parameters keeps pre-existing debt
 /// `BASELINED`, flags newly caught violations as `FAIL`, and marks resolved entries as `stale`.
 pub fn fingerprint<S: AsRef<str>>(rule_name: &str, ids: &[S]) -> String {
+    siv_store::comparison::format_identity(&fingerprint_bytes(rule_name, ids))
+}
+
+pub(crate) fn fingerprint_bytes<S: AsRef<str>>(rule_name: &str, ids: &[S]) -> [u8; 32] {
     let mut preimage = Vec::new();
     preimage.extend_from_slice(FINGERPRINT_VERSION.as_bytes());
     preimage.push(0);
@@ -127,7 +131,7 @@ pub fn fingerprint<S: AsRef<str>>(rule_name: &str, ids: &[S]) -> String {
         preimage.extend_from_slice(bytes);
         preimage.push(b'\n');
     }
-    format!("sha256:{}", sha256_hex(&preimage))
+    siv_store::comparison::sha256_bytes(&preimage)
 }
 
 /// Legacy `v1` violation fingerprint (`main` `schema_version = 1`): `"v1" 0x00 rule_name 0x00
@@ -189,8 +193,7 @@ pub fn violation_ids(f: &Finding) -> Vec<String> {
     }
 }
 
-/// The one place where finding fingerprints are computed: stamps every finding of every Back-end
-/// verdict. Call it after exceptions and reconciliation, before aggregation.
+/// Stamps every finding of every back-end verdict with its ADR-013 fingerprint.
 ///
 /// `_params_hashes` is retained for caller compatibility; rule parameters are stored in the
 /// baseline file header as audit metadata rather than inside the violation fingerprint.

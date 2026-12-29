@@ -5,6 +5,7 @@ description = "Static Python call and import facts for the layered application e
 license = "Apache-2.0"
 
 [extractor]
+dependencies = []
 schema = "schema.siv"
 cache_scope = "directory"
 file_patterns = ["**/*.py"]

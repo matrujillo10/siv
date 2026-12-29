@@ -2,8 +2,11 @@ use crate::wasm::{STDERR_EXCERPT_LIMIT, error_verdict, parse_backend_findings};
 use siv_ir::backend::BackendInput;
 use siv_ir::manifest::{BackendExecution, BackendManifest};
 use siv_ir::verdict::{BackendVerdict, ErrorKind, L2Tier, VerdictStatus};
-use siv_process::{SubprocessSpec, run_subprocess, truncate_excerpt};
-use std::path::Path;
+use siv_process::{
+    EnvPolicy, SubprocessError, SubprocessSpec, resolve_program, run_subprocess, truncate_excerpt,
+};
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Cap on the JSONL a formal back-end may write to stdout (64 MiB). A back-end that exceeds it
@@ -21,6 +24,63 @@ pub fn run_formal_backend(
     manifest: &BackendManifest,
     input: &BackendInput,
     l2_tier: L2Tier,
+) -> BackendVerdict {
+    run_formal_backend_in(backend_dir, manifest, input, l2_tier, None)
+}
+
+/// Execution paths and environment for a formal backend using separate verifier and system roots.
+pub struct FormalEnvironment<'a> {
+    pub verification_root: &'a Path,
+    pub system_root: &'a Path,
+    pub scratch: &'a Path,
+    pub path: Option<&'a OsStr>,
+}
+
+impl FormalEnvironment<'_> {
+    fn policy(&self) -> EnvPolicy {
+        let mut policy = EnvPolicy::default()
+            .set("SIV_PROJECT_ROOT", self.system_root)
+            .set("SIV_SYSTEM_ROOT", self.system_root)
+            .set("SIV_VERIFICATION_ROOT", self.verification_root)
+            .set("TMPDIR", self.scratch)
+            .set("TEMP", self.scratch)
+            .set("TMP", self.scratch);
+        if let Some(path) = self.path {
+            policy = policy.set("PATH", path);
+        }
+        policy
+    }
+
+    pub fn verifier_file(&self, package: &Path, name: &str) -> Option<PathBuf> {
+        [package, self.verification_root]
+            .into_iter()
+            .map(|root| root.join(name))
+            .find(|candidate| candidate.is_file())
+            .and_then(|file| file.canonicalize().ok())
+    }
+
+    pub fn resolve_verifier_program(
+        &self,
+        package: &Path,
+        program: &str,
+    ) -> Result<PathBuf, SubprocessError> {
+        let candidate = self
+            .verifier_file(package, program)
+            .map_or_else(|| OsString::from(program), PathBuf::into_os_string);
+        let spec = SubprocessSpec::new(candidate, std::iter::empty::<&str>())
+            .cwd(self.verification_root)
+            .env(self.policy());
+        resolve_program(&spec)
+    }
+}
+
+/// Like [`run_formal_backend`], with an optional verifier-local execution context.
+pub fn run_formal_backend_in(
+    backend_dir: &Path,
+    manifest: &BackendManifest,
+    input: &BackendInput,
+    l2_tier: L2Tier,
+    environment: Option<FormalEnvironment<'_>>,
 ) -> BackendVerdict {
     let start = Instant::now();
     let timeout_ms = manifest.timeout_ms.max(50);
@@ -45,9 +105,14 @@ pub fn run_formal_backend(
         );
     }
 
-    let args: Vec<std::ffi::OsString> = command[1..]
+    let args: Vec<OsString> = command[1..]
         .iter()
         .map(|arg| {
+            if let Some(env) = &environment {
+                return env
+                    .verifier_file(backend_dir, arg)
+                    .map_or_else(|| OsString::from(arg), PathBuf::into_os_string);
+            }
             let candidate = backend_dir.join(arg);
             if candidate.is_file() {
                 candidate.into_os_string()
@@ -68,10 +133,26 @@ pub fn run_formal_backend(
             );
         }
     };
-    let spec = SubprocessSpec::new(&command[0], args)
+    let mut spec = SubprocessSpec::new(&command[0], args)
         .stdin(stdin_bytes)
         .timeout(Duration::from_millis(timeout_ms))
         .max_stdout_bytes(FORMAL_MAX_STDOUT_BYTES);
+
+    if let Some(env) = &environment {
+        match env.resolve_verifier_program(backend_dir, &command[0]) {
+            Ok(program) => spec.program = program.into_os_string(),
+            Err(e) => {
+                return error_verdict(
+                    manifest,
+                    l2_tier,
+                    ErrorKind::Crash,
+                    start.elapsed().as_millis() as u64,
+                    format!("could not resolve formal backend '{}': {e}", command[0]),
+                );
+            }
+        }
+        spec = spec.cwd(env.verification_root).env(env.policy());
+    }
 
     let output = match run_subprocess(&spec) {
         Ok(o) => o,

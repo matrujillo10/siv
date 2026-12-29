@@ -1,6 +1,7 @@
 mod composition;
 mod decls;
 mod expr;
+mod governance;
 
 use crate::error::{LangError, Result};
 use crate::lexer::{Token, TokenKind, tokenize};
@@ -156,9 +157,11 @@ impl Parser {
             Ok(Declaration::Exceptions(self.parse_exceptions()?))
         } else if self.at_kw("scenario") {
             Ok(Declaration::Scenario(self.parse_scenario()?))
+        } else if self.at_kw("governance") {
+            Ok(Declaration::Governance(self.parse_governance()?))
         } else {
             Err(self.error_here(
-                "expected top-level declaration ('metamodel', 'predicate', 'rule', 'opaque', 'ruleset', 'binder', 'exceptions', or 'scenario')".to_string(),
+                "expected top-level declaration ('metamodel', 'predicate', 'rule', 'opaque', 'ruleset', 'binder', 'exceptions', 'scenario', or 'governance')".to_string(),
             ))
         }
     }

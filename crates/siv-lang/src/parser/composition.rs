@@ -185,22 +185,88 @@ impl Parser {
         let mut items = Vec::new();
         while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
             let estart = self.expect_kw("except")?;
-            let rule = self.parse_qual_ident()?;
-            self.expect_kw("for")?;
-            let source_type = self.parse_qual_ident()?;
-            let source_filter = if self.eat_kw("where") {
-                Some(self.parse_expr()?)
+            let first = self.parse_qual_ident()?;
+            let (label, rule) = if self.eat_kw("on") {
+                if first.parts.len() != 1 {
+                    return Err(
+                        self.error_here("exception name must be a single identifier".into())
+                    );
+                }
+                let label = first.as_dotted();
+                if items
+                    .iter()
+                    .any(|i: &ExceptItem| i.name.as_ref() == Some(&label))
+                {
+                    return Err(self.error_here(format!("duplicate exception '{label}'")));
+                }
+                (Some(label), self.parse_qual_ident()?)
             } else {
-                None
+                (None, first)
             };
-            let when = if self.eat_kw("when") {
-                Some(self.parse_expr()?)
+            let (fingerprint, source_type, source_filter, when) = if self.eat_kw("fingerprint") {
+                let (fp, _) = self.expect_string()?;
+                if label.is_none()
+                    || !fp
+                        .strip_prefix("sha256:")
+                        .is_some_and(|h| h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit()))
+                {
+                    return Err(self.error_here(
+                        "expected a named exception with a full sha256 fingerprint".into(),
+                    ));
+                }
+                (
+                    Some(fp.to_ascii_lowercase()),
+                    QualIdent {
+                        parts: vec![],
+                        span: estart.clone(),
+                    },
+                    None,
+                    None,
+                )
             } else {
-                None
+                self.expect_kw("for")?;
+                let ty = self.parse_qual_ident()?;
+                let filter = if self.eat_kw("where") {
+                    Some(self.parse_expr()?)
+                } else {
+                    None
+                };
+                let guard = if self.eat_kw("when") {
+                    Some(self.parse_expr()?)
+                } else {
+                    None
+                };
+                (None, ty, filter, guard)
             };
             self.expect_kw("because")?;
-            let (because, eend) = self.expect_string()?;
+            let (because, mut eend) = self.expect_string()?;
+            let mut metadata = std::collections::BTreeMap::new();
+            if self.eat_kw("metadata") {
+                self.expect(&TokenKind::LBrace, "'{'")?;
+                while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+                    let (k, _) = self.expect_ident()?;
+                    self.expect(&TokenKind::Eq, "'='")?;
+                    let (v, _) = self.expect_string()?;
+                    if metadata.insert(k.clone(), v).is_some() {
+                        return Err(self.error_here(format!("duplicate metadata key '{k}'")));
+                    }
+                }
+                eend = self.expect(&TokenKind::RBrace, "'}'")?;
+            }
+            let mut comments = Vec::new();
+            while self.eat_kw("comment") {
+                let (date, _) = self.expect_string()?;
+                self.expect_kw("by")?;
+                let (author, _) = self.expect_string()?;
+                let (text, end) = self.expect_string()?;
+                eend = end;
+                comments.push(ExceptionComment { date, author, text });
+            }
             items.push(ExceptItem {
+                name: label,
+                fingerprint,
+                metadata,
+                comments,
                 rule,
                 source_type,
                 source_filter,

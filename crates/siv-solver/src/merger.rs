@@ -393,6 +393,10 @@ pub fn merge_l1_project(
     let mut inactive_exceptions = Vec::new();
     if let Some(excs) = exceptions_decl {
         for (eidx, item) in excs.items.iter().enumerate() {
+            // Only the runtime can match fingerprints, including opaque backend findings.
+            if item.fingerprint.is_some() {
+                continue;
+            }
             let rname = item.rule.as_dotted();
             let Some(rule_pos) = rules.iter().position(|r| r.name == rname) else {
                 if rule_map.contains_key(&rname) {
@@ -400,7 +404,10 @@ pub fn merge_l1_project(
                     // effect. It stays accepted (the typechecker already validated it) and is
                     // surfaced as a warning by the analyzer.
                     inactive_exceptions.push(InactiveException {
-                        id: format!("exc_{eidx}_{rname}"),
+                        id: item
+                            .name
+                            .clone()
+                            .unwrap_or_else(|| format!("exc_{eidx}_{rname}")),
                         rule_name: rname,
                         because: item.because.clone(),
                     });
@@ -504,7 +511,10 @@ pub fn merge_l1_project(
 
             let exc_idx = applied_exceptions.len();
             applied_exceptions.push(AppliedException {
-                id: format!("exc_{eidx}_{rname}"),
+                id: item
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("exc_{eidx}_{rname}")),
                 rule_name: rname,
                 bound_class_id: bc_id.clone(),
                 target_var,

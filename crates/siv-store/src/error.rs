@@ -5,6 +5,14 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
+    #[error("extractor '{extractor}' emitted {kind} '{name}' outside its declared output schema")]
+    UndeclaredFact {
+        extractor: String,
+        kind: &'static str,
+        name: String,
+    },
+    #[error("extractor '{extractor}' emitted an invalid entity or relation endpoint ID {id:?}")]
+    InvalidId { extractor: String, id: String },
     #[error("SQLite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
 

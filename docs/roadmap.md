@@ -57,11 +57,13 @@ This roadmap tracks planned technical milestones for `siv`. The sections below d
 - **Full Guarantee Report & `--format sarif`:** SARIF 2.1.0 output and complete Guarantee Report surfacing L1 status, `entities_evaluated`, real L2 tiers, opaque rules, and extractor blind spots. **Done** (`siv run --format sarif`, validated against the official schema; `siv run --l1`).
 
 ### 6. Meta-Rules & Governance
-Required before the `v1` release: rules governing gate/baseline relaxations, stale exceptions, and approval requirements.
-- **Relaxation detection:** compare the project's rule configuration against a git ref (as `siv baseline check --against <git-ref>` does for baselines) and flag every change that can only let more code through: a rule disabled or removed from `siv/ruleset.siv`, a new or widened exception in `siv/exceptions.siv`, baseline growth, a binder change that excludes entities, a lowered gate or `[solver]` setting.
-- **Stale exceptions:** report exceptions that no longer match any violation (dead exceptions) and, with a new optional expiry date on exceptions in `siv/exceptions.siv`, exceptions past their date.
-- **Approval requirements:** relaxations fail the check unless they carry the approval the project declares (who may approve which kind of relaxation), so a gate cannot be weakened silently in a PR.
-- **Design:** a design review before implementation. Classifying arbitrary rule edits as stronger or weaker with Z3 stays with the `v2` Semantic Diff Engine; `v1` detects relaxations structurally.
+
+The consuming project owns the policy in `siv/governance.siv`. Use the [governance commands](reference/cli.md#verifier-governance) to review changes to rules, exceptions and baselines. CI compares both verifiers on one candidate system, then checks approvals separately.
+
+- Track declared extractor files, directories and lockfiles in both cache keys and change detection. CI provisions the two runtimes.
+- Check entity IDs and deterministic fixture replay. Compare observed coverage and violation identities by rule and backend.
+- Protect policy changes, weakening, new exceptions and baseline growth. Exception dates are informational.
+- Keep automatic dependency installation, multi-ecosystem inventories and enforced WASI dependency isolation for later work.
 
 ---
 

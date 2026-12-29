@@ -1,5 +1,6 @@
-use crate::binder::flatten_binder;
+use crate::binder::flatten_binder_in;
 use crate::error::{PkgError, Result};
+use siv_ir::GovernanceDecl;
 use siv_ir::ast::{BinderDecl, Declaration, ExceptionsDecl, RulesetDecl, SivFile};
 use siv_ir::ir::ResolvedBinder;
 use siv_ir::manifest::{
@@ -77,6 +78,7 @@ pub struct LoadedProject {
     pub extractors: BTreeMap<String, LoadedExtractor>,
     pub ruleset: Option<RulesetDecl>,
     pub exceptions: Option<ExceptionsDecl>,
+    pub governance: Option<GovernanceDecl>,
     pub resolved_binder: ResolvedBinder,
     pub type_env: TypeEnv,
 }
@@ -100,7 +102,13 @@ pub fn detect_package_kind(dir: &Path) -> Result<(PackageKind, PathBuf)> {
     }
     match found.len() {
         0 => Err(PkgError::NoManifest(dir.to_path_buf())),
-        1 => Ok(found.into_iter().next().unwrap()),
+        1 => {
+            let policy = dir.join("governance.siv");
+            if policy.is_file() {
+                read_siv(&policy)?;
+            }
+            Ok(found.into_iter().next().unwrap())
+        }
         _ => Err(PkgError::MultipleManifests {
             dir: dir.to_path_buf(),
             found: found
@@ -112,12 +120,24 @@ pub fn detect_package_kind(dir: &Path) -> Result<(PackageKind, PathBuf)> {
 }
 
 pub fn load_project(project_root: &Path) -> Result<LoadedProject> {
+    load_project_with_cache(project_root, project_root, None)
+}
+
+/// Governance supplies an independent scratch root per revision. Never reuse the
+/// ordinary project's mutable Git dependency checkouts in a comparison.
+pub fn load_project_with_cache(
+    project_root: &Path,
+    cache_root: &Path,
+    snapshot: Option<&Path>,
+) -> Result<LoadedProject> {
     let siv_dir = project_root.join("siv");
     let deps_path = siv_dir.join("deps.toml");
     if !deps_path.is_file() {
         return Err(PkgError::MissingProjectFile(deps_path));
     }
     let deps: DepsManifest = read_toml_checked(&deps_path, reject_unsupported_dep_keys)?;
+    let governance = load_project_governance(&siv_dir.join("governance.siv"))?;
+    reject_governance_in_other_project_files(&siv_dir)?;
 
     let runtime_path = siv_dir.join("runtime.toml");
     let runtime: RuntimeManifest = if runtime_path.is_file() {
@@ -129,7 +149,7 @@ pub fn load_project(project_root: &Path) -> Result<LoadedProject> {
     // Load ruleset packages
     let mut rulesets = BTreeMap::new();
     for (dep_name, spec) in &deps.rulesets {
-        let pkg_dir = resolve_dep_path(project_root, &siv_dir, dep_name, spec)?;
+        let pkg_dir = resolve_dep_path(cache_root, &siv_dir, dep_name, spec)?;
         let mut loaded = load_ruleset_package(&pkg_dir)?;
         loaded.origin = package_origin(project_root, dep_name, spec, &pkg_dir);
         rulesets.insert(dep_name.clone(), loaded);
@@ -138,7 +158,7 @@ pub fn load_project(project_root: &Path) -> Result<LoadedProject> {
     // Load preset packages
     let mut presets = BTreeMap::new();
     for (dep_name, spec) in &deps.presets {
-        let pkg_dir = resolve_dep_path(project_root, &siv_dir, dep_name, spec)?;
+        let pkg_dir = resolve_dep_path(cache_root, &siv_dir, dep_name, spec)?;
         let loaded = load_preset_package(&pkg_dir)?;
         presets.insert(dep_name.clone(), loaded);
     }
@@ -146,7 +166,7 @@ pub fn load_project(project_root: &Path) -> Result<LoadedProject> {
     // Load standalone extractor packages declared in `siv/deps.toml`
     let mut extractors = BTreeMap::new();
     for (dep_name, spec) in &deps.extractors {
-        let pkg_dir = resolve_dep_path(project_root, &siv_dir, dep_name, spec)?;
+        let pkg_dir = resolve_dep_path(cache_root, &siv_dir, dep_name, spec)?;
         let mut loaded = load_extractor_package(&pkg_dir)?;
         loaded.origin = package_origin(project_root, dep_name, spec, &pkg_dir);
         extractors.insert(dep_name.clone(), loaded);
@@ -264,7 +284,7 @@ pub fn load_project(project_root: &Path) -> Result<LoadedProject> {
 
     // Flatten modular binder (imports + presets + strict conflict detection + overrides)
     let (resolved_binder, extra_binder_files) =
-        flatten_binder(project_root, &binder_path, &root_binder, &presets)?;
+        flatten_binder_in(project_root, &binder_path, &root_binder, &presets, snapshot)?;
     all_siv_files.push(root_binder_file);
     all_siv_files.extend(extra_binder_files);
 
@@ -334,6 +354,7 @@ pub fn load_project(project_root: &Path) -> Result<LoadedProject> {
         extractors,
         ruleset: project_ruleset,
         exceptions: project_exceptions,
+        governance,
         resolved_binder,
         type_env,
     })
@@ -461,7 +482,7 @@ pub fn load_extractor_package(dir: &Path) -> Result<LoadedExtractor> {
     } else {
         let default_schema = dir.join("schema.siv");
         if default_schema.is_file() {
-            Some(read_siv(&default_schema)?)
+            Some(read_siv(&contain_within_dir(dir, "schema.siv")?)?)
         } else {
             None
         }
@@ -963,7 +984,105 @@ fn stable_url_hash(url: &str) -> String {
     format!("{h1:016x}{h2:016x}")
 }
 
-pub(crate) fn read_siv(path: &Path) -> Result<SivFile> {
+/// Read SIV syntax in a package or other source file outside the consumer policy path.
+pub fn read_siv(path: &Path) -> Result<SivFile> {
+    let file = parse_siv(path)?;
+    if let Some(governance) = file
+        .declarations
+        .iter()
+        .find_map(|declaration| match declaration {
+            Declaration::Governance(governance) => Some(governance),
+            _ => None,
+        })
+    {
+        return Err(PkgError::MisplacedGovernance {
+            span: governance.span.clone(),
+        });
+    }
+    Ok(file)
+}
+
+fn reject_governance_in_other_project_files(siv_dir: &Path) -> Result<()> {
+    use siv_lang::lexer::{TokenKind, tokenize};
+
+    let files = fs::read_dir(siv_dir).map_err(|source| PkgError::Io {
+        path: siv_dir.to_path_buf(),
+        source,
+    })?;
+    for entry in files {
+        let entry = entry.map_err(|source| PkgError::Io {
+            path: siv_dir.to_path_buf(),
+            source,
+        })?;
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("siv")
+            || matches!(
+                entry.file_name().to_str(),
+                Some("governance.siv" | "binder.siv" | "ruleset.siv" | "exceptions.siv")
+            )
+            || !path.is_file()
+        {
+            continue;
+        }
+
+        // These files might only be snippets or import targets. The normal loader
+        // diagnoses other syntax errors if the project actually loads the file.
+        let Ok(source) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if !source.contains("governance") {
+            continue;
+        }
+        let Ok(tokens) = tokenize(&path.to_string_lossy(), &source) else {
+            continue;
+        };
+        let mut depth = 0usize;
+        for window in tokens.windows(3) {
+            match &window[0].kind {
+                TokenKind::LBrace => depth += 1,
+                TokenKind::RBrace => depth = depth.saturating_sub(1),
+                TokenKind::Ident(keyword)
+                    if keyword == "governance"
+                        && depth == 0
+                        && matches!(window[1].kind, TokenKind::Ident(_))
+                        && window[2].kind == TokenKind::LBrace =>
+                {
+                    return Err(PkgError::MisplacedGovernance {
+                        span: window[0].span.clone(),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn load_project_governance(path: &Path) -> Result<Option<GovernanceDecl>> {
+    match fs::symlink_metadata(path) {
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(PkgError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+        Ok(metadata) if !metadata.file_type().is_file() => {
+            return Err(PkgError::InvalidGovernanceFile(path.to_path_buf()));
+        }
+        Ok(_) => {}
+    }
+
+    let file = parse_siv(path)?;
+    if file.declarations.len() == 1
+        && let Some(Declaration::Governance(governance)) = file.declarations.into_iter().next()
+    {
+        return Ok(Some(governance));
+    }
+    Err(PkgError::InvalidGovernanceFile(path.to_path_buf()))
+}
+
+fn parse_siv(path: &Path) -> Result<SivFile> {
     let src = fs::read_to_string(path).map_err(|source| PkgError::Io {
         path: path.to_path_buf(),
         source,

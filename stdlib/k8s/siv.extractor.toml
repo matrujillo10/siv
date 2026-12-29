@@ -5,6 +5,7 @@ description = "siv-stdlib Infra extractor: Kubernetes manifests (saphyr) into Fa
 license = "Apache-2.0"
 
 [extractor]
+dependencies = []
 schema = "schema.siv"
 # `directory`, not `per_file`: Service selectors, Ingress backends, RoleBindings and the other
 # references are resolved across the files of a target, so a change in any file must re-extract

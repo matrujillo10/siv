@@ -23,6 +23,11 @@ pub enum L2Error {
     #[error("{0}")]
     Certification(#[from] siv_runner::CertificationError),
 
+    #[error(
+        "refusing to run external formal backend '{backend}' without a trusted project context"
+    )]
+    UntrustedExternalFormalBackend { backend: String },
+
     #[error("invalid fixture options file '{path}': {detail}")]
     InvalidFixtureOptions { path: PathBuf, detail: String },
 
