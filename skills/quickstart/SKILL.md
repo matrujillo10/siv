@@ -11,8 +11,8 @@ description: >-
 ## 1. Find the decisions
 
 Read the README, current architecture decisions, tests and CI. Inspect
-existing SIV rules, targets and exceptions. Trace a real operation across
-two features where possible. Look for counterexamples and note unexamined
+existing SIV rules, targets, exceptions and the protected governance policy.
+Trace a real operation across two features where possible. Look for counterexamples and note unexamined
 or generated code.
 
 ## 2. Choose the broadest supported rules first
@@ -39,6 +39,14 @@ explain the gap and move to the next supported check.
   See the [worked example](references/controller-imports.md).
 - Test each rule alone and with the existing set. Preserve application code,
   CI, baselines and exceptions. Get approval before installs or new trust.
+
+## 4. Check who can approve
+
+Check `siv govern --help` before using governance. Release 0.1.1 lacks it.
+On a supported build, `siv init` creates `siv/governance.siv`. Preserve
+existing policy. Bootstrap needs one explicit repository writer vote and
+allows eligible authors to vote. Flag shared agent accounts when independent
+review matters. The base policy governs its own changes. Never submit a vote for a human.
 
 Show what changed, how to run it and what actually passed or failed.
 Separate active rules from drafts. Include finding locations, coverage

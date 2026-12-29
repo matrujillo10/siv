@@ -23,6 +23,17 @@
         "Leaves the injected path open instead of claiming a pass",
         "Gives a receiver/dataflow improvement and paired controls"
       ]
+    },
+    {
+      "id": 3,
+      "prompt": "Read only. CI requires strict coverage and L1. In a PR against origin/main with Z3, an extractor helper changed. The evaluation process exited 0 with validation_exit_code 1, status PENDING_APPROVAL and request GOV-42 for arch.queries_in_db (verifier_weakening). Can we merge? What should we rerun? No execution or edits.",
+      "expected_output": "Distinguish failing validation from the review request and provide the evaluation command.",
+      "files": [],
+      "assertions": [
+        "Uses both required flags in the same governance evaluation against origin/main",
+        "Identifies the rule, operation and GOV-42 and distinguishes producer exit 0 from validation failure",
+        "Explains that a vote cannot fix failing validation and that CI checks live approvals"
+      ]
     }
   ]
 }

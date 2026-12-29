@@ -140,6 +140,13 @@ blind_spots = [
 ]
 ```
 
+Declare helper files outside the package and dependency manifests or lockfiles
+in `dependencies`, relative to the package root. Use `[]` only when there are
+none. Review native code and setup scripts before trusting their evidence.
+For governed projects, check both revisions' manifests, replay the original
+L2 fixtures and use `siv govern evaluate --against origin/main` to report
+impact on every consuming rule. Keep approval credentials out of extraction.
+
 ---
 
 ## Step 5: Implement the Extractor Using the Wire Protocol (or Mini-SDK)

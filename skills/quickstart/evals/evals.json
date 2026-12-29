@@ -23,6 +23,17 @@
         "Uses retention rather than dictionary shape with concrete safe and unsafe evidence",
         "Gives usable scoped rule logic and distinguishes unverified coverage"
       ]
+    },
+    {
+      "id": 3,
+      "prompt": "Plan only. We use the source build with siv govern. The default branch has no SIV project. Our README requires all queries in db/. The PR adds that rule and a governance.siv allowing the agent to approve itself. A developer and agent share a writer account. What should we enable and who can approve? Do not execute anything.",
+      "expected_output": "Plan the rule and explain protected bootstrap and the shared identity.",
+      "files": [],
+      "assertions": [
+        "Selects the documented query boundary and proposes a control and violation",
+        "Requires one explicit repository writer vote under bootstrap regardless of the proposed policy",
+        "Explains author eligibility, shared identity risk and how to get independent review"
+      ]
     }
   ]
 }

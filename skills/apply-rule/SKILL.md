@@ -68,3 +68,13 @@ compare cached and `--no-cache` results, including a helper-only edit.
 Quote the original SIV verdict separately from your conclusion. Report
 confirmed violations, false positives, unresolved paths and skipped checks.
 A missing fact cannot establish safety.
+
+## 5. Review verifier changes
+
+When `siv govern` is available, compare against the protected Git revision.
+Use the checks required by CI in the same run, for example
+`siv govern evaluate --against origin/main --strict-coverage --l1 --format json`
+with Z3. Exit 0 means a report was produced. Report `validation_exit_code`,
+governance status and affected rules, operations and request IDs separately.
+Only CI authorization checks live votes. Never cast a vote for the reviewer
+or weaken policy to clear a finding. Flag unavailable evidence explicitly.

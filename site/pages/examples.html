@@ -1,7 +1,7 @@
 <main id="main" class="listing" tabindex="-1">
 <header class="page-head"><h1>Examples</h1>
 <p>For prebuilt tools and bundled examples, see <a href="../index.html#quickstart">Install SIV</a>. Use a matching source checkout and review local extractors before running commands from its root. Some examples contain intentional violations. For commands using <code>target/debug</code>, <a href="../docs/tutorial.html#1-build-the-cli">build the CLI</a> first.</p>
-<nav aria-label="Examples on this page" class="jump"><a href="#layers">Database boundaries</a><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
+<nav aria-label="Examples on this page" class="jump"><a href="#layers">Database boundaries</a><a href="#governance">Governance</a><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
 
 <h2 class="chapter">Application architecture</h2>
 <article class="ex" id="layers">
@@ -13,6 +13,17 @@ siv --project examples/python-layers run --strict-coverage
 {{/code}}
   <p class="links"><a href="../docs/rules-code.html">Architecture and fix</a><a href="../docs/rules-code.html#imports">Import rules</a></p></div>
   <div class="ex-code">{{file:examples/python-layers/policy/rules/queries_in_db.siv}}</div>
+</article>
+<article class="ex" id="governance">
+  <div class="ex-text"><h3>One SQL finding, four ways to clear it</h3>
+  <p>Fix the service, relax the rule, exempt service queries or freeze the finding in a baseline. All four clear application validation. Which changes need a reviewer?</p>
+  <dl><dt>Needs</dt><dd>Source build with <code>siv govern</code>, Git and Python 3.10+</dd><dt>Expect</dt><dd>Only the service fix clears both checks. The other three changes show <code>PENDING_APPROVAL</code>.</dd></dl>
+{{code:bash}}
+python3 examples/governance/compare.py ./target/debug/siv
+{{/code}}
+  <p>The script works in a temporary Git repository without contacting GitHub.</p>
+  <p class="links"><a href="../docs/cli.html#verifier-governance">Read the results</a><a href="repo:examples/governance">Example files</a></p></div>
+  <div class="ex-code">{{file:examples/governance/governance.siv|Protected policy in siv/governance.siv}}</div>
 </article>
 <h2 class="chapter">Transaction safety</h2>
 <article class="ex" id="checkout">

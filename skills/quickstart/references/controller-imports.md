@@ -2,9 +2,10 @@
 
 Assume the project requires controllers to import only their own service
 among the dependencies observed here. Copy only `app/` and the reviewed
-`extractor/` from the [Python layers example](https://github.com/matrujillo10/siv/tree/ff6bf3738a8ef10f01329d1a9139daf6beead321/examples/python-layers)
-into a **scratch project**. Run `siv init` there. The extractor package is
-`python-access`. It supplies one
+`extractor/` from the [Python layers example](https://github.com/matrujillo10/siv/tree/55c2719219f2519340eb66d61aea9e49b8a44128/examples/python-layers)
+into a **scratch project**. Use a source build with `siv govern` and run
+`siv init` there. Keep `dependencies = []` in this extractor's manifest.
+The `python-access` extractor supplies one
 `py.Dependency` per tracked import with `layer: String`, `target: String`
 and `same_module: Bool`. A dependency's source location points to the import.
 Check those assumptions before using this example with another extractor.

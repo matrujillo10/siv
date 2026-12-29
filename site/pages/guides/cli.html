@@ -33,4 +33,21 @@ siv binder --resolved
 <details><summary>Optional consistency checks with Z3</summary>
 <p><code>siv verify --strict</code> checks the rules for consistency within the reported scope and treats warnings as blocking. <code>siv run --l1</code> adds the composed consistency check to the run report. Both require Z3. The static check above runs without it.</p>
 </details>
+<h2 id="verifier-governance">Governance and approvals</h2>
+<p>The SQL finding disappeared. Did the service start calling <code>find_user()</code>, or did someone change the rule to allow SQL in services? SIV evaluates the protected and proposed verifiers against the same proposed application. A fix makes both verifiers pass. A weaker rule can make only the proposed verifier pass.</p>
+<p>Use a <a href="../index.html#from-source">source build</a> with <code>siv govern</code>. The 0.1.1 release predates governance. From the repository root, <a href="../examples/index.html#governance">run the example</a> to compare these outcomes in a temporary Git repository.</p>
+<dl>
+<dt>Fix the service</dt><dd>Validation exits 0. Both verifiers see SQL only in the database layer. No approval request.</dd>
+<dt>Relax the rule</dt><dd>Validation exits 0. The original rule still flags line 5. SIV reports <code>verifier_weakening</code>.</dd>
+<dt>Exempt services</dt><dd>The exception matches the service layer. Review its scope, including future queries that could match.</dd>
+<dt>Freeze a baseline</dt><dd>The team accepts this specific finding. A new query can still fail the check.</dd>
+</dl>
+<h2 id="governance-review">Review a change in your project</h2>
+<p>Run this in a Git checkout with the protected branch available as <code>origin/main</code>. Add <code>--l1</code> if CI requires consistency checks with Z3.</p>
+{{code:bash}}
+siv govern evaluate --against origin/main --strict-coverage --format json
+{{/code}}
+<p>Exit 0 means SIV produced a report. Read <code>validation_exit_code</code> for application failures and <code>status</code> for review requirements. Even a <code>PASSED</code> comparison can accompany a failing application.</p>
+<p>The protected <code>siv/governance.siv</code> decides who can approve. The example requires one repository writer other than the PR author. For explicit approval, the reviewer puts <code>/siv approve</code> followed by the full request ID on the first line of a PR comment. Use the ID from the CI report for that PR. A local preview cannot authorize a merge.</p>
+<p>CI runs <code>siv govern authorize</code> separately to check the application verdict and live approvals. A vote cannot override a failing application. Before requiring a status, review <a href="cli-reference.html#before-requiring-the-status">workflow permissions and native code</a>.</p>
 <p>Some teams need to enforce the rule before they can fix the original service. A baseline lets them block new queries outside <code>db/</code> while they work through the existing one.</p>

@@ -98,7 +98,9 @@ Add [`siv run --strict-coverage`](docs/reference/cli.md) to your pre-commit hook
 
 ### Review changes to the verifier
 
-In a build from this branch, `siv init` creates `siv/governance.siv`. Use `siv govern --against origin/main` in a Git checkout to see which changes need approval, or `siv run --govern` to check your code and verifier together.
+With a source build that includes `siv govern`, `siv init` creates `siv/governance.siv`. Use `siv govern --against origin/main` in a Git checkout to see which changes need approval, or `siv run --govern` to check your code and verifier together.
+
+Try the [governance example](examples/governance/README.md) to compare fixing the SQL call, relaxing the rule, adding an exception and recording a baseline.
 
 The default policy uses `behavioral` protection and allows eligible authors to approve their own changes. A rule edit can escape review if it affects only cases missing from the evidence. For independent review, use `protection strict`, set `allow_self_approval false` and give agents separate accounts outside the approver groups.
 
