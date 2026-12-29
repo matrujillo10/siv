@@ -16,6 +16,10 @@ mod ruleset;
 mod tally;
 mod worlds;
 
+pub(crate) use oracle::{
+    eval_single_rule_on_facts, run_custom_backend_on_facts, run_custom_backend_on_facts_in,
+};
+
 pub use extractor::certify_extractor_package;
 pub use report::{
     BackendL2Summary, DiscrepancyKind, DiscrepancySample, ExtractorFixtureSummary,

@@ -21,6 +21,7 @@ pub fn render(report: &GuaranteeReport) -> String {
     dangling_section(&mut out, report);
     unbound_section(&mut out, report);
     baseline_warnings_section(&mut out, report);
+    exceptions_section(&mut out, report);
     data_quality_section(&mut out, report);
     opaque_section(&mut out, report);
     out
@@ -100,6 +101,37 @@ fn header(out: &mut String, report: &GuaranteeReport) {
                 e.relations,
                 e.blind_spots.len()
             );
+        }
+    }
+}
+
+fn exceptions_section(out: &mut String, report: &GuaranteeReport) {
+    if !report.exempted_findings.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nExempted violations ({}):",
+            report.exempted_findings.len()
+        );
+        for exemption in &report.exempted_findings {
+            let finding = &exemption.finding;
+            let _ = writeln!(
+                out,
+                "  - [EXEMPTED] {} ({}, {}) by {}",
+                finding.rule,
+                exemption.backend_id,
+                finding.entity_id,
+                exemption.exceptions.join(", "),
+            );
+        }
+    }
+    if !report.stale_exceptions.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nStale exceptions ({}):",
+            report.stale_exceptions.len()
+        );
+        for exception in &report.stale_exceptions {
+            let _ = writeln!(out, "  - {} on {}", exception.name, exception.rule);
         }
     }
 }
@@ -434,6 +466,8 @@ mod tests {
             blocking_dangling_endpoints: false,
             unbound_relations: Vec::new(),
             baseline_warnings: Vec::new(),
+            exempted_findings: Vec::new(),
+            stale_exceptions: Vec::new(),
             data_quality_unattributed: Vec::new(),
             verdicts,
             exit_code: ExitCode::Pass,

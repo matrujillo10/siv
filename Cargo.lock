@@ -2090,6 +2090,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 name = "siv-cli"
 version = "0.1.1"
 dependencies = [
+ "anyhow",
  "clap",
  "ignore",
  "jsonschema",
@@ -2098,6 +2099,9 @@ dependencies = [
  "serde-sarif",
  "serde_json",
  "sha2",
+ "siv-github",
+ "siv-governance",
+ "siv-governance-eval",
  "siv-ir",
  "siv-l2",
  "siv-lang",
@@ -2149,6 +2153,47 @@ dependencies = [
  "serde",
  "serde_json",
  "siv-ir",
+]
+
+[[package]]
+name = "siv-github"
+version = "0.1.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "siv-governance",
+ "siv-process",
+]
+
+[[package]]
+name = "siv-governance"
+version = "0.1.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "siv-ir",
+ "siv-lang",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "siv-governance-eval"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "siv-governance",
+ "siv-ir",
+ "siv-l2",
+ "siv-lang",
+ "siv-pkg",
+ "siv-process",
+ "siv-runner",
+ "siv-solver",
+ "siv-store",
+ "toml",
 ]
 
 [[package]]

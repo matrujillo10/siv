@@ -10,6 +10,10 @@ name = "siv"
 path = "src/main.rs"
 
 [dependencies]
+siv-governance.workspace = true
+siv-governance-eval.workspace = true
+siv-github.workspace = true
+anyhow = "1"
 clap.workspace = true
 ignore = "0.4"
 serde.workspace = true

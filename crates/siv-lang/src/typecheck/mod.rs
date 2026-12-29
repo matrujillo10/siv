@@ -501,7 +501,7 @@ fn collect_predicates_and_rules(files: &[SivFile], env: &mut TypeEnv, errors: &m
                         dup("scenario", &sc.name, &sc.span, first);
                     }
                 }
-                Declaration::Metamodel(_) => {}
+                Declaration::Metamodel(_) | Declaration::Governance(_) => {}
             }
         }
     }
@@ -538,9 +538,11 @@ fn check_all_declarations(
             match decl {
                 Declaration::Predicate(pred) => check_predicate_decl(pred, errors),
                 Declaration::Rule(rule) => {
-                    if let Some(r) = check_rule(env, &used_predicates, rule, errors) {
+                    let local = RefCell::new(BTreeSet::new());
+                    if let Some(r) = check_rule(env, &local, rule, errors) {
                         resolved.entry(r.name.clone()).or_insert(r);
                     }
+                    used_predicates.borrow_mut().extend(local.into_inner());
                 }
                 Declaration::OpaqueRule(rule) => {
                     for mm in &rule.metamodels {
@@ -558,7 +560,7 @@ fn check_all_declarations(
                     check_exceptions(env, excs, &rule_decls, &bindings, errors)
                 }
                 Declaration::Scenario(sc) => check_scenario(env, sc, errors),
-                Declaration::Metamodel(_) => {}
+                Declaration::Metamodel(_) | Declaration::Governance(_) => {}
             }
         }
     }

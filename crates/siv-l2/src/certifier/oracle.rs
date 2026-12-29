@@ -10,7 +10,7 @@ use siv_lang::TypeEnv;
 use siv_pkg::LoadedBackend;
 use siv_runner::{
     RuleSubject, build_least_privilege_input, eval_declarative_rule, project_binder_to_sqlite,
-    run_formal_backend, run_wasm_backend,
+    run_wasm_backend,
 };
 use siv_solver::merger::{MergedModel, MergedRule};
 use siv_store::FactStore;
@@ -65,7 +65,7 @@ pub(super) fn reject_undecided_oracle(bv: &BackendVerdict) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn eval_single_rule_on_facts(
+pub(crate) fn eval_single_rule_on_facts(
     env: &TypeEnv,
     merged: &MergedModel,
     rule: &MergedRule,
@@ -88,12 +88,23 @@ pub(super) fn eval_single_rule_on_facts(
     )?)
 }
 
-pub(super) fn run_custom_backend_on_facts(
+pub(crate) fn run_custom_backend_on_facts(
     env: &TypeEnv,
     lb: &LoadedBackend,
     subject: RuleSubject<'_>,
     params: &BTreeMap<String, serde_json::Value>,
     facts: &[FactRecord],
+) -> Result<BackendVerdict> {
+    run_custom_backend_on_facts_in(env, lb, subject, params, facts, None)
+}
+
+pub(crate) fn run_custom_backend_on_facts_in(
+    env: &TypeEnv,
+    lb: &LoadedBackend,
+    subject: RuleSubject<'_>,
+    params: &BTreeMap<String, serde_json::Value>,
+    facts: &[FactRecord],
+    formal_environment: Option<&siv_runner::formal::FormalEnvironment<'_>>,
 ) -> Result<BackendVerdict> {
     let mut store = FactStore::open_in_memory()?;
     store.replace_scope_facts("l2", "0", "world", "h", facts)?;
@@ -110,7 +121,19 @@ pub(super) fn run_custom_backend_on_facts(
             run_wasm_backend(&lb.dir, &lb.manifest, &input, L2Tier::Uncertified)
         }
         BackendExecution::Formal { .. } => {
-            run_formal_backend(&lb.dir, &lb.manifest, &input, L2Tier::Uncertified)
+            let environment = formal_environment.map(|e| siv_runner::formal::FormalEnvironment {
+                verification_root: e.verification_root,
+                system_root: e.system_root,
+                scratch: e.scratch,
+                path: e.path,
+            });
+            siv_runner::formal::run_formal_backend_in(
+                &lb.dir,
+                &lb.manifest,
+                &input,
+                L2Tier::Uncertified,
+                environment,
+            )
         }
         BackendExecution::Declarative => BackendVerdict {
             backend_id: lb.manifest.id.clone(),

@@ -278,6 +278,7 @@ pub(super) fn check_rule(
         return None;
     }
     Some(ResolvedRule {
+        called_predicates: used.borrow().clone(),
         name: rule.name.as_dotted(),
         metamodels: active,
         vars: for_vars,
@@ -736,6 +737,10 @@ pub(super) fn check_exceptions(
             });
             continue;
         };
+        // A fingerprint names a concrete observation. It has no formula to typecheck.
+        if item.fingerprint.is_some() {
+            continue;
+        }
         if sig.is_opaque {
             errors.push(LangError::Type {
                 span: item.rule.span.clone(),

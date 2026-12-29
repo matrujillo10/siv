@@ -149,6 +149,13 @@ pub fn render_rules_markdown(project: &LoadedProject) -> String {
     {
         out.push_str("\n## Approved Exceptions\n\n");
         for item in &excs.items {
+            if let Some(fp) = &item.fingerprint {
+                out.push_str(&format!(
+                    "- **\x60{}\x60** exempted for fingerprint \x60{fp}\x60 — *{}*\n",
+                    item.rule, item.because
+                ));
+                continue;
+            }
             let sf = item
                 .source_filter
                 .as_ref()

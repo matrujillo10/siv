@@ -1,0 +1,233 @@
+# This privileged workflow runs from the default branch. Never check out the PR here.
+name: SIV governance authorization
+on:
+  workflow_run:
+    workflows: [SIV governance evaluation]
+    types: [completed]
+  issue_comment:
+    types: [created, edited, deleted]
+  workflow_dispatch:
+    inputs:
+      pr:
+        required: true
+        type: number
+permissions: {}
+jobs:
+  context:
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+       github.ref_name == github.event.repository.default_branch) ||
+      (github.event_name == 'workflow_run' &&
+       (github.event.workflow_run.path == '.github/workflows/siv-governance-evaluate.yml' ||
+        startsWith(github.event.workflow_run.path, '.github/workflows/siv-governance-evaluate.yml@'))) ||
+      (github.event.issue.pull_request &&
+       (startsWith(github.event.comment.body, '/siv ') || startsWith(github.event.changes.body.from, '/siv ')))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      prs: ${{ steps.context.outputs.prs }}
+    steps:
+      - name: Identify pull requests independently of the report
+        id: context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.issue.number || inputs.pr }}
+          RUN_PRS: ${{ toJSON(github.event.workflow_run.pull_requests.*.number) }}
+          EVENT_HEAD: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -eu
+          if [[ -n "$PR" ]]; then
+            [[ "$PR" =~ ^[1-9][0-9]*$ ]]
+            prs="[$PR]"
+          else
+            prs=$(jq -c '. // [] | unique' <<< "$RUN_PRS")
+            if [[ "$prs" == '[]' ]]; then
+              [[ "$EVENT_HEAD" =~ ^[0-9a-f]{40}$ ]]
+              if [[ -n "$HEAD_REPOSITORY" && -n "$HEAD_BRANCH" ]]; then
+                owner=${HEAD_REPOSITORY%%/*}
+                prs=$(gh api --method GET --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls" \
+                  -f state=open -f "head=$owner:$HEAD_BRANCH" |
+                  jq -c --arg repo "$HEAD_REPOSITORY" --arg sha "$EVENT_HEAD" '
+                    [.[][] | select(((.head.repo.full_name // "") | ascii_downcase) == ($repo | ascii_downcase)) |
+                     select(.head.sha == $sha or .merge_commit_sha == $sha) | .number] | unique')
+              fi
+              if [[ "$prs" == '[]' ]]; then
+                prs=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$EVENT_HEAD/pulls" |
+                  jq -c '[.[][] | select(.state == "open") | .number] | unique')
+              fi
+            fi
+          fi
+          echo "prs=$prs" >> "$GITHUB_OUTPUT"
+
+  authorize:
+    needs: context
+    if: needs.context.outputs.prs != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      issues: read
+      statuses: write
+    strategy:
+      fail-fast: false
+      matrix:
+        pr: ${{ fromJSON(needs.context.outputs.prs) }}
+    concurrency:
+      group: siv-govern-${{ matrix.pr }}
+      cancel-in-progress: true
+    steps:
+      - name: Bind authorization to the live pull request revisions
+        id: revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ matrix.pr }}
+        run: |
+          set -euo pipefail
+          [[ "$PR" =~ ^[1-9][0-9]*$ ]]
+          # GitHub may still be computing or refreshing the test merge.
+          for delay in 0 1 2 4; do
+            sleep "$delay"
+            pull=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
+            if [[ $(jq -r '.state' <<< "$pull") != open ]]; then
+              exit 0
+            fi
+            read -r head base merge <<< "$(jq -er '[.head.sha, .base.sha, .merge_commit_sha] | @tsv' <<< "$pull")"
+            [[ "$head" =~ ^[0-9a-f]{40}$ && "$base" =~ ^[0-9a-f]{40}$ ]]
+            if [[ "$merge" =~ ^[0-9a-f]{40}$ ]] &&
+              gh api "repos/$GITHUB_REPOSITORY/git/commits/$merge" |
+                jq -e --arg base "$base" --arg head "$head" '[.parents[].sha] == [$base, $head]' >/dev/null; then
+              break
+            fi
+            if [[ "$delay" == 4 ]]; then
+              echo "No current test merge for PR $PR. Resolve conflicts or retry authorization." >&2
+              exit 1
+            fi
+          done
+          {
+            echo "head=$head"
+            echo "base=$base"
+            echo "merge=$merge"
+          } >> "$GITHUB_OUTPUT"
+          # A head SHA can be shared by PRs with different protected bases or approvals.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$merge" \
+            -f context=siv/governance -f state=pending --silent
+      - name: Verify the protected workflow definitions
+        id: workflow_integrity
+        if: steps.revision.outputs.merge != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ steps.revision.outputs.base }}
+          MERGE_SHA: ${{ steps.revision.outputs.merge }}
+        run: |
+          set -euo pipefail
+          for workflow in siv-governance-evaluate.yml siv-governance-authorize.yml; do
+            path="repos/$GITHUB_REPOSITORY/contents/.github/workflows/$workflow"
+            filter='select(.type == "file") | .sha | select(test("^[0-9a-f]{40}$"))'
+            if ! base_blob=$(gh api "$path?ref=$BASE_SHA" | jq -er "$filter") ||
+               ! merge_blob=$(gh api "$path?ref=$MERGE_SHA" | jq -er "$filter") ||
+               [[ "$base_blob" != "$merge_blob" ]]; then
+              echo "Protected workflow $workflow changed or is unavailable. A maintainer must review and install workflow updates separately." >&2
+              exit 1
+            fi
+            if [[ "$workflow" == siv-governance-evaluate.yml ]]; then
+              echo "evaluation_blob=$base_blob" >> "$GITHUB_OUTPUT"
+            fi
+          done
+      - name: Install the trusted verifier
+        if: steps.revision.outputs.merge != ''
+        env:
+          URL: ${{ vars.SIV_BINARY_URL }}
+          SHA: ${{ vars.SIV_BINARY_SHA256 }}
+        run: |
+          set -eu
+          curl -fsSL --proto '=https' "$URL" -o "$RUNNER_TEMP/siv"
+          echo "$SHA  $RUNNER_TEMP/siv" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/siv"
+      - name: Retrieve the current evaluation for this pull request
+        id: evaluation
+        if: steps.revision.outputs.merge != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ matrix.pr }}
+          HEAD_SHA: ${{ steps.revision.outputs.head }}
+          BASE_SHA: ${{ steps.revision.outputs.base }}
+          MERGE_SHA: ${{ steps.revision.outputs.merge }}
+        run: |
+          set -euo pipefail
+          runs=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/siv-governance-evaluate.yml/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=100" |
+            jq -c --argjson pr "$PR" '
+              [.[].workflow_runs[] |
+               {id, run_attempt, run_started_at, status, conclusion, linked: any(.pull_requests[]; .number == $pr), unlinked: ((.pull_requests | length) == 0)} |
+               select(.linked or .unlinked)] | sort_by(.run_started_at, .id) | reverse | .[]')
+          while IFS= read -r run; do
+            [[ -n "$run" ]] || continue
+            id=$(jq -er '.id' <<< "$run")
+            linked=$(jq -r '.linked' <<< "$run")
+            if [[ $(jq -r '.status' <<< "$run") != completed ]]; then
+              if [[ "$linked" == true ]]; then
+                echo 'pending=true' >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              continue
+            fi
+            if [[ $(jq -r '.conclusion' <<< "$run") != success ]]; then
+              [[ "$linked" == false ]] && continue
+              break
+            fi
+            directory="$RUNNER_TEMP/siv-evaluations/$id"
+            attempt=$(jq -er '.run_attempt' <<< "$run")
+            if ! gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "governance-report-$attempt" --dir "$directory"; then
+              [[ "$linked" == false ]] && continue
+              break
+            fi
+            report="$directory/governance-report.json"
+            if jq -e --arg repo "$GITHUB_REPOSITORY" --argjson pr "$PR" --arg head "$HEAD_SHA" \
+              --arg base "$BASE_SHA" --arg merge "$MERGE_SHA" '
+                .context as $ctx |
+                (($ctx.repository // "") | ascii_downcase) == ($repo | ascii_downcase) and
+                $ctx.pr == $pr and $ctx.head_sha == $head and $ctx.base_sha == $base and $ctx.merge_sha == $merge
+              ' "$report" >/dev/null; then
+              echo "path=$report" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [[ "$linked" == true ]] || jq -e --argjson pr "$PR" '.context.pr == $pr' "$report" >/dev/null; then
+              break
+            fi
+          done <<< "$runs"
+          echo "A fresh successful evaluation is required for PR $PR" >&2
+          exit 1
+      - name: Check approvals
+        if: steps.evaluation.outputs.path != ''
+        env:
+          # The repo token can read repository metadata. Team rules may need an
+          # installation token or fine-grained token with organization Members read.
+          GH_TOKEN: ${{ secrets.SIV_APPROVAL_TOKEN || github.token }}
+          SIV_GOVERNANCE_EVALUATION_BLOB: ${{ steps.workflow_integrity.outputs.evaluation_blob }}
+          PR: ${{ matrix.pr }}
+          REPORT: ${{ steps.evaluation.outputs.path }}
+        run: |
+          "$RUNNER_TEMP/siv" govern authorize "$REPORT" \
+            --repository "$GITHUB_REPOSITORY" --pr "$PR" --mode enforce --format markdown \
+            --report "$RUNNER_TEMP/governance-result.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish the required status to the PR test merge
+        if: always() && !cancelled() && steps.revision.outputs.merge != '' && steps.evaluation.outputs.pending != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGE_SHA: ${{ steps.revision.outputs.merge }}
+          STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$MERGE_SHA" \
+            -f context=siv/governance -f state="$STATE" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --silent
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: governance-result-${{ matrix.pr }}
+          path: ${{ runner.temp }}/governance-result.json
+          if-no-files-found: ignore
+          overwrite: true

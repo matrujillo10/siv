@@ -1,6 +1,7 @@
 mod baseline_cmd;
 mod doctor;
 mod emit_rules;
+mod govern;
 mod report;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -45,6 +46,8 @@ struct Cli {
 enum CliFormat {
     Human,
     Json,
+    /// Readable GitHub job summary for governance.
+    Markdown,
     /// SARIF 2.1.0 (code-scanning annotations); `siv run` only.
     Sarif,
 }
@@ -62,7 +65,14 @@ enum Command {
     Doctor,
 
     /// Scaffold the siv/ directory and add .siv/ to .gitignore
-    Init,
+    Init {
+        /// Install the two versioned GitHub Actions templates without replacing existing files.
+        #[arg(long,value_parser=["github"])]
+        ci: Option<String>,
+    },
+
+    /// Evaluate verifier changes or authorize a portable evaluation report.
+    Govern(govern::Govern),
 
     /// Inspect the flattened effective Binder after resolving presets, imports, and overrides
     Binder {
@@ -86,8 +96,11 @@ enum Command {
         /// Run the static regime (the only regime in v1 and the default; accepted for explicit CI/script use)
         #[arg(long)]
         r#static: bool,
+        #[command(flatten)]
+        evaluation: govern::EvaluateArgs,
+        /// Evaluate governance and block on outstanding approvals as well as validation failures.
         #[arg(long)]
-        no_cache: bool,
+        govern: bool,
         /// Treat 0-entity / unknown-coverage rules and dangling relation endpoints as blocking NO_EVIDENCE (exit code 2)
         #[arg(long)]
         strict_coverage: bool,
@@ -165,6 +178,21 @@ fn plain_format(format: CliFormat, command: &Command) -> OutputFormat {
     match format {
         CliFormat::Human => OutputFormat::Human,
         CliFormat::Json => OutputFormat::Json,
+        CliFormat::Markdown => {
+            if !matches!(
+                command,
+                Command::Govern(_) | Command::Run { govern: true, .. }
+            ) {
+                use clap::CommandFactory;
+                Cli::command()
+                    .error(
+                        clap::error::ErrorKind::ArgumentConflict,
+                        "markdown is available for governance only",
+                    )
+                    .exit();
+            }
+            OutputFormat::Human
+        }
         CliFormat::Sarif => {
             if !matches!(command, Command::Run { .. }) {
                 use clap::CommandFactory;
@@ -184,7 +212,10 @@ fn dispatch(cli: Cli) -> ExitCode {
     let format = plain_format(cli.format, &cli.command);
     match cli.command {
         Command::Doctor => cmd_doctor(&cli.project, format),
-        Command::Init => cmd_init(&cli.project, format),
+        Command::Init { ci } => cmd_init(&cli.project, format, ci.is_some()),
+        Command::Govern(args) => {
+            govern::finish(govern::cmd(&cli.project, cli.format, args), cli.format)
+        }
         Command::Binder { resolved } => {
             if !resolved {
                 eprintln!("error: specify `siv binder --resolved` to print the effective Binder");
@@ -199,20 +230,41 @@ fn dispatch(cli: Cli) -> ExitCode {
         } => cmd_verify(&cli.project, format, strict, scope, can_exist.as_deref()),
         Command::Run {
             r#static: _,
-            no_cache,
+            evaluation,
+            govern,
             strict_coverage,
             l1,
             allow_stale,
             include_baselined,
-        } => cmd_run(
-            &cli.project,
-            cli.format,
-            no_cache,
-            strict_coverage,
-            l1,
-            allow_stale,
-            include_baselined,
-        ),
+        } => {
+            if govern {
+                return govern::combined(
+                    &cli.project,
+                    cli.format,
+                    evaluation,
+                    strict_coverage,
+                    l1,
+                    allow_stale,
+                );
+            }
+            if evaluation.governance_only() {
+                emit_cli_error(
+                    format,
+                    ExitCode::Error,
+                    "governance arguments require --govern",
+                );
+                return ExitCode::Error;
+            }
+            cmd_run(
+                &cli.project,
+                cli.format,
+                evaluation.no_cache,
+                strict_coverage,
+                l1,
+                allow_stale,
+                include_baselined,
+            )
+        }
         Command::Baseline { action } => baseline_cmd::cmd_baseline(&cli.project, format, action),
         Command::Facts { stats } => {
             if !stats {
@@ -256,7 +308,7 @@ fn cmd_doctor(project_root: &Path, format: OutputFormat) -> ExitCode {
     ExitCode::Pass
 }
 
-fn cmd_init(project_root: &Path, format: OutputFormat) -> ExitCode {
+fn cmd_init(project_root: &Path, format: OutputFormat, ci: bool) -> ExitCode {
     let siv_dir = project_root.join("siv");
     if let Err(e) = fs::create_dir_all(&siv_dir) {
         eprintln!("error: failed to create {}: {e}", siv_dir.display());
@@ -272,7 +324,26 @@ fn cmd_init(project_root: &Path, format: OutputFormat) -> ExitCode {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "project".to_string());
 
-    let templates: [(&str, String); 5] = [
+    let templates: [(&str, String); 6] = [
+        (
+            "governance.siv",
+            format!(
+                "governance {project_name} {{
+  approvals {{
+    mode explicit
+    allow_self_approval true
+    require 1 from repository.writers
+  }}
+  governance_changes require approval
+  default {{
+    protection behavioral
+    exceptions require approval
+    baselines require approval
+  }}
+}}
+"
+            ),
+        ),
         (
             "deps.toml",
             "# External rulesets, binder presets, extractors\n\n[rulesets]\n\n[presets]\n\n[extractors]\n"
@@ -308,6 +379,15 @@ fn cmd_init(project_root: &Path, format: OutputFormat) -> ExitCode {
         } else {
             created.push(format!("siv/{filename}"));
         }
+    }
+
+    if ci && let Err(e) = govern::install(project_root, &mut created, &mut skipped) {
+        emit_cli_error(
+            format,
+            ExitCode::Error,
+            &format!("cannot install workflows: {e}"),
+        );
+        return ExitCode::Error;
     }
 
     // Ensure `.siv/` is ignored in `.gitignore`
@@ -848,7 +928,9 @@ fn cmd_run(
         Ok(report) => {
             match format {
                 CliFormat::Json => println!("{}", serde_json::to_string_pretty(&report).unwrap()),
-                CliFormat::Human => print!("{}", report::human::render(&report)),
+                CliFormat::Human | CliFormat::Markdown => {
+                    print!("{}", report::human::render(&report))
+                }
                 CliFormat::Sarif => println!(
                     "{}",
                     report::sarif::render(&report, project_root, include_baselined)
@@ -859,7 +941,7 @@ fn cmd_run(
         Err(err) => {
             match format {
                 CliFormat::Json => emit_cli_error(OutputFormat::Json, err.exit_code, &err.message),
-                CliFormat::Human => {
+                CliFormat::Human | CliFormat::Markdown => {
                     emit_cli_error(OutputFormat::Human, err.exit_code, &err.message)
                 }
                 CliFormat::Sarif => println!(

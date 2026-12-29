@@ -5,6 +5,7 @@ description = "Zero-dependency reference external extractor (stdlib json) parsin
 license = "Apache-2.0"
 
 [extractor]
+dependencies = []
 schema = "schema.siv"
 cache_scope = "per_file"
 file_patterns = ["**/*.json"]

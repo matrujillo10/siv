@@ -27,7 +27,18 @@ pub fn flatten_binder(
     root_binder: &BinderDecl,
     presets: &BTreeMap<String, LoadedPreset>,
 ) -> Result<(ResolvedBinder, Vec<SivFile>)> {
+    flatten_binder_in(project_root, root_path, root_binder, presets, None)
+}
+
+pub(crate) fn flatten_binder_in(
+    project_root: &Path,
+    root_path: &Path,
+    root_binder: &BinderDecl,
+    presets: &BTreeMap<String, LoadedPreset>,
+    snapshot: Option<&Path>,
+) -> Result<(ResolvedBinder, Vec<SivFile>)> {
     let mut state = FlattenState {
+        snapshot,
         project_root,
         presets,
         stack: Vec::new(),
@@ -82,6 +93,7 @@ enum Importer {
 }
 
 struct FlattenState<'a> {
+    snapshot: Option<&'a Path>,
     project_root: &'a Path,
     presets: &'a BTreeMap<String, LoadedPreset>,
     /// Import chain currently being flattened as `(canonical id, display label)`.
@@ -282,6 +294,17 @@ impl<'a> FlattenState<'a> {
         }
         let base_dir = importing_file.parent().unwrap_or_else(|| Path::new(""));
         let files = glob_files(base_dir, pattern)?;
+        if let Some(root) = self.snapshot {
+            for file in &files {
+                let resolved = file.canonicalize().map_err(|source| PkgError::Io {
+                    path: file.clone(),
+                    source,
+                })?;
+                if !resolved.starts_with(root) {
+                    return Err(PkgError::ImportOutsideSnapshot(file.clone()));
+                }
+            }
+        }
         if !files.is_empty() {
             return Ok(files);
         }

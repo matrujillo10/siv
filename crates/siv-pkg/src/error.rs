@@ -38,6 +38,14 @@ pub enum PkgError {
         found: String,
     },
 
+    #[error(
+        "governance declaration at {span} is only allowed in the consuming project's siv/governance.siv"
+    )]
+    MisplacedGovernance { span: Span },
+
+    #[error("'{0}' must contain exactly one governance declaration")]
+    InvalidGovernanceFile(PathBuf),
+
     #[error("missing required project file '{0}' (run `siv init` to scaffold a project)")]
     MissingProjectFile(PathBuf),
 
@@ -146,6 +154,9 @@ pub enum PkgError {
         "binder import '{pattern}' at {span} is an absolute path; local imports must be relative to the importing file"
     )]
     AbsoluteImport { pattern: String, span: Span },
+
+    #[error("binder import '{0}' escapes its Git snapshot")]
+    ImportOutsideSnapshot(PathBuf),
 
     #[error(
         "preset '{preset}' contains local binder import '{pattern}' at {span}; preset binders may only import other presets"

@@ -1,0 +1,44 @@
+# Protect both workflow files. Configure SIV_BINARY_URL and SIV_BINARY_SHA256 in repository settings.
+name: SIV governance evaluation
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+permissions:
+  contents: read
+jobs:
+  # Reviews trigger the protected workflow_run listener without exposing secrets to PR code.
+  review:
+    if: github.event_name == 'pull_request_review'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'Review changed, recompute authorization only.'
+  evaluate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the trusted verifier
+        env:
+          URL: ${{ vars.SIV_BINARY_URL }}
+          SHA: ${{ vars.SIV_BINARY_SHA256 }}
+        run: |
+          set -eu
+          curl -fsSL --proto '=https' "$URL" -o "$RUNNER_TEMP/siv"
+          echo "$SHA  $RUNNER_TEMP/siv" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/siv"
+      # Provision extractor dependencies for both snapshots here, without approval credentials.
+      - name: Evaluate the merge against its protected first parent
+        run: |
+          "$RUNNER_TEMP/siv" govern evaluate --format markdown \
+            --report "$RUNNER_TEMP/governance-report.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: governance-report-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/governance-report.json
+          if-no-files-found: error
+          overwrite: true

@@ -19,7 +19,7 @@ use siv_ir::ast::{Declaration, ScenarioDecl, ScenarioExpect};
 use siv_ir::fact::FactRecord;
 use siv_ir::manifest::BackendExecution;
 use siv_ir::verdict::{BackendVerdict, L2Tier, Regime, VerdictStatus};
-use siv_lang::{TypeEnv, parse_file, typecheck_files};
+use siv_lang::{TypeEnv, typecheck_files};
 use siv_pkg::{LoadedBackend, load_ruleset_package};
 use siv_runner::{CertificationInputs, RuleSubject};
 use siv_solver::merger::{MergedModel, MergedRule};
@@ -92,11 +92,7 @@ pub(super) fn certify_ruleset_package_inner(
             .collect();
         paths.sort();
         for p in paths {
-            let src = fs::read_to_string(&p).map_err(|source| L2Error::Io {
-                path: p.clone(),
-                source,
-            })?;
-            let f = parse_file(&p.to_string_lossy(), &src)?;
+            let f = siv_pkg::loader::read_siv(&p)?;
             for d in &f.declarations {
                 if let Declaration::Scenario(sc) = d {
                     scenario_entries.push((bucket.to_string(), sc.clone()));

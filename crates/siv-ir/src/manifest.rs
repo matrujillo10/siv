@@ -99,6 +99,8 @@ pub struct ExtractorManifest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExtractorConfig {
+    /// Helper files, directories and lockfiles relative to the extractor package.
+    pub dependencies: Vec<String>,
     /// Optional `.siv` metamodel file declaring emitted Fact IR entities, attributes, and relations (ADR-012).
     #[serde(default)]
     pub schema: Option<String>,

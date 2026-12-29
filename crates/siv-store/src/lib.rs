@@ -1,3 +1,4 @@
+pub mod comparison;
 pub mod error;
 pub mod extractor;
 pub mod fingerprint;
@@ -7,11 +8,12 @@ pub mod walk;
 
 pub use error::{Result, StoreError};
 pub use extractor::{
-    ExtractorRunStats, HOST_CACHE_SEMANTICS_GENERATION, PreparedExtractor,
-    execute_prepared_extractor, prepare_cli_extractor, run_cli_extractor,
+    ExtractorRunStats, ExtractorSchema, HOST_CACHE_SEMANTICS_GENERATION, PreparedExtractor,
+    execute_prepared_extractor, hash_file_streaming, prepare_cli_extractor,
+    prepare_cli_extractor_for_verifier, resolve_extractor_program, run_cli_extractor,
     validate_extractor_targets,
 };
-pub use fingerprint::{fingerprint_package_dir, sha256_hex};
+pub use fingerprint::{dependency_fingerprint, fingerprint_package_dir, sha256_hex};
 pub use ingest::{IngestStats, ingest_jsonl, parse_jsonl};
 pub use store::{
     CACHE_SCHEMA_VERSION, FactStore, FactStoreStats, RawEntity, RawRelation, compute_dir_hash,

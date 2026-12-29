@@ -30,6 +30,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Official JSON schema location of SARIF 2.1.0 (OASIS errata 01).
+const EXEMPTED_SAMPLE_LIMIT: usize = 10;
 const SARIF_SCHEMA: &str =
     "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json";
 const SRCROOT: &str = "%SRCROOT%";
@@ -557,6 +558,39 @@ fn notifications(
             ],
         ));
     }
+    if !report.exempted_findings.is_empty() {
+        let count = report.exempted_findings.len();
+        let shown = count.min(EXEMPTED_SAMPLE_LIMIT);
+        let message = if shown == count {
+            format!("{count} exempted finding(s)")
+        } else {
+            format!(
+                "{count} exempted findings (showing {shown}; use --format json for the full list)"
+            )
+        };
+        out.push(notification(
+            "note",
+            &message,
+            None,
+            vec![
+                ("kind", json!("exempted_findings")),
+                ("count", json!(count)),
+                ("findings", json!(report.exempted_findings[..shown])),
+            ],
+        ));
+    }
+    for exception in &report.stale_exceptions {
+        let rule = exception.rule.as_str();
+        out.push(notification(
+            "error",
+            &format!("{rule}: stale exception '{}'", exception.name),
+            Some((rule, index_of.get(rule).copied())),
+            vec![
+                ("kind", json!("stale_exception")),
+                ("name", json!(exception.name)),
+            ],
+        ));
+    }
     for v in &report.verdicts {
         let rule = Some((v.rule.as_str(), index_of.get(v.rule.as_str()).copied()));
         match v.status {
@@ -774,6 +808,8 @@ fn run_properties(report: &GuaranteeReport) -> PropertyBag {
                 "baselined": report.baselined,
                 "baselinedFindings": report.baselined_findings,
                 "staleBaselineEntries": report.stale_baseline_entries,
+                "exemptedFindings": report.exempted_findings.len(),
+                "staleExceptions": report.stale_exceptions.len(),
                 "unclassified": report.unclassified.len(),
                 "danglingEndpoints": report.dangling_endpoints.len(),
                 "blockingDanglingEndpoints": report.blocking_dangling_endpoints,
@@ -876,6 +912,8 @@ mod tests {
             blocking_dangling_endpoints: false,
             unbound_relations: Vec::new(),
             baseline_warnings: Vec::new(),
+            exempted_findings: Vec::new(),
+            stale_exceptions: Vec::new(),
             data_quality_unattributed: Vec::new(),
             verdicts,
             exit_code,
@@ -966,6 +1004,55 @@ mod tests {
         let l = &doc["runs"][0]["results"][0]["locations"][0];
         assert!(l.get("physicalLocation").is_none());
         assert_eq!(l["logicalLocations"][0]["fullyQualifiedName"], "ent");
+    }
+
+    #[test]
+    fn exceptions_are_diagnostics_distinct_from_baselines() {
+        let mut rule = verdict("a.b");
+        rule.status = VerdictStatus::Fail;
+        let mut report = report(vec![rule], ExitCode::Fail);
+        report
+            .exempted_findings
+            .push(siv_ir::verdict::ExemptedFinding {
+                backend_id: "native".into(),
+                finding: Finding {
+                    rule: "a.b".into(),
+                    entity_id: "item".into(),
+                    tuple: Vec::new(),
+                    fingerprint: "sha256:01".into(),
+                    message: "Violation".into(),
+                    source_file: "data.txt".into(),
+                    line: 1,
+                },
+                exceptions: vec!["accepted".into()],
+            });
+        report
+            .stale_exceptions
+            .push(siv_ir::verdict::StaleException {
+                rule: "a.b".into(),
+                name: "outdated".into(),
+            });
+
+        let doc: Value = serde_json::from_str(&render(&report, Path::new("."), false)).unwrap();
+        let run = &doc["runs"][0];
+        assert!(run["results"].as_array().unwrap().is_empty());
+        let notes = &run["invocations"][0]["toolExecutionNotifications"];
+        let exempted = &notes[0]["properties"];
+        assert_eq!(exempted["kind"], "exempted_findings");
+        assert_eq!(exempted["findings"][0]["exceptions"][0], "accepted");
+        let stale = &notes[1];
+        assert_eq!(stale["level"], "error");
+        assert_eq!(stale["properties"]["kind"], "stale_exception");
+        assert_eq!(stale["properties"]["name"], "outdated");
+
+        report.exempted_findings = vec![report.exempted_findings[0].clone(); 25];
+        let doc: Value = serde_json::from_str(&render(&report, Path::new("."), false)).unwrap();
+        let note = &doc["runs"][0]["invocations"][0]["toolExecutionNotifications"][0]["properties"];
+        assert_eq!(note["count"], 25);
+        assert_eq!(
+            note["findings"].as_array().unwrap().len(),
+            EXEMPTED_SAMPLE_LIMIT
+        );
     }
 
     #[test]

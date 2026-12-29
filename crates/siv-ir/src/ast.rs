@@ -1,4 +1,5 @@
 use crate::Span;
+use crate::governance::GovernanceDecl;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -62,6 +63,7 @@ pub enum Declaration {
     Binder(BinderDecl),
     Exceptions(ExceptionsDecl),
     Scenario(ScenarioDecl),
+    Governance(GovernanceDecl),
 }
 
 // --- Metamodel ---
@@ -647,7 +649,22 @@ pub struct ExceptionsDecl {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExceptionComment {
+    pub date: String,
+    pub author: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExceptItem {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    #[serde(default)]
+    pub metadata: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub comments: Vec<ExceptionComment>,
     pub rule: QualIdent,
     pub source_type: QualIdent,
     pub source_filter: Option<Expr>,

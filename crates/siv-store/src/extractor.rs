@@ -6,13 +6,14 @@ use crate::store::{
 };
 use crate::walk::{FilePatterns, validate_target_contained, walk_target_files};
 use sha2::{Digest, Sha256};
+use siv_ir::ast::{Declaration, MetamodelMember, SivFile};
 use siv_ir::fact::FactRecord;
 use siv_ir::manifest::{CacheScope, ExtractorManifest, ExtractorRuntimeConfig};
 use siv_process::{
     AddressSpaceLimit, EnvPolicy, SubprocessError, SubprocessSpec, resolve_program, run_subprocess,
     truncate_excerpt,
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -49,6 +50,76 @@ pub struct ExtractorRunStats {
     pub relations_written: usize,
 }
 
+/// Names that an extractor with a declared output schema may emit.
+#[derive(Debug, Clone)]
+pub struct ExtractorSchema {
+    entities: BTreeSet<String>,
+    relations: BTreeSet<String>,
+}
+
+impl ExtractorSchema {
+    pub fn from_file(file: &SivFile) -> Self {
+        let mut scope = Self {
+            entities: BTreeSet::new(),
+            relations: BTreeSet::new(),
+        };
+        for metamodel in file.declarations.iter().filter_map(|decl| match decl {
+            Declaration::Metamodel(metamodel) => Some(metamodel),
+            _ => None,
+        }) {
+            for member in &metamodel.members {
+                let name = match member {
+                    MetamodelMember::Entity(entity) => &entity.name,
+                    MetamodelMember::Subset(subset) => &subset.name,
+                    MetamodelMember::Relation(relation) => {
+                        let receiver = relation.receiver.as_dotted();
+                        let short_receiver = receiver.rsplit('.').next().unwrap_or(&receiver);
+                        let canonical_receiver = if receiver.contains('.') {
+                            receiver.clone()
+                        } else {
+                            format!("{}.{receiver}", metamodel.name)
+                        };
+                        scope
+                            .relations
+                            .insert(format!("{canonical_receiver}.{}", relation.name));
+                        // L2 has always permitted Receiver.relation alongside qualified names.
+                        scope
+                            .relations
+                            .insert(format!("{short_receiver}.{}", relation.name));
+                        continue;
+                    }
+                    MetamodelMember::Enum(_) => continue,
+                };
+                scope.entities.insert(format!("{}.{name}", metamodel.name));
+            }
+        }
+        scope
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.entities
+            .iter()
+            .chain(&self.relations)
+            .map(String::as_str)
+    }
+
+    fn check_record(&self, extractor: &str, record: &FactRecord) -> Result<()> {
+        let (kind, name, names) = match record {
+            FactRecord::Header { .. } => return Ok(()),
+            FactRecord::Entity { fact_type, .. } => ("entity type", fact_type, &self.entities),
+            FactRecord::Relation { name, .. } => ("relation", name, &self.relations),
+        };
+        if !names.contains(name) {
+            return Err(StoreError::UndeclaredFact {
+                extractor: extractor.to_owned(),
+                kind,
+                name: name.clone(),
+            });
+        }
+        Ok(())
+    }
+}
+
 /// Read-only, pre-hashed extraction plan produced by [`prepare_cli_extractor`] without opening
 /// or mutating SQLite. Multi-extractor hosts prepare every active extractor first so path, glob,
 /// overlap, program-lookup, broken-symlink, and file-read errors all fail closed before opening
@@ -61,9 +132,30 @@ pub struct PreparedExtractor {
     runtime_cfg: ExtractorRuntimeConfig,
     project_root: PathBuf,
     scopes: Vec<ScopeEntry>,
+    schema: Option<ExtractorSchema>,
+    verification_root: PathBuf,
+    env_policy: EnvPolicy,
 }
 
 impl PreparedExtractor {
+    pub fn set_temp_dir(&mut self, temp_dir: &Path) {
+        for name in ["TMPDIR", "TMP", "TEMP"] {
+            self.env_policy = self.env_policy.clone().set(name, temp_dir);
+        }
+    }
+
+    /// Bind the cache to validation against these admitted names. Entries created without
+    /// this validation are refreshed atomically, and manual ingests are left alone.
+    pub fn set_schema(&mut self, schema: ExtractorSchema) {
+        let names = serde_json::to_string(&(&schema.entities, &schema.relations))
+            .expect("fact names are strings");
+        let validation = format!("extractor_output_schema/v1\0{names}");
+        for (_, _, hash, _) in &mut self.scopes {
+            *hash = combine_hashes(hash, &validation);
+        }
+        self.schema = Some(schema);
+    }
+
     /// Returns the normalized active `scope_key`s prepared for this extractor.
     pub fn active_scope_keys(&self) -> Vec<&str> {
         self.scopes.iter().map(|(k, _, _, _)| k.as_str()).collect()
@@ -141,6 +233,33 @@ pub fn prepare_cli_extractor(
     project_root: &Path,
     no_cache: bool,
 ) -> Result<PreparedExtractor> {
+    prepare_cli_extractor_for_verifier(
+        extractor_dir,
+        manifest,
+        runtime_cfg,
+        project_root,
+        no_cache,
+        project_root,
+        None,
+    )
+}
+
+/// Resolve the executable and cwd from the verifier, but discover and report system inputs.
+pub fn prepare_cli_extractor_for_verifier(
+    extractor_dir: &Path,
+    manifest: &ExtractorManifest,
+    runtime_cfg: &ExtractorRuntimeConfig,
+    project_root: &Path,
+    no_cache: bool,
+    verification_root: &Path,
+    path: Option<&std::ffi::OsStr>,
+) -> Result<PreparedExtractor> {
+    let verification_root = verification_root
+        .canonicalize()
+        .map_err(|source| StoreError::Io {
+            path: verification_root.into(),
+            source,
+        })?;
     validate_extractor_targets(manifest, runtime_cfg, project_root)?;
 
     let project_root = project_root
@@ -150,16 +269,31 @@ pub fn prepare_cli_extractor(
 
     let extractor_id = &manifest.package.name;
     // Lookup and spawn share the environment policy. Only preflight selects the program.
-    let env_policy = EnvPolicy::default().pass(runtime_cfg.pass_env.iter().cloned());
+    let mut env_policy = EnvPolicy::default().pass(runtime_cfg.pass_env.iter().cloned());
+    if let Some(p) = path {
+        env_policy = env_policy.set("PATH", p);
+    }
     let (code_hash, program) = compute_extractor_fingerprint(
         extractor_id,
         extractor_dir,
         &manifest.extractor.command,
         &runtime_cfg.options,
-        project_root_ref,
+        &verification_root,
         &env_policy,
         no_cache,
     )?;
+
+    let code_hash = if manifest.extractor.dependencies.is_empty() {
+        code_hash
+    } else {
+        combine_hashes(
+            &code_hash,
+            &crate::fingerprint::dependency_fingerprint(
+                extractor_dir,
+                &manifest.extractor.dependencies,
+            )?,
+        )
+    };
 
     // Older cache entries cannot tell us whether pass_env used to be set. Include the
     // policy version even for an empty list so removing it also invalidates old entries.
@@ -278,7 +412,10 @@ pub fn prepare_cli_extractor(
         manifest: manifest.clone(),
         runtime_cfg: runtime_cfg.clone(),
         project_root,
+        verification_root,
+        env_policy,
         scopes,
+        schema: None,
     })
 }
 
@@ -295,13 +432,15 @@ pub fn execute_prepared_extractor(
         manifest,
         runtime_cfg,
         project_root,
+        verification_root,
+        env_policy,
         scopes,
+        schema,
     } = prepared;
     let extractor_dir = extractor_dir.as_path();
     let project_root = project_root.as_path();
     let extractor_id = &manifest.package.name;
     let extractor_ver = &manifest.package.version;
-    let env_policy = EnvPolicy::default().pass(runtime_cfg.pass_env.iter().cloned());
 
     let active_keys: Vec<String> = scopes.iter().map(|(k, _, _, _)| k.clone()).collect();
     let active_key_refs: Vec<&str> = active_keys.iter().map(String::as_str).collect();
@@ -377,7 +516,7 @@ pub fn execute_prepared_extractor(
     }
     let timeout_ms = runtime_cfg.timeout_ms.max(1);
     let spec = SubprocessSpec::new(program.path.as_os_str(), args)
-        .cwd(project_root)
+        .cwd(&verification_root)
         .stdin(serde_json::to_vec(&input_payload).unwrap_or_default())
         .timeout(Duration::from_millis(timeout_ms))
         .env(env_policy)
@@ -434,6 +573,9 @@ pub fn execute_prepared_extractor(
     }
     let project_root_str = project_root.to_string_lossy().replace('\\', "/");
     for rec in records {
+        if let Some(schema) = &schema {
+            schema.check_record(extractor_id, &rec)?;
+        }
         let sf_raw = match &rec {
             FactRecord::Header { .. } => continue,
             FactRecord::Entity { source_file, .. } => source_file.as_str(),
@@ -856,6 +998,17 @@ fn validate_windows_command(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Resolve exactly the invocation that extractor preflight would select, including
+/// installation-relative companions. Governance fingerprints this file separately.
+pub fn resolve_extractor_program(
+    extractor_id: &str,
+    name: &str,
+    project_root: &Path,
+    env: &EnvPolicy,
+) -> Result<PathBuf> {
+    Ok(prepare_program(extractor_id, name, project_root, env, true)?.path)
+}
+
 fn prepare_program(
     extractor_id: &str,
     name: &str,
@@ -894,7 +1047,7 @@ fn prepare_program(
 }
 
 /// SHA-256 of a file's bytes without holding the file in memory (executables are large).
-fn hash_file_streaming(path: &Path) -> Result<String> {
+pub fn hash_file_streaming(path: &Path) -> Result<String> {
     use std::io::Read;
     let io = |source| StoreError::Io {
         path: path.to_path_buf(),
@@ -1029,7 +1182,7 @@ fn prepared_scopes_invalidate_real_pre_generation_keys() {
     };
     let mut manifest: ExtractorManifest = serde_json::from_value(serde_json::json!({
         "package": {"name": "legacy", "version": "0.1.0"},
-        "extractor": {"cache_scope": "directory", "command": ["python3"],
+        "extractor": {"dependencies": [], "cache_scope": "directory", "command": ["python3"],
                       "file_patterns": ["**/lib.rs"]}
     }))
     .unwrap();

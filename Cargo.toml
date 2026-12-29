@@ -9,6 +9,9 @@ members = [
     "crates/siv-store",
     "crates/siv-runner",
     "crates/siv-l2",
+    "crates/siv-governance",
+    "crates/siv-governance-eval",
+    "crates/siv-github",
     "crates/siv-cli",
     "stdlib/sdk",
     "stdlib/k8s",
@@ -34,6 +37,9 @@ toml = "0.8"
 wasmtime = "36.0.25"
 wasmtime-wasi = "36.0.25"
 
+siv-governance = { path = "crates/siv-governance" }
+siv-governance-eval = { path = "crates/siv-governance-eval" }
+siv-github = { path = "crates/siv-github" }
 siv-ir = { path = "crates/siv-ir" }
 siv-lang = { path = "crates/siv-lang" }
 siv-pkg = { path = "crates/siv-pkg" }

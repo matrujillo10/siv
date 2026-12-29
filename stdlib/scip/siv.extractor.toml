@@ -5,6 +5,7 @@ description = "siv-stdlib Code extractor: Module, Function and Type facts with c
 license = "Apache-2.0"
 
 [extractor]
+dependencies = []
 schema = "schema.siv"
 cache_scope = "directory"
 file_patterns = ["**/*.scip"]

@@ -87,6 +87,57 @@ fn collect_fingerprint_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<()> 
     Ok(())
 }
 
+/// Include explicit external files and directories by logical path, including lockfiles.
+pub fn dependency_fingerprint(root: &Path, dependencies: &[String]) -> Result<String> {
+    fn visit(
+        path: &Path,
+        name: &Path,
+        hash: &mut Sha256,
+        parents: &mut Vec<PathBuf>,
+    ) -> Result<()> {
+        let io = |source| StoreError::Io {
+            path: path.into(),
+            source,
+        };
+        let real = path.canonicalize().map_err(io)?;
+        if parents.contains(&real) {
+            return Err(io(std::io::Error::other("cycle in declared dependency")));
+        }
+        hash.update(name.to_string_lossy().as_bytes());
+        if real.is_dir() {
+            hash.update(b"\0directory\0");
+            let mut entries = fs::read_dir(&real)
+                .map_err(io)?
+                .map(|e| e.map(|e| e.file_name()))
+                .collect::<std::io::Result<Vec<_>>>()
+                .map_err(io)?;
+            entries.sort();
+            parents.push(real);
+            for entry in entries {
+                if entry != ".git" && entry != ".siv" {
+                    visit(&path.join(&entry), &name.join(&entry), hash, parents)?;
+                }
+            }
+            parents.pop();
+        } else {
+            hash.update(b"\0file\0");
+            hash.update(Sha256::digest(fs::read(&real).map_err(io)?));
+        }
+        Ok(())
+    }
+    let mut hash = Sha256::new();
+    for dep in dependencies {
+        if dep.trim().is_empty() || Path::new(dep).is_absolute() {
+            return Err(StoreError::Io {
+                path: dep.into(),
+                source: std::io::Error::other("expected a nonempty relative extractor dependency"),
+            });
+        }
+        visit(&root.join(dep), Path::new(dep), &mut hash, &mut Vec::new())?;
+    }
+    Ok(hex_encode(&hash.finalize()))
+}
+
 pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut s = String::with_capacity(bytes.len() * 2);

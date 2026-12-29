@@ -191,7 +191,7 @@ fn discovers_bundled_ruleset_and_project_local_extractors() {
 
     let ext_toml = |name: &str| {
         format!(
-            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[extractor]\nschema = \"schema.siv\"\ncache_scope = \"per_file\"\nfile_patterns = [\"**/*.py\"]\ncommand = [\"python3\", \"src/extract.py\"]\n"
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[extractor]\ndependencies = []\nschema = \"schema.siv\"\ncache_scope = \"per_file\"\nfile_patterns = [\"**/*.py\"]\ncommand = [\"python3\", \"src/extract.py\"]\n"
         )
     };
     let schema = "metamodel Py { entity Fn { name: String } }\n";
@@ -707,7 +707,7 @@ fn rejects_wasm_extractor_manifest_with_actionable_error() {
     std::fs::create_dir_all(&ext).unwrap();
     std::fs::write(
         ext.join("siv.extractor.toml"),
-        "[package]\nname = \"wasm-ext\"\nversion = \"0.1.0\"\n\n[extractor]\ncache_scope = \"per_file\"\nwasm = \"extractor.wasm\"\n",
+        "[package]\nname = \"wasm-ext\"\nversion = \"0.1.0\"\n\n[extractor]\ndependencies = []\ncache_scope = \"per_file\"\nwasm = \"extractor.wasm\"\n",
     )
     .unwrap();
     let err = load_project(&tmp).unwrap_err();
@@ -779,7 +779,7 @@ fn write_extractor_pkg(dir: &std::path::Path, name: &str) {
     std::fs::write(
         dir.join("siv.extractor.toml"),
         format!(
-            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[extractor]\ncache_scope = \"per_file\"\nfile_patterns = [\"**/*.txt\"]\ncommand = [\"python3\", \"extract.py\"]\n"
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[extractor]\ndependencies = []\ncache_scope = \"per_file\"\nfile_patterns = [\"**/*.txt\"]\ncommand = [\"python3\", \"extract.py\"]\n"
         ),
     )
     .unwrap();
@@ -1032,7 +1032,7 @@ fn manifest_paths_reject_parent_traversal_and_absolute_escapes() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("siv.extractor.toml"),
-            format!("[package]\nname = \"e\"\nversion = \"0.1.0\"\n\n[extractor]\nschema = \"{bad}\"\ncache_scope = \"per_file\"\ncommand = [\"true\"]\n"),
+            format!("[package]\nname = \"e\"\nversion = \"0.1.0\"\n\n[extractor]\ndependencies = []\nschema = \"{bad}\"\ncache_scope = \"per_file\"\ncommand = [\"true\"]\n"),
         )
         .unwrap();
         let err = siv_pkg::load_extractor_package(&dir).unwrap_err();
@@ -1078,7 +1078,7 @@ fn manifest_paths_reject_parent_traversal_and_absolute_escapes() {
         std::os::unix::fs::symlink(&secret, dir.join("link.siv")).unwrap();
         std::fs::write(
             dir.join("siv.extractor.toml"),
-            "[package]\nname = \"e\"\nversion = \"0.1.0\"\n\n[extractor]\nschema = \"link.siv\"\ncache_scope = \"per_file\"\ncommand = [\"true\"]\n",
+            "[package]\nname = \"e\"\nversion = \"0.1.0\"\n\n[extractor]\ndependencies = []\nschema = \"link.siv\"\ncache_scope = \"per_file\"\ncommand = [\"true\"]\n",
         )
         .unwrap();
         let err = siv_pkg::load_extractor_package(&dir).unwrap_err();

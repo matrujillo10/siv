@@ -1,5 +1,6 @@
 pub mod certifier;
 pub mod error;
+pub mod governance;
 pub mod render;
 pub mod scenario;
 pub mod synth;
@@ -11,4 +12,11 @@ pub use certifier::{
     certify_ruleset_package_with_oracle_tamper,
 };
 pub use error::{L2Error, Result};
+pub use governance::{
+    ExtractorFact, ExtractorFixtureComparison, ExtractorFixtureReplay, FactChange,
+    ReplayCompatibility, RulesetReplay, RulesetReplayComparison, ScenarioReplay,
+    ScenarioReplayEvidence, compare_extractor_replays, compare_ruleset_replays,
+    compare_ruleset_replays_with_active, replay_extractor_fixtures, replay_ruleset_scenarios,
+    replay_ruleset_scenarios_for_active, replay_ruleset_scenarios_for_active_in,
+};
 pub use scenario::{mutate_scenario_facts, scenario_to_facts};

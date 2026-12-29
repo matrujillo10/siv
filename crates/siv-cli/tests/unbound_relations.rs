@@ -24,11 +24,11 @@ fn project(tag: &str, rel: &str) -> PathBuf {
     };
     write(
         "ex/siv.extractor.toml",
-        "[package]\nname = \"toy\"\nversion = \"0.1.0\"\nlicense = \"Apache-2.0\"\n\n[extractor]\nschema = \"schema.siv\"\ncache_scope = \"directory\"\nfile_patterns = [\"**/*.txt\"]\ncommand = [\"sh\", \"emit.sh\"]\n",
+        "[package]\nname = \"toy\"\nversion = \"0.1.0\"\nlicense = \"Apache-2.0\"\n\n[extractor]\ndependencies = []\nschema = \"schema.siv\"\ncache_scope = \"directory\"\nfile_patterns = [\"**/*.txt\"]\ncommand = [\"sh\", \"emit.sh\"]\n",
     );
     write(
         "ex/schema.siv",
-        "metamodel toy {\n  entity W { name: String }\n  entity C { name: String }\n  relation W.has_c(C)\n}\n",
+        "metamodel toy {\n  entity W { name: String }\n  entity C { name: String }\n  relation W.has_c(C)\n  relation W.other(C)\n}\n",
     );
     write(
         "ex/emit.sh",

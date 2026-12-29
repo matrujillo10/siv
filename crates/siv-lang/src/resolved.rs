@@ -120,6 +120,8 @@ pub enum RTerm {
 /// A type-checked rule with every name resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedRule {
+    /// Predicate dependencies retained across inlining, including nested calls.
+    pub called_predicates: std::collections::BTreeSet<String>,
     /// Dotted rule name.
     pub name: String,
     /// The rule's `on` metamodels, in declaration order.

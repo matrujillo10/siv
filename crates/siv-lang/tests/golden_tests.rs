@@ -346,7 +346,8 @@ fn exprs_of(file: &SivFile) -> Vec<&Expr> {
             Declaration::Metamodel(_)
             | Declaration::OpaqueRule(_)
             | Declaration::Ruleset(_)
-            | Declaration::Scenario(_) => {}
+            | Declaration::Scenario(_)
+            | Declaration::Governance(_) => {}
         }
     }
     out
