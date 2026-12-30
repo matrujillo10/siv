@@ -118,6 +118,30 @@ fn filtered_dir_hash_ignores_non_matching_files() {
 }
 
 #[test]
+fn loading_entities_keeps_the_first_scope_and_checks_every_duplicate() {
+    let store = FactStore::open_in_memory().unwrap();
+    // Insert out of order to exercise the loader independently of write-side validation.
+    store.connection().execute_batch(
+        "INSERT INTO raw_entities (extractor_id,scope_key,id,fact_type,attrs_json,source_file,line)
+         VALUES ('x','c','id','Thing','{}','c',3), ('x','a','id','Thing','{}','a',1),
+                ('y','a','id','Other','{}','a',1), ('x','b','id','Thing','{}','b',2);"
+    ).unwrap();
+    let entities = store.load_all_entities().unwrap();
+    assert_eq!(entities.len(), 2);
+    assert_eq!(entities[0].source_file, "a");
+    assert_eq!(entities[1].extractor_id, "y");
+    store
+        .connection()
+        .execute_batch("UPDATE raw_entities SET attrs_json='{ }' WHERE scope_key='c';")
+        .unwrap();
+    assert!(matches!(
+        store.load_all_entities(),
+        Err(StoreError::EntityIdCollision { scope_a, scope_b, .. })
+            if scope_a == "a" && scope_b == "c"
+    ));
+}
+
+#[test]
 fn scope_keyed_pk_preserves_other_scopes_and_detects_payload_collisions() {
     let mut store = FactStore::open_in_memory().unwrap();
 

@@ -14,3 +14,7 @@ sha2.workspace = true
 siv-ir.workspace = true
 siv-process.workspace = true
 thiserror.workspace = true
+
+# Enable RustCrypto's runtime-dispatched SHA-256 acceleration for ARM64 hosts.
+[target.'cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))'.dependencies]
+sha2 = { workspace = true, features = ["asm"] }

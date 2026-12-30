@@ -429,12 +429,27 @@ impl FactStore {
         }
     }
 
-    pub(crate) fn automatic_scope_versions(
+    /// Read one extractor's cache in one pass. A scope with any competing
+    /// version must refresh because all versions share the same raw facts.
+    pub(crate) fn automatic_scope_hashes(
         &self,
         extractor_id: &str,
         version: &str,
-    ) -> Result<Vec<(String, bool)>> {
-        automatic_scope_versions(&self.conn, extractor_id, version)
+    ) -> Result<HashMap<String, Option<String>>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT scope_key, CASE WHEN extractor_version = ?2 THEN content_hash END
+             FROM cache_entries WHERE extractor_id = ?1 AND extractor_version != 'manual'",
+        )?;
+        let mut rows = stmt.query(params![extractor_id, version])?;
+        let mut hashes = HashMap::new();
+        while let Some(row) = rows.next()? {
+            // A second row for the key necessarily has a different version.
+            hashes
+                .entry(row.get(0)?)
+                .and_modify(|h| *h = None)
+                .or_insert(row.get(1)?);
+        }
+        Ok(hashes)
     }
 
     /// Returns the distinct `scope_key` values currently cached for `extractor_id`, excluding
@@ -818,28 +833,28 @@ impl FactStore {
                 attrs_str,
             ))
         })?;
-        // Detect cross-scope ID collisions within the same extractor (ADR-012):
-        // identical (fact_type, attrs) are deduplicated; differing payloads fail closed.
-        let mut seen: HashMap<(String, String), (String, String, String)> = HashMap::new();
-        let mut out = Vec::new();
+        // ORDER BY keeps each (extractor, id) together, with the first scope winning.
+        // Compare the original payload against that first row even for a third or
+        // later duplicate. No second copy of the entire entity inventory is needed.
+        let mut out: Vec<RawEntity> = Vec::new();
+        let mut previous_attrs = String::new();
         for r in rows {
             let (ent, attrs_str) = r?;
-            let key = (ent.extractor_id.clone(), ent.id.clone());
-            if let Some((prev_scope, prev_type, prev_attrs)) = seen.get(&key) {
-                if *prev_type != ent.fact_type || *prev_attrs != attrs_str {
+            if let Some(prev) = out.last()
+                && prev.extractor_id == ent.extractor_id
+                && prev.id == ent.id
+            {
+                if prev.fact_type != ent.fact_type || previous_attrs != attrs_str {
                     return Err(StoreError::EntityIdCollision {
                         extractor: ent.extractor_id,
                         id: ent.id,
-                        scope_a: prev_scope.clone(),
+                        scope_a: prev.scope_key.clone(),
                         scope_b: ent.scope_key,
                     });
                 }
                 continue;
             }
-            seen.insert(
-                key,
-                (ent.scope_key.clone(), ent.fact_type.clone(), attrs_str),
-            );
+            previous_attrs = attrs_str;
             out.push(ent);
         }
         Ok(out)

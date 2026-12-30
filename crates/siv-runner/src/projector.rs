@@ -11,6 +11,7 @@ use siv_ir::verdict::{
 use siv_lang::TypeEnv;
 use siv_lang::typecheck::Ty;
 use siv_store::{FactStore, RawEntity};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Maximum number of individual entity examples retained per `(canonical_type, field)` data-quality group.
@@ -121,6 +122,8 @@ pub(crate) fn project_binder(
 
     let conn = store.connection_mut();
     let schema = if comparable { "main" } else { "temp" };
+    // Projected tables are rebuilt every run. Keep one B-tree per primary key
+    // instead of maintaining a second copy indexed by an unused SQLite rowid.
     conn.execute_batch(&format!(
         r#"
         DROP TABLE IF EXISTS {schema}.mm_entities;
@@ -133,20 +136,20 @@ pub(crate) fn project_binder(
             id TEXT PRIMARY KEY,
             source_file TEXT NOT NULL,
             line INTEGER NOT NULL
-        );
+        ) WITHOUT ROWID;
 
         CREATE TABLE {schema}.mm_members (
             canonical_type TEXT NOT NULL,
             entity_id TEXT NOT NULL,
             PRIMARY KEY (canonical_type, entity_id)
-        );
+        ) WITHOUT ROWID;
         CREATE INDEX {schema}.idx_mm_members_entity ON mm_members (entity_id);
 
         CREATE TABLE {schema}.mm_bound_classes (
             bc_id TEXT NOT NULL,
             entity_id TEXT NOT NULL,
             PRIMARY KEY (bc_id, entity_id)
-        );
+        ) WITHOUT ROWID;
 
         CREATE TABLE {schema}.mm_attrs (
             entity_id TEXT NOT NULL,
@@ -155,7 +158,7 @@ pub(crate) fn project_binder(
             val_int INTEGER,
             val_bool INTEGER,
             PRIMARY KEY (entity_id, attr_name)
-        );
+        ) WITHOUT ROWID;
 
         CREATE TABLE {schema}.mm_rels (
             canonical_rel TEXT NOT NULL,
@@ -167,32 +170,6 @@ pub(crate) fn project_binder(
         "#
     ))?;
 
-    let all_mms: Vec<String> = Vec::new();
-    // Pre-resolve binding target canonical names
-    let resolved_bindings: Vec<(String, &siv_ir::ir::ResolvedBinding, Vec<String>)> = binder
-        .bindings
-        .iter()
-        .enumerate()
-        .map(|(idx, b)| {
-            let bc_id = b
-                .qualified_name
-                .clone()
-                .unwrap_or_else(|| format!("bind_{idx}_{}", b.source_type));
-            let targets: Vec<String> = b
-                .targets
-                .iter()
-                .filter_map(|t| {
-                    let qi = siv_ir::ast::QualIdent::new(
-                        t.split('.').map(String::from).collect(),
-                        b.defined_in.clone(),
-                    );
-                    env.resolve_entity_or_subset(&all_mms, &qi).ok()
-                })
-                .collect();
-            (bc_id, b, targets)
-        })
-        .collect();
-
     // Every filter must be inside the filter language: fail loudly before touching any entity.
     for b in &binder.bindings {
         if let Some(f) = &b.filter {
@@ -203,8 +180,65 @@ pub(crate) fn project_binder(
         }
     }
 
+    let all_mms: Vec<String> = Vec::new();
+    // Type resolution and the enum view seen by each filter depend only on the
+    // source type and binding, so compute them once per projection.
+    let mut direct_types: HashMap<&str, Option<String>> = HashMap::new();
+    for raw in &raw_entities {
+        direct_types.entry(&raw.fact_type).or_insert_with(|| {
+            if env.entity_fields.contains_key(&raw.fact_type) {
+                return Some(raw.fact_type.clone());
+            }
+            let qi = QualIdent::new(
+                raw.fact_type.split('.').map(String::from).collect(),
+                siv_ir::Span::default(),
+            );
+            env.resolve_entity_or_subset(&all_mms, &qi).ok()
+        });
+    }
+    struct BindingPlan<'a> {
+        bc_id: String,
+        binding: &'a siv_ir::ir::ResolvedBinding,
+        targets: Vec<String>,
+        filter_fields: EnumFields,
+    }
+    let mut by_source: HashMap<&str, Vec<BindingPlan<'_>>> = HashMap::new();
+    for (idx, binding) in binder.bindings.iter().enumerate() {
+        let bc_id = binding
+            .qualified_name
+            .clone()
+            .unwrap_or_else(|| format!("bind_{idx}_{}", binding.source_type));
+        let targets: Vec<String> = binding
+            .targets
+            .iter()
+            .filter_map(|t| {
+                let qi = QualIdent::new(
+                    t.split('.').map(String::from).collect(),
+                    binding.defined_in.clone(),
+                );
+                env.resolve_entity_or_subset(&all_mms, &qi).ok()
+            })
+            .collect();
+        let mut filter_types = targets.clone();
+        if let Some(Some(ty)) = direct_types.get(binding.source_type.as_str()) {
+            filter_types.push(ty.clone());
+        }
+        filter_types.sort();
+        filter_types.dedup();
+        by_source
+            .entry(&binding.source_type)
+            .or_default()
+            .push(BindingPlan {
+                bc_id,
+                binding,
+                targets,
+                filter_fields: enum_fields_of(env, &filter_types),
+            });
+    }
+
     // Detect cross-extractor entity ID collisions before projecting so distinct entities never silently merge
-    let mut seen_entity_owner: HashMap<&str, (&str, &str)> = HashMap::new();
+    let mut seen_entity_owner: HashMap<&str, (&str, &str)> =
+        HashMap::with_capacity(raw_entities.len());
     for raw in &raw_entities {
         if let Some((prev_ext, prev_ty)) = seen_entity_owner.get(raw.id.as_str())
             && *prev_ext != raw.extractor_id.as_str()
@@ -222,7 +256,7 @@ pub(crate) fn project_binder(
 
     // Map `entity_id -> set of canonical types` for relation resolution
     let mut entity_types: HashMap<String, HashSet<String>> = HashMap::new();
-    let mut classified_ids: HashSet<String> = HashSet::new();
+    let mut classified_ids: HashSet<&str> = HashSet::new();
     // Entities / `(entity_id, target_canonical_type)` explicitly excluded by `override ... exclude where`.
     let mut excluded_entities: HashSet<String> = HashSet::new();
     let mut excluded_targets: HashSet<(String, String)> = HashSet::new();
@@ -231,62 +265,41 @@ pub(crate) fn project_binder(
     let mut projected_entities = 0usize;
     let mut filter_errors: Vec<FilterEvalFailure> = Vec::new();
 
-    // Enum-typed attributes are stored (and filtered) in ONE spelling, whatever the extractor
-    // wrote, so every engine downstream compares one value. Which fields are enum-typed depends on
-    // the types the entity actually belongs to: a binding's filter sees the entity as that
-    // binding's targets (plus its own type), and storage (step 6) uses every type the entity ends
-    // up with, including the ones `bind relation` gives it. A binding that does not match never
-    // rewrites a value.
-    let mut enum_fields_cache: HashMap<Vec<String>, EnumFields> = HashMap::new();
-    let mut enum_fields_for = |types: &[String]| -> EnumFields {
-        let mut key = types.to_vec();
-        key.sort();
-        key.dedup();
-        enum_fields_cache
-            .entry(key)
-            .or_insert_with_key(|k| enum_fields_of(env, k))
-            .clone()
-    };
-
+    let mut insert_entity =
+        tx.prepare("INSERT INTO mm_entities (id, source_file, line) VALUES (?1, ?2, ?3)")?;
+    let mut insert_member =
+        tx.prepare("INSERT OR IGNORE INTO mm_members (canonical_type, entity_id) VALUES (?1, ?2)")?;
+    let mut insert_class =
+        tx.prepare("INSERT OR IGNORE INTO mm_bound_classes (bc_id, entity_id) VALUES (?1, ?2)")?;
     for raw in &raw_entities {
-        exec_cached(
-            &tx,
-            "INSERT OR REPLACE INTO mm_entities (id, source_file, line) VALUES (?1, ?2, ?3)",
-            params![raw.id, raw.source_file, raw.line as i64],
-        )?;
+        insert_entity.execute(params![raw.id, raw.source_file, raw.line as i64])?;
         projected_entities += 1;
 
-        // The entity's own canonical type, if its raw type names one.
-        let mut direct_types: Vec<String> = Vec::new();
-
-        // 1. Direct canonical metamodel match (e.g. `DataModel.Column`, `StorageAsset.PurgeJob`)
-        if env.entity_fields.contains_key(&raw.fact_type) {
-            insert_member_with_ancestors(&tx, env, &raw.fact_type, &raw.id, &mut entity_types)?;
-            classified_ids.insert(raw.id.clone());
-            direct_types.push(raw.fact_type.clone());
-        } else {
-            // Also allow unqualified entity/subset match if unambiguous (handy for simple extractors)
-            let qi = siv_ir::ast::QualIdent::new(
-                raw.fact_type.split('.').map(String::from).collect(),
-                siv_ir::Span::default(),
-            );
-            if let Ok(canon) = env.resolve_entity_or_subset(&all_mms, &qi) {
-                insert_member_with_ancestors(&tx, env, &canon, &raw.id, &mut entity_types)?;
-                classified_ids.insert(raw.id.clone());
-                direct_types.push(canon);
-            }
+        // 1. Direct canonical or unambiguous short entity/subset name.
+        if let Some(Some(canon)) = direct_types.get(raw.fact_type.as_str()) {
+            insert_member_with_ancestors(
+                &mut insert_member,
+                env,
+                canon,
+                &raw.id,
+                &mut entity_types,
+            )?;
+            classified_ids.insert(&raw.id);
         }
 
-        // 2. Binder intensional mappings (+ explicit override exclusions)
-        // A binding's filter sees the entity as its own type plus that binding's targets.
-        for (bc_id, binding, targets) in &resolved_bindings {
-            if binding.source_type != raw.fact_type {
-                continue;
-            }
-            let mut filter_types = direct_types.clone();
-            filter_types.extend(targets.iter().cloned());
-            let filter_attrs =
-                canonicalize_enum_attrs(env, &enum_fields_for(&filter_types), &raw.attrs);
+        // 2. Preserve declaration order within each source type. Only a matching
+        // binding can change the entity's final types and stored enum spelling.
+        let Some(plans) = by_source.get(raw.fact_type.as_str()) else {
+            continue;
+        };
+        for BindingPlan {
+            bc_id,
+            binding,
+            targets,
+            filter_fields,
+        } in plans
+        {
+            let filter_attrs = canonicalize_enum_attrs(env, filter_fields, &raw.attrs);
             let (matched, excluded) = match binding_decision(env, binding, &filter_attrs) {
                 Ok(decision) => decision,
                 Err(err) => {
@@ -295,7 +308,7 @@ pub(crate) fn project_binder(
                     // data-quality error on the binding's targets (-> `ERROR` on the affected
                     // rules) and is not projected through this binding. It still counts as
                     // classified so the failure is not echoed as an `unclassified` finding.
-                    classified_ids.insert(raw.id.clone());
+                    classified_ids.insert(&raw.id);
                     filter_errors.push(FilterEvalFailure {
                         bc_id: bc_id.clone(),
                         targets: if targets.is_empty() {
@@ -313,7 +326,7 @@ pub(crate) fn project_binder(
             }
 
             // Matching a binding (even if explicitly excluded by an override) counts as classified
-            classified_ids.insert(raw.id.clone());
+            classified_ids.insert(&raw.id);
             if excluded {
                 excluded_entities.insert(raw.id.clone());
                 for t in targets {
@@ -322,13 +335,15 @@ pub(crate) fn project_binder(
                 continue;
             }
 
-            exec_cached(
-                &tx,
-                "INSERT OR IGNORE INTO mm_bound_classes (bc_id, entity_id) VALUES (?1, ?2)",
-                params![bc_id, raw.id],
-            )?;
+            insert_class.execute(params![bc_id, raw.id])?;
             for t in targets {
-                insert_member_with_ancestors(&tx, env, t, &raw.id, &mut entity_types)?;
+                insert_member_with_ancestors(
+                    &mut insert_member,
+                    env,
+                    t,
+                    &raw.id,
+                    &mut entity_types,
+                )?;
             }
         }
     }
@@ -340,7 +355,7 @@ pub(crate) fn project_binder(
             continue;
         }
         for raw in &raw_entities {
-            if raw.fact_type == pol.source_type && !classified_ids.contains(&raw.id) {
+            if raw.fact_type == pol.source_type && !classified_ids.contains(raw.id.as_str()) {
                 unclassified.push(UnclassifiedFinding {
                     source_type: raw.fact_type.clone(),
                     entity_id: raw.id.clone(),
@@ -466,14 +481,20 @@ pub(crate) fn project_binder(
                     continue;
                 }
                 insert_member_with_ancestors(
-                    &tx,
+                    &mut insert_member,
                     env,
                     &target.receiver,
                     &rel.from_id,
                     &mut entity_types,
                 )?;
                 if let Some(param) = target.params.first() {
-                    insert_member_with_ancestors(&tx, env, param, edge.to_id, &mut entity_types)?;
+                    insert_member_with_ancestors(
+                        &mut insert_member,
+                        env,
+                        param,
+                        edge.to_id,
+                        &mut entity_types,
+                    )?;
                 }
                 edge.emitted.insert(target.canonical.as_str());
                 edge.pending.push(target.canonical.as_str());
@@ -550,7 +571,7 @@ pub(crate) fn project_binder(
                             continue;
                         }
                         insert_member_with_ancestors(
-                            &tx,
+                            &mut insert_member,
                             env,
                             &target.receiver,
                             &rel.from_id,
@@ -558,7 +579,7 @@ pub(crate) fn project_binder(
                         )?;
                         if let Some(param) = target.params.first() {
                             insert_member_with_ancestors(
-                                &tx,
+                                &mut insert_member,
                                 env,
                                 param,
                                 edge.to_id,
@@ -614,14 +635,12 @@ pub(crate) fn project_binder(
 
     // 5b. Project validated per-edge tuples into `mm_rels` (every edge already satisfies both
     // receiver and parameter type membership by construction in Pass 5a).
+    let mut insert_relation =
+        tx.prepare("INSERT INTO mm_rels (canonical_rel, from_id, to_id) VALUES (?1, ?2, ?3)")?;
     for edge in &edges {
         let rel = &raw_relations[edge.rel_idx];
         for canon in &edge.emitted {
-            exec_cached(
-                &tx,
-                "INSERT INTO mm_rels (canonical_rel, from_id, to_id) VALUES (?1, ?2, ?3)",
-                params![canon, rel.from_id, edge.to_id],
-            )?;
+            insert_relation.execute(params![canon, rel.from_id, edge.to_id])?;
             projected_relations += 1;
         }
     }
@@ -630,6 +649,11 @@ pub(crate) fn project_binder(
 
     // 6. Store attributes, now that relations have finished adding types, and validate them:
     // strict presence & type checks grouped by `(root_type, field)` with bounded examples.
+    let mut insert_attr = tx.prepare(
+        "INSERT INTO mm_attrs (entity_id, attr_name, val_text, val_int, val_bool)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
+    let mut enum_fields_cache: HashMap<Vec<String>, EnumFields> = HashMap::new();
     let mut dq_groups: BTreeMap<(String, String), DataQualityGroup> = BTreeMap::new();
     for raw in &raw_entities {
         let mut sorted_types: Vec<String> = entity_types
@@ -637,16 +661,17 @@ pub(crate) fn project_binder(
             .map(|types| types.iter().cloned().collect())
             .unwrap_or_default();
         sorted_types.sort();
-        let enum_fields = enum_fields_for(&sorted_types);
-        for (attr_name, val) in &canonicalize_enum_attrs(env, &enum_fields, &raw.attrs) {
+        let enum_fields = match enum_fields_cache.get(&sorted_types) {
+            Some(fields) => fields,
+            None => enum_fields_cache
+                .entry(sorted_types.clone())
+                .or_insert_with_key(|types| enum_fields_of(env, types)),
+        };
+        for (attr_name, val) in canonicalize_enum_attrs(env, enum_fields, &raw.attrs).iter() {
             let (val_text, val_int, val_bool) = json_to_sql_cols(val);
-            exec_cached(&tx,
-                "INSERT OR REPLACE INTO mm_attrs (entity_id, attr_name, val_text, val_int, val_bool)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![raw.id, attr_name, val_text, val_int, val_bool],
-            )?;
+            insert_attr.execute(params![raw.id, attr_name, val_text, val_int, val_bool])?;
         }
-        let conflicts = enum_view_conflicts(env, &sorted_types, &enum_fields, &raw.attrs);
+        let conflicts = enum_view_conflicts(env, &sorted_types, enum_fields, &raw.attrs);
         let mut checked_fields: HashSet<(&str, &str)> = HashSet::new();
         for canon_ty in &sorted_types {
             let root_ty = env
@@ -725,6 +750,13 @@ pub(crate) fn project_binder(
     }
     let data_quality_errors: Vec<DataQualityGroup> = dq_groups.into_values().collect();
 
+    drop((
+        insert_entity,
+        insert_member,
+        insert_class,
+        insert_relation,
+        insert_attr,
+    ));
     tx.commit()?;
     Ok(ProjectionResult {
         projected_entities,
@@ -782,16 +814,6 @@ fn same_relation_other_spelling(a: &str, b: &str) -> bool {
     long.ends_with(&short)
 }
 
-/// Executes `sql` through the connection's prepared-statement cache: projection inserts run once
-/// per fact, so re-preparing the statement every time would dominate the loop.
-fn exec_cached(
-    tx: &rusqlite::Transaction<'_>,
-    sql: &str,
-    params: impl rusqlite::Params,
-) -> rusqlite::Result<usize> {
-    tx.prepare_cached(sql)?.execute(params)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn should_insert_rel_member(
     env: &TypeEnv,
@@ -826,23 +848,20 @@ fn should_insert_rel_member(
 }
 
 fn insert_member_with_ancestors(
-    tx: &rusqlite::Transaction<'_>,
+    insert_member: &mut rusqlite::Statement<'_>,
     env: &TypeEnv,
     canonical_ty: &str,
     entity_id: &str,
     entity_types: &mut HashMap<String, HashSet<String>>,
 ) -> Result<()> {
+    let types = entity_types.entry(entity_id.to_string()).or_default();
     let mut cur = Some(canonical_ty);
     while let Some(ty) = cur {
-        exec_cached(
-            tx,
-            "INSERT OR IGNORE INTO mm_members (canonical_type, entity_id) VALUES (?1, ?2)",
-            params![ty, entity_id],
-        )?;
-        entity_types
-            .entry(entity_id.to_string())
-            .or_default()
-            .insert(ty.to_string());
+        if !types.insert(ty.to_string()) {
+            // An earlier insertion already recorded this type and every ancestor.
+            break;
+        }
+        insert_member.execute(params![ty, entity_id])?;
         cur = env.subset_parent.get(ty).map(String::as_str);
     }
     Ok(())
@@ -943,30 +962,27 @@ fn enum_view_conflicts(
 /// ([`TypeEnv::canonical_enum_variant`]: the bare variant), so `Active`, `Status.Active` and
 /// `M.Status.Active` become one value. A value that is not a valid spelling of any of the
 /// field's enums is left untouched, so it still surfaces as a data-quality error.
-fn canonicalize_enum_attrs(
+fn canonicalize_enum_attrs<'a>(
     env: &TypeEnv,
     enum_fields: &EnumFields,
-    attrs: &BTreeMap<String, serde_json::Value>,
-) -> BTreeMap<String, serde_json::Value> {
-    if enum_fields.is_empty() {
-        return attrs.clone();
+    attrs: &'a BTreeMap<String, serde_json::Value>,
+) -> Cow<'a, BTreeMap<String, serde_json::Value>> {
+    let mut result = Cow::Borrowed(attrs);
+    for (name, enums) in enum_fields {
+        let Some(raw) = attrs.get(name).and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if let Some(variant) = enums
+            .iter()
+            .find_map(|e| env.canonical_enum_variant(e, raw))
+            && raw != variant
+        {
+            result
+                .to_mut()
+                .insert(name.clone(), serde_json::Value::String(variant.to_string()));
+        }
     }
-    attrs
-        .iter()
-        .map(|(name, val)| {
-            let canonical = enum_fields.get(name).and_then(|enums| {
-                let raw = val.as_str()?;
-                enums
-                    .iter()
-                    .find_map(|e| env.canonical_enum_variant(e, raw))
-            });
-            let val = match canonical {
-                Some(variant) => serde_json::Value::String(variant.to_string()),
-                None => val.clone(),
-            };
-            (name.clone(), val)
-        })
-        .collect()
+    result
 }
 
 /// Canonicalizes the enum-typed attributes of an entity of the given canonical `types` (see
@@ -977,7 +993,7 @@ pub fn canonicalize_entity_enum_attrs(
     types: &[String],
     attrs: &BTreeMap<String, serde_json::Value>,
 ) -> BTreeMap<String, serde_json::Value> {
-    canonicalize_enum_attrs(env, &enum_fields_of(env, types), attrs)
+    canonicalize_enum_attrs(env, &enum_fields_of(env, types), attrs).into_owned()
 }
 
 fn json_to_sql_cols(val: &serde_json::Value) -> (Option<String>, Option<i64>, Option<i64>) {

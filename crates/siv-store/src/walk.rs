@@ -434,18 +434,63 @@ pub(crate) fn validate_target_contained(
 /// (normally the project root); `target` must exist and resolve within `base`, otherwise
 /// [`StoreError::TargetInaccessible`] or [`StoreError::TargetEscapesProject`] is returned.
 pub fn walk_target_files(base: &Path, target: &Path) -> Result<Vec<PathBuf>> {
-    walk_with_index(base, target, &mut crate::git::Index::default())
+    Ok(
+        walk_with_index(base, target, &mut crate::git::Index::default())?
+            .into_iter()
+            .map(|file| file.path)
+            .collect(),
+    )
+}
+
+/// Only a regular entry seen by the non-following walk has an exact leaf name
+/// from the directory itself. Git-only paths, aliases and explicit files still
+/// require full resolution.
+pub(crate) struct DiscoveredFile {
+    pub(crate) path: PathBuf,
+    regular_entry: bool,
+}
+
+impl DiscoveredFile {
+    fn unresolved(path: PathBuf) -> Self {
+        Self {
+            path,
+            regular_entry: false,
+        }
+    }
+
+    /// Share parent resolution among adjacent siblings in one fingerprint batch.
+    /// Recheck the leaf without following links in case it changed since discovery.
+    pub(crate) fn canonical_path<'a>(
+        &'a self,
+        checked_parent: &mut Option<&'a Path>,
+    ) -> Option<PathBuf> {
+        if self.regular_entry
+            && let Some(parent) = self.path.parent()
+        {
+            if *checked_parent != Some(parent) {
+                *checked_parent = parent
+                    .canonicalize()
+                    .ok()
+                    .filter(|p| p.as_os_str() == parent.as_os_str())
+                    .map(|_| parent);
+            }
+            if checked_parent.is_some() && self.path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                return Some(self.path.clone());
+            }
+        }
+        self.path.canonicalize().ok()
+    }
 }
 
 pub(crate) fn walk_with_index(
     base: &Path,
     target: &Path,
     index: &mut crate::git::Index,
-) -> Result<Vec<PathBuf>> {
+) -> Result<Vec<DiscoveredFile>> {
     let checked = check_target_contained(target, base)?;
     let walk_target = checked.effective_path(base);
     if checked.meta.is_file() {
-        return Ok(vec![walk_target]);
+        return Ok(vec![DiscoveredFile::unresolved(walk_target)]);
     }
     if !checked.meta.is_dir() {
         return Ok(Vec::new());
@@ -457,6 +502,9 @@ pub(crate) fn walk_with_index(
     // files inside `walk_target` and its subdirectories, while preserving logical symlink aliases.
     let mut files = if checked.saw_symlink || !walk_target.starts_with(base) {
         walk_symlinked_target_with_gitignore(base, &walk_target, &checked.canon_root)?
+            .into_iter()
+            .map(DiscoveredFile::unresolved)
+            .collect()
     } else {
         walk_regular_target_with_gitignore(base, &walk_target, &checked.canon_root)?
     };
@@ -469,28 +517,15 @@ pub(crate) fn walk_with_index(
             path: base.into(),
             source,
         };
-        // Tracked ignored paths are mandatory even when blob reuse is disabled.
-        let fresh;
-        let tracked = match &index.snapshot().tracked {
-            Some(paths) => paths,
-            None => {
-                fresh = crate::git::tracked(base).map_err(io)?;
-                &fresh
-            }
-        };
+        let tracked = index.tracked(base).map_err(io)?;
         // Already selected by the contained tree walk: avoid repeating stat and
         // canonicalization for every tracked file on every warm pre-commit run.
-        let walked: HashSet<_> = files.iter().collect();
+        let walked: HashSet<_> = files
+            .iter()
+            .filter_map(|file| file.path.strip_prefix(&walk_target).ok())
+            .collect();
         let mut index_only = Vec::new();
-        for raw in tracked.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-            #[cfg(unix)]
-            let rel = {
-                use std::os::unix::ffi::OsStrExt;
-                Path::new(std::ffi::OsStr::from_bytes(raw))
-            };
-            #[cfg(not(unix))]
-            let rel =
-                Path::new(std::str::from_utf8(raw).map_err(|e| io(std::io::Error::other(e)))?);
+        for rel in tracked {
             let relative = |prefix| rel.strip_prefix(prefix).ok();
             let Some(subpath) = logical
                 .and_then(relative)
@@ -498,26 +533,26 @@ pub(crate) fn walk_with_index(
             else {
                 continue;
             };
-            let path = walk_target.join(subpath);
-            if walked.contains(&path)
+            if walked.contains(subpath)
                 || subpath
                     .components()
                     .any(|c| c.as_os_str() == ".siv" || c.as_os_str() == ".git")
             {
                 continue;
             }
+            let path = walk_target.join(subpath);
             if path.is_file()
                 && path
                     .canonicalize()
                     .is_ok_and(|p| p.starts_with(&checked.canon_root))
             {
-                index_only.push(path);
+                index_only.push(DiscoveredFile::unresolved(path));
             }
         }
         files.extend(index_only);
     }
-    files.sort();
-    files.dedup();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files.dedup_by(|a, b| a.path == b.path);
     Ok(files)
 }
 
@@ -525,8 +560,13 @@ fn walk_regular_target_with_gitignore(
     base: &Path,
     walk_target: &Path,
     canon_root: &Path,
-) -> Result<Vec<PathBuf>> {
+) -> Result<Vec<DiscoveredFile>> {
     let target_owned = walk_target.to_path_buf();
+    let target_depth = walk_target
+        .strip_prefix(base)
+        .expect("target below base")
+        .components()
+        .count();
 
     let mut builder = WalkBuilder::new(base);
     builder
@@ -538,14 +578,12 @@ fn walk_regular_target_with_gitignore(
         .git_ignore(true)
         .require_git(false)
         .follow_links(false)
-        .sort_by_file_path(|a, b| a.cmp(b))
+        .sort_by_file_name(|a, b| a.cmp(b))
         .filter_entry(move |entry| {
-            let path = entry.path();
-            if target_owned.starts_with(path) {
-                return true; // ancestor-or-self of the target: keep descending toward it
-            }
-            if !path.starts_with(&target_owned) {
-                return false; // sibling subtree: prune
+            // Prune siblings on the way to the target. Below it, every entry
+            // is already in scope; avoid comparing entire paths per file.
+            if entry.depth() <= target_depth {
+                return target_owned.starts_with(entry.path());
             }
             let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
             let name = entry.file_name().to_str().unwrap_or("");
@@ -558,19 +596,24 @@ fn walk_regular_target_with_gitignore(
             path: walk_target.to_path_buf(),
             source: std::io::Error::other(e.to_string()),
         })?;
-        let path = entry.path();
-        if !path.starts_with(walk_target) {
+        if entry.depth() < target_depth {
             continue;
         }
-        let is_file = match entry.file_type() {
-            Some(t) if t.is_file() => true,
-            Some(t) if t.is_symlink() => {
-                path.is_file() && path.canonicalize().is_ok_and(|c| c.starts_with(canon_root))
+        let path = entry.path();
+        match entry.file_type() {
+            Some(t) if t.is_file() => files.push(DiscoveredFile {
+                path: path.to_path_buf(),
+                // Other platforms may have reparse points or different canonical spellings.
+                regular_entry: cfg!(unix),
+            }),
+            Some(t)
+                if t.is_symlink()
+                    && path.is_file()
+                    && path.canonicalize().is_ok_and(|c| c.starts_with(canon_root)) =>
+            {
+                files.push(DiscoveredFile::unresolved(path.to_path_buf()));
             }
-            _ => false,
-        };
-        if is_file {
-            files.push(path.to_path_buf());
+            _ => {}
         }
     }
     Ok(files)
@@ -899,4 +942,63 @@ fn visit_per_file_dir(
         stack.pop();
     }
     res
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn only_regular_walk_entries_share_a_resolved_parent() {
+        let root = std::env::temp_dir().join(format!("siv_walk_parent_{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let dir = root.join("src");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("a"), "a").unwrap();
+        fs::write(dir.join("b"), "b").unwrap();
+        symlink("a", dir.join("link")).unwrap();
+        symlink("src", root.join("alias")).unwrap();
+
+        let walk = |target: &Path| {
+            walk_with_index(&root, target, &mut crate::git::Index::default()).unwrap()
+        };
+        let files = walk(&dir);
+        assert_eq!(files.len(), 3);
+        let mut parent = None;
+        for file in &files[..2] {
+            assert!(file.regular_entry);
+            assert_eq!(file.canonical_path(&mut parent).as_ref(), Some(&file.path));
+            assert_eq!(parent, Some(dir.as_path()));
+        }
+        assert!(!files[2].regular_entry);
+        assert_eq!(files[2].canonical_path(&mut parent), Some(dir.join("a")));
+        assert!(!walk(&dir.join("a"))[0].regular_entry);
+        let aliases = walk(&root.join("alias"));
+        assert_eq!(aliases.len(), 3);
+        for file in &aliases {
+            assert!(!file.regular_entry);
+            assert_eq!(
+                file.canonical_path(&mut None),
+                file.path.canonicalize().ok()
+            );
+        }
+
+        // A regular leaf can disappear or become a link after the walk.
+        fs::remove_file(dir.join("b")).unwrap();
+        assert_eq!(files[1].canonical_path(&mut parent), None);
+        symlink("a", dir.join("b")).unwrap();
+        assert_eq!(files[1].canonical_path(&mut parent), Some(dir.join("a")));
+
+        // A different parent resolution at fingerprint time disables reuse.
+        fs::rename(&dir, root.join("moved")).unwrap();
+        symlink("moved", &dir).unwrap();
+        assert_eq!(
+            files[0].canonical_path(&mut None),
+            Some(root.join("moved/a"))
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 }

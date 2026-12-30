@@ -5,7 +5,7 @@ use crate::ingest::parse_jsonl;
 use crate::store::{
     FactStore, compute_file_hash, hash_scope_files, scope_files_filtered_in_project,
 };
-use crate::walk::{FilePatterns, validate_target_contained, walk_with_index};
+use crate::walk::{DiscoveredFile, FilePatterns, validate_target_contained, walk_with_index};
 use sha2::{Digest, Sha256};
 use siv_ir::ast::{Declaration, MetamodelMember, SivFile};
 use siv_ir::fact::FactRecord;
@@ -401,7 +401,7 @@ fn prepare(
                         .map_err(|e| attach_extractor_id(e, extractor_id))?;
                 // Also reject indirect overlap through in-project symlinks inside one target
                 // pointing into another configured `directory` target.
-                let blobs = &index.snapshot().blobs;
+                let blobs = index.directory_blobs(project_root_ref, &listed);
                 let mut keys = Vec::with_capacity(listed.len());
                 for (file_path, _) in &listed {
                     let resolved = file_path.canonicalize().ok();
@@ -442,20 +442,27 @@ fn prepare(
                 let candidates = walk_with_index(project_root_ref, &abs, index)
                     .map_err(|e| attach_extractor_id(e, extractor_id))?;
                 let mut matched = Vec::new();
-                for f in candidates {
+                for file in candidates {
+                    let f = &file.path;
                     let rel = normalize_rel_path(
                         &f.strip_prefix(project_root_ref)
-                            .unwrap_or(&f)
+                            .unwrap_or(f)
                             .to_string_lossy(),
                     );
                     if matcher.is_match(&rel) {
-                        matched.push((f, rel));
+                        matched.push((file, rel));
                     }
                 }
+                // Charge any remaining Git probe wait to discovery.
+                let blobs = index.blobs();
                 let start = Instant::now();
-                let digests = fingerprint_files(&matched, &index.snapshot().blobs)?;
+                let digests = fingerprint_files(&matched, blobs)?;
                 hashing += start.elapsed();
-                for ((f, rel), (canon_file, raw_hash)) in matched.into_iter().zip(digests) {
+                seen_per_file_keys.reserve(matched.len());
+                per_file_canon_owners.reserve(matched.len());
+                scopes.reserve(matched.len());
+                for ((file, rel), (canon_file, raw_hash)) in matched.into_iter().zip(digests) {
+                    let f = file.path;
                     if let Some((prev_canon, prev_hash)) = seen_per_file_keys.get(&rel) {
                         // Identical normalized scope key across equivalent targets (`b`, `a/../b`,
                         // `B`): deduplicate only when canonical file and content hash agree.
@@ -532,12 +539,17 @@ fn hash_mixed_directory(files: &[(PathBuf, String)], keys: &[Option<&str>]) -> R
 
 /// Bound filesystem concurrency on large per-file targets. Keep inventory order
 /// (including which read error wins), with no worker startup on small projects.
-fn fingerprint_files(files: &[(PathBuf, String)], blobs: &Blobs) -> Result<Vec<(PathBuf, String)>> {
-    fn batch(files: &[(PathBuf, String)], blobs: &Blobs) -> Result<Vec<(PathBuf, String)>> {
+fn fingerprint_files(
+    files: &[(DiscoveredFile, String)],
+    blobs: &Blobs,
+) -> Result<Vec<(PathBuf, String)>> {
+    fn batch(files: &[(DiscoveredFile, String)], blobs: &Blobs) -> Result<Vec<(PathBuf, String)>> {
+        let mut checked_parent = None;
         files
             .iter()
-            .map(|(path, _)| {
-                let canonical = path.canonicalize().ok();
+            .map(|(file, _)| {
+                let path = &file.path;
+                let canonical = file.canonical_path(&mut checked_parent);
                 let hash = match blob_for(blobs, path, canonical.as_deref()) {
                     Some(blob) => blob.to_owned(),
                     None => compute_file_hash(path)?,
@@ -565,7 +577,7 @@ fn fingerprint_files(files: &[(PathBuf, String)], blobs: &Blobs) -> Result<Vec<(
             })
             .collect::<std::io::Result<Vec<_>>>()
             .map_err(|source| StoreError::Io {
-                path: files[0].0.clone(),
+                path: files[0].0.path.clone(),
                 source,
             })?;
         let mut results = Vec::with_capacity(files.len());
@@ -616,14 +628,10 @@ pub fn execute_prepared_extractor(
     // scope. Force re-extraction of the overlapping active scope so pruning never leaves the outer
     // scope cached with missing facts. Manual (`siv ingest`) scopes are never pruned or touched.
     let mut pruned_overlapping_dirs = Vec::new();
-    let mut stale_versions = HashSet::new();
+    let cached = store.automatic_scope_hashes(extractor_id, extractor_ver)?;
     let mut scopes_removed = 0;
-    for (key, stale) in store.automatic_scope_versions(extractor_id, extractor_ver)? {
-        if active_set.contains(key.as_str()) {
-            if stale {
-                stale_versions.insert(key);
-            }
-        } else {
+    for key in cached.keys() {
+        if !active_set.contains(key.as_str()) {
             scopes_removed += 1;
             if manifest.extractor.cache_scope == CacheScope::Directory {
                 pruned_overlapping_dirs.push(key);
@@ -644,10 +652,7 @@ pub fn execute_prepared_extractor(
         let overlaps_pruned = pruned_overlapping_dirs
             .iter()
             .any(|pruned| scope_keys_overlap(&key, pruned));
-        if !no_cache
-            && !overlaps_pruned
-            && !stale_versions.contains(&key)
-            && store.is_cached(extractor_id, extractor_ver, &key, &hash)?
+        if !no_cache && !overlaps_pruned && cached.get(&key).and_then(Option::as_ref) == Some(&hash)
         {
             stats.cache_hits += 1;
         } else {
@@ -656,7 +661,11 @@ pub fn execute_prepared_extractor(
     }
 
     if dirty.is_empty() {
-        store.prune_missing_scopes(extractor_id, extractor_ver, &active_keys)?;
+        // All active scopes are current and unambiguous. Only retired keys
+        // can require a transaction in this case.
+        if scopes_removed != 0 {
+            store.prune_missing_scopes(extractor_id, extractor_ver, &active_keys)?;
+        }
         return Ok(stats);
     }
 
@@ -756,7 +765,7 @@ pub fn execute_prepared_extractor(
             manifest.extractor.cache_scope,
             sf_raw,
             &project_root_str,
-            &dirty,
+            &by_scope,
         )?;
         by_scope.entry(target_key).or_default().push(rec);
     }
@@ -843,14 +852,14 @@ fn attribute_source_file(
     cache_scope: CacheScope,
     sf_raw: &str,
     project_root_str: &str,
-    dirty: &[ScopeEntry],
+    dirty: &BTreeMap<String, Vec<FactRecord>>,
 ) -> Result<String> {
     let norm_sf = normalize_source_file(sf_raw, project_root_str);
 
     // Synthetic/empty source_file is only allowed when there is a single unambiguous dirty scope
     if norm_sf.is_empty() {
         if dirty.len() == 1 {
-            return Ok(dirty[0].0.clone());
+            return Ok(dirty.first_key_value().unwrap().0.clone());
         }
         return Err(StoreError::UnattributableFact {
             extractor: extractor_id.to_string(),
@@ -867,19 +876,19 @@ fn attribute_source_file(
 
     match cache_scope {
         CacheScope::PerFile => {
-            if let Some((k, _, _, _)) = dirty.iter().find(|(k, _, _, _)| k == &norm_sf) {
-                return Ok(k.clone());
+            if dirty.contains_key(&norm_sf) {
+                return Ok(norm_sf);
             }
             // Allow component-boundary suffix match only for relative paths and when unique
             // (e.g. target-relative path). Unstripped absolute paths outside `project_root` fail closed.
             if !is_abs_normalized(&norm_sf) {
                 let matches: Vec<&str> = dirty
-                    .iter()
-                    .filter(|(k, _, _, _)| {
+                    .keys()
+                    .filter(|k| {
                         path_ends_with_components(k, &norm_sf)
                             || path_ends_with_components(&norm_sf, k)
                     })
-                    .map(|(k, _, _, _)| k.as_str())
+                    .map(String::as_str)
                     .collect();
                 if matches.len() == 1 {
                     return Ok(matches[0].to_string());
@@ -893,7 +902,7 @@ fn attribute_source_file(
         CacheScope::Directory => {
             // Prefer the most specific (longest) directory prefix matching on `/` component boundary
             let mut best: Option<&str> = None;
-            for (k, _, _, _) in dirty {
+            for k in dirty.keys() {
                 let matched = (k == "." && !is_abs_normalized(&norm_sf))
                     || norm_sf == *k
                     || norm_sf.starts_with(&format!("{k}/"))
