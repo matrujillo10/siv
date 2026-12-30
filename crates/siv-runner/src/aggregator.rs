@@ -268,6 +268,7 @@ pub fn build_guarantee_report(
     };
 
     let report = GuaranteeReport {
+        profile: None,
         schema_version: REPORT_SCHEMA_VERSION,
         project,
         total_invariants: verdicts.len(),

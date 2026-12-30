@@ -458,6 +458,8 @@ pub struct StaleException {
 /// Top-level Guarantee Report produced by `siv run` (ADR-010 / ADR-011).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GuaranteeReport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<crate::profile::RunProfile>,
     #[serde(default = "default_report_schema_version")]
     pub schema_version: u32,
     pub project: String,

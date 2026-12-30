@@ -5,6 +5,8 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
+    #[error("cannot migrate legacy manual facts: {0}")]
+    ManualMigration(String),
     #[error("extractor '{extractor}' emitted {kind} '{name}' outside its declared output schema")]
     UndeclaredFact {
         extractor: String,
@@ -148,8 +150,7 @@ pub enum StoreError {
          a manual `siv ingest` entry and an automatic extractor entry cannot share the exact same \
          (extractor_id, scope_key) because `raw_entities` and `raw_relations` are keyed by \
          (extractor_id, scope_key). Refusing to overwrite or prune data; use a distinct `--scope` \
-         for `siv ingest`. Back up existing facts before recovery: \
-         `siv cache clear --extractor {extractor}` also deletes all manual scopes for this extractor."
+         for `siv ingest`. Back up conflicting legacy stores before recovery."
     )]
     ManualScopeCollision { extractor: String, scope: String },
 }

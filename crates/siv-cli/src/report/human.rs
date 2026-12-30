@@ -24,7 +24,93 @@ pub fn render(report: &GuaranteeReport) -> String {
     exceptions_section(&mut out, report);
     data_quality_section(&mut out, report);
     opaque_section(&mut out, report);
+    if let Some(profile) = &report.profile {
+        profile_section(&mut out, profile);
+    }
     out
+}
+
+fn duration(ms: f64) -> String {
+    match ms {
+        n if n >= 1000. => format!("{:.2} s", n / 1000.),
+        n if n >= 1. => format!("{n:.2} ms"),
+        n if n >= 0.001 => format!("{:.1} µs", n * 1000.),
+        n => format!("{:.0} ns", n * 1_000_000.),
+    }
+}
+
+fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
+    let _ = writeln!(
+        out,
+        "\nExecution profile    {} total",
+        duration(profile.total_ms)
+    );
+    for stage in [
+        "project_loading",
+        "discovery",
+        "hashing",
+        "store_open",
+        "extraction",
+        "model_merge",
+        "binding",
+        "evaluation",
+        "reporting",
+        "l1",
+    ] {
+        if let Some(ms) = profile.stages.get(stage) {
+            let _ = writeln!(out, "  {stage:<18} {:>12}", duration(*ms));
+        }
+    }
+    if !profile.extractors.is_empty() {
+        let _ = writeln!(out, "Extractors (including discovery and hashing)");
+    }
+    for e in &profile.extractors {
+        let rate = e
+            .hit_rate
+            .map_or_else(|| "n/a".into(), |n| format!("{:.1}%", 100. * n));
+        let _ = writeln!(
+            out,
+            "  {}  {}  {} files  scopes: {} cached ({}), {} extracted, {} removed",
+            e.name,
+            duration(e.elapsed_ms),
+            e.files,
+            e.cache_hits,
+            rate,
+            e.scopes_extracted,
+            e.scopes_removed
+        );
+        let _ = writeln!(
+            out,
+            "    {} entities, {} relations ({} entities and {} relations written)",
+            e.entities, e.relations, e.entities_written, e.relations_written
+        );
+    }
+    let mut rules: Vec<_> = profile.rules.iter().collect();
+    rules.sort_by(|a, b| b.elapsed_ms.total_cmp(&a.elapsed_ms));
+    if !rules.is_empty() {
+        let _ = writeln!(
+            out,
+            "Slowest rules ({} of {})",
+            rules.len().min(10),
+            rules.len()
+        );
+    }
+    for rule in rules.into_iter().take(10) {
+        let subjects = rule
+            .subjects
+            .map_or_else(|| "unknown".into(), |n| n.to_string());
+        let _ = writeln!(
+            out,
+            "  {}  {}  subjects={} findings={}",
+            rule.rule,
+            duration(rule.elapsed_ms),
+            subjects,
+            rule.findings
+        );
+        for b in &rule.backends {
+            let _ = writeln!(out, "    {}  {}", b.backend_id, duration(b.elapsed_ms));
+        }
+    }
 }
 
 fn header(out: &mut String, report: &GuaranteeReport) {
@@ -447,6 +533,7 @@ mod tests {
 
     fn report(verdicts: Vec<InvariantVerdict>) -> GuaranteeReport {
         GuaranteeReport {
+            profile: None,
             schema_version: REPORT_SCHEMA_VERSION,
             project: "p".into(),
             total_invariants: verdicts.len(),

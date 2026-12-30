@@ -480,6 +480,10 @@ pub fn walk_target_files(base: &Path, target: &Path) -> Result<Vec<PathBuf>> {
                 String::from_utf8_lossy(&output.stderr).into_owned(),
             )));
         }
+        // Already selected by the contained tree walk: avoid repeating stat and
+        // canonicalization for every tracked file on every warm pre-commit run.
+        let walked: HashSet<_> = files.iter().collect();
+        let mut index_only = Vec::new();
         for raw in output.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
             #[cfg(unix)]
             let rel = {
@@ -497,9 +501,10 @@ pub fn walk_target_files(base: &Path, target: &Path) -> Result<Vec<PathBuf>> {
                 continue;
             };
             let path = walk_target.join(subpath);
-            if subpath
-                .components()
-                .any(|c| c.as_os_str() == ".siv" || c.as_os_str() == ".git")
+            if walked.contains(&path)
+                || subpath
+                    .components()
+                    .any(|c| c.as_os_str() == ".siv" || c.as_os_str() == ".git")
             {
                 continue;
             }
@@ -508,9 +513,10 @@ pub fn walk_target_files(base: &Path, target: &Path) -> Result<Vec<PathBuf>> {
                     .canonicalize()
                     .is_ok_and(|p| p.starts_with(&checked.canon_root))
             {
-                files.push(path);
+                index_only.push(path);
             }
         }
+        files.extend(index_only);
     }
     files.sort();
     files.dedup();

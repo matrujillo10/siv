@@ -107,6 +107,9 @@ enum Command {
         /// Include baselined findings in SARIF `results[]` as unchanged, suppressed results
         #[arg(long)]
         include_baselined: bool,
+        /// Include wall-clock stage, extractor, rule and backend metrics (human or JSON).
+        #[arg(long, conflicts_with = "govern")]
+        profile: bool,
     },
 
     /// Manage monotonic baselines of pre-existing violations (siv/baselines/, ADR-013)
@@ -134,7 +137,7 @@ enum Command {
         check: bool,
     },
 
-    /// Ingest Fact IR or Event IR (JSONL) directly into the Fact Store (manual scopes persist until `siv cache clear` or re-ingesting the same scope)
+    /// Store manual JSONL in .siv/data/ingest.db. Re-ingesting the same scope replaces its facts.
     Ingest {
         /// Path to JSONL file or '-' for stdin
         source: String,
@@ -227,7 +230,12 @@ fn dispatch(cli: Cli) -> ExitCode {
             govern,
             allow_stale,
             include_baselined,
+            profile,
         } => {
+            if profile && matches!(cli.format, CliFormat::Sarif) {
+                eprintln!("error: --profile requires human or json output");
+                return ExitCode::NoEvidence;
+            }
             if govern {
                 return govern::combined(&cli.project, cli.format, evaluation, allow_stale);
             }
@@ -240,13 +248,16 @@ fn dispatch(cli: Cli) -> ExitCode {
                 return ExitCode::Error;
             }
             cmd_run(
-                &cli.project,
+                RunOptions {
+                    project_root: cli.project,
+                    no_cache: evaluation.no_cache,
+                    strict_coverage: evaluation.strict_coverage,
+                    l1: evaluation.l1,
+                    allow_stale,
+                },
                 cli.format,
-                evaluation.no_cache,
-                evaluation.strict_coverage,
-                evaluation.l1,
-                allow_stale,
                 include_baselined,
+                profile,
             )
         }
         Command::Baseline { action } => baseline_cmd::cmd_baseline(&cli.project, format, action),
@@ -712,8 +723,8 @@ fn cmd_ingest(
     extractor_id: &str,
     scope_override: Option<&str>,
 ) -> ExitCode {
-    let db_path = FactStore::default_db_path(project_root);
-    let mut store = match FactStore::open(&db_path) {
+    let db_path = FactStore::ingest_db_path(project_root);
+    let mut store = match FactStore::open_ingest(project_root) {
         Ok(s) => s,
         Err(e) => {
             emit_cli_error(format, ExitCode::Error, &e.to_string());
@@ -766,8 +777,13 @@ fn cmd_ingest(
 
 fn cmd_facts_stats(project_root: &Path, format: OutputFormat) -> ExitCode {
     let db_path = FactStore::default_db_path(project_root);
-    let (stats, exists) = if db_path.is_file() {
-        let store = match FactStore::open(&db_path) {
+    let manual = FactStore::ingest_db_path(project_root);
+    let (stats, exists) = if db_path.is_file() || manual.is_file() {
+        let store = match if db_path.is_file() {
+            FactStore::open_project(project_root)
+        } else {
+            FactStore::open_ingest(project_root)
+        } {
             Ok(s) => s,
             Err(e) => {
                 emit_cli_error(format, ExitCode::Error, &e.to_string());
@@ -800,8 +816,9 @@ fn cmd_facts_stats(project_root: &Path, format: OutputFormat) -> ExitCode {
         OutputFormat::Human => {
             let suffix = if exists { "" } else { " (no cache yet)" };
             println!(
-                "Fact Store Stats ({}){suffix} — entities={} relations={}",
+                "Fact Store Stats ({} + {}){suffix} — entities={} relations={}",
                 db_path.display(),
+                manual.display(),
                 stats.total_entities,
                 stats.total_relations
             );
@@ -854,7 +871,7 @@ fn cmd_cache_clear(project_root: &Path, format: OutputFormat, extractor: Option<
         }
         return ExitCode::Pass;
     }
-    let mut store = match FactStore::open(&db_path) {
+    let mut store = match FactStore::open_project(project_root) {
         Ok(s) => s,
         Err(e) => {
             emit_cli_error(format, ExitCode::Error, &e.to_string());
@@ -893,22 +910,18 @@ fn cmd_cache_clear(project_root: &Path, format: OutputFormat, extractor: Option<
 }
 
 fn cmd_run(
-    project_root: &Path,
+    opts: RunOptions,
     format: CliFormat,
-    no_cache: bool,
-    strict_coverage: bool,
-    l1: bool,
-    allow_stale: bool,
     include_baselined: bool,
+    profile: bool,
 ) -> ExitCode {
-    let opts = RunOptions {
-        project_root: project_root.to_path_buf(),
-        no_cache,
-        strict_coverage,
-        l1,
-        allow_stale,
+    let project_root = &opts.project_root;
+    let run = if profile {
+        siv_runner::run_project_profiled
+    } else {
+        run_project
     };
-    match run_project(&opts) {
+    match run(&opts) {
         Ok(report) => {
             match format {
                 CliFormat::Json => println!("{}", serde_json::to_string_pretty(&report).unwrap()),

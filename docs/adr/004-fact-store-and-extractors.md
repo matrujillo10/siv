@@ -10,7 +10,7 @@
 ## Options Considered
 
 ### Fact Store
-1. **Embedded `SQLite` (`rusqlite`, bundled):** Single local cache file (`.siv/cache/facts.db`), ACID transactional diff invalidation, native `COUNT`/`SUM`/`MIN`/`MAX`, `WITH RECURSIVE` (`UNION`) for bounded graph reachability (`reaches`/`acyclic`), and easy SQL debugging.
+1. **Embedded `SQLite` (`rusqlite`, bundled):** Local cache file (`.siv/cache/facts.db`) and separate manual inputs (amendment 2), ACID transactional diff invalidation, native `COUNT`/`SUM`/`MIN`/`MAX`, `WITH RECURSIVE` (`UNION`) for bounded graph reachability (`reaches`/`acyclic`), and easy SQL debugging.
 2. **Embedded Rust Datalog (`ascent` / `crepe`):** Compile-time macro schemas do not support dynamic user-imported metamodels at runtime and lack built-in diff persistence.
 3. **Key-Value Store (`redb`) + custom query engine:** Forces reimplementing relational joins, secondary indexes, and aggregates by hand.
 
@@ -44,7 +44,11 @@
 
 1. **Store robustness (`PRAGMA` contract of `.siv/cache/facts.db`):** every connection sets `busy_timeout = 5000` ms *before* anything else, so two `siv` processes (or an editor plugin) on the same project wait for each other instead of failing with `SQLITE_BUSY`. The file is stamped with `PRAGMA application_id = 0x53495646` (`"SIVF"`) and `PRAGMA user_version = <schema version>` (currently `2`). Opening checks both inside one `BEGIN IMMEDIATE` transaction, so concurrent openers serialize, and applies this policy, never silently misreading a store:
    - **same version:** used as is;
-   - **older version written by `siv`** (including the unversioned `v0` layout): the cache is *derived data*, so the three cache tables are dropped and recreated with a `notice:` on stderr. Extractor facts reappear on the next `siv run`; facts added with `siv ingest` live only in the store and must be ingested again;
-   - **newer version** (a newer `siv` wrote it): refused with `incompatible Fact Store ...: it was written by a newer siv; upgrade siv, or delete the file ...`. It is never downgraded in place;
+   - **older version written by `siv`** (including the unversioned `v0` layout): only automatic data may be rebuilt. Refuse an incompatible store containing manual inputs.
+   - **newer version** (a newer `siv` wrote it): refused with `incompatible Fact Store ...: it was written by a newer siv; upgrade siv`. It is never downgraded in place;
    - **not a `siv` store** (another `application_id`, or an unrelated SQLite database that carries a `user_version` or tables): refused untouched, never given `siv` tables.
    Hot statements (cache lookups, scope clearing, ingest inserts, projection inserts) go through `prepare_cached`.
+
+2. **Separate manual inputs.** Manual scopes live in `.siv/data/ingest.db` (application ID `0x53495649`, SIVI). Only automatic extraction writes to `.siv/cache/facts.db`. Ordinary project handles use `ATTACH` and connection-local union views for projection, collision checks, attribution and statistics. All writes explicitly target the owning database. The low-level single-file API remains available for isolated stores.
+
+   Project opening moves legacy schema-v2 manual scopes before normal use or cache clearing. SQLite WAL cannot guarantee a single crash-atomic commit across two files. We first commit the durable copy with full synchronization, then remove matching legacy rows in a separate transaction. Retry recognizes the same scope and content hash, including zero-record scopes. Conflicting hashes and ambiguous legacy ownership fail closed. No manual inputs are loaded for governance.

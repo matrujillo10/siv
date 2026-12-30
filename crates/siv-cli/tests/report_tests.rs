@@ -1289,3 +1289,57 @@ fn strict_coverage_dangling_endpoints_are_coherent_across_human_json_sarif_and_e
 
     let _ = std::fs::remove_dir_all(tmp);
 }
+
+#[test]
+fn profile_is_opt_in_and_preserves_the_failing_report() {
+    let (tmp, proj) = quickstart_copy("profile");
+    let cold = run(&proj, Some("json"), &["--profile"]);
+    assert_eq!(cold.status.code(), Some(1), "{cold:?}");
+    let mut actual = stdout_json(&cold);
+    let profile = actual.as_object_mut().unwrap().remove("profile").unwrap();
+    let ordinary = stdout_json(&run(&proj, Some("json"), &[]));
+    assert_eq!(actual, ordinary);
+    assert!(ordinary.get("profile").is_none());
+    assert_eq!(profile["extractors"][0]["scopes_extracted"], 1);
+    assert_eq!(profile["extractors"][0]["cache_hits"], 0);
+    assert!(profile["extractors"][0]["files"].as_u64().unwrap() > 1);
+    assert_eq!(profile["rules"][0]["rule"], actual["verdicts"][0]["rule"]);
+    assert_eq!(
+        profile["rules"][0]["subjects"],
+        actual["verdicts"][0]["entities_evaluated"]
+    );
+    assert_eq!(
+        profile["rules"][0]["findings"],
+        actual["verdicts"][0]["findings"].as_array().unwrap().len()
+    );
+    assert!(profile["rules"][0]["backends"][0]["elapsed_ms"].is_number());
+    let sum: f64 = profile["stages"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|d| d.as_f64().unwrap())
+        .sum();
+    assert!(profile["total_ms"].as_f64().unwrap() + 0.000001 >= sum);
+    let warm = stdout_json(&run(&proj, Some("json"), &["--profile"]));
+    let e = &warm["profile"]["extractors"][0];
+    assert_eq!(e["hit_rate"], 1.0);
+    assert_eq!(e["entities_written"], 0);
+    assert_eq!(e["entities"], actual["extractors"][0]["entities"]);
+    let forced = stdout_json(&run(&proj, Some("json"), &["--profile", "--no-cache"]));
+    assert_eq!(forced["profile"]["extractors"][0]["hit_rate"], 0.0);
+    let human = run(&proj, None, &["--profile"]);
+    assert!(
+        String::from_utf8(human.stdout)
+            .unwrap()
+            .contains("Execution profile")
+    );
+    assert_eq!(
+        run(&proj, Some("sarif"), &["--profile"]).status.code(),
+        Some(2)
+    );
+    assert_eq!(
+        run(&proj, None, &["--profile", "--govern"]).status.code(),
+        Some(2)
+    );
+    std::fs::remove_dir_all(tmp).unwrap();
+}
