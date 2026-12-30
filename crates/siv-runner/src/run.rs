@@ -28,7 +28,7 @@ use siv_solver::{
     FindingSeverity, MergedModel, SolverConfig, VerificationLevel, analyze_model, merge_l1_project,
 };
 use siv_store::{
-    ExtractorSchema, FactStore, execute_prepared_extractor, prepare_cli_extractor,
+    ExtractorPreflight, ExtractorSchema, FactStore, execute_prepared_extractor,
     prepare_cli_extractor_for_verifier,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -199,10 +199,14 @@ pub(crate) fn run_loaded_project(
     timings.stage("project_loading");
     let mut hashing = Duration::ZERO;
     let mut prepared_extractors = Vec::new();
+    let mut ordinary = (!comparable && !project.runtime.extractors.is_empty())
+        .then(|| ExtractorPreflight::new(project_root, no_cache));
     for (ext_name, ext_pkg) in &project.extractors {
         if let Some(rt_cfg) = project.runtime.extractors.get(ext_name) {
             let start = Instant::now();
-            let prepared = if comparable {
+            let prepared = if let Some(preflight) = &mut ordinary {
+                preflight.prepare(&ext_pkg.root, &ext_pkg.manifest, rt_cfg)
+            } else {
                 prepare_cli_extractor_for_verifier(
                     &ext_pkg.root,
                     &ext_pkg.manifest,
@@ -211,14 +215,6 @@ pub(crate) fn run_loaded_project(
                     no_cache,
                     project_root,
                     opts.path.as_deref(),
-                )
-            } else {
-                prepare_cli_extractor(
-                    &ext_pkg.root,
-                    &ext_pkg.manifest,
-                    rt_cfg,
-                    project_root,
-                    no_cache,
                 )
             };
             let mut prepared = prepared.map_err(|err| {
@@ -240,6 +236,7 @@ pub(crate) fn run_loaded_project(
         }
     }
 
+    drop(ordinary);
     timings.preflight(hashing);
     let mut store = match scratch {
         Some(dir) => FactStore::open(&evaluation_db_path(dir)),

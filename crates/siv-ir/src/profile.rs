@@ -15,6 +15,9 @@ pub struct ExtractorProfile {
     pub name: String,
     pub elapsed_ms: f64,
     pub files: usize,
+    /// Matched inputs fingerprinted by their clean Git blob identity.
+    #[serde(default)]
+    pub git_fingerprints: usize,
     pub cache_hits: usize,
     pub scopes_extracted: usize,
     pub scopes_removed: usize,

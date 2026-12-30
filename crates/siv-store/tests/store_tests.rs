@@ -4278,3 +4278,73 @@ fn manual_data_cannot_be_rebuilt_as_cache_or_silently_overwritten() {
         1
     );
 }
+
+#[test]
+fn git_fingerprints_skip_ambiguous_paths_and_verifier_runs() {
+    use siv_store::{
+        execute_prepared_extractor, prepare_cli_extractor_for_verifier, run_cli_extractor,
+    };
+    use std::fs;
+    let (ext, proj, manifest) = host_fixture("git_fingerprints", "");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(&proj)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    let rt = host_rt(20_000);
+    let run = || {
+        run_cli_extractor(
+            &ext,
+            &manifest,
+            &rt,
+            &proj,
+            &mut FactStore::open_in_memory().unwrap(),
+            false,
+        )
+        .unwrap()
+    };
+    assert_eq!(run().git_fingerprints, 0);
+    git(&["init", "-q"]);
+    git(&["config", "core.autocrlf", "false"]);
+    for name in [
+        "b.sql",
+        "c.sql",
+        "assumed.sql",
+        "skip.sql",
+        "eol.sql",
+        "ident.sql",
+        "filter.sql",
+        "encoding.sql",
+        "deleted.sql",
+    ] {
+        fs::write(proj.join("db").join(name), "x").unwrap();
+    }
+    #[cfg(unix)]
+    {
+        fs::write(proj.join("db/other.txt"), "text").unwrap();
+        std::os::unix::fs::symlink("other.txt", proj.join("db/alias.sql")).unwrap();
+    }
+    git(&["add", "-f", "db"]);
+    git(&["update-index", "--assume-unchanged", "db/assumed.sql"]);
+    git(&["update-index", "--skip-worktree", "db/skip.sql"]);
+    fs::write(proj.join(".gitattributes"), "eol.sql eol=lf\nident.sql ident\nfilter.sql filter=custom\nencoding.sql working-tree-encoding=UTF-8\n").unwrap();
+    fs::write(proj.join(".gitignore"), "db/b.sql\n").unwrap();
+    fs::remove_file(proj.join("db/deleted.sql")).unwrap();
+    fs::write(proj.join("db/untracked.sql"), "y").unwrap();
+    let stats = run();
+    assert_eq!(stats.files, 10 + usize::from(cfg!(unix)));
+    assert_eq!(stats.git_fingerprints, 3);
+    let verifier =
+        prepare_cli_extractor_for_verifier(&ext, &manifest, &rt, &proj, false, &proj, None)
+            .unwrap();
+    let stats =
+        execute_prepared_extractor(verifier, &mut FactStore::open_in_memory().unwrap(), false)
+            .unwrap();
+    assert_eq!(stats.git_fingerprints, 0);
+    git(&["config", "core.autocrlf", "input"]);
+    assert_eq!(run().git_fingerprints, 0);
+    fs::remove_dir_all(proj.parent().unwrap()).unwrap();
+}

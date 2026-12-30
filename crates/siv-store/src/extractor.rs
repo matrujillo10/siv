@@ -1,10 +1,11 @@
 use crate::error::{Result, StoreError};
 use crate::fingerprint::{fingerprint_package_dir, hex_encode};
+use crate::git::{Blobs, Index};
 use crate::ingest::parse_jsonl;
 use crate::store::{
     FactStore, compute_file_hash, hash_scope_files, scope_files_filtered_in_project,
 };
-use crate::walk::{FilePatterns, validate_target_contained, walk_target_files};
+use crate::walk::{FilePatterns, validate_target_contained, walk_with_index};
 use sha2::{Digest, Sha256};
 use siv_ir::ast::{Declaration, MetamodelMember, SivFile};
 use siv_ir::fact::FactRecord;
@@ -44,6 +45,7 @@ pub const HOST_CACHE_SEMANTICS_GENERATION: &str = "host_cache_semantics/v3";
 pub struct ExtractorRunStats {
     pub extractor_id: String,
     pub files: usize,
+    pub git_fingerprints: usize,
     pub scopes_removed: usize,
     pub cache_hits: usize,
     pub scopes_extracted: usize,
@@ -134,6 +136,7 @@ pub struct PreparedExtractor {
     project_root: PathBuf,
     scopes: Vec<ScopeEntry>,
     files: usize,
+    git_fingerprints: usize,
     hashing: Duration,
     schema: Option<ExtractorSchema>,
     verification_root: PathBuf,
@@ -240,15 +243,47 @@ pub fn prepare_cli_extractor(
     project_root: &Path,
     no_cache: bool,
 ) -> Result<PreparedExtractor> {
-    prepare_cli_extractor_for_verifier(
-        extractor_dir,
-        manifest,
-        runtime_cfg,
-        project_root,
-        no_cache,
-        project_root,
-        None,
-    )
+    ExtractorPreflight::new(project_root, no_cache).prepare(extractor_dir, manifest, runtime_cfg)
+}
+
+/// Share one index observation across the extractors of a single ordinary run.
+/// Discard after preflight, before starting extraction.
+pub struct ExtractorPreflight<'a> {
+    root: &'a Path,
+    no_cache: bool,
+    index: Index,
+}
+
+impl<'a> ExtractorPreflight<'a> {
+    pub fn new(root: &'a Path, no_cache: bool) -> Self {
+        let index = if no_cache {
+            Index::default()
+        } else {
+            Index::start(root)
+        };
+        Self {
+            root,
+            no_cache,
+            index,
+        }
+    }
+
+    pub fn prepare(
+        &mut self,
+        extractor_dir: &Path,
+        manifest: &ExtractorManifest,
+        runtime_cfg: &ExtractorRuntimeConfig,
+    ) -> Result<PreparedExtractor> {
+        prepare(
+            extractor_dir,
+            manifest,
+            runtime_cfg,
+            self.root,
+            self.no_cache,
+            (self.root, None),
+            &mut self.index,
+        )
+    }
 }
 
 /// Resolve the executable and cwd from the verifier, but discover and report system inputs.
@@ -260,6 +295,27 @@ pub fn prepare_cli_extractor_for_verifier(
     no_cache: bool,
     verification_root: &Path,
     path: Option<&std::ffi::OsStr>,
+) -> Result<PreparedExtractor> {
+    // Governance always fingerprints the physical inputs of the candidate.
+    prepare(
+        extractor_dir,
+        manifest,
+        runtime_cfg,
+        project_root,
+        no_cache,
+        (verification_root, path),
+        &mut Index::default(),
+    )
+}
+
+fn prepare(
+    extractor_dir: &Path,
+    manifest: &ExtractorManifest,
+    runtime_cfg: &ExtractorRuntimeConfig,
+    project_root: &Path,
+    no_cache: bool,
+    (verification_root, path): (&Path, Option<&std::ffi::OsStr>),
+    index: &mut Index,
 ) -> Result<PreparedExtractor> {
     let verification_root = verification_root
         .canonicalize()
@@ -321,6 +377,7 @@ pub fn prepare_cli_extractor_for_verifier(
 
     let mut hashing = fingerprint_start.elapsed();
     let mut files = 0;
+    let mut git_fingerprints = 0;
     // Discover target scopes according to declared cache granularity and `file_patterns` (ADR-012)
     let patterns = &manifest.extractor.file_patterns;
     let matcher = FilePatterns::new(patterns)?;
@@ -344,10 +401,12 @@ pub fn prepare_cli_extractor_for_verifier(
                         .map_err(|e| attach_extractor_id(e, extractor_id))?;
                 // Also reject indirect overlap through in-project symlinks inside one target
                 // pointing into another configured `directory` target.
+                let blobs = &index.snapshot().blobs;
+                let mut keys = Vec::with_capacity(listed.len());
                 for (file_path, _) in &listed {
-                    let canon_file = file_path
-                        .canonicalize()
-                        .unwrap_or_else(|_| file_path.clone());
+                    let resolved = file_path.canonicalize().ok();
+                    keys.push(blob_for(blobs, file_path, resolved.as_deref()));
+                    let canon_file = resolved.unwrap_or_else(|| file_path.clone());
                     if let Some(prev_target) = dir_file_owners.get(&canon_file)
                         && prev_target != target
                     {
@@ -360,7 +419,13 @@ pub fn prepare_cli_extractor_for_verifier(
                     dir_file_owners.insert(canon_file, target.clone());
                 }
                 let start = Instant::now();
-                let raw_hash = hash_scope_files(&listed)?;
+                let hits = keys.iter().flatten().count();
+                git_fingerprints += hits;
+                let raw_hash = if hits == 0 {
+                    hash_scope_files(&listed)?
+                } else {
+                    hash_mixed_directory(&listed, &keys)?
+                };
                 hashing += start.elapsed();
                 files += listed.len();
                 let norm_key = effective_scope_key(project_root_ref, &effective_abs, target);
@@ -374,7 +439,7 @@ pub fn prepare_cli_extractor_for_verifier(
             }
             CacheScope::PerFile => {
                 // Sorted, `.gitignore`-aware walk that never enters `.git/`, `.siv/`, `target/`
-                let candidates = walk_target_files(project_root_ref, &abs)
+                let candidates = walk_with_index(project_root_ref, &abs, index)
                     .map_err(|e| attach_extractor_id(e, extractor_id))?;
                 let mut matched = Vec::new();
                 for f in candidates {
@@ -388,7 +453,7 @@ pub fn prepare_cli_extractor_for_verifier(
                     }
                 }
                 let start = Instant::now();
-                let digests = fingerprint_files(&matched)?;
+                let digests = fingerprint_files(&matched, &index.snapshot().blobs)?;
                 hashing += start.elapsed();
                 for ((f, rel), (canon_file, raw_hash)) in matched.into_iter().zip(digests) {
                     if let Some((prev_canon, prev_hash)) = seen_per_file_keys.get(&rel) {
@@ -416,6 +481,7 @@ pub fn prepare_cli_extractor_for_verifier(
                     }
                     seen_per_file_keys.insert(rel.clone(), (canon_file.clone(), raw_hash.clone()));
                     per_file_canon_owners.insert(canon_file, (rel.clone(), target.clone()));
+                    git_fingerprints += usize::from(raw_hash.starts_with("git-blob:"));
                     files += 1;
                     let inputs = vec![f.clone()];
                     scopes.push((rel, f, combine_hashes(&code_hash, &raw_hash), inputs));
@@ -435,37 +501,68 @@ pub fn prepare_cli_extractor_for_verifier(
         scopes,
         hashing,
         files,
+        git_fingerprints,
         schema: None,
     })
 }
 
+fn blob_for<'a>(blobs: &'a Blobs, path: &Path, resolved: Option<&Path>) -> Option<&'a str> {
+    // A logical symlink alias must always hash the physical file it resolves to.
+    if resolved != Some(path) {
+        return None;
+    }
+    blobs.get(path).map(String::as_str)
+}
+
+// Domain-separate mixed scopes from historical path + raw byte hashes.
+// Each path and fingerprint is NUL-delimited. Fingerprints contain only ASCII.
+fn hash_mixed_directory(files: &[(PathBuf, String)], keys: &[Option<&str>]) -> Result<String> {
+    let mut hash = Sha256::new();
+    for ((path, rel), key) in files.iter().zip(keys) {
+        hash.update(rel.as_bytes());
+        hash.update([0]);
+        match key {
+            Some(blob) => hash.update(blob.as_bytes()),
+            None => hash.update(compute_file_hash(path)?.as_bytes()),
+        }
+        hash.update([0]);
+    }
+    Ok(format!("git-directory-v1:{}", hex_encode(&hash.finalize())))
+}
+
 /// Bound filesystem concurrency on large per-file targets. Keep inventory order
 /// (including which read error wins), with no worker startup on small projects.
-fn fingerprint_files(files: &[(PathBuf, String)]) -> Result<Vec<(PathBuf, String)>> {
-    fn batch(files: &[(PathBuf, String)]) -> Result<Vec<(PathBuf, String)>> {
+fn fingerprint_files(files: &[(PathBuf, String)], blobs: &Blobs) -> Result<Vec<(PathBuf, String)>> {
+    fn batch(files: &[(PathBuf, String)], blobs: &Blobs) -> Result<Vec<(PathBuf, String)>> {
         files
             .iter()
             .map(|(path, _)| {
-                let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
-                Ok((canonical, compute_file_hash(path)?))
+                let canonical = path.canonicalize().ok();
+                let hash = match blob_for(blobs, path, canonical.as_deref()) {
+                    Some(blob) => blob.to_owned(),
+                    None => compute_file_hash(path)?,
+                };
+                Ok((canonical.unwrap_or_else(|| path.clone()), hash))
             })
             .collect()
     }
     const MIN_BATCH: usize = 128;
     if files.len() < MIN_BATCH * 2 {
-        return batch(files);
+        return batch(files, blobs);
     }
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(4)
         .min(files.len() / MIN_BATCH);
     if workers < 2 {
-        return batch(files);
+        return batch(files, blobs);
     }
     std::thread::scope(|scope| {
         let jobs = files
             .chunks(files.len().div_ceil(workers))
-            .map(|chunk| std::thread::Builder::new().spawn_scoped(scope, move || batch(chunk)))
+            .map(|chunk| {
+                std::thread::Builder::new().spawn_scoped(scope, move || batch(chunk, blobs))
+            })
             .collect::<std::io::Result<Vec<_>>>()
             .map_err(|source| StoreError::Io {
                 path: files[0].0.clone(),
@@ -499,6 +596,7 @@ pub fn execute_prepared_extractor(
         env_policy,
         scopes,
         files,
+        git_fingerprints,
         hashing: _,
         schema,
     } = prepared;
@@ -535,6 +633,7 @@ pub fn execute_prepared_extractor(
 
     let mut stats = ExtractorRunStats {
         files,
+        git_fingerprints,
         scopes_removed,
         extractor_id: extractor_id.clone(),
         ..Default::default()

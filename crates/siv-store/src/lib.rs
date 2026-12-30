@@ -2,14 +2,15 @@ pub mod comparison;
 pub mod error;
 pub mod extractor;
 pub mod fingerprint;
+mod git;
 pub mod ingest;
 pub mod store;
 pub mod walk;
 
 pub use error::{Result, StoreError};
 pub use extractor::{
-    ExtractorRunStats, ExtractorSchema, HOST_CACHE_SEMANTICS_GENERATION, PreparedExtractor,
-    execute_prepared_extractor, hash_file_streaming, prepare_cli_extractor,
+    ExtractorPreflight, ExtractorRunStats, ExtractorSchema, HOST_CACHE_SEMANTICS_GENERATION,
+    PreparedExtractor, execute_prepared_extractor, hash_file_streaming, prepare_cli_extractor,
     prepare_cli_extractor_for_verifier, resolve_extractor_program, run_cli_extractor,
     validate_extractor_targets,
 };

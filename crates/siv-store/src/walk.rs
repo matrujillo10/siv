@@ -434,6 +434,14 @@ pub(crate) fn validate_target_contained(
 /// (normally the project root); `target` must exist and resolve within `base`, otherwise
 /// [`StoreError::TargetInaccessible`] or [`StoreError::TargetEscapesProject`] is returned.
 pub fn walk_target_files(base: &Path, target: &Path) -> Result<Vec<PathBuf>> {
+    walk_with_index(base, target, &mut crate::git::Index::default())
+}
+
+pub(crate) fn walk_with_index(
+    base: &Path,
+    target: &Path,
+    index: &mut crate::git::Index,
+) -> Result<Vec<PathBuf>> {
     let checked = check_target_contained(target, base)?;
     let walk_target = checked.effective_path(base);
     if checked.meta.is_file() {
@@ -456,35 +464,25 @@ pub fn walk_target_files(base: &Path, target: &Path) -> Result<Vec<PathBuf>> {
     // separately, retaining only existing, contained files in the selected subtree.
     let logical = walk_target.strip_prefix(base).ok();
     let physical = checked.canon_target.strip_prefix(&checked.canon_root).ok();
-    if base
-        .ancestors()
-        .any(|d| d.join(".git/HEAD").is_file() || d.join(".git").is_file())
-    {
+    if crate::git::in_worktree(base) {
         let io = |source| StoreError::Io {
             path: base.into(),
             source,
         };
-        let mut git = std::process::Command::new("git");
-        git.current_dir(base)
-            .args(["ls-files", "--cached", "-z", "--", "."]);
-        // A Git hook can point at another worktree, index, or object store.
-        // Discover the repository from the selected project directory.
-        for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().starts_with("GIT_") {
-                git.env_remove(name);
+        // Tracked ignored paths are mandatory even when blob reuse is disabled.
+        let fresh;
+        let tracked = match &index.snapshot().tracked {
+            Some(paths) => paths,
+            None => {
+                fresh = crate::git::tracked(base).map_err(io)?;
+                &fresh
             }
-        }
-        let output = git.output().map_err(io)?;
-        if !output.status.success() {
-            return Err(io(std::io::Error::other(
-                String::from_utf8_lossy(&output.stderr).into_owned(),
-            )));
-        }
+        };
         // Already selected by the contained tree walk: avoid repeating stat and
         // canonicalization for every tracked file on every warm pre-commit run.
         let walked: HashSet<_> = files.iter().collect();
         let mut index_only = Vec::new();
-        for raw in output.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        for raw in tracked.split(|b| *b == 0).filter(|p| !p.is_empty()) {
             #[cfg(unix)]
             let rel = {
                 use std::os::unix::ffi::OsStrExt;

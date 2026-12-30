@@ -58,17 +58,25 @@ The default output stays unchanged. With `--profile`, the human report lists all
 | `total_ms` | Runner wall time from loading the project through report construction, excluding CLI startup, formatting and printing. |
 | `stages` | Project loading, discovery, hashing, store opening and validation, extraction, model merge, binding, evaluation, reporting and optional L1. Hashing includes extractor fingerprints and resolving physical input paths. |
 | `extractors[]` | Name, elapsed time including discovery and hashing, matched files, cached, extracted and removed scopes, current entity and relation counts, and counts written this run. Totals can include manual scopes sharing the package name. |
+| `extractors[].git_fingerprints` | Matched files whose cache key used a clean Git blob ID. A first run can reuse Git fingerprints while still extracting every file. |
 | `hit_rate` | Hits divided by hits plus extracted scopes, or `null` for no active scopes. A directory can cover many files with one scope. |
 | `rules[]` | Name, elapsed time, reported subject count (possibly unknown), findings after exemptions and baselines, and timings for each backend that ran. Backend times are included in rule time. |
 
 A failing run that produces a Guarantee Report includes timings for completed work. A fatal error before report construction retains the ordinary error response. Profiling reuses extraction and coverage counters and does not persist measurements.
 
-To benchmark end-to-end CLI latency in a temporary Git worktree, run the following from the repository root. The benchmark compares reports and prints median and p95 latency for warm runs, one edited file and cold starts. Add `--compare path/to/siv` to include a compatible reference build with its SQL companion alongside it.
+To benchmark end-to-end CLI latency in a temporary Git worktree, run the following from the repository root. The benchmark compares reports and prints median and p95 latency for warm runs, one unstaged edit, one staged edit and cold SIV starts. Each build has its own worktree and cache. Git staging happens outside the timed interval. Add `--compare path/to/siv` to include a compatible reference build with its SQL companion alongside it.
 
 ```sh
 cargo build --release --locked -p siv-cli -p siv-extract-sql
 python3 crates/siv-cli/benches/worktree.py --files 1000 --runs 25
+python3 crates/siv-cli/benches/worktree.py --files 5000 --padding 4096 --runs 11
 ```
+
+## Worktree fingerprints
+
+An ordinary `siv run` checks the files on disk, including edits made after `git add`. In Git projects it can reuse the index blob ID for a regular file that Git reports clean. This relies on Git’s worktree change detection. Modified, untracked, conflicted, symlinked and potentially transformed inputs use content hashing. Outside a Git checkout the host hashes the files directly.
+
+Use `siv run --no-cache` to force byte hashing and re-extraction. Governance also hashes the physical inputs. A switch between Git and byte fingerprints can cause a one-time cache miss. Rule evaluation and binding still run even on a complete extraction cache hit.
 
 ## Manual inputs and cache lifetime
 

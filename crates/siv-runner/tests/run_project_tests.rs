@@ -1116,3 +1116,80 @@ fn per_file_profile_counts_only_changed_and_removed_scopes() {
     assert_eq!(run_project(&opts).unwrap(), run_project(&forced).unwrap());
     fs::remove_dir_all(root.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn git_fingerprints_follow_the_worktree_even_after_partial_staging() {
+    let root = golden_set_copy("git_inputs");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["config", "core.autocrlf", "false"]);
+    git(&["add", "-f", "--", "topology", "db/migrations/001_init.sql"]);
+    let opts = RunOptions::new(&root);
+    let run = || {
+        let mut report = siv_runner::run_project_profiled(&opts).unwrap();
+        let profile = report.profile.take().unwrap();
+        let stats = |pkg: &str| {
+            let x = profile.extractors.iter().find(|e| e.name == pkg).unwrap();
+            (x.git_fingerprints, x.scopes_extracted)
+        };
+        (
+            report,
+            stats("topology-json-extractor"),
+            stats("siv-extract-sql"),
+        )
+    };
+    let (clean, first, sql) = run();
+    assert_eq!(clean.exit_code, ExitCode::Pass);
+    assert_eq!((first, sql), ((3, 3), (1, 1)));
+    assert_eq!(run(), (clean.clone(), (3, 0), (1, 0)));
+
+    let worker = root.join("topology/worker.json");
+    let original = fs::read_to_string(&worker).unwrap();
+    let failing = original.replace("1000", "5000");
+    fs::write(&worker, &failing).unwrap();
+    git(&["add", "topology/worker.json"]);
+    let (staged, stats, _) = run();
+    assert_eq!(staged.exit_code, ExitCode::Fail);
+    assert_eq!(stats, (3, 1));
+
+    // Equal-length writes on the same path, including two different
+    // worktree versions while Git still lists only one modified path.
+    fs::write(&worker, &original).unwrap();
+    assert_eq!(run(), (clean.clone(), (2, 1), (1, 0)));
+    assert_eq!(run(), (clean.clone(), (2, 0), (1, 0)));
+    fs::write(&worker, original.replace("1000", "6000")).unwrap();
+    let (dirty, stats, _) = run();
+    assert_eq!(dirty.exit_code, ExitCode::Fail);
+    assert_eq!(stats, (2, 1));
+
+    // The mixed directory hash must invalidate for untracked and staged inputs.
+    let migration = root.join("db/migrations/002_customers.sql");
+    let sql = fs::read_to_string(&migration).unwrap();
+    fs::write(&migration, sql + "\n-- extra\n").unwrap();
+    assert_eq!(run().2, (1, 1));
+    git(&["add", "db/migrations/002_customers.sql"]);
+    assert_eq!(run().2, (2, 1));
+    assert_eq!(run().2, (2, 0));
+
+    let mut full = opts.clone();
+    full.no_cache = true;
+    let mut forced = siv_runner::run_project_profiled(&full).unwrap();
+    assert!(
+        forced
+            .profile
+            .take()
+            .unwrap()
+            .extractors
+            .iter()
+            .all(|e| e.git_fingerprints == 0)
+    );
+    assert_eq!(forced, dirty);
+    fs::remove_dir_all(root.parent().unwrap()).unwrap();
+}
