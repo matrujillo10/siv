@@ -31,5 +31,5 @@ reports:
 * **scip-go:** implicit interface satisfaction is recorded by scip-go, so Go ports are decided exactly.
 
 An interface in `ports` implemented only by a package outside the scope (another index) is not seen either.
-A `ports` that matches no interface evaluates zero tuples: `PASS (0 entities evaluated)`, `NO_EVIDENCE` with
+A `ports` that matches no interface evaluates zero entities: `PASS (0 entities evaluated)`, `NO_EVIDENCE` with
 `--strict-coverage`. Abstract base classes (`kind == "class"`) are not interfaces and are not checked.

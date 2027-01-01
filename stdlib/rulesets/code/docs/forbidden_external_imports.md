@@ -39,6 +39,6 @@ One finding per `(module, external module)` pair with the module in `layer`, at 
 An external module exists only when an index records an import of it (`Module.imports_external`), and the
 indexer only resolves packages installed in the environment it ran in: index in the environment that has the
 project's dependencies installed, or imports of uninstalled packages are missing. A `layer` that matches no
-module that imports anything evaluates zero tuples: `PASS (0 entities evaluated)`, `NO_EVIDENCE` with
+module that imports anything evaluates zero tuples: `PASS (0 tuples evaluated)`, `NO_EVIDENCE` with
 `--strict-coverage`. The extractor option `external_imports = false` removes every external fact: the rule then
 passes vacuously.

@@ -234,6 +234,8 @@ pub struct BackendVerdict {
     pub blind_spots: Vec<String>,
     #[serde(default)]
     pub entities_evaluated: Option<usize>,
+    #[serde(default)]
+    pub coverage_kind: CoverageKind,
 }
 
 /// Per-Back-end line of an invariant verdict (Guarantee Report, ADR-010): which Back-ends ran for
@@ -245,6 +247,8 @@ pub struct BackendSummary {
     pub l2_tier: L2Tier,
     pub status: VerdictStatus,
     pub entities_evaluated: Option<usize>,
+    #[serde(default)]
+    pub coverage_kind: CoverageKind,
     /// Blind spots declared in this Back-end's `backend.toml`.
     pub blind_spots: Vec<String>,
 }

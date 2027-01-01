@@ -1483,6 +1483,7 @@ mod tests {
             }),
             blind_spots: Vec::new(),
             entities_evaluated: Some(1),
+            coverage_kind: siv_ir::verdict::CoverageKind::Entities,
         }
     }
 

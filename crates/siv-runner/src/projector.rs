@@ -87,6 +87,7 @@ pub fn data_quality_verdict_for_rule(
         status: VerdictStatus::Error,
         blocking_no_evidence: false,
         entities_evaluated: None,
+        coverage_kind: siv_ir::verdict::CoverageKind::Unknown,
         findings: Vec::new(),
         error: Some(ErrorDetail {
             kind: ErrorKind::DataQuality,
