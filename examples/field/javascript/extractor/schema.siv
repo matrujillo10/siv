@@ -1,0 +1,4 @@
+metamodel Js {
+  entity RequireSite { name: String }
+  entity Dependency { name: String }
+}

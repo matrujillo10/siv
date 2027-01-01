@@ -1,0 +1,4 @@
+scenario optional on Dependencies expect pass {
+  Import server { owner: "router", path: "net/http" }
+  Import profiler { owner: "middleware", path: "net/http/pprof" }
+}

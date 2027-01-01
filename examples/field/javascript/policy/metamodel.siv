@@ -1,0 +1,4 @@
+metamodel Packages {
+  entity RuntimeLoad { name: String }
+  entity ProductionDependency { name: String }
+}

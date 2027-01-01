@@ -1,0 +1,3 @@
+binder web {
+  bind wrappers: py.Class where middleware_name == true as Web.Wrapper
+}

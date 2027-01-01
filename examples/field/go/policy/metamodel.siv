@@ -1,0 +1,6 @@
+metamodel Dependencies {
+  entity Import {
+    owner: String
+    path: String
+  }
+}

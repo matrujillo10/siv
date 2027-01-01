@@ -96,6 +96,10 @@ Run `siv doctor` to identify starter rules and extractors. Once configured, use 
 
 Add [`siv run`](docs/reference/cli.md) to your pre-commit hook and CI workflow and check the reported counts against the subjects you expect. A [baseline](docs/reference/baselines.md) lets you block new violations while fixing existing ones.
 
+### Check a real project
+
+[Run SIV against chi, Express or Starlette](examples/field/README.md). Each walkthrough checks a pinned snapshot, introduces one violation in a disposable copy and verifies the repair. Start with the local fixtures to explore the rules without cloning an application.
+
 ### Review changes to the verifier
 
 With a source build that includes `siv govern`, `siv init` creates `siv/governance.siv`. Use `siv govern --against origin/main` in a Git checkout to see which changes need approval, or `siv run --govern` to check your code and verifier together.

@@ -1,0 +1,9 @@
+[package]
+name = "middleware-contract"
+version = "0.1.0"
+description = "Check the asynchronous middleware entry point"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = ["rules/entry.siv"]

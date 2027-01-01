@@ -1,0 +1,4 @@
+{"kind":"entity","type":"Js.Dependency","id":"dep:@sample/math","attrs":{"name":"@sample/math"},"source_file":"package.json","line":1}
+{"kind":"entity","type":"Js.RequireSite","id":"load:lib/math.js:@sample/math:1","attrs":{"name":"@sample/math"},"source_file":"lib/math.js","line":6}
+{"kind":"entity","type":"Js.RequireSite","id":"load:lib/math.js:@sample/math:2","attrs":{"name":"@sample/math"},"source_file":"lib/math.js","line":7}
+{"kind":"entity","type":"Js.RequireSite","id":"load:lib/math.js:test-kit:1","attrs":{"name":"test-kit"},"source_file":"lib/math.js","line":8}

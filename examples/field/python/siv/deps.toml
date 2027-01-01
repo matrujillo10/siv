@@ -1,0 +1,5 @@
+[rulesets]
+middleware-contract = { path = "../policy" }
+
+[extractors]
+python-wrappers = { path = "../extractor" }

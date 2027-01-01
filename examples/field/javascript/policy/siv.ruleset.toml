@@ -1,0 +1,9 @@
+[package]
+name = "runtime-imports"
+version = "0.1.0"
+description = "Require production declarations for third-party CommonJS loads"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = ["rules/declare_runtime_loads.siv"]

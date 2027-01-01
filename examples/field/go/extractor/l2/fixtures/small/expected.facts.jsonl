@@ -1,0 +1,2 @@
+{"kind":"entity","type":"GoSource.ImportSpec","id":"routes.go#net/http/pprof#1","attrs":{"owner":"sample","path":"net/http/pprof"},"source_file":"routes.go","line":5}
+{"kind":"entity","type":"GoSource.ImportSpec","id":"routes.go#net/http#1","attrs":{"owner":"sample","path":"net/http"},"source_file":"routes.go","line":4}

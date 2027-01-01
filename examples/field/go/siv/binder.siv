@@ -1,0 +1,1 @@
+binder router { bind imports: GoSource.ImportSpec as Dependencies.Import }

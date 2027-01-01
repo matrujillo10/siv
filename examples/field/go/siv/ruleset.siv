@@ -1,0 +1,1 @@
+ruleset router { use router.profiling_boundary }
