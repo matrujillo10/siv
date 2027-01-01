@@ -106,7 +106,7 @@ siv certify [package]                    # Certifies rulesets (L0 + scenarios + 
    gives users and agents one command per operation, including a clear choice
    about whether to change certification state.
 
-## Amendment — Revision selection for temporal source comparisons
+## Amendment — Revision selection for temporal source comparisons (planned)
 
 [Temporal extraction](012-formal-extractor-contract.md) measures the net source change on a branch. Use the unique merge base of HEAD and the requested revision, regardless of whether that revision comes from the project default or an explicit temporal `siv run --against`. The complete working tree or index is the candidate. A missing or ambiguous base blocks comparison.
 
