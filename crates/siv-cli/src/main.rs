@@ -37,7 +37,7 @@ use siv_solver::{
     AnalysisReport, CanExistResult, FindingSeverity, MergedModel, SolverConfig, VerificationLevel,
     analyze_model, check_can_exist, merge_l0_package_with_params, merge_l1_project,
 };
-use siv_store::{FactStore, FactStoreStats, ingest_jsonl};
+use siv_store::{FactStore, FactStoreStats, ingest::ingest_checked};
 use std::fs;
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
@@ -159,7 +159,7 @@ enum Command {
         check: bool,
     },
 
-    /// Store manual JSONL in .siv/data/ingest.db. Re-ingesting the same scope replaces its facts.
+    /// Validate JSONL against the declared producer schema and replace one scope in .siv/data/ingest.db.
     Ingest {
         /// Path to JSONL file or '-' for stdin
         source: String,
@@ -747,6 +747,22 @@ fn cmd_ingest(
     extractor_id: &str,
     scope_override: Option<&str>,
 ) -> ExitCode {
+    let mut schemas = match siv_pkg::loader::load_ingest_schemas(project_root) {
+        Ok(s) => s,
+        Err(e) => {
+            emit_cli_error(format, ExitCode::Error, &e.to_string());
+            return ExitCode::Error;
+        }
+    };
+    let Some(env) = schemas.remove(extractor_id) else {
+        emit_cli_error(
+            format,
+            ExitCode::Error,
+            &siv_pkg::loader::missing_ingest_schema(extractor_id),
+        );
+        return ExitCode::Error;
+    };
+    let schema = siv_store::ExtractorSchema::new(env);
     let db_path = FactStore::ingest_db_path(project_root);
     let mut store = match FactStore::open_ingest(project_root) {
         Ok(s) => s,
@@ -758,10 +774,16 @@ fn cmd_ingest(
     let scope_key = scope_override.unwrap_or(source);
     let res = if source == "-" {
         let stdin = io::stdin();
-        ingest_jsonl(&mut store, stdin.lock(), extractor_id, scope_key)
+        ingest_checked(&mut store, stdin.lock(), extractor_id, scope_key, &schema)
     } else {
         match fs::File::open(source) {
-            Ok(f) => ingest_jsonl(&mut store, BufReader::new(f), extractor_id, scope_key),
+            Ok(f) => ingest_checked(
+                &mut store,
+                BufReader::new(f),
+                extractor_id,
+                scope_key,
+                &schema,
+            ),
             Err(e) => {
                 emit_cli_error(
                     format,

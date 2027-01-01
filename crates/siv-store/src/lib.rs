@@ -4,6 +4,7 @@ pub mod extractor;
 pub mod fingerprint;
 mod git;
 pub mod ingest;
+mod schema;
 pub mod store;
 pub mod walk;
 

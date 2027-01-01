@@ -226,7 +226,10 @@ fn discovers_bundled_ruleset_and_project_local_extractors() {
         "bundled extractor should be registered under <ruleset>/<stack>"
     );
     assert!(
-        loaded.extractors["my-rule/py-stack"].schema_file.is_some(),
+        !loaded.extractors["my-rule/py-stack"]
+            .schema
+            .metamodels
+            .is_empty(),
         "bundled extractor schema.siv should be parsed"
     );
     assert!(

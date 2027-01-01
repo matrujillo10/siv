@@ -6,6 +6,10 @@ An extractor converts selected inputs into facts that a binder can map to the ru
 
 Declare the package identity and version in `siv.extractor.toml`. The extractor section specifies the command, schema, cache scope, matching files and declared blind spots. Define entity and relation types in the schema. Keep diagnostic messages on standard error.
 
+Every extractor requires a schema. The default path is `schema.siv` within the package. Set `schema` under `[extractor]` to use a different package-relative file. Include only metamodel declarations. Manual producers use the same format in [their own schema files](cli.md#manual-inputs-and-cache-lifetime).
+
+The host validates emitted types, required fields, scalar types, enum variants and relation names before writing the batch. Only optional fields accept null. Use canonical relation names such as `network.Service.calls`. A short name such as `Service.calls` must be unique in that producer’s schema. Within a batch, a relation may precede its endpoints. References across scopes are resolved after assembly. A change to the schema can trigger re-extraction. Stored rows are checked before projection, including rows that would fail a binder filter.
+
 For builds with verifier governance, declare `dependencies` under `[extractor]`. Use `dependencies = []` for a self-contained extractor. List external helpers and lockfiles relative to the package, for example `dependencies = ["../shared", "../requirements.lock"]`. Keep these paths inside the repository. Their contents affect cache invalidation and governance. The packaged 0.1.1 CLI uses the earlier manifest format without this field.
 
 The host provides the project root, cache scope, matched files and configured options. Process only the inputs for the current scope. Directory scope supports relationships across files in a target. Per-file scope is suitable for independent inputs.

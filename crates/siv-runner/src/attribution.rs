@@ -10,7 +10,7 @@
 //! could affect it.
 
 use crate::error::Result;
-use siv_ir::ast::{Declaration, QualIdent};
+use siv_ir::ast::QualIdent;
 use siv_ir::ir::ResolvedBinder;
 use siv_lang::TypeEnv;
 use siv_store::FactStore;
@@ -164,18 +164,4 @@ pub fn fed_metamodels(
             .extend(mms.iter().cloned());
     }
     out
-}
-
-/// Names of the metamodels declared by an extractor's `schema.siv`.
-pub fn schema_metamodels(file: Option<&siv_ir::ast::SivFile>) -> BTreeSet<String> {
-    file.map(|f| {
-        f.declarations
-            .iter()
-            .filter_map(|d| match d {
-                Declaration::Metamodel(m) => Some(m.name.clone()),
-                _ => None,
-            })
-            .collect()
-    })
-    .unwrap_or_default()
 }

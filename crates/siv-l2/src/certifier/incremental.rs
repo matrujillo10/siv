@@ -506,6 +506,7 @@ for target in payload["targets"]:
             )
             .unwrap();
 
+            fs::write(pkg.join("schema.siv"), "metamodel T { entity Item {} }").unwrap();
             let options = fixture.join("options.json");
             fs::write(&options, r#"{"use_root":false}"#).unwrap();
             let stable = certify_extractor_package(pkg).unwrap();

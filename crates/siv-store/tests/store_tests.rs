@@ -177,6 +177,15 @@ fn scope_keyed_pk_preserves_other_scopes_and_detects_payload_collisions() {
         "expected EntityIdCollision, got: {err:?}"
     );
 
+    for expected in [
+        "k8s/worker.yaml:1",
+        "k8s/zz-svc.yaml:1",
+        "changed attributes: tier",
+    ] {
+        assert!(err.to_string().contains(expected), "{err}");
+    }
+    assert!(!err.to_string().contains("gateway"));
+
     // Different payload for same ID within the SAME scope MUST fail with DuplicateEntityInScope
     let dup_same_scope = concat!(
         "{\"kind\":\"entity\",\"id\":\"k8s:dup\",\"type\":\"k8s.Service\",\"attrs\":{\"tier\":\"worker\"},\"source_file\":\"k8s/dup.yaml\",\"line\":1}\n",
@@ -195,6 +204,9 @@ fn scope_keyed_pk_preserves_other_scopes_and_detects_payload_collisions() {
             && err_same.to_string().contains("k8s/dup.yaml:5"),
         "expected both locations in error message, got: {err_same}"
     );
+
+    assert!(err_same.to_string().contains("changed attributes: tier"));
+    assert!(!err_same.to_string().contains("gateway"));
 
     // Moving an entity (with modified payload) between two already-cached scopes MUST succeed atomically
     let gw_v1 = r#"{"kind":"entity","id":"k8s:gw","type":"k8s.Service","attrs":{"timeout_ms":3000},"source_file":"k8s/z-gw.yaml","line":1}"#;
@@ -4562,4 +4574,21 @@ fn per_file_counts_are_per_target_before_scope_deduplication() {
     assert_eq!(stats.targets.len(), 2);
     assert!(stats.targets.iter().all(|t| t.matched_files == 1));
     std::fs::remove_dir_all(ext.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn malformed_relation_reports_the_target_json_column() {
+    let mut store = FactStore::open_in_memory().unwrap();
+    let edge = r#"{"kind":"relation","name":"T.A.edge","from":"a","to":["b"]}"#;
+    ingest_jsonl(&mut store, Cursor::new(edge), "x", "scope").unwrap();
+    store
+        .connection()
+        .execute("UPDATE raw_relations SET to_json='{'", [])
+        .unwrap();
+    assert!(matches!(
+        store.load_all_relations(),
+        Err(StoreError::Sqlite(
+            rusqlite::Error::FromSqlConversionFailure(4, _, _)
+        ))
+    ));
 }

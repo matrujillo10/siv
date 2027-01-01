@@ -65,6 +65,36 @@ pub struct RawRelation {
     pub line: usize,
 }
 
+/// Compute a bounded diff only on failure. Raw values can contain private source text.
+fn payload_difference(first: (&str, &str), second: (&str, &str)) -> String {
+    if first.0 != second.0 {
+        return "different entity types".into();
+    }
+    let attrs = |text: &str| serde_json::from_str::<BTreeMap<String, serde_json::Value>>(text);
+    let (Ok(a), Ok(b)) = (attrs(first.1), attrs(second.1)) else {
+        return "invalid attribute encoding".into();
+    };
+    let keys = a
+        .keys()
+        .chain(b.keys())
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut changed = keys.into_iter().filter(|key| a.get(*key) != b.get(*key));
+    let names: Vec<_> = changed
+        .by_ref()
+        .take(5)
+        .map(|k| k.chars().take(64).collect::<String>())
+        .collect();
+    if names.is_empty() {
+        return "different attribute encoding".into();
+    }
+    let suffix = if changed.next().is_some() {
+        ", …"
+    } else {
+        ""
+    };
+    format!("changed attributes: {}{suffix}", names.join(", "))
+}
+
 /// Embedded SQLite incremental Fact Store (`.siv/cache/facts.db`, ADR-004).
 pub struct FactStore {
     conn: Connection,
@@ -695,10 +725,15 @@ impl FactStore {
                                 if *prev_ty != fact_type.as_str() || prev_attrs != &attrs_json {
                                     return Err(StoreError::DuplicateEntityInScope {
                                         extractor: extractor_id.to_string(),
-                                        id: id.clone(),
+                                        id: id.as_str().into(),
                                         scope: (*scope_key).to_string(),
-                                        first_loc: prev_loc.clone(),
-                                        second_loc: loc,
+                                        first_loc: prev_loc.as_str().into(),
+                                        second_loc: loc.into(),
+                                        detail: payload_difference(
+                                            (prev_ty, prev_attrs),
+                                            (fact_type, &attrs_json),
+                                        )
+                                        .into(),
                                     });
                                 }
                                 continue;
@@ -762,34 +797,35 @@ impl FactStore {
                 drop(rows);
                 // Fetch the exact pair of scopes whose payloads actually differ (accurate even with 3+ scopes)
                 let mut pair_stmt = tx.prepare_cached(
-                    "SELECT scope_key, fact_type || char(0) || attrs_json
+                    "SELECT scope_key, fact_type, attrs_json, source_file, line
                      FROM raw_entities
                      WHERE extractor_id = ?1 AND id = ?2
                      ORDER BY scope_key",
                 )?;
-                let mut pair_rows = pair_stmt.query(params![extractor_id, &id])?;
-                let mut first: Option<(String, String)> = None;
-                let mut scope_a = String::new();
-                let mut scope_b = String::new();
-                while let Some(pr) = pair_rows.next()? {
-                    let sk: String = pr.get(0)?;
-                    let payload: String = pr.get(1)?;
-                    match &first {
-                        None => first = Some((sk, payload)),
-                        Some((fa, fp)) if fp != &payload => {
-                            scope_a = fa.clone();
-                            scope_b = sk;
-                            break;
-                        }
-                        _ => {}
+                let mut pairs = pair_stmt.query_map(params![extractor_id, &id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        format!("{}:{}", row.get::<_, String>(3)?, row.get::<_, i64>(4)?),
+                    ))
+                })?;
+                let (scope_a, ty_a, attrs_a, loc_a) =
+                    pairs.next().ok_or(rusqlite::Error::QueryReturnedNoRows)??;
+                for pair in pairs {
+                    let (scope_b, ty_b, attrs_b, loc_b) = pair?;
+                    if ty_a != ty_b || attrs_a != attrs_b {
+                        let diff = payload_difference((&ty_a, &attrs_a), (&ty_b, &attrs_b));
+                        return Err(StoreError::EntityIdCollision {
+                            extractor: extractor_id.to_string(),
+                            id,
+                            scope_a,
+                            scope_b,
+                            detail: format!("{loc_a} vs {loc_b}, {diff}").into(),
+                        });
                     }
                 }
-                return Err(StoreError::EntityIdCollision {
-                    extractor: extractor_id.to_string(),
-                    id,
-                    scope_a,
-                    scope_b,
-                });
+                return Err(StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows));
             }
         }
 
@@ -812,14 +848,28 @@ impl FactStore {
     }
 
     pub fn load_all_entities(&self) -> Result<Vec<RawEntity>> {
+        self.load_entities_checked(|_| Ok(()))
+    }
+
+    /// Check every physical row before identical entities across scopes coalesce.
+    pub fn load_entities_checked(
+        &self,
+        mut check: impl FnMut(&RawEntity) -> Result<()>,
+    ) -> Result<Vec<RawEntity>> {
         let mut stmt = self.conn.prepare(
             "SELECT extractor_id, scope_key, id, fact_type, attrs_json, source_file, line
              FROM raw_entities ORDER BY extractor_id, id, scope_key",
         )?;
         let rows = stmt.query_map([], |row| {
             let attrs_str: String = row.get(4)?;
-            let attrs: BTreeMap<String, serde_json::Value> =
-                serde_json::from_str(&attrs_str).unwrap_or_default();
+            let attrs: BTreeMap<String, serde_json::Value> = serde_json::from_str(&attrs_str)
+                .map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        4,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?;
             Ok((
                 RawEntity {
                     extractor_id: row.get(0)?,
@@ -840,6 +890,7 @@ impl FactStore {
         let mut previous_attrs = String::new();
         for r in rows {
             let (ent, attrs_str) = r?;
+            check(&ent)?;
             if let Some(prev) = out.last()
                 && prev.extractor_id == ent.extractor_id
                 && prev.id == ent.id
@@ -850,6 +901,18 @@ impl FactStore {
                         id: ent.id,
                         scope_a: prev.scope_key.clone(),
                         scope_b: ent.scope_key,
+                        detail: format!(
+                            "{}:{} vs {}:{}, {}",
+                            prev.source_file,
+                            prev.line,
+                            ent.source_file,
+                            ent.line,
+                            payload_difference(
+                                (&prev.fact_type, &previous_attrs),
+                                (&ent.fact_type, &attrs_str)
+                            )
+                        )
+                        .into(),
                     });
                 }
                 continue;
@@ -866,8 +929,15 @@ impl FactStore {
              FROM raw_relations ORDER BY name, from_id",
         )?;
         let rows = stmt.query_map([], |row| {
-            let to_str: String = row.get(4)?;
-            let to_ids: Vec<String> = serde_json::from_str(&to_str).unwrap_or_default();
+            const TO_JSON: usize = 4;
+            let to_str: String = row.get(TO_JSON)?;
+            let to_ids: Vec<String> = serde_json::from_str(&to_str).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    TO_JSON,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?;
             Ok(RawRelation {
                 extractor_id: row.get(0)?,
                 scope_key: row.get(1)?,

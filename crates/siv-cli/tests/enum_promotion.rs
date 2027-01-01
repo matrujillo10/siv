@@ -55,11 +55,15 @@ fn run(tag: &str, binder: &str, a: &str, b: &str) -> (Option<i32>, Value) {
         "app/siv/binder.siv",
         &format!("binder app {{\n  bind roots: raw.Root as M.Root\n  {binder}\n}}\n"),
     );
+    write(
+        "app/siv/ingest/manual.siv",
+        "metamodel raw { entity Root { name: String } entity Item { a: String b: String } relation Root.owns(Item) relation Root.logs(Item) }",
+    );
     let facts = [
         serde_json::json!({"kind": "entity", "id": "r", "type": "raw.Root", "attrs": {"name": "r"}, "source_file": "f", "line": 1}),
         serde_json::json!({"kind": "entity", "id": "i", "type": "raw.Item", "attrs": {"a": a, "b": b}, "source_file": "f", "line": 2}),
-        serde_json::json!({"kind": "relation", "name": "raw.owns", "from": "r", "to": "i", "source_file": "f", "line": 3}),
-        serde_json::json!({"kind": "relation", "name": "raw.logs", "from": "r", "to": "i", "source_file": "f", "line": 4}),
+        serde_json::json!({"kind": "relation", "name": "raw.Root.owns", "from": "r", "to": "i", "source_file": "f", "line": 3}),
+        serde_json::json!({"kind": "relation", "name": "raw.Root.logs", "from": "r", "to": "i", "source_file": "f", "line": 4}),
     ];
     write("facts.jsonl", &facts.map(|f| f.to_string() + "\n").concat());
 
@@ -82,9 +86,9 @@ fn run(tag: &str, binder: &str, a: &str, b: &str) -> (Option<i32>, Value) {
 
 #[test]
 fn enum_spellings_of_promoted_entities_cannot_turn_a_run_green() {
-    let owns = "bind relation raw.owns as M.Root.owns";
+    let owns = "bind relation raw.Root.owns as M.Root.owns";
     let bound = "bind items: raw.Item as M.Item";
-    let owns_and_logs = format!("{owns}\n  bind relation raw.logs as M.Root.logs");
+    let owns_and_logs = format!("{owns}\n  bind relation raw.Root.logs as M.Root.logs");
 
     // (tag, binder, a, b, exit code, status of the rule and of each of its two Back-ends)
     for (tag, binder, a, b, exit, status) in [

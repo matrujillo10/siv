@@ -64,7 +64,7 @@ pub struct LoadedExtractor {
     pub origin: PackageOrigin,
     pub manifest: ExtractorManifest,
     /// Parsed `schema.siv` declaring emitted Fact IR entities, attributes, and relations (ADR-012).
-    pub schema_file: Option<SivFile>,
+    pub schema: std::sync::Arc<TypeEnv>,
 }
 
 #[derive(Debug, Clone)]
@@ -75,6 +75,8 @@ pub struct LoadedProject {
     pub rulesets: BTreeMap<String, LoadedRuleset>,
     pub presets: BTreeMap<String, LoadedPreset>,
     pub extractors: BTreeMap<String, LoadedExtractor>,
+    /// Each manual producer has a separate schema, independent of the rulesets.
+    pub ingest_schemas: BTreeMap<String, std::sync::Arc<TypeEnv>>,
     pub ruleset: Option<RulesetDecl>,
     pub exceptions: Option<ExceptionsDecl>,
     pub governance: Option<GovernanceDecl>,
@@ -138,12 +140,7 @@ pub fn load_project_with_cache(
     let governance = load_project_governance(&siv_dir.join("governance.siv"))?;
     reject_governance_in_other_project_files(&siv_dir)?;
 
-    let runtime_path = siv_dir.join("runtime.toml");
-    let runtime: RuntimeManifest = if runtime_path.is_file() {
-        read_toml_checked(&runtime_path, reject_unsupported_runtime_keys)?
-    } else {
-        RuntimeManifest::default()
-    };
+    let runtime = read_runtime(project_root)?;
 
     // Load ruleset packages
     let mut rulesets = BTreeMap::new();
@@ -362,7 +359,9 @@ pub fn load_project_with_cache(
         }
     }
 
+    let ingest_schemas = collect_ingest_schemas(project_root, &runtime)?;
     Ok(LoadedProject {
+        ingest_schemas,
         root: project_root.to_path_buf(),
         deps,
         runtime,
@@ -482,6 +481,103 @@ pub fn load_ruleset_package(dir: &Path) -> Result<LoadedRuleset> {
     })
 }
 
+fn read_fact_schema(path: &Path) -> Result<std::sync::Arc<TypeEnv>> {
+    if !path.is_file() {
+        return Err(PkgError::FactSchema {
+            path: path.to_owned(),
+            detail: "missing schema. Declare the producer's output in a metamodel".into(),
+        });
+    }
+    let file = read_siv(path)?;
+    if file.declarations.is_empty()
+        || !file
+            .declarations
+            .iter()
+            .all(|d| matches!(d, Declaration::Metamodel(_)))
+    {
+        return Err(PkgError::FactSchema {
+            path: path.to_owned(),
+            detail: "expected one or more metamodel declarations only".into(),
+        });
+    }
+    Ok(std::sync::Arc::new(typecheck_files(&[file])?))
+}
+
+fn read_runtime(root: &Path) -> Result<RuntimeManifest> {
+    let path = root.join("siv/runtime.toml");
+    if path.is_file() {
+        read_toml_checked(&path, reject_unsupported_runtime_keys)
+    } else {
+        Ok(RuntimeManifest::default())
+    }
+}
+
+pub fn missing_ingest_schema(id: &str) -> String {
+    let mut msg =
+        format!("manual producer '{id}' requires a schema. Configure [ingest] in siv/runtime.toml");
+    if !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    {
+        msg.push_str(&format!(" or add siv/ingest/{id}.siv"));
+    }
+    msg
+}
+
+/// Manual inputs are declared independently of the presence of an ingest database.
+/// Discover files rather than interpreting user-supplied producer IDs as paths.
+pub fn load_ingest_schemas(root: &Path) -> Result<BTreeMap<String, std::sync::Arc<TypeEnv>>> {
+    collect_ingest_schemas(root, &read_runtime(root)?)
+}
+
+fn collect_ingest_schemas(
+    root: &Path,
+    runtime: &RuntimeManifest,
+) -> Result<BTreeMap<String, std::sync::Arc<TypeEnv>>> {
+    let dir = root.join("siv/ingest");
+    let io = |source| PkgError::Io {
+        path: dir.clone(),
+        source,
+    };
+    let mut schemas = BTreeMap::new();
+    for (id, config) in &runtime.ingest {
+        let file = contain_within_dir(root, &config.schema)?;
+        schemas.insert(id.clone(), read_fact_schema(&file)?);
+    }
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(schemas),
+        Err(e) => return Err(io(e)),
+    };
+    let mut paths = entries
+        .map(|e| e.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(io)?;
+    paths.sort();
+    for path in paths {
+        if path.extension().is_none_or(|ext| ext != "siv") {
+            continue;
+        }
+        let id = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| PkgError::FactSchema {
+                path: path.clone(),
+                detail: "producer ID must be UTF-8".into(),
+            })?;
+        if schemas.contains_key(id) {
+            return Err(PkgError::FactSchema {
+                path: path.clone(),
+                detail: format!("manual producer '{id}' already declared in siv/runtime.toml"),
+            });
+        }
+        let file = contain_within_dir(root, &format!("siv/ingest/{id}.siv"))?;
+        schemas.insert(id.to_owned(), read_fact_schema(&file)?);
+    }
+    Ok(schemas)
+}
+
 pub fn load_extractor_package(dir: &Path) -> Result<LoadedExtractor> {
     let (kind, manifest_path) = detect_package_kind(dir)?;
     if kind != PackageKind::Extractor {
@@ -493,22 +589,13 @@ pub fn load_extractor_package(dir: &Path) -> Result<LoadedExtractor> {
     }
     let manifest: ExtractorManifest =
         read_toml_checked(&manifest_path, reject_unsupported_extractor_keys)?;
-    let schema_file = if let Some(rel) = &manifest.extractor.schema {
-        let p = contain_within_dir(dir, rel)?;
-        Some(read_siv(&p)?)
-    } else {
-        let default_schema = dir.join("schema.siv");
-        if default_schema.is_file() {
-            Some(read_siv(&contain_within_dir(dir, "schema.siv")?)?)
-        } else {
-            None
-        }
-    };
+    let rel = manifest.extractor.schema.as_deref().unwrap_or("schema.siv");
+    let schema = read_fact_schema(&contain_within_dir(dir, rel)?)?;
     Ok(LoadedExtractor {
         root: dir.to_path_buf(),
         origin: PackageOrigin::InRepo,
         manifest,
-        schema_file,
+        schema,
     })
 }
 

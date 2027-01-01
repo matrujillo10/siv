@@ -309,15 +309,8 @@ pub fn graph(
         for (id, entries) in groups {
             edges.insert(format!("fixture:{alias}:{id}"), hash(&entries));
         }
-        let schema = e
-            .schema_file
-            .as_ref()
-            .map(siv_store::ExtractorSchema::from_file);
-        let types: BTreeSet<String> = schema
-            .iter()
-            .flat_map(|s| s.names())
-            .map(str::to_owned)
-            .collect();
+        let schema = siv_store::ExtractorSchema::new(e.schema.clone());
+        let types: BTreeSet<String> = schema.names().map(str::to_owned).collect();
         extractor_inputs.insert(alias, (types, edges));
     }
     let mut suites = BTreeMap::new();
