@@ -3304,6 +3304,41 @@ fn overlapping_exceptions_report_coverage_by_identity_and_origin() {
 }
 
 #[test]
+fn committed_baseline_must_be_removed_before_a_rule_becomes_temporal() {
+    let fx = BaselineFx::new("temporal_switch", "use base.min(floor: 10)");
+    fx.ingest(&[("item:a", 1, 0, "db/a.sql", 3)]);
+    assert_eq!(
+        fx.cmd(&["baseline", "freeze", "--rule", "base.min"]).0,
+        Some(0)
+    );
+    let before = fx.baseline("base.min");
+    std::fs::write(
+        fx.tmp.join("pkg/rules/min.siv"),
+        r#"
+        temporal rule base.min(floor: Int = 10) on M {
+            summary "Preserve the minimum"
+            docs "d.md"
+            invariant { for i: Item when exists(previous.i) assert i.v >= floor }
+        }
+    "#,
+    )
+    .unwrap();
+    let (code, out, err) = fx.cmd(&["--format", "json", "run"]);
+    assert_eq!(code, Some(3), "{out} {err}");
+    let failure: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(failure["phase"], "project_loading", "{failure}");
+    assert!(
+        failure["message"]
+            .as_str()
+            .unwrap()
+            .contains("temporal rule 'base.min' cannot use baselines"),
+        "{failure}"
+    );
+    assert!(failure.get("verdicts").is_none());
+    assert_eq!(fx.baseline("base.min"), before);
+}
+
+#[test]
 fn baseline_invalid_or_unknown_schema_files_are_exit_3_and_inconclusive_rules_are_not_judged() {
     let fx = BaselineFx::new("invalid", "use base.min(floor: 10)");
     fx.ingest(&[("item:a", 1, 0, "a.sql", 1)]);
