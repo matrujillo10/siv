@@ -3469,3 +3469,33 @@ fn guarded_scalar_predicates_agree_in_sql_and_z3() {
         }
     }
 }
+
+#[test]
+fn boolean_membership_of_text_formulas_agrees_in_sql_and_z3() {
+    let with_smt = require_z3();
+    for (list, matches, misses) in [
+        ("[true]", true, false),
+        ("[false]", false, true),
+        ("[false, true]", true, true),
+    ] {
+        let compiled = compile_with_predicates(
+            &format!("predicate accepted(ok: Bool) = ok in {list}"),
+            r#"for n: Node assert accepted(starts_with(n.name, "π"))"#,
+        );
+        for (name, expected) in [("π-test", matches), ("test-π", misses)] {
+            let world = [ent("Node", "n1", &[("name", V::Str(name))])];
+            assert_eq!(
+                try_sql(&compiled, &facts_jsonl(&world, "M", false)),
+                Ok(expected),
+                "{name}: {list}"
+            );
+            if with_smt {
+                assert_eq!(
+                    run_smt(&compiled, &world, expected),
+                    expected,
+                    "{name}: {list}"
+                );
+            }
+        }
+    }
+}
