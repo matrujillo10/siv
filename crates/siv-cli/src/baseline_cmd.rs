@@ -15,6 +15,9 @@ pub enum BaselineAction {
     /// Record the current violations of a rule as its baseline, or tighten an existing baseline
     /// by dropping its stale entries. Adding violations to an existing baseline needs --allow-grow.
     Freeze {
+        /// Compare temporal inputs at the merge base, as in siv run --against
+        #[arg(long)]
+        against: Option<String>,
         /// Only this rule (default: every rule)
         #[arg(long)]
         rule: Option<String>,
@@ -27,6 +30,9 @@ pub enum BaselineAction {
     },
     /// Remove stale entries (violations that no longer occur); never adds any
     Prune {
+        /// Compare temporal inputs at the merge base, as in siv run --against
+        #[arg(long)]
+        against: Option<String>,
         /// Only this rule (default: every rule)
         #[arg(long)]
         rule: Option<String>,
@@ -53,6 +59,7 @@ pub enum BaselineAction {
 pub fn cmd_baseline(project_root: &Path, format: OutputFormat, action: BaselineAction) -> ExitCode {
     match action {
         BaselineAction::Freeze {
+            against,
             rule,
             allow_grow,
             jobs,
@@ -60,13 +67,19 @@ pub fn cmd_baseline(project_root: &Path, format: OutputFormat, action: BaselineA
             project_root,
             format,
             BaselineCommand::Freeze { allow_grow },
+            against,
             rule.as_deref(),
             jobs,
         ),
-        BaselineAction::Prune { rule, jobs } => modify(
+        BaselineAction::Prune {
+            against,
+            rule,
+            jobs,
+        } => modify(
             project_root,
             format,
             BaselineCommand::Prune,
+            against,
             rule.as_deref(),
             jobs,
         ),
@@ -79,12 +92,14 @@ fn modify(
     project_root: &Path,
     format: OutputFormat,
     command: BaselineCommand,
+    against: Option<String>,
     rule: Option<&str>,
     jobs: Option<std::num::NonZeroUsize>,
 ) -> ExitCode {
     // Stale entries are what these commands act on, so they must not change the statuses.
     let opts = RunOptions {
         allow_stale: true,
+        against,
         jobs,
         ..RunOptions::new(project_root)
     };
