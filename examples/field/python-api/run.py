@@ -43,6 +43,7 @@ def setup(project, repo, rev, folder):
     git(project, "init", "-q")
     git(project, "add", "-f", "src", "siv", "policy", "extractor")
     git(project, "commit", "-qm", "Reference signatures")
+    git(project, "update-ref", "refs/remotes/origin/main", "HEAD")
     for args in (["check", "--strict"], ["certify", "extractor"], ["certify", "policy"]):
         subprocess.run(["siv", *args], cwd=project, env=ENV, check=True)
     return git(project, "rev-parse", "HEAD").decode().strip()

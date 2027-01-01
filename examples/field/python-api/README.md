@@ -41,9 +41,14 @@ outcomes independently of extraction.
 | Public function made private | FAIL on `api.removal` at the previous declaration |
 | Only blank lines added | PASS with zero changed signatures |
 
-The example uses `against = "HEAD"` because the source is edited immediately
-after the reference commit. Normal `siv run` examines working files. The
-driver invokes `siv run --staged` while the local fix remains unstaged.
+The [configuration](siv/runtime.toml) uses `against = "origin/main"`.
+Set this to your PR target and fetch enough history for Git to find the
+merge base. Comparing a clean CI checkout with its own HEAD misses every
+committed change.
+
+The driver creates a local `origin/main` tracking ref in its temporary
+repository to exercise this configuration offline. It runs `siv run` on
+working files and `siv run --staged` while the local fix remains unstaged.
 It checks exit codes, base revision, file count, rule coverage and exact
 finding IDs and lines. A successful script run includes all three expected
 failures.
