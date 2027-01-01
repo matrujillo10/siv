@@ -62,7 +62,7 @@ Regenerate derived inputs such as SCIP indexes whenever the source changes. Bump
 
 Use a temporal extractor when an invariant needs evidence from two snapshots. Set `temporal = true` and `cache_scope = "per_target"` in its `[extractor]` table. Configure [the comparison revision](cli.md#comparing-source-snapshots) in the consumer. The host runs the candidate extractor once per target, with the same file patterns, options and schema for both snapshots.
 
-The request carries `project_root` and `previous_project_root`. Read the single target's `path` and `files` for the candidate and its nested `previous.path` and `previous.files` for the base. Use the provided lists even when a directory is absent. A deletion can have zero current files. An addition can have zero previous files. An empty side must produce no facts. Only an explicitly optional target can be empty on both sides.
+The request carries `project_root` and `previous_project_root`. Read the single target's `path` and `files` for the candidate and its nested `previous.path` and `previous.files` for the base. Use the provided lists even when a directory is absent. A deletion can have zero current files. An addition can have zero previous files. An empty side must produce no facts. The target must exist on at least one side. Only an explicitly optional target may select zero files on both sides.
 
 Return JSON Lines. Each row labels one entity or relation with its snapshot. These illustrative rows pair a renamed function and report a change.
 
@@ -71,7 +71,7 @@ Return JSON Lines. Each row labels one entity or relation with its snapshot. The
 {"snapshot":"current","pair":{"previous_id":"old","modified":true},"fact":{"kind":"entity","type":"raw.Function","id":"new","attrs":{"complexity":12}}}
 ```
 
-The extractor decides identity and semantic modification. Include `pair` on each matched current entity, even when its ID stayed the same. Omit it for an addition. Leave a deleted entity unpaired on the previous side. Pairings must be one-to-one between entities of the same type in one target. Select a common parent if functions can move between its subdirectories. Relations and previous entities cannot carry a pair. Report source locations relative to each side or use the supplied paths.
+The extractor decides identity and semantic modification. Include `pair` on each matched current entity, even when its ID stayed the same. Omit it for an addition. Leave a deleted entity unpaired on the previous side. Pairings must be one-to-one between entities of the same type in one target. Multiple targets may report the same shared entity once each, provided the full facts and pairing metadata agree, including source locations. Select a common parent if functions can move between its subdirectories. Relations and previous entities cannot carry a pair. Report source locations relative to each side or use the supplied paths.
 
 SIV validates and binds each model independently, then connects corresponding entities for [temporal rules](../spec/siv-language.md#temporal-rules). Use only temporal producers to populate any domain that a rule compares across snapshots. Other domains may use ordinary extractors. A previous-side relationship must resolve within that model. Ordinary current facts cannot supply a missing previous endpoint.
 

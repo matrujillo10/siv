@@ -274,14 +274,15 @@ fn strip_equivalent_root_prefix(target: &Path, canon_root: &Path) -> Option<Path
 /// * Any `..` stepping above `project_root`, absolute path outside `project_root`, or any
 ///   final/intermediate symlink resolving outside `project_root` (even if a later `..` or
 ///   non-existent suffix follows) -> `Err(StoreError::TargetEscapesProject)`.
-/// * Missing target (e.g. typo or deleted configured directory), broken final or intermediate
-///   symlink, or non-directory intermediate component (`file/sub` or `file/../b`) ->
-///   `Err(StoreError::TargetInaccessible)` so a broken or missing declared target never silently
-///   degrades to partial coverage or prunes previously cached facts.
+/// * Only a missing path component returns `Ok(None)`. A broken final or intermediate
+///   symlink or non-directory intermediate component (`file/sub` or `file/../b`) fails.
 /// * Valid existing target resolving inside `project_root` (including in-project symlinks,
 ///   `link/../sibling` through an in-project symlink, `/tmp` vs `/private/tmp` equivalents, and
-///   genuine empty directories) -> `Ok(ValidatedTarget)`.
-fn check_target_contained(target: &Path, project_root: &Path) -> Result<ValidatedTarget> {
+///   genuine empty directories) -> `Ok(Some(ValidatedTarget))`.
+pub(crate) fn resolve_target(
+    target: &Path,
+    project_root: &Path,
+) -> Result<Option<ValidatedTarget>> {
     let canon_root = project_root
         .canonicalize()
         .unwrap_or_else(|_| project_root.to_path_buf());
@@ -343,15 +344,7 @@ fn check_target_contained(target: &Path, project_root: &Path) -> Result<Validate
                 let lmeta = match std::fs::symlink_metadata(&phys_cur) {
                     Ok(m) => m,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        return Err(StoreError::TargetInaccessible {
-                            extractor: None,
-                            target: target.to_path_buf(),
-                            reason: format!(
-                                "path '{}' does not exist under project root '{}'; fix the path or remove it from `targets` in siv/runtime.toml",
-                                phys_cur.display(),
-                                canon_root.display()
-                            ),
-                        });
+                        return Ok(None);
                     }
                     Err(source) => {
                         return Err(StoreError::Io {
@@ -448,12 +441,24 @@ fn check_target_contained(target: &Path, project_root: &Path) -> Result<Validate
             project_root: canon_root,
         });
     }
-    Ok(ValidatedTarget {
+    Ok(Some(ValidatedTarget {
         meta,
         saw_symlink,
         logical_rel,
         canon_target,
         canon_root,
+    }))
+}
+
+fn check_target_contained(target: &Path, project_root: &Path) -> Result<ValidatedTarget> {
+    resolve_target(target, project_root)?.ok_or_else(|| StoreError::TargetInaccessible {
+        extractor: None,
+        target: target.to_path_buf(),
+        reason: format!(
+            "path '{}' does not exist under project root '{}'; fix the path or remove it from `targets` in siv/runtime.toml",
+            target.display(),
+            project_root.display()
+        ),
     })
 }
 
