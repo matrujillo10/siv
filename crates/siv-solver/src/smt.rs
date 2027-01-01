@@ -354,34 +354,56 @@ impl<'a> SmtEncoder<'a> {
             let shared = bound_class_shared_fields(&self.model.env, bc)?;
             let mut clauses = Vec::new();
             for sf in &shared {
-                for i in 0..self.scope {
-                    let mut conj = Vec::new();
-                    let (first_root, first_opt) = &sf.members[0];
-                    for (root, opt) in &sf.members[1..] {
-                        let eq = format!(
-                            "(= {} {})",
-                            attr_sym(first_root, &sf.field, i),
-                            attr_sym(root, &sf.field, i)
-                        );
-                        match (*first_opt, *opt) {
-                            (false, false) => conj.push(eq),
-                            (true, false) => {
-                                conj.push(has_sym(first_root, &sf.field, i));
-                                conj.push(eq);
-                            }
-                            (false, true) => {
-                                conj.push(has_sym(root, &sf.field, i));
-                                conj.push(eq);
-                            }
-                            (true, true) => {
-                                let h1 = has_sym(first_root, &sf.field, i);
-                                let h2 = has_sym(root, &sf.field, i);
-                                conj.push(format!("(= {h1} {h2})"));
-                                conj.push(format!("(=> {h1} {eq})"));
+                let previous = temporal.then(|| {
+                    sf.members
+                        .iter()
+                        .map(|(root, opt)| (previous_type(root), *opt))
+                        .collect::<Vec<_>>()
+                });
+                for (historical, members) in std::iter::once((false, &sf.members))
+                    .chain(previous.as_ref().map(|roots| (true, roots)))
+                {
+                    for i in 0..self.scope {
+                        let mut conj = Vec::new();
+                        let (first_root, first_opt) = &members[0];
+                        for (root, opt) in &members[1..] {
+                            let eq = format!(
+                                "(= {} {})",
+                                attr_sym(first_root, &sf.field, i),
+                                attr_sym(root, &sf.field, i)
+                            );
+                            match (*first_opt, *opt) {
+                                (false, false) => conj.push(eq),
+                                (true, false) => {
+                                    conj.push(has_sym(first_root, &sf.field, i));
+                                    conj.push(eq);
+                                }
+                                (false, true) => {
+                                    conj.push(has_sym(root, &sf.field, i));
+                                    conj.push(eq);
+                                }
+                                (true, true) => {
+                                    let h1 = has_sym(first_root, &sf.field, i);
+                                    let h2 = has_sym(root, &sf.field, i);
+                                    conj.push(format!("(= {h1} {h2})"));
+                                    conj.push(format!("(=> {h1} {eq})"));
+                                }
                             }
                         }
+                        let fused = if historical {
+                            // A deleted object can have no current binding. If its
+                            // roots share one old slot, they share one old value.
+                            smt_and(
+                                &members
+                                    .iter()
+                                    .map(|(root, _)| in_sym(root, i))
+                                    .collect::<Vec<_>>(),
+                            )
+                        } else {
+                            bc_sym(&bc.id, i)
+                        };
+                        clauses.push(format!("(=> {fused} {})", smt_and(&conj)));
                     }
-                    clauses.push(format!("(=> {} {})", bc_sym(&bc.id, i), smt_and(&conj)));
                 }
             }
             if !clauses.is_empty() {

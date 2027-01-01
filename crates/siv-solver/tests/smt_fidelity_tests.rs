@@ -180,6 +180,77 @@ fn shared_optional_attribute_presence_is_equated_across_bound_targets() {
 }
 
 #[test]
+fn previous_shared_attributes_preserve_values_and_presence_without_pinning_current_values() {
+    if !require_z3() {
+        return;
+    }
+    let check = |first: &str, second: &str| {
+        let src = format!(
+            "metamodel M1 {{ entity A {{ n: Int x?: Int y?: Int }} }}\n\
+             metamodel M2 {{ entity B {{ n: Int x?: Int y: Int }} }}\n\
+             temporal {}temporal {}",
+            rule(
+                "m1.first",
+                "M1",
+                &format!("for a: A when exists(previous.a) assert {first}")
+            ),
+            rule(
+                "m2.second",
+                "M2",
+                &format!("for b: B when exists(previous.b) assert {second}")
+            ),
+        );
+        let model = l1_model(&src, &[("both", "src.Thing", &["M1.A", "M2.B"])]);
+        analyze_model(&model, VerificationLevel::L1, &cfg(3)).unwrap()
+    };
+
+    let valid = check("previous.a.n == 1", "b.n == 2");
+    assert!(!valid.has_failures(false), "{valid:#?}");
+    for (first, second) in [
+        ("previous.a.n == 1", "previous.b.n == 2"),
+        ("has(previous.a.x)", "not has(previous.b.x)"),
+        ("not has(previous.a.y)", "previous.b.y > 0"),
+    ] {
+        let rep = check(first, second);
+        assert!(
+            rep.findings
+                .iter()
+                .any(|f| f.kind == FindingKind::DeadAntecedent
+                    && f.subject.ends_with("@ app.both")
+                    && f.unsat_core
+                        .iter()
+                        .any(|label| label == "binder_shared_attrs:app.both")),
+            "{first}, {second}: {rep:#?}"
+        );
+    }
+}
+
+#[test]
+fn total_previous_prohibition_covers_only_subsets_on_that_snapshot() {
+    if !require_z3() {
+        return;
+    }
+    let check = |domain: &str, body: &str| {
+        let src = format!(
+            "metamodel M {{ entity A {{ n: Int }} subset S of A }}\n\
+             temporal prohibition {}temporal {}",
+            rule("m.ban", "M", &format!("for a: {domain}")),
+            rule("m.sub", "M", body),
+        );
+        analyze_model(&l0_model(&src), VerificationLevel::L0, &cfg(2)).unwrap()
+    };
+    let rep = check("previous.A", "for s: previous.S assert previous.s.n > 0");
+    assert!(!rep.has_failures(false), "{rep:#?}");
+    for (domain, body) in [
+        ("A", "for s: previous.S assert false"),
+        ("previous.A", "for s: S assert false"),
+    ] {
+        let rep = check(domain, body);
+        assert!(rep.has_failures(false), "{domain}: {rep:#?}");
+    }
+}
+
+#[test]
 fn shared_field_with_incompatible_types_is_a_hard_error_naming_class_types_and_field() {
     let src = shared_level_src("String");
     let err = try_l1_model(&src, &[("both", "src.Thing", &["M1.A", "M2.B"])])

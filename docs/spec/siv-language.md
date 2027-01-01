@@ -116,7 +116,7 @@ temporal rule code.ratchet on Code {
 - Optional fields require their own presence test on the relevant side. For example, `when exists(previous.f) and has(previous.f.annotation)` makes `previous.f.annotation` available. A current-side guard does not prove past presence. Aggregate values retain the usual missing-value handling.
 - `added(f)` abbreviates `not exists(previous.f)`. `deleted(f)` abbreviates `not exists(f)`. To forbid deletions, use `temporal prohibition rule` with `for f: previous.Function when deleted(f)`.
 - Quantifiers and aggregates accept a previous domain. For instance, `sum(previous.f.complexity for f: previous.Function)` reads every previous function, including deletions. Historical scalar values use the `previous.` prefix. Relations describe the current model.
-- Project exceptions cannot target temporal rules. A persistent exemption for one increase could hide another increase or become unused in the next comparison. This applies to both fingerprints and predicates.
+- Project exceptions and baselines cannot target temporal rules. Explicit baseline requests are refused and bulk freeze skips these rules. A persistent exemption for one increase could hide another increase or become unused in the next comparison. This applies to both fingerprints and predicates.
 - The solver checks the current policy once over both snapshots. Its scope bounds the union of logical identities. One pair consumes one slot. An addition and a deletion consume two slots, even if they share a name.
 
 ### Cross-Layer Arithmetic & Multi-Metamodel Rules
@@ -364,7 +364,9 @@ scenario increase on Code expect { code.ratchet: fail } {
 }
 ```
 
-Each block has its own instance names and type checks. A pair names the current instance first, followed by the previous instance and a mandatory Boolean. Unknown instances, duplicate pairings and incompatible entity types are errors. Unpaired instances model additions and deletions. Current-only rules use the current block. For protected replay, add snapshot blocks to the original scenarios before activating temporal rules.
+Each block has its own instance names and type checks. A pair names the current instance first, followed by the previous instance and a mandatory Boolean. Unknown instances, duplicate pairings and incompatible entity types are errors. After binding, the complete set of root entity types must match on both sides of each pair. Subset memberships may change. Unpaired instances model additions and deletions. Current-only rules use the current block. For protected replay, add snapshot blocks to the original scenarios before activating temporal rules.
+
+When **any active rule in the composition** is temporal, migrate every standalone `siv check --can-exist` input too, even if it mentions only unrelated ordinary types. Put existing instances in `current { ... }`. Add `previous { ... }` and explicit pairs as appropriate. With `previous {}` each named current instance represents an addition. The solver may still add unnamed witnesses within scope. It cannot supply an implicit predecessor for a named addition.
 
 ---
 

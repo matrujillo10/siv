@@ -189,6 +189,17 @@ pub(crate) fn run_loaded_project(
         ..BaselineState::default()
     };
 
+    for (rule, signature) in &project.type_env.rules {
+        if signature.temporal {
+            if baseline_state.files.contains_key(rule) {
+                return Err(RunProjectError::at(
+                    "project_loading",
+                    format!("temporal rule '{rule}' cannot use baselines"),
+                ));
+            }
+            baseline_state.temporal_rules.insert(rule.clone());
+        }
+    }
     // Fail closed on misconfigured extractors between siv/deps.toml and siv/runtime.toml (ADR-009 / ADR-012)
     for rt_ext in project.runtime.extractors.keys() {
         if !project.extractors.contains_key(rt_ext) {
