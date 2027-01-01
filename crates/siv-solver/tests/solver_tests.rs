@@ -2035,3 +2035,36 @@ fn ban_on_a_fused_target_preserves_the_ordinary_cross_package_collision_check() 
         "{conflict:#?}"
     );
 }
+
+#[test]
+fn cross_root_conflict_survives_subsetting_either_side_of_the_binding() {
+    if !require_z3() {
+        return;
+    }
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    for (domain, target) in [("A", "Part"), ("Part", "A"), ("Part", "Part")] {
+        let mut model = synth_model(&format!(
+            r#"
+            metamodel M {{ entity A {{ x: Int }} subset Part of A entity B {{ x: Int }} }}
+            rule m.guard on M {{ summary "s" docs "d" invariant {{ for a: {domain} when a.x > 0 assert a.x < 10 }} }}
+            rule m.other on M {{ summary "s" docs "d" invariant {{ for b: B assert b.x <= 0 or b.x >= 10 }} }}
+        "#
+        ));
+        model.bound_classes.push(siv_solver::merger::BoundClass {
+            id: "fused".into(),
+            source_type: "x.Host".into(),
+            targets: vec![format!("M.{target}"), "M.B".into()],
+        });
+        let report = analyze_model(&model, VerificationLevel::L1, &cfg).unwrap();
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.kind == FindingKind::DeadAntecedent && f.subject == "m.guard @ fused"),
+            "domain={domain} target={target}: {report:#?}"
+        );
+    }
+}

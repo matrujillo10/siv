@@ -579,7 +579,11 @@ impl<'a> SmtEncoder<'a> {
             var_slots.insert(vname.clone(), slot);
             var_types.insert(vname.clone(), vcandidates.clone());
             let mem = match bc_override {
-                Some((ov_var, bc_id)) if ov_var == vname => bc_sym(bc_id, slot),
+                // A binding to a parent does not itself witness the subset
+                // on which the rule is quantified. Require both memberships.
+                Some((ov_var, bc_id)) if ov_var == vname => {
+                    smt_and(&[in_sym(primary_ty, slot), bc_sym(bc_id, slot)])
+                }
                 _ => in_sym(primary_ty, slot),
             };
             let rest =

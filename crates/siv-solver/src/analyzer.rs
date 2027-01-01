@@ -173,14 +173,13 @@ pub fn analyze_model_with_profile(
 
             // A guard is existential over its declared domain. A narrower
             // subset need not witness it. Keep the composition check for
-            // direct fusions of distinct roots (e.g. golden-set invoices).
+            // cross-root fusions through related types (e.g. golden-set invoices).
             for (vname, vty) in &rule.for_vars {
                 for bc in &model.bound_classes {
-                    if bc.targets.contains(vty)
-                        && !bc
-                            .targets
-                            .iter()
-                            .any(|t| t != vty && model.env.is_subtype(t, vty))
+                    if bc
+                        .targets
+                        .iter()
+                        .any(|t| model.env.is_subtype(t, vty) || model.env.is_subtype(vty, t))
                         && bc
                             .targets
                             .iter()
