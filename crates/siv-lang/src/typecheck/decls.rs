@@ -232,10 +232,10 @@ pub(super) fn check_rule(
             });
             continue;
         }
-        match env.resolve_entity_or_subset(&active, &v.ty) {
+        match scope.domain(env, &v.ty) {
             Ok(canon) => {
                 let id = resolver.fresh_var();
-                scope.bind_var(&v.name, id, canon.clone());
+                scope.bind_domain(&v.name, id, &canon);
                 for_vars.push(RBinding {
                     var: RVar {
                         id,

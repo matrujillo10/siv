@@ -354,6 +354,7 @@ fn write_formula(f: &mut fmt::Formatter<'_>, c: &CoreFormula, operand: bool) -> 
             f.write_char(')')
         }
         CoreFormula::Temporal { var, check } => match check {
+            crate::ir::TemporalCheck::HasCurrent => write!(f, "exists({var})"),
             crate::ir::TemporalCheck::HasPrevious => write!(f, "exists(previous.{var})"),
             crate::ir::TemporalCheck::Modified => write!(f, "modified({var})"),
         },

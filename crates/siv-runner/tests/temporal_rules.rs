@@ -12,6 +12,10 @@ use siv_store::{FactStore, ingest_jsonl};
 use std::io::Cursor;
 
 fn compile(prefix: &str, body: &str) -> Result<MergedModel, String> {
+    let (domain, body) = body
+        .strip_prefix("old:")
+        .map(|t| ("previous.Function", t))
+        .unwrap_or(("Function", body));
     let src = format!(
         r#"
 metamodel Code {{
@@ -20,7 +24,7 @@ metamodel Code {{
 {prefix}rule code.ratchet on Code {{
   summary "Limit rising complexity"
   docs "docs/complexity.md"
-  invariant {{ for f: Function {body} }}
+  invariant {{ for f: {domain} {body} }}
 }}
 "#
     );
@@ -63,7 +67,7 @@ fn run_sql(model: &MergedModel, previous: i64, current: i64, modified: Option<bo
 
 fn run_smt(model: &MergedModel, previous: i64, current: i64, modified: Option<bool>) -> bool {
     let cfg = SolverConfig {
-        scope: 1,
+        scope: if modified.is_some() { 1 } else { 2 },
         ..SolverConfig::default()
     };
     let mut enc = SmtEncoder::new(model, cfg.scope);
@@ -71,10 +75,18 @@ fn run_smt(model: &MergedModel, previous: i64, current: i64, modified: Option<bo
     z.send(&enc.emit_prelude().unwrap()).unwrap();
     z.send(&format!("(assert {})\n(assert (= {} {current}))\n(assert (= paired_0 {}))\n(assert (= modified_0 {}))\n",
         in_sym("Code.Function",0),attr_sym("Code.Function","complexity",0),modified.is_some(),modified.unwrap_or(false))).unwrap();
-    if modified.is_some() {
+    let old_slot = usize::from(modified.is_none());
+    z.send(&format!(
+        "(assert {})\n(assert (= {} {previous}))\n",
+        in_sym("previous:Code.Function", old_slot),
+        attr_sym("previous:Code.Function", "complexity", old_slot)
+    ))
+    .unwrap();
+    if modified.is_none() {
         z.send(&format!(
-            "(assert (= {} {previous}))\n",
-            attr_sym("previous:Code.Function", "complexity", 0)
+            "(assert (not {}))\n(assert (not {}))\n",
+            in_sym("Code.Function", 1),
+            in_sym("previous:Code.Function", 0)
         ))
         .unwrap();
     }
@@ -103,6 +115,18 @@ fn previous_attributes_need_a_positive_existence_guard_on_the_same_variable() {
     ] {
         let err = compile("temporal ", bad).unwrap_err();
         assert!(err.contains("guard previous.f.complexity"), "{bad}: {err}");
+    }
+    for bad in [
+        "old:assert f.complexity < 5",
+        "old:when exists(previous.f) assert f.complexity < 5",
+        "old:when not exists(f) assert f.complexity < 5",
+    ] {
+        assert!(
+            compile("temporal ", bad)
+                .unwrap_err()
+                .contains("guard a current field"),
+            "{bad}"
+        );
     }
     for ordinary in [
         "assert modified(f)",
@@ -137,6 +161,42 @@ fn relation_to_the_previous_version_is_explicit_and_both_engines_agree() {
             }
         }
     };
+    check(
+        "old:assert not deleted(f)",
+        &[(12, 13, None, false), (12, 12, Some(false), true)],
+    );
+    check(
+        "old:assert previous.f.complexity == 12",
+        &[(12, 13, None, true), (11, 12, None, false)],
+    );
+    check(
+        "old:when exists(f) assert f.complexity <= previous.f.complexity",
+        &[
+            (12, 13, None, true),
+            (12, 13, Some(true), false),
+            (12, 12, Some(false), true),
+        ],
+    );
+    check(
+        "old:assert not modified(f)",
+        &[(12, 13, None, true), (12, 13, Some(true), false)],
+    );
+    check(
+        "assert not added(f)",
+        &[(12, 12, None, false), (13, 13, Some(false), true)],
+    );
+    check(
+        "assert count(h: previous.Function) == 1 and sum(previous.h.complexity for h: previous.Function) == 12",
+        &[
+            (12, 13, None, true),
+            (12, 13, Some(true), true),
+            (11, 13, None, false),
+        ],
+    );
+    check(
+        "assert exists h: previous.Function where previous.h.complexity == 12",
+        &[(12, 13, None, true), (11, 13, Some(true), false)],
+    );
     check(
         "when exists(previous.f) assert f.complexity <= 10 or f.complexity <= previous.f.complexity",
         &[
@@ -221,4 +281,16 @@ temporal rule code.second on Code {{
     assert!(!valid.has_failures(false), "{valid:?}");
     let invalid = check("previous.f.complexity < 12");
     assert!(invalid.has_failures(false), "{invalid:?}");
+}
+
+#[test]
+fn deletion_evidence_uses_the_old_location_even_if_the_id_was_reused() {
+    let m = compile("temporal ", "old:assert exists(f)").unwrap();
+    let old = projected(&m, "reused", 10, 1);
+    let mut now = projected(&m, "reused", 15, 20);
+    link_previous_projection(&mut now, &old, []).unwrap();
+    let v = eval_declarative_rule(now.connection(), &m, &m.rules[0], "rule").unwrap();
+    assert_eq!(v.findings.len(), 1);
+    assert_eq!(v.findings[0].line, 1);
+    assert_eq!(v.findings[0].entity_id, "reused");
 }

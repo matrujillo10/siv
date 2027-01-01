@@ -27,9 +27,19 @@ impl fmt::Display for CoreCmpOp {
     }
 }
 
+/// Domain labels stay disjoint even when a user names a metamodel "previous".
+/// ':' cannot occur inside an identifier accepted by the source grammar.
+pub fn previous_type(ty: &str) -> String {
+    format!("previous:{ty}")
+}
+pub fn previous_base(ty: &str) -> Option<&str> {
+    ty.strip_prefix("previous:")
+}
+
 /// Facts supplied by a temporal extractor, independent of the entity's ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TemporalCheck {
+    HasCurrent,
     HasPrevious,
     Modified,
 }

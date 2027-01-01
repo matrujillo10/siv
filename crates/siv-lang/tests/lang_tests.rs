@@ -1412,12 +1412,17 @@ rule r on M {{
         "assert count(u: T where has(u.n) and u.n > 0) > 0",
         "assert sum(u.n for u: T where has(u.b) and u.b) > 0",
         "assert exists u: T where (has(u.n) and u.n > 0)",
+        "assert forall u: T where (not (has(u.n) and u.n <= 0))",
+        "assert forall u: T where (has(u.n) and u.n > 0)",
+        "assert forall u: T where (has(u.b) implies (has(u.n) and u.n > 0))",
     ] {
         check(good).unwrap_or_else(|e| panic!("{good}: {e}"));
     }
     for bad in [
         "assert t.n > 0",
         "assert has(t.n) == true and t.n > 0",
+        "assert forall u: T where (has(u.n) implies u.n > 0)",
+        "assert forall u: T where (not has(u.n) or u.n > 0)",
         "assert t.tag in [\"other\"]",
         "assert not t.b",
         "assert sum(u.n for u: T where u.b) > 0",
