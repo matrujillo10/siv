@@ -27,6 +27,11 @@ SIV reported the expected subjects on all 51 one-file edits.
 One edit can have more than one consequence. The 77 added findings come
 from experiments. **They are not upstream defects.**
 
+For a real change, [replay a fix](history.md). An Apache Dubbo change
+removed one dependency. The same rule went from eight declarations
+on cycles to zero. A CPython change kept all 262 test definitions in
+one file and fixed a duplicate that had hidden a test.
+
 ## Try the smallest case
 
 Use the [source CLI](../README.md#select-the-source-cli), Python 3.12 and Z3.
@@ -151,6 +156,29 @@ from the narrowest reliable source. [Apply the rule](../../../skills/apply-rule/
 on one target. Show the names of excluded subjects, try a fault in a
 disposable copy and restore it. Decide with the owner which findings should
 block CI.
+
+## How much code for the first check?
+
+For Python the rule itself fits in a few lines. Counting the model,
+extractor, configuration and tests gives a more realistic starting point.
+Here are physical line counts including blanks and comments for these
+examples. These sizes depend on what can be reused.
+
+| Check | Extractor | Ruleset | Project | Tests and examples |
+|---|---:|---:|---:|---:|
+| Python test names | 66 | 23 | 15 | 209 |
+| Go filenames | 154 | 25 | 9 | 176 |
+| Rust lint inheritance | 142 | 30 | 13 | 186 |
+| JS and TS links | 132 | 39 | 15 | 279 |
+| Maven cycles | 165 | 24 | 14 | 349 |
+| Cargo cycles | 160 | Shared with Maven | 14 | 175 |
+
+Each column counts tracked files under the corresponding example.
+The first three cover `extractor/`, `policy/` and `siv/`, including
+schemas, manifests and bindings. We counted `l2/`, `integration/`,
+`fixture/` and `case.py` in the last column. We excluded Markdown
+and the shared drivers. Using another adapter for the same cycle rule
+cost 160 lines of extraction even with no change to the rule.
 
 For the cost of scaling that process beyond one check, see the
 [45-check migration](../migration/README.md).

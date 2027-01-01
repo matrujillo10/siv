@@ -3,6 +3,8 @@
 **51 trials, 51 detected edits, 51 successful restorations.** One edit
 could affect other files. The 77 added findings include all affected
 declarations. There were 33 findings on the unmodified snapshots.
+The [historical comparisons](history.md) use actual changes by maintainers.
+They are separate from these counts.
 
 | Observation on the original sources | What to do with it |
 |---|---|
@@ -12,6 +14,8 @@ declarations. There were 33 findings on the unmodified snapshots.
 
 **Scope.** Across the 49 pinned archives we counted 470,910 regular files
 (4,694,012,717 bytes). We selected 39,855 files (396,352,974 bytes).
+22 repositories contained at least 5,000 regular files, including 13
+with at least 10,000.
 Cargo and Ruff provided the same inputs to two policies. We counted
 their bytes and files once and recorded both trials. These are source
 snapshots. They exclude Git history, untracked outputs and symlinks.

@@ -9,7 +9,9 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
+import history
 import run
 
 REV = "a" * 40
@@ -94,6 +96,51 @@ class Evidence(unittest.TestCase):
                 self.assertRegex(row["sha256"], "^[a-f0-9]{64}$")
         self.assertEqual(len(rows), len(expected))
         self.assertEqual(set(by_case), expected)
+
+    def test_historical_pairs_have_distinct_commits_and_measurable_results(self):
+        pairs = history.PAIRS
+        self.assertEqual((len(pairs), len({p["repo"] for p in pairs.values()})), (7, 6))
+        for name, case in pairs.items():
+            with self.subTest(case=name):
+                parent, change = case["parent"], case["change"]
+                self.assertIn(case["lane"], run.LANES)
+                self.assertNotEqual(parent["rev"], change["rev"])
+                self.assertNotEqual(parent["sha256"], change["sha256"])
+                self.assertGreater(len(parent["findings"]), len(change["findings"]))
+                for side in (parent, change):
+                    self.assertRegex(side["rev"], "^[a-f0-9]{40}$")
+                    self.assertRegex(side["sha256"], "^[a-f0-9]{64}$")
+                    self.assertGreater(min(side[k] for k in ("files", "bytes", "subjects")), 0)
+        self.assertEqual(sum(bool(c["change"]["findings"]) for c in pairs.values()), 1)
+
+    def test_history_replay_checks_the_subject_and_digest_offline(self):
+        fixture = run.ROOT / "python/fixture/test_cart.py"
+        module = run.load("python")
+        copy = self.source / fixture.name
+        shutil.copyfile(fixture, copy)
+        change = run.inputs(self.source, run.inventory(self.source))
+        hit = module.mutate(module.FIXTURE, self.source)
+        parent = run.inputs(self.source, run.inventory(self.source))
+        case = {
+            "lane": "python", "repo": "local/cart", "path": fixture.name,
+            "parent": dict(parent, rev=REV, subjects=3, findings=[hit]),
+            "change": dict(change, rev="b" * 40, subjects=3, findings=[]),
+        }
+
+        def fetch(repo, version, include, dest, archive):
+            self.assertTrue(include(fixture.name))
+            self.assertFalse(include("other.py"))
+            dest.mkdir()
+            shutil.copyfile(copy if version["rev"] == REV else fixture, dest / fixture.name)
+
+        with patch.object(run, "fetch", fetch):
+            self.assertEqual(history.replay(case), [("FAIL", 3, 1), ("PASS", 3, 0)])
+            case["parent"]["findings"] = [(hit[0], hit[1] + 1)]
+            with self.assertRaisesRegex(AssertionError, "findings"):
+                history.replay(case)
+            case["parent"]["sha256"] = "0" * 64
+            with self.assertRaisesRegex(ValueError, "selected inputs"):
+                history.replay(case)
 
 
 if __name__ == "__main__":

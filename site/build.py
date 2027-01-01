@@ -126,7 +126,7 @@ MAX_SOURCE = 400_000
 # avoid matching "smt" (solver) against "smtp" (email).
 SEARCH_TERMS = {
     "examples/index.html#migration": ["migration", "pilot", "case study", "monorepo", "benchmark", "cost"],
-    "examples/index.html#survey": ["open source", "survey", "python", "kubernetes", "cargo", "maven", "tanstack", "go", "typescript"],
+    "examples/index.html#survey": ["open source", "survey", "python", "kubernetes", "cargo", "maven", "tanstack", "go", "typescript", "dubbo", "build cycles", "cpython"],
     "docs/architecture.html#l0": ["python", "intrinsic", "consistency", "policy", "check"],
     "docs/architecture.html#l1": ["python", "composed", "consistency", "binder", "scope", "check"],
     "docs/architecture.html#l2": ["python", "fidelity", "certification", "test", "certify", "fixture", "declarative_exact"],

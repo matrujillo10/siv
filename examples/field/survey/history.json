@@ -1,0 +1,279 @@
+{
+  "cpython": {
+    "lane": "python",
+    "repo": "python/cpython",
+    "path": "Lib/test/test_dataclasses/__init__.py",
+    "parent": {
+      "rev": "4865c09cf3055de2f69abda27c9e971b0fcf98bd",
+      "files": 1,
+      "bytes": 162702,
+      "sha256": "eafac2cc8ff040ced07d8073b76792b2d6a6bdbb27885e8556d886f2b082561e",
+      "subjects": 262,
+      "findings": [
+        [
+          "source/Lib/test/test_dataclasses/__init__.py:TestSlots.test_dataclass_derived_generic_from_slotted_base:3718",
+          3718
+        ]
+      ]
+    },
+    "change": {
+      "rev": "45c447bf91ffabe4c0ba6d18f37d4e58925d5c91",
+      "files": 1,
+      "bytes": 162714,
+      "sha256": "4ae391b60a01d0eb913ba26f1195a7e659a272fba4f95de07bf4a2f4ce7ec637",
+      "subjects": 262,
+      "findings": []
+    }
+  },
+  "dubbo": {
+    "lane": "java",
+    "repo": "apache/dubbo",
+    "parent": {
+      "rev": "f48fbd829e256e6a7d0ee0f876a9e824abeb9e2e",
+      "files": 106,
+      "bytes": 527775,
+      "sha256": "4c019c4343e778200366d5719313d28c6db78c3b0e9d8e41358931ecfdbd049d",
+      "subjects": 195,
+      "findings": [
+        [
+          "source/dubbo-config/dubbo-config-api/pom.xml#org.apache.dubbo:dubbo-registry-api",
+          33
+        ],
+        [
+          "source/dubbo-config/dubbo-config-api/pom.xml#org.apache.dubbo:dubbo-registry-multicast",
+          99
+        ],
+        [
+          "source/dubbo-config/dubbo-config-api/pom.xml#org.apache.dubbo:dubbo-registry-nacos",
+          129
+        ],
+        [
+          "source/dubbo-config/dubbo-config-api/pom.xml#org.apache.dubbo:dubbo-registry-zookeeper",
+          106
+        ],
+        [
+          "source/dubbo-registry/dubbo-registry-api/pom.xml#org.apache.dubbo:dubbo-config-api",
+          83
+        ],
+        [
+          "source/dubbo-registry/dubbo-registry-multicast/pom.xml#org.apache.dubbo:dubbo-registry-api",
+          33
+        ],
+        [
+          "source/dubbo-registry/dubbo-registry-nacos/pom.xml#org.apache.dubbo:dubbo-registry-api",
+          31
+        ],
+        [
+          "source/dubbo-registry/dubbo-registry-zookeeper/pom.xml#org.apache.dubbo:dubbo-registry-api",
+          33
+        ]
+      ]
+    },
+    "change": {
+      "rev": "b5e7598a2d01111cf6e9e7b5c0a7f57581de4d37",
+      "files": 106,
+      "bytes": 528335,
+      "sha256": "b93a9a26cd75ec5ce69536c746385f489e492aa8ec828fa3291194f24bf46532",
+      "subjects": 194,
+      "findings": []
+    }
+  },
+  "bevy": {
+    "lane": "rust",
+    "repo": "bevyengine/bevy",
+    "parent": {
+      "rev": "808991dfc5f6ce54ec39b2f20c2bf880df9e2f71",
+      "files": 104,
+      "bytes": 365195,
+      "sha256": "8eea200077f2c3fa10b53d4cdbe83a8dcae3b882b476459ceb993d81fb07e5f5",
+      "subjects": 89,
+      "findings": [
+        [
+          "source/examples/large_scenes/zero_day/Cargo.toml",
+          1
+        ]
+      ]
+    },
+    "change": {
+      "rev": "5aa1a5107a3c1102c9d419dc2d66b8c23cc87274",
+      "files": 104,
+      "bytes": 365221,
+      "sha256": "cde2bdc092517050af8c7a80e64e0c0627858f0c3c8d0de748873b7b75c10ca1",
+      "subjects": 89,
+      "findings": []
+    }
+  },
+  "datafusion-20577": {
+    "lane": "rust",
+    "repo": "apache/datafusion",
+    "parent": {
+      "rev": "c63ca330d7ae5a2e9e053c5fdf017b500b3e1c21",
+      "files": 50,
+      "bytes": 126919,
+      "sha256": "4fb96dfe08a1de542da3b445303318c6db46fc8881165eb8370f106a258cb226",
+      "subjects": 48,
+      "findings": [
+        [
+          "source/datafusion-cli/Cargo.toml",
+          1
+        ],
+        [
+          "source/datafusion-examples/examples/ffi/ffi_example_table_provider/Cargo.toml",
+          1
+        ],
+        [
+          "source/datafusion-examples/examples/ffi/ffi_module_interface/Cargo.toml",
+          1
+        ],
+        [
+          "source/datafusion-examples/examples/ffi/ffi_module_loader/Cargo.toml",
+          1
+        ],
+        [
+          "source/datafusion/physical-expr-adapter/Cargo.toml",
+          1
+        ],
+        [
+          "source/datafusion/proto-common/Cargo.toml",
+          1
+        ],
+        [
+          "source/datafusion/proto/Cargo.toml",
+          1
+        ]
+      ]
+    },
+    "change": {
+      "rev": "7ef62b988d19c75e737b57f1491cfc1cd9222466",
+      "files": 50,
+      "bytes": 127049,
+      "sha256": "1490028132c69be58ecbd24f400d8dc855fc287271aa9614f1761c78e008493d",
+      "subjects": 48,
+      "findings": [
+        [
+          "source/datafusion/proto-common/Cargo.toml",
+          1
+        ],
+        [
+          "source/datafusion/proto/Cargo.toml",
+          1
+        ]
+      ]
+    }
+  },
+  "datafusion-24076": {
+    "lane": "rust",
+    "repo": "apache/datafusion",
+    "parent": {
+      "rev": "d813358848a555474a7af25c79ead10ba1c68cac",
+      "files": 51,
+      "bytes": 137530,
+      "sha256": "9187076f2b01bdabbbe65720a412d37be19189d5020b39e565bdc1d04cfda3d5",
+      "subjects": 49,
+      "findings": [
+        [
+          "source/datafusion/proto-common/Cargo.toml",
+          1
+        ],
+        [
+          "source/datafusion/proto-models/Cargo.toml",
+          1
+        ],
+        [
+          "source/datafusion/proto/Cargo.toml",
+          1
+        ]
+      ]
+    },
+    "change": {
+      "rev": "c1366b554994b8ae99bbbe2cfd38abda8bf98cea",
+      "files": 51,
+      "bytes": 138149,
+      "sha256": "71592154c693febd87336412ffa104133587992d99b8f00d06e8454142157ce6",
+      "subjects": 49,
+      "findings": []
+    }
+  },
+  "uv": {
+    "lane": "rust",
+    "repo": "astral-sh/uv",
+    "parent": {
+      "rev": "b8c039166754e7906ca36ca356b7df8481c576b5",
+      "files": 38,
+      "bytes": 49599,
+      "sha256": "f1403c0df243b2de36ae85b60101051e9dcc977929afafa3761e18e699751d69",
+      "subjects": 35,
+      "findings": [
+        [
+          "source/crates/pep440-rs/Cargo.toml",
+          1
+        ],
+        [
+          "source/crates/pep508-rs/Cargo.toml",
+          1
+        ],
+        [
+          "source/crates/uv-auth/Cargo.toml",
+          1
+        ],
+        [
+          "source/crates/uv-client/Cargo.toml",
+          1
+        ],
+        [
+          "source/crates/uv-macros/Cargo.toml",
+          1
+        ],
+        [
+          "source/crates/uv-normalize/Cargo.toml",
+          1
+        ]
+      ]
+    },
+    "change": {
+      "rev": "c996e8e3f3194f186237fd083f1587d938d25f7d",
+      "files": 38,
+      "bytes": 49753,
+      "sha256": "edc64deae0588a59dea50752d695271b85e9556cb2dc79e766752f8911f7ea86",
+      "subjects": 35,
+      "findings": []
+    }
+  },
+  "gotop": {
+    "lane": "go",
+    "repo": "nindalf/gotop",
+    "parent": {
+      "rev": "52fe6f2ad88603290b52de19e9a3441a54e17ef2",
+      "files": 7,
+      "bytes": 7380,
+      "sha256": "0c0b25847a6bf3b83686eab50552758a3aad9a486873dac44509ac61ea0cf088",
+      "subjects": 8,
+      "findings": [
+        [
+          "source/uptime_tests.go#TestUpSince",
+          25
+        ],
+        [
+          "source/uptime_tests.go#TestUpSinceWrongFile",
+          34
+        ],
+        [
+          "source/uptime_tests.go#TestUptime",
+          7
+        ],
+        [
+          "source/uptime_tests.go#TestUptimeWrongFile",
+          16
+        ]
+      ]
+    },
+    "change": {
+      "rev": "3510e2403cc4b9aa3fdf950e94aaa0782326b57f",
+      "files": 7,
+      "bytes": 7380,
+      "sha256": "ffb1436074287630d81c7fac50d92974576e6aaa025cb761e2c6cb1c3f70fb42",
+      "subjects": 8,
+      "findings": []
+    }
+  }
+}

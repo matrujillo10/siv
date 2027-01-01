@@ -96,9 +96,19 @@ def check_snapshot(summary):
             raise ValueError(f"{summary['repo']}: selected input {key} differs from the study")
 
 
-def exercise(project, original, hashes, module, case, env):
-    source = project / "source"
+def prepare(temp, lane, module, case):
+    project = Path(temp) / lane
+    # The Maven and Cargo cycle examples use a single ruleset on disk.
+    for folder in ("siv", "extractor", getattr(module, "POLICY", "policy")):
+        shutil.copytree(ROOT / lane / folder, project / folder,
+                        ignore=shutil.ignore_patterns(".siv", "__pycache__"))
+    env = os.environ.copy()
+    if hasattr(module, "prepare"):
+        module.prepare(case, project, env)
+    return project, env
 
+
+def certify(project, module, env):
     def siv(*args, code=0):
         result = subprocess.run(
             ["siv", *args, "--format", "json"], cwd=project, env=env,
@@ -116,7 +126,39 @@ def exercise(project, original, hashes, module, case, env):
 
     if (project / "siv/integration").is_dir():
         siv("test", "--integration")
+    return siv
 
+
+def check_verdict(report, label, rule_name, files, subjects, expected):
+    rule, = report["verdicts"]
+    runtime, = report["profile"]["extractors"]
+    # Each extractor prefixes the stable subject ID with the input path.
+    hits = sorted((f["entity_id"], f["source_file"], f["line"]) for f in rule["findings"])
+    locations = sorted((key, key.split("#")[0].split(":")[0], line) for key, line in expected)
+    count = rule["entities_evaluated"]
+    if (report["l1"]["status"] != "pass" or rule["rule"] != rule_name
+            or rule["status"] != ("FAIL" if expected else "PASS")
+            or runtime["files"] != files or not count
+            or count != subjects
+            or hits != locations):
+        raise AssertionError(
+            f"{label}: {rule['rule']} {rule['status']}, files={runtime['files']}, "
+            f"subjects={count}, findings={hits}, expected {expected}"
+        )
+    return runtime["scopes_extracted"]
+
+
+def outcome(report):
+    rule, = report["verdicts"]
+    extractor, = report["profile"]["extractors"]
+    return (rule["status"], rule["entities_evaluated"], rule["findings"],
+            extractor["entities"], extractor["relations"])
+
+
+def exercise(project, original, hashes, module, case, env):
+    source = project / "source"
+
+    siv = certify(project, module, env)
     manifest = tomllib.loads((project / "extractor/siv.extractor.toml").read_text(encoding="utf-8"))
     full = case["files"] if manifest["extractor"]["cache_scope"] == "per_file" else 1
     required = {"cold": full, "warm": 0, "edit": 1, "uncached_edit": full, "restored": 1}
@@ -127,31 +169,10 @@ def exercise(project, original, hashes, module, case, env):
         start = time.perf_counter()
         report = siv("run", "--profile", *extra, code=1 if expected else 0)
         times[label] = round((time.perf_counter() - start) * 1000, 2)
-        rule, = report["verdicts"]
-        runtime, = report["profile"]["extractors"]
-        scopes[label] = runtime["scopes_extracted"]
-        # Each extractor prefixes the stable subject ID with the input path.
-        hits = sorted((f["entity_id"], f["source_file"], f["line"]) for f in rule["findings"])
-        locations = sorted((key, key.split("#")[0].split(":")[0], line) for key, line in expected)
-        count = rule["entities_evaluated"]
-        if (report["l1"]["status"] != "pass" or rule["rule"] != module.RULE
-                or rule["status"] != ("FAIL" if expected else "PASS")
-                or runtime["files"] != case["files"] or not count
-                or count != subjects
-                or hits != locations):
-            raise AssertionError(
-                f"{label}: {rule['rule']} {rule['status']}, files={runtime['files']}, "
-                f"subjects={count}, findings={hits}, expected {expected}"
-            )
+        scopes[label] = check_verdict(report, label, module.RULE, case["files"], subjects, expected)
         if scopes[label] != required[label]:
             raise AssertionError(f"Unexpected extraction for {label}: {scopes}")
         return report
-
-    def outcome(report):
-        rule, = report["verdicts"]
-        extractor, = report["profile"]["extractors"]
-        return (rule["status"], rule["entities_evaluated"], rule["findings"],
-                extractor["entities"], extractor["relations"])
 
     before = case.get("findings", [])
     cold = check("cold", before, case["subjects"])
@@ -182,17 +203,14 @@ def exercise(project, original, hashes, module, case, env):
     }
 
 
+def load(lane):
+    return SimpleNamespace(**runpy.run_path(str(ROOT / lane / "case.py")))
+
+
 def run(lane, module, repo, archive):
     case = module.PROJECTS[repo] if repo else module.FIXTURE
     with tempfile.TemporaryDirectory() as temp:
-        project = Path(temp) / lane
-        # The Maven and Cargo cycle examples use a single ruleset on disk.
-        for folder in ("siv", "extractor", getattr(module, "POLICY", "policy")):
-            shutil.copytree(ROOT / lane / folder, project / folder,
-                            ignore=shutil.ignore_patterns(".siv", "__pycache__"))
-        env = os.environ.copy()
-        if hasattr(module, "prepare"):
-            module.prepare(case, project, env)
+        project, env = prepare(temp, lane, module, case)
         original = Path(temp) / "original"
         summary = {"lane": lane, "repo": repo, "rev": case.get("rev")}
         if repo:
@@ -224,7 +242,7 @@ def main():
         parser.error("--archive requires --repo")
     found = False
     for lane in ([args.lane] if args.lane else LANES):
-        module = SimpleNamespace(**runpy.run_path(str(ROOT / lane / "case.py")))
+        module = load(lane)
         for name in (module.PROJECTS if args.all or args.repo else [None]):
             if args.repo and args.repo != name:
                 continue

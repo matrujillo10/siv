@@ -30,6 +30,13 @@ This independent photo gallery example ports seven obligations from the
 pilot's patterns. It uses new, public fixtures. Its small timings and
 test outcomes are separate from the monorepo measurements.
 
+The static example uses 211 lines for two local extractors, 91 for
+the ruleset and 47 for project configuration. It reuses the SQL extractor.
+The [two change rules](changes/README.md) add 86 extractor lines, 33 ruleset
+lines and 18 configuration lines. Tests, drivers and example inputs add
+375 and 191 lines respectively. We counted physical lines, including blanks
+and comments, excluding Markdown and the existing SQL package.
+
 Use Git, Python 3.12, Z3 and the Rust toolchain pinned by the SIV checkout.
 Review the [worker extractor](workers/extract.py), the
 [component classifier](ui/extract.py) and the [SQL companion](../../../stdlib/sql/README.md).

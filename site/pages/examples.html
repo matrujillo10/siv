@@ -52,18 +52,19 @@ python3 examples/field/migration/changes/run.py
 <article class="ex" id="survey">
   <div class="ex-text">
     <h3>Five checks on 49 open source projects</h3>
-    <p>Which tests vanished from discovery? What breaks if an internal package becomes private? We checked pinned sources, edited one file per trial and restored the original. These independent experiments make no claim of upstream adoption.</p>
-    <p>Use Python 3.12, Z3 and the <a href="repo:examples/field/README.md">source CLI</a>. The first command works offline. The second reads manifests from a pinned GitHub archive and checks all six affected consumers.</p>
+    <p>We marked one package private in a copy of TanStack Query. SIV identified six unchanged consumers that needed it for release. We made one edit per trial and restored the original. These independent experiments make no claim of upstream adoption.</p>
+    <p>Use Python 3.12, Z3 and the <a href="repo:examples/field/README.md">source CLI</a>. The first command works offline. The other two read pinned GitHub archives.</p>
 {{code:bash}}
 python3 examples/field/survey/run.py python
 python3 examples/field/survey/run.py --repo TanStack/query
+python3 examples/field/survey/history.py dubbo
 {{/code}}
     <p class="links"><a href="repo:examples/field/survey/README.md">Choose a rule</a><a href="repo:examples/field/survey/results.md">Results by repository</a></p>
   </div>
   <div class="ex-code">
     {{file:examples/field/survey/java/policy/rules/no_cycles.siv|One rule for Maven and Cargo}}
     <p>A dependency is on a cycle if following the build order leads back to that declaration. The <a href="repo:examples/field/survey/java/README.md">Maven example</a> includes test dependencies. The <a href="repo:examples/field/survey/rust-cycles/README.md">Cargo example</a> skips development dependencies that Cargo permits in cycles.</p>
-    <p>The same policy works in both. Coverage still matters. In a separate trial on Maven’s own build, the example saw no eligible dependencies because their versions were managed elsewhere.</p>
+    <p>In <a href="repo:examples/field/survey/history.md">a real Apache Dubbo fix</a>, one dependency closed four loops. The same rule flagged eight declarations before the change and zero afterward. On Maven’s own build, the example saw no eligible dependencies because their versions were managed elsewhere.</p>
   </div>
 </article>
 

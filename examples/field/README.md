@@ -11,6 +11,8 @@ are examples maintained here. They make no claim that upstream runs SIV.
 - [Which check could I use this week?](survey/README.md)
   Choose from five rules tried on 49 open source projects. See the
   [measurements](survey/results.md) and run the same one-file edits.
+- [Would it have caught a real issue?](survey/history.md)
+  Check the two sides of a change to CPython, Apache Dubbo or Bevy.
 - For individual API, architecture and regression checks, choose a
   walkthrough below.
 
