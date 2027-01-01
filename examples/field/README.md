@@ -12,14 +12,26 @@ are examples maintained here. They make no claim that upstream runs SIV.
 | [Starlette and Flask · temporal Python](python-api/README.md) | Public module signatures across two Git snapshots | Stage a required keyword argument while the local fix is still unstaged |
 | [Python · complexity](python-complexity/README.md) | Starlette’s route compiler scores 15 against a limit of 10 | Raise an accepted score above its recorded ceiling or undo a previous improvement |
 
-## Try one
+## Select the source CLI
 
 Use a source checkout, Python 3.12 and Z3. Add Go 1.20+ for chi and HttpRouter or Node.js 22
-and npm for Express. Build at the SIV repository root.
+and npm for Express. Build at the SIV repository root. The drivers invoke `siv` by name from temporary
+projects. Keep this checkout’s CLI first on PATH, even if you installed the
+0.1.1 package. That release predates these examples.
 
 ```bash
 cargo build --locked -p siv-cli
 export PATH="$PWD/target/debug:$PATH"
+siv --version
+git rev-parse HEAD
+```
+
+The version should include the Git revision printed by the last command.
+If it only says `siv 0.1.1`, check `command -v siv` before running a driver.
+
+## Try one
+
+```bash
 python3 examples/field/python/run.py
 ```
 

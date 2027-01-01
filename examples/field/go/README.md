@@ -13,6 +13,8 @@ checks imports outside `middleware` and rejects either profiling package.
 
 ## Run the synthetic case
 
+[Build this checkout’s CLI and put it first on PATH](../README.md#select-the-source-cli).
+
 From the SIV repository root, put `siv`, `z3`, `python3` and the Go toolchain
 (`go` 1.20 or newer) on PATH. The script builds the extractor in a temporary
 project, runs `siv check --strict` and `siv certify` for both packages, and

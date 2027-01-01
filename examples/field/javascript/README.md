@@ -4,6 +4,8 @@ This example tests a proposed packaging policy on [Express 5.1.0](https://github
 
 ## Reproduce the check
 
+[Build this checkout’s CLI and put it first on PATH](../README.md#select-the-source-cli).
+
 Use a current source build of `siv`, Z3, Node.js 22 or 24, npm and Python 3.10+. Run the synthetic case from the SIV repository root. It should find one development-only dependency, `test-kit`, on line 8 of `source/lib/math.js`. The driver exits 0 when SIV detects that expected violation.
 
 ```bash
