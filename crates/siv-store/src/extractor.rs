@@ -1,3 +1,6 @@
+mod temporal;
+pub use temporal::{EntityPair, TemporalScope};
+
 use crate::error::{Result, StoreError};
 use crate::fingerprint::{fingerprint_package_dir, hex_encode};
 use crate::git::Index;
@@ -540,28 +543,19 @@ pub fn execute_fixture_extractor(
 }
 
 fn execute(
-    prepared: PreparedExtractor,
+    mut prepared: PreparedExtractor,
     store: &mut FactStore,
     no_cache: bool,
     fixture: bool,
 ) -> Result<ExtractorRunStats> {
-    let PreparedExtractor {
-        program,
-        extractor_dir,
-        manifest,
-        runtime_cfg,
-        project_root,
-        verification_root,
-        env_policy,
-        cache_env,
-        scopes,
-        files,
-        targets,
-        hashing: _,
-        schema,
-    } = prepared;
-    let extractor_dir = extractor_dir.as_path();
-    let project_root = project_root.as_path();
+    let manifest = &prepared.manifest;
+    let runtime_cfg = &prepared.runtime_cfg;
+    let project_root = &prepared.project_root;
+    let scopes = std::mem::take(&mut prepared.scopes);
+    let targets = std::mem::take(&mut prepared.targets);
+    let files = prepared.files;
+    let cache_env = std::mem::take(&mut prepared.cache_env);
+    let schema = &prepared.schema;
     let extractor_id = &manifest.package.name;
     let extractor_ver = &manifest.package.version;
 
@@ -631,6 +625,78 @@ fn execute(
         })).collect::<Vec<_>>(),
     });
 
+    let stdout_bytes = launch(&prepared, &input_payload)?;
+
+    let (records, _) = parse_jsonl(Cursor::new(&stdout_bytes))?;
+
+    if fixture {
+        let mut seen = HashSet::new();
+        stats.fixture_duplicate_id = records
+            .iter()
+            .filter_map(|r| match r {
+                FactRecord::Entity { id, .. } if !seen.insert(id) => Some(id),
+                _ => None,
+            })
+            .min()
+            .cloned();
+    }
+    // Partition emitted records back into their owning dirty scopes using normalized path boundaries
+    let mut by_scope: BTreeMap<String, Vec<FactRecord>> = BTreeMap::new();
+    for (k, _, _, _) in &dirty {
+        by_scope.insert(k.clone(), Vec::new());
+    }
+    let project_root_str = project_root.to_string_lossy().replace('\\', "/");
+    if let Some(schema) = schema {
+        schema.check_batch(extractor_id, &records)?;
+    }
+    for rec in records {
+        let sf_raw = match &rec {
+            FactRecord::Header { .. } => continue,
+            FactRecord::Entity { source_file, .. } => source_file.as_str(),
+            FactRecord::Relation { source_file, .. } => source_file.as_str(),
+        };
+        let target_key = attribute_source_file(
+            extractor_id,
+            manifest.extractor.cache_scope,
+            sf_raw,
+            &project_root_str,
+            &by_scope,
+        )?;
+        by_scope.entry(target_key).or_default().push(rec);
+    }
+
+    let owned_batches: Vec<(String, String, Vec<FactRecord>)> = dirty
+        .into_iter()
+        .map(|(key, _, hash, _)| {
+            let recs = by_scope.remove(&key).unwrap_or_default();
+            (key, hash, recs)
+        })
+        .collect();
+    let batch_refs: Vec<(&str, &str, &[FactRecord])> = owned_batches
+        .iter()
+        .map(|(k, h, r)| (k.as_str(), h.as_str(), r.as_slice()))
+        .collect();
+    let (e, r) =
+        store.replace_scopes_and_prune(extractor_id, extractor_ver, &batch_refs, &active_keys)?;
+    stats.scopes_extracted = owned_batches.len();
+    stats.entities_written = e;
+    stats.relations_written = r;
+
+    Ok(stats)
+}
+
+/// Both wire protocols use the same executable, environment, timeout and output checks.
+fn launch(prepared: &PreparedExtractor, input_payload: &serde_json::Value) -> Result<Vec<u8>> {
+    let PreparedExtractor {
+        program,
+        extractor_dir,
+        manifest,
+        runtime_cfg,
+        verification_root,
+        env_policy,
+        ..
+    } = prepared;
+    let extractor_id = &manifest.package.name;
     let mut args: Vec<std::ffi::OsString> = Vec::new();
     for arg in &manifest.extractor.command[1..] {
         // Resolve relative script paths inside the extractor package directory as absolute paths
@@ -644,10 +710,10 @@ fn execute(
     }
     let timeout_ms = runtime_cfg.timeout_ms.max(1);
     let spec = SubprocessSpec::new(program.path.as_os_str(), args)
-        .cwd(&verification_root)
-        .stdin(serde_json::to_vec(&input_payload).unwrap_or_default())
+        .cwd(verification_root)
+        .stdin(serde_json::to_vec(input_payload).unwrap_or_default())
         .timeout(Duration::from_millis(timeout_ms))
-        .env(env_policy)
+        .env(env_policy.clone())
         .address_space_limit(AddressSpaceLimit::from_mb(runtime_cfg.memory_limit_mb));
     let max_stdout = spec.max_stdout_bytes;
 
@@ -690,64 +756,7 @@ fn execute(
             stderr: detail,
         });
     }
-    let stdout_bytes = output.stdout;
-
-    let (records, _) = parse_jsonl(Cursor::new(&stdout_bytes))?;
-
-    if fixture {
-        let mut seen = HashSet::new();
-        stats.fixture_duplicate_id = records
-            .iter()
-            .filter_map(|r| match r {
-                FactRecord::Entity { id, .. } if !seen.insert(id) => Some(id),
-                _ => None,
-            })
-            .min()
-            .cloned();
-    }
-    // Partition emitted records back into their owning dirty scopes using normalized path boundaries
-    let mut by_scope: BTreeMap<String, Vec<FactRecord>> = BTreeMap::new();
-    for (k, _, _, _) in &dirty {
-        by_scope.insert(k.clone(), Vec::new());
-    }
-    let project_root_str = project_root.to_string_lossy().replace('\\', "/");
-    if let Some(schema) = &schema {
-        schema.check_batch(extractor_id, &records)?;
-    }
-    for rec in records {
-        let sf_raw = match &rec {
-            FactRecord::Header { .. } => continue,
-            FactRecord::Entity { source_file, .. } => source_file.as_str(),
-            FactRecord::Relation { source_file, .. } => source_file.as_str(),
-        };
-        let target_key = attribute_source_file(
-            extractor_id,
-            manifest.extractor.cache_scope,
-            sf_raw,
-            &project_root_str,
-            &by_scope,
-        )?;
-        by_scope.entry(target_key).or_default().push(rec);
-    }
-
-    let owned_batches: Vec<(String, String, Vec<FactRecord>)> = dirty
-        .into_iter()
-        .map(|(key, _, hash, _)| {
-            let recs = by_scope.remove(&key).unwrap_or_default();
-            (key, hash, recs)
-        })
-        .collect();
-    let batch_refs: Vec<(&str, &str, &[FactRecord])> = owned_batches
-        .iter()
-        .map(|(k, h, r)| (k.as_str(), h.as_str(), r.as_slice()))
-        .collect();
-    let (e, r) =
-        store.replace_scopes_and_prune(extractor_id, extractor_ver, &batch_refs, &active_keys)?;
-    stats.scopes_extracted = owned_batches.len();
-    stats.entities_written = e;
-    stats.relations_written = r;
-
-    Ok(stats)
+    Ok(output.stdout)
 }
 
 /// Runs a CLI subprocess extractor (ADR-004 / ADR-012):

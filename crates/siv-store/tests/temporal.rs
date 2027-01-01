@@ -298,3 +298,229 @@ fn available_shallow_base_and_uncommitted_index_blobs_are_both_readable() {
         b"staged only"
     );
 }
+
+use serde_json::{Value, json};
+use siv_ir::{
+    fact::FactRecord,
+    manifest::{CacheScope, ExtractorManifest, ExtractorRuntimeConfig, ExtractorTarget},
+};
+use siv_store::ExtractorSchema;
+
+fn extractor() -> ExtractorManifest {
+    serde_json::from_value(json!({
+        "package":{"name":"changes","version":"1.0.0"},
+        "extractor":{"dependencies": [], "command":["python3", "emit.py"], "file_patterns":["*.fn"], "cache_scope":"per_target"}
+    })).unwrap()
+}
+
+fn schema() -> ExtractorSchema {
+    let file = siv_lang::parse_file(
+        "schema.siv",
+        "metamodel raw {
+        entity Function { complexity: Int }
+        entity Module { complexity: Int }
+        relation Function.calls(Function)
+    }",
+    )
+    .unwrap();
+    ExtractorSchema::new(std::sync::Arc::new(
+        siv_lang::typecheck_files(&[file]).unwrap(),
+    ))
+}
+
+fn runtime() -> ExtractorRuntimeConfig {
+    ExtractorRuntimeConfig {
+        targets: vec!["src".into()],
+        ..Default::default()
+    }
+}
+
+// The extractor, rather than the host, knows how to recognize a renamed function.
+// Each source line specifies its id, complexity, and an optional previous id.
+const EXTRACT: &str = r#"
+import json,sys,pathlib
+payload = json.load(sys.stdin)
+assert payload['cache_scope'] == 'per_target'
+current, = payload['targets']
+previous = current['previous']
+prior = {}
+for tag, side, root in [('previous', previous, payload['previous_project_root']), ('current', current, payload['project_root'])]:
+    assert pathlib.Path(side['path']).parent == pathlib.Path(root)
+    for file in side['files']:
+        p = pathlib.Path(file)
+        assert p.parent == pathlib.Path(side['path'])
+        assert p.suffix == '.fn'
+        for line, row in enumerate(p.read_text().splitlines(), 1):
+            symbol, complexity, *pair = row.split()
+            data = {'snapshot':tag,'fact':{'kind':'entity','id':symbol,'type':'raw.Function',
+                    'attrs':{'complexity':int(complexity)},'source_file':file,'line':line}}
+            if tag == 'previous':
+                prior[symbol] = complexity
+            elif pair:
+                data['pair'] = {'previous_id':pair[0], 'modified':prior[pair[0]] != complexity}
+            print(json.dumps(data))
+"#;
+
+#[test]
+fn a_real_process_can_compare_a_rename_and_both_sides_affect_the_key() {
+    let r = Repo::new("process");
+    r.file("module/extractor/emit.py", EXTRACT);
+    r.file("module/src/a.fn", "formerly 12\nreused 3\n");
+    r.commit();
+    let original = r.git(&["rev-parse", "HEAD"]);
+    r.file("module/src/a.fn", "formerly 14\nreused 3\n");
+    r.commit();
+    r.git(&["mv", "module/src/a.fn", "module/src/b.fn"]);
+    r.file("module/src/b.fn", "renamed 12 formerly\nreused 3\n");
+    r.file("module/src/unrelated.txt", "not an input");
+    r.git(&["add", "."]);
+    r.file("module/src/b.fn", "renamed 18 formerly\n");
+    let run = |against, staged| {
+        let s = TemporalSnapshot::prepare(&r.project(), against, staged).unwrap();
+        let mut scopes = s
+            .extract(
+                &s.candidate().join("extractor"),
+                &extractor(),
+                &runtime(),
+                &schema(),
+            )
+            .unwrap();
+        assert_eq!(scopes.len(), 1);
+        scopes.pop().unwrap()
+    };
+    let staged = run(&original, true);
+    assert_eq!(staged.current.len(), 2);
+    assert_eq!(staged.previous.len(), 2);
+    assert!(
+        matches!(&staged.current[0], FactRecord::Entity{id,source_file,..} if id=="renamed" && source_file == "src/b.fn")
+    );
+    assert!(
+        matches!(&staged.previous[0], FactRecord::Entity{id,source_file,..} if id=="formerly" && source_file == "src/a.fn")
+    );
+    assert_eq!(staged.pairs.len(), 1);
+    assert_eq!(staged.pairs["renamed"].previous_id, "formerly");
+    assert!(!staged.pairs["renamed"].modified);
+    assert_eq!(staged.fingerprint, run(&original, true).fingerprint);
+    let changed_previous = run("HEAD", true);
+    assert_ne!(staged.fingerprint, changed_previous.fingerprint);
+    assert!(changed_previous.pairs["renamed"].modified);
+    let changed_current = run(&original, false);
+    assert_ne!(staged.fingerprint, changed_current.fingerprint);
+    assert!(changed_current.pairs["renamed"].modified);
+    assert_eq!(changed_current.current.len(), 1);
+    r.file("module/src/unrelated.txt", "still irrelevant");
+    assert_eq!(
+        changed_current.fingerprint,
+        run(&original, false).fingerprint
+    );
+    assert!(!r.project().join(".siv").exists());
+}
+
+#[test]
+fn temporal_targets_check_the_union_and_never_join_independent_scopes() {
+    let r = Repo::new("union");
+    r.file("module/extractor/emit.py", EXTRACT);
+    r.file("module/old/a.fn", "deleted 1");
+    r.commit();
+    r.git(&["rm", "-qr", "module/old"]);
+    r.file("module/added/b.fn", "created 2");
+    let s = TemporalSnapshot::prepare(&r.project(), "HEAD", false).unwrap();
+    let run = |m: &ExtractorManifest, cfg: &ExtractorRuntimeConfig| {
+        s.extract(&s.candidate().join("extractor"), m, cfg, &schema())
+    };
+    let mut cfg = runtime();
+    cfg.targets = vec![
+        "old".into(),
+        "added".into(),
+        ExtractorTarget::optional("never"),
+    ];
+    let mut m = extractor();
+    let scopes = run(&m, &cfg).unwrap();
+    assert_eq!(scopes.len(), 2);
+    assert_eq!(scopes[0].scope_key, "added");
+    assert_eq!((scopes[0].previous.len(), scopes[0].current.len()), (0, 1));
+    assert_eq!((scopes[1].previous.len(), scopes[1].current.len()), (1, 0));
+    cfg.targets.push("missing".into());
+    assert!(matches!(
+        run(&m, &cfg),
+        Err(siv_store::StoreError::EmptyTarget { .. })
+    ));
+    cfg.targets = vec![ExtractorTarget::optional("../absent")];
+    assert!(run(&m, &cfg).is_err());
+    m.extractor.cache_scope = CacheScope::PerFile;
+    assert!(
+        run(&m, &runtime())
+            .unwrap_err()
+            .to_string()
+            .contains("per_target")
+    );
+}
+
+#[test]
+fn malformed_snapshots_and_ambiguous_pairs_cannot_appear_as_ordinary_facts() {
+    let r = Repo::new("strict");
+    r.file("module/src/a.fn", "present 1");
+    r.file("module/extractor/emit.py", "import sys,json\nfor row in json.load(sys.stdin)['options']['rows']: print(json.dumps(row))\n");
+    r.commit();
+    let s = TemporalSnapshot::prepare(&r.project(), "HEAD", false).unwrap();
+    let run = |rows: Vec<Value>| {
+        let mut cfg = runtime();
+        cfg.options.insert("rows".into(), json!(rows));
+        s.extract(
+            &s.candidate().join("extractor"),
+            &extractor(),
+            &cfg,
+            &schema(),
+        )
+    };
+    let entity = |side, id| json!({"snapshot":side, "fact":{"kind":"entity","type":"raw.Function","id":id,"attrs":{"complexity":12}}});
+    let old = entity("previous", "a");
+    let mut current = entity("current", "a");
+    current["pair"] = json!({"previous_id":"a","modified":false});
+    let pair = current["pair"].clone();
+    let mut link = json!({"snapshot":"current","fact":{"kind":"relation","from":"a","to":"a","name":"raw.Function.calls"}});
+    let valid = run(vec![old.clone(), current.clone(), link.clone()]).unwrap();
+    assert_eq!(valid[0].previous.len(), 1);
+    assert_eq!(valid[0].current.len(), 2);
+    assert!(serde_json::from_value::<FactRecord>(old.clone()).is_err());
+    link["pair"] = pair.clone();
+    let mut second = current.clone();
+    second["fact"]["id"] = json!("b");
+    for rows in [
+        vec![old["fact"].clone()],
+        vec![current.clone()],
+        vec![old.clone(), old.clone()],
+        vec![old.clone(), current.clone(), second],
+        vec![old.clone(), current.clone(), link],
+    ] {
+        assert!(run(rows.clone()).is_err(), "{rows:?}");
+    }
+    for (side, key, value) in [
+        ("current", "/snapshot", json!("other")),
+        ("current", "/pair", Value::Null),
+        ("current", "/pair", json!({"previous_id":"a"})),
+        (
+            "current",
+            "/pair",
+            json!({"previous_id":"a","modified":false,"typo":0}),
+        ),
+        ("current", "/fact/type", json!("raw.Module")),
+        ("current", "/fact/source_file", json!("../other")),
+        ("current", "/fact/snapshot", json!("previous")),
+        ("current", "/fact/previous_id", json!("a")),
+        ("current", "/fact/modified", json!(true)),
+        ("current", "/fact/pair", pair.clone()),
+        ("previous", "/pair", pair),
+        ("previous", "/fact/attrs", json!({})),
+        ("previous", "/fact/type", json!("raw.Unknown")),
+        ("current", "/fact/id", json!("__system__")),
+    ] {
+        let mut rows = vec![old.clone(), current.clone()];
+        let mut field = &mut rows[usize::from(side == "current")];
+        for part in key.trim_start_matches('/').split('/') {
+            field = &mut field[part];
+        }
+        *field = value;
+        assert!(run(rows.clone()).is_err(), "{rows:?}");
+    }
+}
