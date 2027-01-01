@@ -353,6 +353,12 @@ fn mix_project(tag: &str, facts: &[(&str, &str, i64, u64)], runtime: &str) -> (P
         "binder consumer {\n  bind items: raw.Item as M.Item\n}\n",
     )
     .unwrap();
+    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
+    std::fs::write(
+        proj.join("siv/ingest/manual.siv"),
+        "metamodel raw { entity Item { v: Int } }",
+    )
+    .unwrap();
     let lines: String = facts
         .iter()
         .map(|(id, file, v, line)| {
@@ -1087,17 +1093,23 @@ fn strict_coverage_dangling_endpoints_are_coherent_across_human_json_sarif_and_e
     .unwrap();
     std::fs::write(
         proj.join("siv/binder.siv"),
-        "binder b {\n  bind relation raw.links as M.A.links\n}\n",
+        "binder b {\n  bind relation M.A.links as M.A.links\n}\n",
     )
     .unwrap();
     std::fs::write(proj.join("siv/ruleset.siv"), "ruleset app { use p.ok }\n").unwrap();
 
+    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
+    std::fs::write(
+        proj.join("siv/ingest/manual.siv"),
+        "metamodel M { entity A { n?: Int } entity B { n: Int } relation A.links(B) }",
+    )
+    .unwrap();
     let facts = tmp.join("facts.jsonl");
     std::fs::write(
         &facts,
         concat!(
             "{\"kind\":\"entity\",\"id\":\"a1\",\"type\":\"M.A\",\"attrs\":{\"n\":1},\"source_file\":\"f.json\",\"line\":1}\n",
-            "{\"kind\":\"relation\",\"name\":\"raw.links\",\"from\":\"a1\",\"to\":\"ghost\",\"source_file\":\"f.json\",\"line\":2}\n",
+            "{\"kind\":\"relation\",\"name\":\"M.A.links\",\"from\":\"a1\",\"to\":\"ghost\",\"source_file\":\"f.json\",\"line\":2}\n",
         ),
     )
     .unwrap();
@@ -1184,7 +1196,7 @@ fn strict_coverage_dangling_endpoints_are_coherent_across_human_json_sarif_and_e
         &facts,
         concat!(
             "{\"kind\":\"entity\",\"id\":\"a1\",\"type\":\"M.A\",\"attrs\":{\"n\":-5},\"source_file\":\"f.json\",\"line\":1}\n",
-            "{\"kind\":\"relation\",\"name\":\"raw.links\",\"from\":\"a1\",\"to\":\"ghost\",\"source_file\":\"f.json\",\"line\":2}\n",
+            "{\"kind\":\"relation\",\"name\":\"M.A.links\",\"from\":\"a1\",\"to\":\"ghost\",\"source_file\":\"f.json\",\"line\":2}\n",
         ),
     )
     .unwrap();
@@ -1240,8 +1252,8 @@ fn strict_coverage_dangling_endpoints_are_coherent_across_human_json_sarif_and_e
     std::fs::write(
         &facts,
         concat!(
-            "{\"kind\":\"entity\",\"id\":\"a1\",\"type\":\"M.A\",\"attrs\":{\"n\":\"oops\"},\"source_file\":\"f.json\",\"line\":1}\n",
-            "{\"kind\":\"relation\",\"name\":\"raw.links\",\"from\":\"a1\",\"to\":\"ghost\",\"source_file\":\"f.json\",\"line\":2}\n",
+            "{\"kind\":\"entity\",\"id\":\"a1\",\"type\":\"M.A\",\"attrs\":{},\"source_file\":\"f.json\",\"line\":1}\n",
+            "{\"kind\":\"relation\",\"name\":\"M.A.links\",\"from\":\"a1\",\"to\":\"ghost\",\"source_file\":\"f.json\",\"line\":2}\n",
         ),
     )
     .unwrap();

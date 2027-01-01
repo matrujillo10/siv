@@ -812,14 +812,28 @@ impl FactStore {
     }
 
     pub fn load_all_entities(&self) -> Result<Vec<RawEntity>> {
+        self.load_entities_checked(|_| Ok(()))
+    }
+
+    /// Check every physical row before identical entities across scopes coalesce.
+    pub fn load_entities_checked(
+        &self,
+        mut check: impl FnMut(&RawEntity) -> Result<()>,
+    ) -> Result<Vec<RawEntity>> {
         let mut stmt = self.conn.prepare(
             "SELECT extractor_id, scope_key, id, fact_type, attrs_json, source_file, line
              FROM raw_entities ORDER BY extractor_id, id, scope_key",
         )?;
         let rows = stmt.query_map([], |row| {
             let attrs_str: String = row.get(4)?;
-            let attrs: BTreeMap<String, serde_json::Value> =
-                serde_json::from_str(&attrs_str).unwrap_or_default();
+            let attrs: BTreeMap<String, serde_json::Value> = serde_json::from_str(&attrs_str)
+                .map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        4,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?;
             Ok((
                 RawEntity {
                     extractor_id: row.get(0)?,
@@ -840,6 +854,7 @@ impl FactStore {
         let mut previous_attrs = String::new();
         for r in rows {
             let (ent, attrs_str) = r?;
+            check(&ent)?;
             if let Some(prev) = out.last()
                 && prev.extractor_id == ent.extractor_id
                 && prev.id == ent.id
@@ -867,7 +882,13 @@ impl FactStore {
         )?;
         let rows = stmt.query_map([], |row| {
             let to_str: String = row.get(4)?;
-            let to_ids: Vec<String> = serde_json::from_str(&to_str).unwrap_or_default();
+            let to_ids: Vec<String> = serde_json::from_str(&to_str).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    3,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?;
             Ok(RawRelation {
                 extractor_id: row.get(0)?,
                 scope_key: row.get(1)?,

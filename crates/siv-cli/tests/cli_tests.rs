@@ -243,6 +243,12 @@ fn cli_ingest_run_and_emit_rules_check_workflow() {
     )
     .unwrap();
 
+    std::fs::create_dir_all(proj_dir.join("siv/ingest")).unwrap();
+    std::fs::write(
+        proj_dir.join("siv/ingest/manual.siv"),
+        include_str!("../../../stdlib/sql/schema.siv"),
+    )
+    .unwrap();
     // 1. Ingest compliant Fact IR JSONL
     let facts_path = tmp.join("facts.jsonl");
     std::fs::write(
@@ -679,6 +685,12 @@ fn cli_rejects_runtime_typo_and_missing_extractor_and_supports_stats_clear_and_s
         String::from_utf8_lossy(&run_strict_cov.stdout)
     );
 
+    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
+    std::fs::write(
+        proj.join("siv/ingest/manual.siv"),
+        "metamodel postgres { entity Table { name: String schema: String } }",
+    )
+    .unwrap();
     // 4. Ingest a fact, verify `siv facts --stats` reports it, then `siv cache clear` preserves it
     let facts_file = tmp.join("one.jsonl");
     std::fs::write(
@@ -794,6 +806,12 @@ timeout_ms = 5000
     std::fs::write(
         proj.join("siv/ruleset.siv"),
         "ruleset consumer {\n  use param_pkg.min_val(floor: 42)\n}\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
+    std::fs::write(
+        proj.join("siv/ingest/manual.siv"),
+        "metamodel raw { entity Item { v: Int g?: Int } } metamodel M { entity Root {} }",
     )
     .unwrap();
     std::fs::write(
@@ -1056,6 +1074,12 @@ fn cli_formal_backend_without_valid_done_record_is_error_exit_3() {
             "ruleset consumer {\n  use proto_pkg.min_val()\n}\n",
         )
         .unwrap();
+        std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
+        std::fs::write(
+            proj.join("siv/ingest/manual.siv"),
+            "metamodel raw { entity Item { v: Int } }",
+        )
+        .unwrap();
         std::fs::write(
             proj.join("siv/binder.siv"),
             "binder consumer {\n  bind items: raw.Item as M.Item\n}\n",
@@ -1146,6 +1170,12 @@ fn write_project(proj: &std::path::Path, pkg: &std::path::Path, pkg_name: &str, 
     std::fs::write(
         proj.join("siv/ruleset.siv"),
         format!("ruleset consumer {{\n  {use_line}\n}}\n"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
+    std::fs::write(
+        proj.join("siv/ingest/manual.siv"),
+        "metamodel raw { entity Item { v: Int g?: Int } } metamodel M { entity Root {} }",
     )
     .unwrap();
     std::fs::write(
@@ -3086,13 +3116,19 @@ fn baseline_invalid_or_unknown_schema_files_are_exit_3_and_inconclusive_rules_ar
     assert_eq!(fx.cmd(&["baseline", "prune"]).0, Some(3));
     std::fs::remove_file(dir.join("base.min.json")).unwrap();
 
-    // A rule that is in ERROR (data-quality: `v` is not an Int) never makes entries stale.
+    // A rule that is in ERROR (data-quality: `v` is absent in the source) never makes entries stale.
     assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
     let frozen = std::fs::read(fx.baseline_path("base.min")).unwrap();
+    std::fs::create_dir_all(fx.proj.join("siv/ingest")).unwrap();
+    std::fs::write(
+        fx.proj.join("siv/ingest/manual.siv"),
+        "metamodel raw { entity Item { v?: Int g: Int } }",
+    )
+    .unwrap();
     let facts = fx.tmp.join("facts.jsonl");
     std::fs::write(
         &facts,
-        "{\"kind\":\"entity\",\"id\":\"item:a\",\"type\":\"raw.Item\",\"attrs\":{\"v\":\"oops\",\"g\":0},\"source_file\":\"a.sql\",\"line\":1}\n",
+        "{\"kind\":\"entity\",\"id\":\"item:a\",\"type\":\"raw.Item\",\"attrs\":{\"g\":0},\"source_file\":\"a.sql\",\"line\":1}\n",
     )
     .unwrap();
     assert_eq!(fx.cmd(&["ingest", facts.to_str().unwrap()]).0, Some(0));

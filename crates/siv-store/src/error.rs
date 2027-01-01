@@ -5,6 +5,8 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
+    #[error("{0}")]
+    FactSchema(String),
     #[error("cannot migrate legacy manual facts: {0}")]
     ManualMigration(String),
     #[error("extractor '{extractor}' emitted {kind} '{name}' outside its declared output schema")]

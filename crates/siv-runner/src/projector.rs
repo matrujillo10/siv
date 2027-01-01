@@ -108,7 +108,7 @@ pub fn project_binder_to_sqlite(
     env: &TypeEnv,
     binder: &ResolvedBinder,
 ) -> Result<ProjectionResult> {
-    project_binder(store, env, binder, false, &mut Default::default())
+    project_binder(store, env, binder, false, None, &mut Default::default())
 }
 
 pub(crate) fn project_binder(
@@ -116,11 +116,21 @@ pub(crate) fn project_binder(
     env: &TypeEnv,
     binder: &ResolvedBinder,
     comparable: bool,
+    project: Option<&siv_pkg::LoadedProject>,
     timing: &mut crate::profile::Breakdown,
 ) -> Result<ProjectionResult> {
-    let raw_entities = store.load_all_entities()?;
+    let schemas = project
+        .map(|project| crate::sources::Sources::new(project, store))
+        .transpose()?;
+    let raw_entities = store.load_entities_checked(|entity| match &schemas {
+        Some(sources) => sources.check_entity(entity),
+        None => Ok(()),
+    })?;
     timing.mark("read_entities");
     let raw_relations = store.load_all_relations()?;
+    if let Some(sources) = schemas {
+        sources.check_relations(&raw_entities, &raw_relations)?;
+    }
     timing.mark("read_relations");
 
     let conn = store.connection_mut();

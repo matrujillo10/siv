@@ -241,9 +241,7 @@ pub(crate) fn run_loaded_project(
                     err,
                 )
             })?;
-            if let Some(schema) = &ext_pkg.schema_file {
-                prepared.set_schema(ExtractorSchema::from_file(schema));
-            }
+            prepared.set_schema(ExtractorSchema::new(ext_pkg.schema.clone()));
             if let Some(temp_dir) = &subprocess_tmp {
                 prepared.set_temp_dir(temp_dir);
             }
@@ -372,6 +370,7 @@ pub(crate) fn run_loaded_project(
         &project.type_env,
         &project.resolved_binder,
         comparable,
+        Some(project),
         &mut timings.binding,
     )
     .map_err(|err| RunProjectError::at("binding", err))?;
@@ -587,7 +586,7 @@ pub(crate) fn run_loaded_project(
         let package = ext_pkg.manifest.package.name.clone();
         declared.insert(
             package.clone(),
-            attribution::schema_metamodels(ext_pkg.schema_file.as_ref()),
+            ext_pkg.schema.metamodels.keys().cloned().collect(),
         );
         extractor_reports.push(ExtractorReport {
             name: ext_name.clone(),

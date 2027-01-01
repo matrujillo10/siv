@@ -48,3 +48,5 @@ pub use wasm::{
     DEFAULT_MEMORY_LIMIT_MB, MAX_MEMORY_LIMIT_MB, MODULE_CACHE_ENV, WasmRunOptions,
     run_wasm_backend, run_wasm_backend_with,
 };
+
+mod sources;

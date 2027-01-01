@@ -8,6 +8,9 @@ pub type Result<T> = std::result::Result<T, PkgError>;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum PkgError {
+    #[error("invalid producer schema '{}': {detail}", path.display())]
+    FactSchema { path: PathBuf, detail: String },
+
     #[error("I/O error reading '{path}': {source}")]
     Io {
         path: PathBuf,

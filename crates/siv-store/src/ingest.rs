@@ -55,7 +55,34 @@ pub fn ingest_jsonl<R: BufRead>(
     extractor_id: &str,
     scope_key: &str,
 ) -> Result<IngestStats> {
+    write_ingest(store, reader, extractor_id, scope_key, None)
+}
+
+/// Validate the full stream before replacing a durable scope. The untyped
+/// store primitive remains available to low-level projection and migration tests.
+pub fn ingest_checked<R: BufRead>(
+    store: &mut FactStore,
+    reader: R,
+    extractor_id: &str,
+    scope_key: &str,
+    schema: &crate::ExtractorSchema,
+) -> Result<IngestStats> {
+    write_ingest(store, reader, extractor_id, scope_key, Some(schema))
+}
+
+fn write_ingest<R: BufRead>(
+    store: &mut FactStore,
+    reader: R,
+    extractor_id: &str,
+    scope_key: &str,
+    schema: Option<&crate::ExtractorSchema>,
+) -> Result<IngestStats> {
     let (records, hash) = parse_jsonl(reader)?;
+    if let Some(schema) = schema {
+        for record in &records {
+            schema.check_record(extractor_id, record)?;
+        }
+    }
     let (entities, relations) =
         store.replace_scope_facts(extractor_id, "manual", scope_key, &hash, &records)?;
     Ok(IngestStats {

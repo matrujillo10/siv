@@ -2,12 +2,12 @@ use crate::error::{Result, StoreError};
 use crate::fingerprint::{fingerprint_package_dir, hex_encode};
 use crate::git::Index;
 use crate::ingest::parse_jsonl;
+pub use crate::schema::ExtractorSchema;
 use crate::store::{
     FactStore, compute_file_hash, hash_scope_files, scope_files_filtered_in_project,
 };
 use crate::walk::{DiscoveredFile, FilePatterns, validate_target_contained, walk_with_index};
 use sha2::{Digest, Sha256};
-use siv_ir::ast::{Declaration, MetamodelMember, SivFile};
 use siv_ir::fact::FactRecord;
 use siv_ir::manifest::{CacheScope, ExtractorManifest, ExtractorRuntimeConfig};
 use siv_process::{
@@ -54,76 +54,6 @@ pub struct ExtractorRunStats {
     pub relations_written: usize,
 }
 
-/// Names that an extractor with a declared output schema may emit.
-#[derive(Debug, Clone)]
-pub struct ExtractorSchema {
-    entities: BTreeSet<String>,
-    relations: BTreeSet<String>,
-}
-
-impl ExtractorSchema {
-    pub fn from_file(file: &SivFile) -> Self {
-        let mut scope = Self {
-            entities: BTreeSet::new(),
-            relations: BTreeSet::new(),
-        };
-        for metamodel in file.declarations.iter().filter_map(|decl| match decl {
-            Declaration::Metamodel(metamodel) => Some(metamodel),
-            _ => None,
-        }) {
-            for member in &metamodel.members {
-                let name = match member {
-                    MetamodelMember::Entity(entity) => &entity.name,
-                    MetamodelMember::Subset(subset) => &subset.name,
-                    MetamodelMember::Relation(relation) => {
-                        let receiver = relation.receiver.as_dotted();
-                        let short_receiver = receiver.rsplit('.').next().unwrap_or(&receiver);
-                        let canonical_receiver = if receiver.contains('.') {
-                            receiver.clone()
-                        } else {
-                            format!("{}.{receiver}", metamodel.name)
-                        };
-                        scope
-                            .relations
-                            .insert(format!("{canonical_receiver}.{}", relation.name));
-                        // L2 has always permitted Receiver.relation alongside qualified names.
-                        scope
-                            .relations
-                            .insert(format!("{short_receiver}.{}", relation.name));
-                        continue;
-                    }
-                    MetamodelMember::Enum(_) => continue,
-                };
-                scope.entities.insert(format!("{}.{name}", metamodel.name));
-            }
-        }
-        scope
-    }
-
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.entities
-            .iter()
-            .chain(&self.relations)
-            .map(String::as_str)
-    }
-
-    fn check_record(&self, extractor: &str, record: &FactRecord) -> Result<()> {
-        let (kind, name, names) = match record {
-            FactRecord::Header { .. } => return Ok(()),
-            FactRecord::Entity { fact_type, .. } => ("entity type", fact_type, &self.entities),
-            FactRecord::Relation { name, .. } => ("relation", name, &self.relations),
-        };
-        if !names.contains(name) {
-            return Err(StoreError::UndeclaredFact {
-                extractor: extractor.to_owned(),
-                kind,
-                name: name.clone(),
-            });
-        }
-        Ok(())
-    }
-}
-
 /// Read-only, pre-hashed extraction plan produced by [`prepare_cli_extractor`] without opening
 /// or mutating SQLite. Multi-extractor hosts prepare every active extractor first so path, glob,
 /// overlap, program-lookup, broken-symlink, and file-read errors all fail closed before opening
@@ -157,9 +87,7 @@ impl PreparedExtractor {
     /// Bind the cache to validation against these admitted names. Entries created without
     /// this validation are refreshed atomically, and manual ingests are left alone.
     pub fn set_schema(&mut self, schema: ExtractorSchema) {
-        let names = serde_json::to_string(&(&schema.entities, &schema.relations))
-            .expect("fact names are strings");
-        let validation = format!("extractor_output_schema/v1\0{names}");
+        let validation = schema.cache_identity();
         for (_, _, hash, _) in &mut self.scopes {
             *hash = combine_hashes(hash, &validation);
         }

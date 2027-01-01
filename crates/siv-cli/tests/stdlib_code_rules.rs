@@ -791,9 +791,9 @@ siv-stdlib-code-preset = { path = "../../../presets/code" }
         r#"{"kind":"entity","id":"mod:domain","type":"code.Module","attrs":{"language":"python","name":"app.domain.svc","package":"app"},"source_file":"app/domain.py","line":1}"#,
         r#"{"kind":"entity","id":"mod:empty_ns","type":"code.Module","attrs":{"language":"python","name":"orphan","package":"app"},"source_file":"app/orphan.py","line":1}"#,
         r#"{"kind":"entity","id":"mod:adapters","type":"code.Module","attrs":{"language":"python","name":"app.adapters.db","package":"app"},"source_file":"app/adapters.py","line":1}"#,
-        r#"{"kind":"entity","id":"fn:domain","type":"code.Function","attrs":{"abstract":false,"kind":"function","language":"python","name":"run","qualified_name":"app.domain.svc:run"},"source_file":"app/domain.py","line":5}"#,
-        r#"{"kind":"entity","id":"fn:empty_ns","type":"code.Function","attrs":{"abstract":false,"kind":"function","language":"python","name":"helper","qualified_name":"orphan:helper"},"source_file":"app/orphan.py","line":5}"#,
-        r#"{"kind":"entity","id":"fn:adapters","type":"code.Function","attrs":{"abstract":false,"kind":"function","language":"python","name":"query","qualified_name":"app.adapters.db:query"},"source_file":"app/adapters.py","line":5}"#,
+        r#"{"kind":"entity","id":"fn:domain","type":"code.Function","attrs":{"abstract":false,"extent":"","kind":"function","language":"python","name":"run","qualified_name":"app.domain.svc:run"},"source_file":"app/domain.py","line":5}"#,
+        r#"{"kind":"entity","id":"fn:empty_ns","type":"code.Function","attrs":{"abstract":false,"extent":"","kind":"function","language":"python","name":"helper","qualified_name":"orphan:helper"},"source_file":"app/orphan.py","line":5}"#,
+        r#"{"kind":"entity","id":"fn:adapters","type":"code.Function","attrs":{"abstract":false,"extent":"","kind":"function","language":"python","name":"query","qualified_name":"app.adapters.db:query"},"source_file":"app/adapters.py","line":5}"#,
         r#"{"kind":"entity","id":"ext:empty_pkg","type":"code.ExternalModule","attrs":{"language":"python","name":"local_c_ext","package":""},"source_file":"app/domain.py","line":1}"#,
         r#"{"kind":"entity","id":"ext:empty_name","type":"code.ExternalModule","attrs":{"language":"python","name":"","package":"some_pkg"},"source_file":"app/domain.py","line":1}"#,
         r#"{"kind":"entity","id":"ext:empty_both","type":"code.ExternalModule","attrs":{"language":"python","name":"","package":""},"source_file":"app/domain.py","line":1}"#,
@@ -816,6 +816,12 @@ siv-stdlib-code-preset = { path = "../../../presets/code" }
     .join("\n");
     fs::write(&facts_path, format!("{facts}\n")).unwrap();
 
+    std::fs::create_dir_all(root.join("siv/ingest")).unwrap();
+    std::fs::write(
+        root.join("siv/ingest/manual.siv"),
+        include_str!("../../../stdlib/scip/schema.siv"),
+    )
+    .unwrap();
     // First write a valid ruleset so `siv ingest` can load the project cleanly.
     let ruleset_path = root.join("siv/ruleset.siv");
     fs::write(
@@ -960,6 +966,12 @@ siv-extract-scip = { path = "../../../scip" }
     };
 
     let add_manual = |root: &Path| {
+        std::fs::create_dir_all(root.join("siv/ingest")).unwrap();
+        std::fs::write(
+            root.join("siv/ingest/manual.siv"),
+            "metamodel raw { entity Manual {} }",
+        )
+        .unwrap();
         let manual_path = root.parent().unwrap().join("manual.jsonl");
         fs::write(
             &manual_path,
