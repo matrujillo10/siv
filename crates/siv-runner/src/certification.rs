@@ -15,8 +15,9 @@ use siv_ir::manifest::{BackendExecution, BackendManifest};
 use siv_ir::verdict::L2Tier;
 use siv_lang::TypeEnv;
 use siv_pkg::loader::ScenarioSuite;
-use siv_process::SubprocessError;
+use siv_process::{SubprocessError, VerifierPart};
 use siv_solver::merger::MergedRule;
+use siv_store::fingerprint::CommandFile;
 use siv_store::{StoreError, fingerprint_package_dir, sha256_hex};
 use std::collections::BTreeMap;
 use std::fs;
@@ -335,19 +336,16 @@ fn backend_fingerprint(
     let mut inputs = Vec::new();
     for (i, name) in command.iter().enumerate() {
         let file = if i == 0 {
-            let resolved = env.resolve_verifier_program(dir, name)?;
-            resolved.canonicalize().unwrap_or(resolved)
-        } else if let Some(file) = env.verifier_file(dir, name) {
-            file
+            let program = env.resolve_verifier_program(dir, name)?;
+            CommandFile::resolved(dir, i, name, &program)?
         } else {
-            continue;
+            let part = VerifierPart::FormalArg(dir).resolve(env.verification_root, name);
+            let Some(file) = CommandFile::from_arg(dir, i, name, part)? else {
+                continue;
+            };
+            file
         };
-        inputs.push((
-            i,
-            name,
-            file.starts_with(dir),
-            siv_store::hash_file_streaming(&file)?,
-        ));
+        inputs.push(file.fingerprint()?);
     }
     let package = fingerprint_package_dir(dir, &[])?;
     Ok(sha256_hex(&serde_json::to_vec(&(package, inputs))?))
@@ -996,6 +994,35 @@ mod tests {
         .unwrap();
         assert_ne!(opaque.key(), base_key);
         assert_eq!(opaque.rule_kind, RuleKind::Opaque);
+    }
+
+    #[test]
+    fn explicit_module_edit_revokes_evidence_even_for_ignored_extensions() {
+        let project = tmp("explicit_entry_project");
+        let dir = tmp("explicit_entry_backend");
+        let mut backend = manifest();
+        backend.execution = BackendExecution::Programmatic {
+            entry: "build/module.pyc".into(),
+        };
+        let names = vec!["M".to_string()];
+        let subject = RuleSubject::Opaque {
+            name: "pkg.r",
+            metamodels: &names,
+        };
+        fs::create_dir(dir.join("build")).unwrap();
+        let module = dir.join("build/module.pyc");
+        fs::write(&module, "module-v1").unwrap();
+        let inputs =
+            CertificationInputs::compute(&evidence(), &dir, &backend, subject, &env()).unwrap();
+        let artifact = CertificationArtifact::new(inputs, L2Tier::Empirical).unwrap();
+        write_artifact(&project, &artifact).unwrap();
+        let tier =
+            || resolve_backend_tier(&evidence(), &project, &dir, &backend, subject, &env()).tier;
+        assert_eq!(tier(), L2Tier::Empirical);
+        fs::write(dir.join("noise.pyc"), "unused").unwrap();
+        assert_eq!(tier(), L2Tier::Empirical);
+        fs::write(module, "module-v2").unwrap();
+        assert_eq!(tier(), L2Tier::Uncertified);
     }
 
     #[test]

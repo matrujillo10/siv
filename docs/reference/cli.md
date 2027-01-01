@@ -127,6 +127,13 @@ An opaque-only ruleset needs author examples and an executable backend.
 It skips the declarative solver. Extractor packages run fixture, schema,
 coverage and determinism checks with either command.
 
+**Upgrading a custom backend.** Run `siv certify` on the ruleset again
+after upgrading to the new command fingerprints. All formal backends
+and programmatic backends with an explicit `.pyc` entry change keys.
+An earlier certificate stays on disk under the old key. Until you
+recertify, `siv run` reports `uncertified` and skips reuse of the old
+opaque result.
+
 - `test` does not run Z3 or issue, revoke or refresh certificates. Its JSON
   uses `passed`. A ruleset test with no applicable scenarios fails.
   Inspect `missing_expectations`, `opaque_without_backend` and `backends`

@@ -668,6 +668,83 @@ fn host_rt(timeout_ms: u64) -> siv_ir::manifest::ExtractorRuntimeConfig {
 }
 
 #[test]
+fn extractor_cache_tracks_working_directory_script_and_package_precedence() {
+    use std::fs;
+    let script = r#"import json
+print(json.dumps({"kind":"entity","id":"e","type":"T","attrs":{"version":1},"source_file":"db/a.sql","line":1}))
+"#;
+    let (ext, project, manifest) = host_fixture("cwd-script", script);
+    let local = ext.join("extract.py");
+    let fallback = project.join("extract.py");
+    fs::rename(&local, &fallback).unwrap();
+    let mut store = FactStore::open_in_memory().unwrap();
+    let run = |store: &mut FactStore| {
+        siv_store::run_cli_extractor(&ext, &manifest, &host_rt(20_000), &project, store, false)
+    };
+    assert_eq!(run(&mut store).unwrap().scopes_extracted, 1);
+    assert_eq!(run(&mut store).unwrap().cache_hits, 1);
+    fs::write(&fallback, script.replace("version\":1", "version\":2")).unwrap();
+    assert_eq!(run(&mut store).unwrap().scopes_extracted, 1);
+    assert_eq!(store.load_all_entities().unwrap()[0].attrs["version"], 2);
+
+    fs::write(&local, script).unwrap();
+    assert_eq!(run(&mut store).unwrap().scopes_extracted, 1);
+    assert_eq!(store.load_all_entities().unwrap()[0].attrs["version"], 1);
+    fs::write(&fallback, script).unwrap();
+    assert_eq!(run(&mut store).unwrap().cache_hits, 1);
+    fs::remove_file(&local).unwrap();
+    assert_eq!(run(&mut store).unwrap().scopes_extracted, 1);
+    fs::remove_file(&fallback).unwrap();
+    assert!(matches!(
+        run(&mut store),
+        Err(siv_store::StoreError::ExtractorFailed { .. })
+    ));
+    fs::remove_dir_all(ext.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn extractor_cache_tracks_explicit_bytecode_but_ignores_unrelated_bytecode() {
+    use std::fs;
+    use std::process::Command;
+    let (ext, project, mut manifest) = host_fixture("bytecode", "");
+    manifest.extractor.command[1] = "emit.pyc".into();
+    manifest.extractor.cache_scope = siv_ir::manifest::CacheScope::PerTarget;
+    let compile = |name: &str, value: u8| {
+        // Compile outside the package and targets so only the bytecode can invalidate.
+        let src = project.join("source.py");
+        fs::write(&src, format!(r#"import json
+print(json.dumps({{"kind":"entity","id":"e","type":"T","attrs":{{"version":{value}}},"source_file":"db/a.sql","line":1}}))
+"#)).unwrap();
+        assert!(
+            Command::new("python3")
+                .args([
+                    "-c",
+                    "import py_compile,sys; py_compile.compile(*sys.argv[1:], doraise=True)"
+                ])
+                .arg(src)
+                .arg(ext.join(name))
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    let mut store = FactStore::open_in_memory().unwrap();
+    let run = |store: &mut FactStore| {
+        siv_store::run_cli_extractor(&ext, &manifest, &host_rt(20_000), &project, store, false)
+            .unwrap()
+    };
+    compile("emit.pyc", 1);
+    assert_eq!(run(&mut store).scopes_extracted, 1);
+    compile("irrelevant.pyc", 2);
+    assert_eq!(run(&mut store).cache_hits, 1);
+    compile("emit.pyc", 3);
+    assert_eq!(run(&mut store).scopes_extracted, 1);
+    assert_eq!(store.load_all_entities().unwrap()[0].attrs["version"], 3);
+    assert_eq!(run(&mut store).cache_hits, 1);
+    fs::remove_dir_all(ext.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn extractor_host_scrubs_ambient_environment() {
     use siv_store::run_cli_extractor;
     // cargo exports CARGO_PKG_NAME to test binaries; it is not on the whitelist.

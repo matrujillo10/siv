@@ -68,14 +68,6 @@ impl<'a> FormalEnvironment<'a> {
         policy
     }
 
-    pub fn verifier_file(&self, package: &Path, name: &str) -> Option<PathBuf> {
-        VerifierPart::FormalArg(package)
-            .resolve(self.verification_root, name)
-            .input
-            .filter(|p| p.is_file())
-            .and_then(|p| p.canonicalize().ok())
-    }
-
     pub fn resolve_verifier_program(
         &self,
         package: &Path,

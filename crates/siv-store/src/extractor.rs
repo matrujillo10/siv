@@ -1127,8 +1127,22 @@ fn compute_extractor_fingerprint(
     env: &EnvPolicy,
     program_digests: Option<&mut ProgramDigests>,
 ) -> Result<(String, PreparedProgram)> {
-    let referenced: Vec<PathBuf> = command.iter().map(|a| extractor_dir.join(a)).collect();
-    let code = fingerprint_package_dir(extractor_dir, &referenced)?;
+    let mut code = fingerprint_package_dir(extractor_dir, &[])?;
+    if command.len() > 1 {
+        // Version even the empty file set. Removing a script must not recover
+        // a hit written when working-directory scripts were ignored.
+        let mut args = Sha256::new();
+        args.update(b"command-files/v2\0");
+        for (i, name) in command.iter().enumerate().skip(1) {
+            let part = VerifierPart::ExtractorArg(extractor_dir).resolve(project_root, name);
+            if let Some(file) =
+                crate::fingerprint::CommandFile::from_arg(extractor_dir, i, name, part)?
+            {
+                args.update(file.fingerprint()?);
+            }
+        }
+        code = combine_hashes(&code, &hex_encode(&args.finalize()));
+    }
     let name = &command[0];
     let program = prepare_program(extractor_id, name, project_root, env, program_digests)?;
     let identity = match &program.digest {
