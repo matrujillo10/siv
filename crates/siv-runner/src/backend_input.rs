@@ -168,7 +168,9 @@ impl InputScope {
                 }
             }
             CoreFormula::Temporal { .. } => {}
-            CoreFormula::Has { var, field } => self.read_attr(vars, var, field),
+            CoreFormula::HasPrevious { var, field } | CoreFormula::Has { var, field } => {
+                self.read_attr(vars, var, field)
+            }
             CoreFormula::Cmp { left, right, .. } => {
                 self.walk_term(left, vars, env);
                 self.walk_term(right, vars, env);

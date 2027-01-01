@@ -113,6 +113,7 @@ temporal rule code.ratchet on Code {
 
 - `for f: Function` ranges over the current snapshot. `for f: previous.Function` includes previously present functions even if they have disappeared. A temporal extractor supplies one-to-one pairs and the `modified(f)` flag for each pair. For unpaired entities, `modified(f)` is false. Two equal identifiers alone establish no correspondence.
 - `exists(f)` checks for a current entity. `exists(previous.f)` checks for a previous entity. One side is guaranteed by the domain. Guard a read from the opposite side with its positive existence test in `when` or earlier in the same conjunction. A test for modification alone does not grant access.
+- Optional fields require their own presence test on the relevant side. For example, `when exists(previous.f) and has(previous.f.annotation)` makes `previous.f.annotation` available. A current-side guard does not prove past presence. Aggregate values retain the usual missing-value handling.
 - `added(f)` abbreviates `not exists(previous.f)`. `deleted(f)` abbreviates `not exists(f)`. To forbid deletions, use `temporal prohibition rule` with `for f: previous.Function when deleted(f)`.
 - Quantifiers and aggregates accept a previous domain. For instance, `sum(previous.f.complexity for f: previous.Function)` reads every previous function, including deletions. Historical scalar values use the `previous.` prefix. Relations describe the current model.
 - The solver checks the current policy once over both snapshots. Its scope bounds the union of logical identities. One pair consumes one slot. An addition and a deletion consume two slots, even if they share a name.
@@ -473,7 +474,7 @@ primary         = acyclic_expr
                 | "(" expr ")" ;
 
 acyclic_expr    = "acyclic" "(" qual_ident ")" ;
-has_expr        = "has" "(" IDENT "." IDENT ")" ;
+has_expr        = "has" "(" [ "previous" "." ] IDENT "." IDENT ")" ;
 count_expr      = "count" "(" var_decl [ "where" expr ] ")" ;
 agg_expr        = ( "sum" | "min" | "max" ) "(" arith_expr "for" var_decl [ "where" expr ] ")" ;
 method_or_field = IDENT "." IDENT [ "(" [ arg_list ] ")" ] ;

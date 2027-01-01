@@ -333,9 +333,17 @@ impl Parser {
         let (target, _) = self.expect_ident()?;
         self.expect(&TokenKind::Dot, "'.'")?;
         let (field, _) = self.expect_ident()?;
+        let kind = if target == "previous" && self.eat(&TokenKind::Dot) {
+            ExprKind::HasPrevious {
+                target: field,
+                field: self.expect_ident()?.0,
+            }
+        } else {
+            ExprKind::Has { target, field }
+        };
         let end = self.expect(&TokenKind::RParen, "')'")?;
         Ok(Expr {
-            kind: ExprKind::Has { target, field },
+            kind,
             span: start.merge(&end),
         })
     }

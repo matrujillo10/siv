@@ -279,3 +279,72 @@ fn protected_replay_allows_preparing_both_sides_before_temporal_activation() {
         assert!(replay.scenarios[0].passed, "{replay:?}");
     }
 }
+
+#[test]
+fn optional_field_presence_is_independent_between_snapshots() {
+    let suite = Suite::new(
+        "presence",
+        r#"
+    scenario same on Code expect pass {
+      previous { Function x { annotation: "stable" } }
+      current { Function y { annotation: "stable" } }
+      pair y with x modified false
+    }
+    scenario lost on Code expect { code.preserve: fail } {
+      previous { Function x { annotation: "stable" } }
+      current { Function y {} }
+      pair y with x modified true
+    }
+    scenario changed on Code expect { code.preserve: fail } {
+      previous { Function x { annotation: "stable" } }
+      current { Function y { annotation: "incompatible" } }
+      pair y with x modified true
+    }
+    scenario gained on Code expect pass {
+      previous { Function x {} }
+      current { Function y { annotation: "stable" } }
+      pair y with x modified true
+    }
+    "#,
+    );
+    fs::write(
+        suite.0.join("metamodel.siv"),
+        "metamodel Code { entity Function { annotation?: String } }",
+    )
+    .unwrap();
+    let rule = r#"temporal rule code.preserve on Code {
+      summary "Preserve an existing annotation" docs "d.md"
+      invariant {
+        for f: Function when exists(previous.f) and has(previous.f.annotation)
+        assert has(f.annotation) and f.annotation == previous.f.annotation
+      }
+    }"#;
+    let file = suite.0.join("rules/history.siv");
+    fs::write(&file, rule).unwrap();
+    let report = test_ruleset_package(&suite.0, None).unwrap();
+    assert!(report.passed, "{report:#?}");
+    if std::env::var("SIV_SKIP_Z3").as_deref() != Ok("1") {
+        let config = SolverConfig {
+            scope: 2,
+            ..Default::default()
+        };
+        let report = certify_ruleset_package(&suite.0, &config, 3).unwrap();
+        assert!(report.certified, "{report:#?}");
+        assert!(report.backends[0].positive_worlds_tested > 0);
+        assert!(report.backends[0].negative_worlds_tested > 0);
+    }
+    for (guard, expected) in [
+        ("exists(previous.f) and ", "guard previous.f.annotation"),
+        (
+            " and has(previous.f.annotation)",
+            "has(previous.f.annotation)",
+        ),
+        ("has(f.annotation) and ", "has(f.annotation)"),
+    ] {
+        fs::write(&file, rule.replace(guard, "")).unwrap();
+        let err = test_ruleset_package(&suite.0, None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(expected), "{err}");
+    }
+}

@@ -744,6 +744,13 @@ impl<'a> SmtEncoder<'a> {
                     TemporalCheck::Modified => format!("modified_{slot}"),
                 })
             }
+            CoreFormula::HasPrevious { var, field } => {
+                let slot = *var_slots.get(var).ok_or_else(|| {
+                    SolverError::Encoding(format!("unbound variable '{var}' in has(previous...)"))
+                })?;
+                let root = self.resolve_field_root(var, field, var_types)?;
+                Ok(has_sym(&previous_type(&root), field, slot))
+            }
             CoreFormula::Has { var, field } => {
                 let slot = *var_slots.get(var).ok_or_else(|| {
                     SolverError::Encoding(format!("unbound variable '{var}' in has()"))
@@ -964,7 +971,7 @@ impl<'a> SmtEncoder<'a> {
         out: &mut Vec<String>,
     ) -> Result<()> {
         match t {
-            CoreTerm::PreviousAttr { var, .. } => {
+            CoreTerm::PreviousAttr { var, field } => {
                 let slot = var_slots.get(var).ok_or_else(|| {
                     SolverError::Encoding(format!("unbound temporal variable '{var}'"))
                 })?;
@@ -973,6 +980,10 @@ impl<'a> SmtEncoder<'a> {
                     .is_some_and(|types| types.iter().any(|ty| previous_base(ty).is_some()))
                 {
                     out.push(format!("paired_{slot}"));
+                }
+                let root = self.resolve_field_root(var, field, var_types)?;
+                if self.model.env.is_field_optional(&root, field) {
+                    out.push(has_sym(&previous_type(&root), field, *slot));
                 }
                 Ok(())
             }

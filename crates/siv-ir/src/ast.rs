@@ -414,8 +414,12 @@ fn write_expr_key(expr: &Expr, out: &mut String) {
             out.push_str(&qi.as_dotted());
             out.push(')');
         }
-        ExprKind::Has { target, field } => {
-            out.push_str("Has(");
+        ExprKind::HasPrevious { target, field } | ExprKind::Has { target, field } => {
+            out.push_str(if matches!(expr.kind, ExprKind::HasPrevious { .. }) {
+                "HasPrevious("
+            } else {
+                "Has("
+            });
             out.push_str(target);
             out.push('.');
             out.push_str(field);
@@ -545,6 +549,10 @@ pub enum ExprKind {
     /// `exists(T)` has no user-visible bound variable.
     ExistsType(QualIdent),
     Acyclic(QualIdent),
+    HasPrevious {
+        target: String,
+        field: String,
+    },
     Has {
         target: String,
         field: String,

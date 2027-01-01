@@ -57,6 +57,7 @@ pub(super) struct Scope<'a> {
     /// Track both the binding ID (shadowing) and the local parameter name.
     /// Two formal parameters can alias the same argument after inlining.
     present: BTreeSet<(VarId, String, String)>,
+    previous_present: BTreeSet<(VarId, String)>,
     require_presence: bool,
     pub(super) temporal: bool,
     previous: BTreeSet<VarId>,
@@ -71,6 +72,7 @@ impl<'a> Scope<'a> {
             names: HashMap::new(),
             implicit_receiver: None,
             present: BTreeSet::new(),
+            previous_present: BTreeSet::new(),
             require_presence: true,
             temporal: false,
             previous: BTreeSet::new(),
@@ -105,6 +107,11 @@ impl<'a> Scope<'a> {
                     && let Some(Binding::Var { id, .. }) = self.names.get(target)
                 {
                     self.current.insert(*id);
+                }
+            }
+            ExprKind::HasPrevious { target, field } => {
+                if let Some(Binding::Var { id, .. }) = self.names.get(target) {
+                    self.previous_present.insert((*id, field.clone()));
                 }
             }
             ExprKind::Has { target, field } => {
@@ -455,6 +462,27 @@ impl<'e> Resolver<'e> {
                     receiver: rel.receiver,
                 }))
             }
+            ExprKind::HasPrevious { target, field } => {
+                if !scope.temporal {
+                    return Err(LangError::Type {
+                        span: expr.span.clone(),
+                        message: "has(previous...) requires a temporal rule".into(),
+                    });
+                }
+                let (id, info) = self.previous_field(scope, target, field, &expr.span)?;
+                if !info.optional {
+                    return Err(LangError::Type {
+                        span: expr.span.clone(),
+                        message: format!(
+                            "has(previous.{target}.{field}) is only valid on optional fields"
+                        ),
+                    });
+                }
+                Ok(Typed::formula(RFormula::HasPrevious {
+                    var: id,
+                    field: field.clone(),
+                }))
+            }
             ExprKind::Has { target, field } => {
                 let binding = scope
                     .names
@@ -718,13 +746,13 @@ impl<'e> Resolver<'e> {
         Ok(Typed::formula(RFormula::Temporal { var: *id, check }))
     }
 
-    fn previous_attr(
+    fn previous_field(
         &self,
         scope: &Scope<'_>,
         target: &str,
         field: &str,
         span: &Span,
-    ) -> Result<Typed> {
+    ) -> Result<(VarId, &super::FieldInfo)> {
         let Some(Binding::Var { id, ty, .. }) = scope.names.get(target) else {
             return Err(LangError::Type {
                 span: span.clone(),
@@ -746,18 +774,32 @@ impl<'e> Resolver<'e> {
                 span: span.clone(),
                 message: format!("type '{ty}' has no field '{field}'"),
             })?;
-        if info.optional {
+        Ok((*id, info))
+    }
+
+    fn previous_attr(
+        &self,
+        scope: &Scope<'_>,
+        target: &str,
+        field: &str,
+        span: &Span,
+    ) -> Result<Typed> {
+        let (id, info) = self.previous_field(scope, target, field, span)?;
+        if info.optional
+            && scope.require_presence
+            && !scope.previous_present.contains(&(id, field.to_owned()))
+        {
             return Err(LangError::Type {
                 span: span.clone(),
                 message: format!(
-                    "optional previous.{target}.{field} requires a previous-field presence check"
+                    "optional previous.{target}.{field} requires an explicit has(previous.{target}.{field}) in 'when' or to the left of 'and'"
                 ),
             });
         }
         Ok(Typed::term(
             info.ty.clone(),
             RTerm::PreviousAttr {
-                var: *id,
+                var: id,
                 field: field.into(),
             },
         ))
