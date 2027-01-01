@@ -1031,9 +1031,8 @@ fn binding_decision(
 /// checker enforces it at compile time). A filter that does not is an error here, never a silent
 /// `false`.
 ///
-/// Arithmetic is exact over `i64`: an overflowing `+`, `-` or scalar `*` is
-/// [`RunnerError::Filter`] ([`FilterError::IntegerOverflow`]), never a panic, a wrap or a guessed
-/// truth value.
+/// Return [`RunnerError::Filter`] ([`FilterError::IntegerOverflow`]) only
+/// when checked arithmetic leaves the filter undecided for this entity.
 pub fn eval_attr_filter(
     env: &TypeEnv,
     expr: &Expr,

@@ -151,9 +151,8 @@ fn overflow_detail(e: &rusqlite::Error) -> Option<String> {
     })
 }
 
-/// The `ERROR` verdict for a rule whose evaluation needed an out-of-range intermediate result.
-/// `siv` evaluates arithmetic exactly over `i64`; when that is impossible the verdict is unknown,
-/// and an unknown verdict is `ERROR`, never `PASS`/`FAIL`.
+/// Report overflow only when the retry cannot determine a required result.
+/// A decisive witness or counterexample can make the overflowing row irrelevant.
 fn overflow_verdict(rule: &MergedRule, detail: &str) -> BackendVerdict {
     let backend_id = format!("declarative:{}", rule.name);
     BackendVerdict {
@@ -183,8 +182,9 @@ fn overflow_verdict(rule: &MergedRule, detail: &str) -> BackendVerdict {
 /// Evaluates a formal `.siv` rule directly over the projected SQLite `TEMP` tables
 /// (ADR-005 Declarative Back-end — L2-exact by construction).
 ///
-/// `Int` arithmetic is exact over `i64`: if any `+`, `-`, scalar `*` or `sum` needs a value
-/// outside `i64`, the verdict is `ERROR` (`ErrorKind::IntegerOverflow`), never `PASS`/`FAIL`.
+/// Arithmetic is checked over `i64`. On overflow, retry with three-valued
+/// predicates. Only an unresolved required decision yields
+/// `ErrorKind::IntegerOverflow` (ADR-005 amendment 8, ADR-010 amendment 6).
 pub fn eval_declarative_rule(
     conn: &Connection,
     model: &MergedModel,
