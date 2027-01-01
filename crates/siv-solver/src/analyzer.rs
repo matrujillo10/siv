@@ -524,13 +524,26 @@ fn analyze(
     if check_redundancy && !has_conflicts && encoded_rules.len() >= 2 {
         // Share closed formulas within this sweep. Keep :named labels on the
         // individual assertions so the unsat core still identifies each rule.
-        for (idx, (_, _, expr)) in encoded_rules.iter().enumerate() {
+        // A project can tolerate existing violations of a baseline-eligible
+        // rule. It cannot justify removing another obligation, such as a
+        // temporal ratchet. Keep it as a candidate, and in all consistency
+        // checks above. This depends only on the author's declaration.
+        let mut premises = Vec::new();
+        for (idx, (name, rule, expr)) in encoded_rules.iter().enumerate() {
             z3.send(&format!("(define-fun siv_sweep_{idx} () Bool {expr})"))?;
+            if !model
+                .env
+                .rules
+                .get(rule)
+                .is_some_and(|sig| sig.allow_baseline)
+            {
+                premises.push((idx, name));
+            }
         }
         for i in 0..encoded_rules.len() {
             let start = enabled.then(Instant::now);
             z3.push()?;
-            for (j, (name, _, _)) in encoded_rules.iter().enumerate() {
+            for &(j, name) in &premises {
                 if j != i {
                     z3.send(&format!("(assert (! siv_sweep_{j} :named {name}))"))?;
                 }
