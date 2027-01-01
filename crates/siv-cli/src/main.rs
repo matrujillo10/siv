@@ -1433,22 +1433,18 @@ fn print_l2_ruleset_report(report: &L2Report, format: OutputFormat) {
             for b in &report.backends {
                 let tag = if b.certified { "PASS" } else { "FAIL" };
                 println!(
-                    "  [backend {tag}] {} (rule={}, tier={}, scenarios={}/{}, diff_worlds={}, FP={}, FN={}, ERR={})",
+                    "  [backend {tag}] {} (rule={}, tier={}, scenarios={}/{}, FP={}, FN={}, ERR={})",
                     b.backend_id,
                     b.rule,
                     b.tier,
                     b.scenarios_run.saturating_sub(b.scenarios_failed),
                     b.scenarios_run,
-                    b.differential_worlds_tested,
                     b.false_positives,
                     b.false_negatives,
                     b.technical_errors
                 );
-                if b.tier == siv_ir::verdict::L2Tier::Uncertified
-                    && b.scenarios_run == 0
-                    && b.differential_worlds_tested == 0
-                {
-                    println!("    [NO_EVIDENCE] no applicable scenarios or differential worlds");
+                if b.tier == siv_ir::verdict::L2Tier::Uncertified && b.scenarios_run == 0 {
+                    println!("    [NO_EVIDENCE] no applicable scenarios");
                 }
                 if b.scenarios_skipped > 0 {
                     println!(

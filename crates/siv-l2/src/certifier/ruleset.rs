@@ -535,8 +535,7 @@ pub(super) fn certify_single_backend(
         L2Tier::Uncertified
     };
 
-    let certified = tier != L2Tier::Uncertified
-        && tally.certified(lb.manifest.regime, lb.manifest.error_direction);
+    let certified = tier != L2Tier::Uncertified && tally.certified();
 
     Ok(BackendL2Summary {
         backend_id: lb.manifest.id.clone(),

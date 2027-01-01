@@ -5,7 +5,7 @@
 
 ## Context
 
-A single invariant in `siv` may be backed by zero, one, or multiple Back-ends across different verification regimes (`exact_static`, `soundy_static`, `dynamic`, `live`). The `Verdict Aggregator` must consolidate per-Back-end results into an unambiguous invariant status, distinguish intentional skips from missing test coverage, surface technical check failures cleanly for debugging, and flag disagreements between regimes.
+The built-in evaluator supplies a declarative rule’s verdict. An opaque invariant can have zero, one or several executable backends. The Verdict Aggregator consolidates their results, reports missing evidence and surfaces technical failures. The dynamic and live regimes described below are reserved for future probes.
 
 ## Decision
 
@@ -27,7 +27,7 @@ Given all Back-end statuses for an invariant:
 4. Else if the invariant has **zero Back-ends configured** → reported as **`NO_EVIDENCE`** in the Guarantee Report (non-blocking by default, **blocking** for active `opaque` rules, see Amendment 2).
 5. Else at least one **`PASS`** (with any remaining Back-ends `PASS` or `SKIPPED`) → invariant verdict is **`PASS`**, while the Guarantee Report explicitly records which regimes ran and which were `SKIPPED`.
 
-### 3. Cross-Regime Disagreement Detection
+### 3. Cross-Regime Disagreement Detection (future probes)
 
 Whenever two Back-ends of different regimes run on the same invariant in the same run and disagree, the Aggregator preserves the fail-closed **`FAIL`** verdict and emits an explicit disagreement record:
 - **`static = PASS` & `dynamic = FAIL`:** flagged as `static_blind_spot` (direct signal of a static false negative or agent reward hacking, actionable as a new L2 `mutant` case).

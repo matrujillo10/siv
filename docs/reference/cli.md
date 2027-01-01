@@ -54,6 +54,8 @@ Use a source build from this checkout. Migrate scripts from `siv verify` to
 `siv check` and from `siv test-l2` to `siv certify`. Both old spellings are
 retired. `check` analyzes the rules themselves. Use `run` to evaluate a
 project’s facts and `test` for quick feedback without changing certificates.
+The human summary of `check` now labels the exception count `exceptions_checked=`.
+Use `--format json` for automation.
 From the repository root, run the following commands with Z3 installed.
 
 ```bash
@@ -81,12 +83,15 @@ coverage and determinism checks with either command.
   and runs shared cases that name it or say `expect pass`.
 - Write ruleset cases in `l2/scenarios/*.siv`. Name every expected failure,
   e.g. `expect { arch.controller_imports: fail }`. Move all cases out of
-  retired directories and remove those directories before testing or
+  `l2/positive/`, `l2/negative/` and `l2/mutants/`. Keep each regression,
+  including mutants. Replace bare `expect fail` with the named failures and
+  remove the retired directories before testing or
   certifying. See the [scenario syntax](../spec/siv-language.md).
 - `certify` accepts no rule selector. Its JSON uses `certified`.
   The consumer selected by `--project` supplies solver scope and per-query
   timeout, and stores opaque backend artifacts under `.siv/cache/l2/`.
-  Changing an expectation invalidates the previous tier. Re-run certification
+  Previous certificate formats are invalid. Changing an expectation
+  invalidates the previous tier. Re-run certification
   in each consumer that needs it.
 - The positional path selects the package. If omitted, both commands use
   the project root. Neither command evaluates the consumer's source files.
@@ -279,7 +284,7 @@ The last two commands preserve the manual inventory. Re-ingesting the same extra
 
 Use a source build that includes `siv govern`. The packaged 0.1.1 CLI predates governance. Before comparing revisions, update the [extractor manifests](extractor-contract.md) on both sides.
 
-**Upgrade order for governed projects.** If an executable `backend.toml` targets a declarative rule, remove the extra manifest or move the distinct check to its own opaque rule first. Review and merge that migration under the previous SIV version, including any required approvals. Upgrade the binary once the protected base also meets the new contract. The new loader rejects a retired target on either side of the comparison. Re-certify any opaque replacements with passing and failing scenarios.
+**Upgrade order for governed projects.** If an executable `backend.toml` targets a declarative rule, remove the extra manifest or move the distinct check to its own opaque rule first. Remove the retired `error_direction` field. Every backend must satisfy both passing and failing expectations. Review and merge the manifest migration under the previous SIV version, including any required approvals. Upgrade the binary once the protected base also meets the new contract. The new loader rejects retired manifests on either side of the comparison. Re-certify opaque replacements with passing and failing scenarios.
 
 `siv init` creates the project policy in `siv/governance.siv`. In a Git checkout, run `siv govern --against origin/main` to see which changes require approval. Both verifiers inspect the same candidate code. Use `siv run --govern` to include this check in local validation. Ordinary `siv run` skips governance.
 

@@ -1561,6 +1561,34 @@ fn cli_opaque_rule_without_backend_is_blocking_no_evidence() {
 }
 
 #[test]
+fn opaque_backend_cannot_opt_out_of_scenario_expectations() {
+    let tmp = std::env::temp_dir().join(format!("siv_backend_direction_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    let proj = tmp.join("project");
+    write_opaque_pkg(&pkg);
+    let backend = pkg.join("backends/min-checker");
+    std::fs::create_dir_all(&backend).unwrap();
+    write_project(&proj, &pkg, "opq-pkg", "use opq_pkg.min_val");
+    let manifest =
+        backend_toml("min-checker", "opq_pkg.min_val").replace("exact_static", "soundy_static");
+    for direction in ["fn", "fp"] {
+        std::fs::write(
+            backend.join("backend.toml"),
+            format!("{manifest}error_direction = '{direction}'\n"),
+        )
+        .unwrap();
+        let (code, out) = certify(&proj, &pkg);
+        assert_eq!(code, Some(3), "{out}");
+        for expected in ["error_direction", "backend.toml", "match every scenario"] {
+            assert!(out.contains(expected), "{out}");
+        }
+        assert!(artifact_files(&proj).is_empty());
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios() {
     if !require_z3() {
         return;
@@ -1593,6 +1621,11 @@ fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios()
     assert_eq!(code, Some(1), "{out}");
     assert!(
         out.contains("NO_EVIDENCE") && out.contains("scenarios=0/0"),
+        "{out}"
+    );
+    assert!(out.contains("no applicable scenarios"), "{out}");
+    assert!(
+        !out.contains("diff_worlds") && !out.contains("differential worlds"),
         "{out}"
     );
     assert!(artifact_files(&proj).is_empty());

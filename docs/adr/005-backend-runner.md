@@ -5,9 +5,9 @@
 
 ## Context
 
-In `siv`, a Rule separates its **Front-end** (formal `.siv` invariant or `opaque` declaration) from one or more **Back-ends** (the verifiers that evaluate extracted facts/events and emit binary verdicts). Because Back-ends operate exclusively on **Binder-projected Metamodel facts**—never reading repository files directly and independent of any project's source language—their execution contract can be strictly portable, deterministic, and isolated.
+Declarative rules run on the built-in SQLite evaluator. Opaque rules can use one or more executable backends. Backends consume Binder-projected Metamodel facts independently of the project’s source language.
 
-Verification `regime` (`exact_static`, `soundy_static`, `dynamic`, `live`) and `blind_spots` are declared per Back-end (in `backend.toml`), since a single Front-end may have multiple Back-ends with different strengths and cadences.
+Executable backends declare a verification `regime` (`exact_static` or `soundy_static`) and `blind_spots` in `backend.toml`. Dynamic and live observations remain future work.
 
 ## Rule execution
 
@@ -24,7 +24,11 @@ between its SQL and SMT implementations during certification.
 
 To migrate, remove the extra manifest. If a separate check serves a distinct
 purpose, give it an opaque rule with its own qualified name and scenario
-expectations. Future dynamic evidence is a separate design question.
+expectations. Remove `error_direction` from existing manifests. This key belonged
+to the retired differential comparison. The loader rejects it because either a
+missed violation or an unexpected violation on an authored scenario must block
+certification, even for `soundy_static`. Future dynamic evidence is a separate
+design question.
 
 ## Decision
 

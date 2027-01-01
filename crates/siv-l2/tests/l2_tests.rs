@@ -274,7 +274,6 @@ fn wasm_sandbox_enforces_timeout_and_blocks_filesystem() {
         },
         regime: Regime::ExactStatic,
         blind_spots: vec![],
-        error_direction: None,
         timeout_ms: 150,
         memory_limit_mb: None,
     };
@@ -320,7 +319,6 @@ fn wasm_sandbox_enforces_timeout_and_blocks_filesystem() {
         },
         regime: Regime::ExactStatic,
         blind_spots: vec![],
-        error_direction: None,
         timeout_ms: 2000,
         memory_limit_mb: None,
     };
@@ -367,7 +365,6 @@ fn wasm_sandbox_enforces_timeout_and_blocks_filesystem() {
         },
         regime: Regime::ExactStatic,
         blind_spots: vec![],
-        error_direction: None,
         timeout_ms: 2000,
         memory_limit_mb: None,
     };
@@ -402,7 +399,6 @@ fn formal_subprocess_backend_returns_trace_and_enforces_timeout() {
         },
         regime: Regime::ExactStatic,
         blind_spots: vec![],
-        error_direction: None,
         timeout_ms: 2000,
         memory_limit_mb: None,
     };
@@ -424,7 +420,6 @@ fn formal_subprocess_backend_returns_trace_and_enforces_timeout() {
         },
         regime: Regime::ExactStatic,
         blind_spots: vec![],
-        error_direction: None,
         timeout_ms: 100,
         memory_limit_mb: None,
     };

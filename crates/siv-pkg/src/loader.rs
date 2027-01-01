@@ -1478,6 +1478,13 @@ fn check_extractor_options(path: &Path, extractor: &str, options: &toml::Value) 
 
 /// `backend.toml`: rejects the `dynamic` / `live` regimes (Dynamic Probes are v2).
 fn reject_unsupported_backend_keys(path: &Path, table: &toml::Table) -> Result<()> {
+    if table.contains_key("error_direction") {
+        return Err(unsupported_in_v1(
+            path,
+            "`error_direction`",
+            "remove this key. Opaque backends must match every scenario expectation, including in the `soundy_static` regime",
+        ));
+    }
     if let Some(regime @ ("dynamic" | "live")) = table.get("regime").and_then(toml::Value::as_str) {
         return Err(unsupported_in_v1(
             path,

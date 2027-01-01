@@ -612,7 +612,6 @@ mod tests {
             },
             regime: Regime::ExactStatic,
             blind_spots: Vec::new(),
-            error_direction: None,
             timeout_ms: 1000,
             memory_limit_mb: None,
         }
