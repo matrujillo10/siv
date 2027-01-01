@@ -42,8 +42,11 @@ remaining debt. `siv check --strict` would escalate the redundancy warning.
 | 10 | 13 with the original entry still present | BASELINED | FAIL | Block |
 | 10 | 10 after pruning | PASS | PASS | Accept |
 
-`freeze --allow-grow` cannot raise the existing ceiling to 16. A new
-function at 11 has no recorded permission. Deleting the recorded function
+`freeze --allow-grow` cannot raise the existing ceiling to 16. Even an
+explicit fingerprint exception for `code.limit` at 16 leaves the original
+ceiling intact and `code.progress` still blocks the regression.
+
+A new function at 11 has no recorded permission. Deleting the recorded function
 leaves a stale entry, just like improving it to 10. The driver checks
 both the default failure and the explicit `--allow-stale` result for
 resolved debt. It then simulates a project that retained the stale file

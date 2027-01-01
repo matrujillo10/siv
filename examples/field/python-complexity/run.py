@@ -84,6 +84,7 @@ def exercise(project, starlette):
         if progress == "FAIL" and [f["entity_id"] for f in by_rule["code.progress"]["findings"]] != [subject]:
             raise AssertionError(by_rule["code.progress"])
         print(f"{label}: limit={limit} progress={progress} stale={stale}", flush=True)
+        return report
 
     check("recorded", "BASELINED", score=15)
     if starlette:
@@ -105,6 +106,20 @@ def exercise(project, starlette):
     siv("baseline", "freeze", "--rule", "code.limit", "--allow-grow")
     if baseline.read_bytes() != frozen:
         raise AssertionError("an overrun advanced the recorded ceiling")
+
+    # The candidate still scores 16. A waiver on the ordinary limit cannot
+    # authorize the increase or rewrite the recorded value.
+    exception = project / "siv/exceptions.siv"
+    exception.write_text(
+        'exceptions budget {\n'
+        f'  except known on code.limit fingerprint "{entry["fingerprint"]}" '
+        'because "Allow the legacy route to exceed its ceiling"\n'
+        '}\n'
+    )
+    report = check("ordinary exception at 16", "PASS", "FAIL")
+    if report["exempted_violations"] != 1 or baseline.read_bytes() != frozen:
+        raise AssertionError("the waiver must match once and preserve the original ceiling")
+    exception.unlink()
 
     path.write_text(source(13))
     git(project, "add", "src")
