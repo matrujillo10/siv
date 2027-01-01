@@ -188,6 +188,9 @@ class BuildTest(unittest.TestCase):
                 self.assertIn(f'id="{anchor}"', guide.read_text())
         short = (docs / "language.html").read_text()
         apply = (docs / "apply-a-rule.html").read_text()
+        commands = html.unescape(re.sub(r"</?span[^>]*>", "", apply))
+        self.assertIn('export PATH="$PWD/target/debug:$PATH"\ncd examples/python-layers', commands)
+        self.assertIn("Z3", apply)
         cli = (docs / "cli.html").read_text()
         baselines = (docs / "baselines.html").read_text()
         for page, dest in ((apply, "cli"), (cli, "baselines"), (baselines, "rules-code")):
@@ -350,6 +353,8 @@ class BuildTest(unittest.TestCase):
         examples = (self.dist / "examples/index.html").read_text()
         self.assertIn("examples/governance/compare.py", examples)
         self.assertIn("packaged SIV 0.1.1", examples)
+        self.assertIn("./target/debug/siv --project examples/python-layers run",
+                      re.sub(r"</?span[^>]*>", "", examples))
         self.assertIn("00b169201fac10c0a8cfafe3546e4729f9a58c81/examples/python-layers", examples)
         self.assertIn(("blob", ".github/workflows/ci.yml"), links)
         for kind, path in links:

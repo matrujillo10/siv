@@ -16,22 +16,28 @@ Synthetic adapter fixtures: [`fixtures/README.md`](fixtures/README.md).
 
 ## `siv_extractor.py`
 
+For a single snapshot, this handler inventories the files selected by the host.
+Declare `entity File { path: String }` in the `demo` metamodel. Save the script beside
+`siv_extractor.py` and try either stdin payload below.
+
 ```python
 import sys
 from siv_extractor import ExtractionError, run_extractor
 
 def handle_file(ctx, abs_path, rel_path):
-    with open(abs_path, encoding="utf-8") as fh:
-        ...                                   # parse with a REAL parser
-    if cannot_parse:
-        raise ExtractionError("unsupported construct", file=rel_path, line=12)
-    ctx.entity(id="...", type="demo.Thing", attrs={"n": ctx.options.get("n", 1)},
+    if ctx.options:
+        raise ExtractionError("Inventory accepts no options", file=rel_path)
+    ctx.entity(id=f"file:{rel_path}", type="demo.File", attrs={"path": rel_path},
                source_file=rel_path, line=1)
-    ctx.relation(name="demo.Thing.uses", from_id="a", to_id=["b", "c"], source_file=rel_path, line=1)
 
 if __name__ == "__main__":
-    sys.exit(run_extractor(handle_file))      # the exit code matters: do not drop it
+    sys.exit(run_extractor(handle_file))
 ```
+
+`read_payload` reads an ordinary input. `run_extractor` emits a header before
+the facts. A temporal producer needs the [paired protocol](../../docs/reference/extractor-contract.md#temporal-inputs)
+to read both file lists and label each output row with its snapshot. Omit the
+ordinary header in that protocol.
 
 ### Extractor stdin payload v1
 
