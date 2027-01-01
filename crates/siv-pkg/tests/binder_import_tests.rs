@@ -180,6 +180,44 @@ fn diamond_of_same_preset_imported_from_two_sub_binders() {
     assert_eq!(project.resolved_binder.bindings.len(), 1);
     assert_eq!(count(&names(&project), "shared.tables"), 1);
 
+    // The project can disambiguate the imported selector without editing the preset.
+    write(
+        &root,
+        "siv/ingest/legacy.siv",
+        "metamodel pg { entity Table { v: Int } }",
+    );
+    assert!(
+        load_project(&root)
+            .unwrap_err()
+            .to_string()
+            .contains("ambiguous")
+    );
+    for alias in ["legacy", "manual"] {
+        write(
+            &root,
+            "siv/runtime.toml",
+            &format!("[binding_sources]\n'pg.Table'='{alias}'\n"),
+        );
+        let loaded = load_project(&root).unwrap();
+        assert_eq!(loaded.binding_sources.entities["pg.Table"].alias, alias);
+    }
+    for bad in [
+        "'pg.Table'='absent'",
+        "'pg.Table'='manual'\n'pg.Bad'='legacy'",
+    ] {
+        write(
+            &root,
+            "siv/runtime.toml",
+            &format!("[binding_sources]\n{bad}\n"),
+        );
+        assert!(
+            load_project(&root)
+                .unwrap_err()
+                .to_string()
+                .contains("runtime.toml")
+        );
+    }
+
     let _ = fs::remove_dir_all(&root);
 }
 

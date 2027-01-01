@@ -513,6 +513,11 @@ pub fn graph(
                 pending.insert(source.clone());
             }
         }
+        for selector in &sources {
+            if let Some(alias) = p.runtime.binding_sources.get(selector) {
+                edges.insert(format!("binding:producer:{selector}"), hash(alias));
+            }
+        }
         for ty in scope.types() {
             let attrs = scope
                 .attrs_of(ty)
