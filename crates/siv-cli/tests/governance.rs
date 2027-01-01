@@ -1251,3 +1251,43 @@ fn migrating_an_unresolvable_base_producer_is_inconclusive() {
         "{report}"
     );
 }
+
+#[test]
+fn unclassified_gate_follows_the_producer_across_pins_and_qualification() {
+    let r = Repo::new("gate-source");
+    for id in ["api", "other"] {
+        r.file(
+            &format!("siv/ingest/{id}.siv"),
+            "metamodel raw { entity Node {} }",
+        );
+    }
+    r.file(
+        "siv/binder.siv",
+        "binder p { unclassified raw.Node => fail }",
+    );
+    r.file("siv/runtime.toml", "[binding_sources]\n'raw.Node'='api'\n");
+    r.commit();
+    r.file(
+        "siv/runtime.toml",
+        "[binding_sources]\n'raw.Node'='other'\n",
+    );
+    let v = r.evaluate();
+    assert_eq!(v["status"], "PENDING_APPROVAL", "{v}");
+    let request = &v["requests"][0];
+    assert_eq!(request["operation"], "project_settings", "{v}");
+    let change = &request["change"]["unclassified:raw.Node"];
+    assert_eq!(change["source"]["extractor_id"], "api");
+    assert_eq!(change["candidate_selector_source"]["extractor_id"], "other");
+    assert!(change["after"].is_null());
+    r.file("siv/runtime.toml", "");
+    r.file(
+        "siv/binder.siv",
+        "binder p { unclassified api.raw.Node => fail }",
+    );
+    assert_eq!(r.evaluate()["requests"], json!([]));
+    r.file(
+        "siv/binder.siv",
+        "binder p { unclassified api.raw.Node => warn }",
+    );
+    assert_eq!(r.evaluate()["requests"][0]["operation"], "project_settings");
+}

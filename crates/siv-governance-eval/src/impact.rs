@@ -101,16 +101,26 @@ pub fn gate_changes(a: &LoadedProject, b: &LoadedProject) -> Value {
         UnclassifiedPolicy::Warn => 1,
         UnclassifiedPolicy::Allow => 0,
     };
+    // Resolution covers every gate, including pins on a preset's unqualified
+    // selector. Compare the same producer identity that projection uses. A
+    // spelling change alone does not relax a gate.
     for gate in &a.resolved_binder.unclassified_policies {
-        let next = b
-            .resolved_binder
-            .unclassified_policies
-            .iter()
-            .find(|g| g.source_type == gate.source_type);
+        let source = &a.binding_sources.entities[&gate.source_type];
+        let next = b.resolved_binder.unclassified_policies.iter().find(|g| {
+            let candidate = &b.binding_sources.entities[&g.source_type];
+            candidate.extractor_id == source.extractor_id
+                && candidate.manual == source.manual
+                && candidate.name == source.name
+        });
         if next.is_none_or(|g| rank(&g.policy) < rank(&gate.policy)) {
             out.insert(
                 format!("unclassified:{}", gate.source_type),
-                json!([gate.policy, next.map(|g| g.policy)]),
+                json!({
+                    "source": source,
+                    "before": gate.policy,
+                    "after": next.map(|g| g.policy),
+                    "candidate_selector_source": b.binding_sources.entities.get(&gate.source_type),
+                }),
             );
         }
     }
