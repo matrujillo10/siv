@@ -817,9 +817,15 @@ fn bad_schema_cannot_hide_an_active_extractor() {
         "extractor/schema.siv",
         "metamodel raw { entity Other { name: String } }",
     );
-    let v = r.evaluate();
-    assert_eq!(v["complete"], false, "{v}");
-    assert!(v["diagnostics"].to_string().contains("raw.Thing"), "{v}");
+    let v = r.cli(&["govern", "evaluate", "--against", "HEAD"], 3);
+    assert_eq!(v["status"], "ERROR", "{v}");
+    for detail in [
+        "binder.siv",
+        "unknown entity source 'raw.Thing'",
+        "raw.Other",
+    ] {
+        assert!(v["error"].as_str().unwrap().contains(detail), "{v}");
+    }
 }
 
 #[test]
