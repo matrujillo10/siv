@@ -64,6 +64,12 @@ Run JSON now uses schema version 3. Check `status` before reading the report. Bo
 
 For `run --govern`, the outer `status` remains the governance decision. The candidate run is under `validation`. If governance fails before it can produce an evaluation, the outer status is `ERROR` and the run abort is under `validation`. A missing comparison revision produces `INCONCLUSIVE` and exit 2. A candidate extractor crash preserves the extractor alias, phase and exit 3. An aborted candidate has no verdict, so the governance field `validation_exit_code` stays null. The live run reports the error under `validation.exit_code` and in its combined exit code. Saved governance evaluation files keep their own schema and authorization policy.
 
+### Evidence for global findings
+
+For a failed global comparison such as `assert sum(i.cost for i: Item) <= 40`, the message includes the observed values. The JSON finding includes `evidence.comparison` with `left`, `operator`, `right` and `expected`. The expected truth value is false for a forbidden comparison. SQL returns both integer values from the same evaluation. Compound conditions do not trigger extra queries to obtain missing operands.
+
+For a failed top-level `acyclic` assertion, `evidence.cycles[]` contains the relation and a complete closed list of node IDs, even when the displayed cycle is abbreviated. SIV selects the first node of the witness with a path and a positive line number for the physical location in SARIF. If none has a location, SARIF keeps a logical location. Global identity stays `__system__` with an empty tuple. Measurements, paths and witness IDs are excluded from the violation fingerprint.
+
 ### Exception usage
 
 SIV checks each exception against raw violations. Suppose a predicate covers A and B, and a fingerprint also covers A. The predicate matches two violations, the fingerprint matches one and the total is two. A second backend reporting the same fingerprint leaves the counts unchanged.

@@ -1346,6 +1346,7 @@ mod tests {
 
     fn finding(entity: &str, tuple: &[&str]) -> Finding {
         Finding {
+            evidence: Default::default(),
             rule: "r".into(),
             entity_id: entity.into(),
             tuple: tuple.iter().map(|s| s.to_string()).collect(),

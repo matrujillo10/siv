@@ -110,6 +110,10 @@ fn acyclic_on_a_big_ring_fails_with_a_deterministic_cycle_witness() {
     assert_eq!(r.verdict.findings.len(), 1);
     let msg = &r.verdict.findings[0].message;
     assert!(msg.starts_with("S (violating entity: __system__)"), "{msg}");
+    let cycle = &r.verdict.findings[0].evidence.cycles[0];
+    assert_eq!(cycle.nodes.len(), n + 1);
+    assert_eq!(cycle.nodes.first(), cycle.nodes.last());
+    assert_eq!(cycle.nodes[n - 1], "n009999");
     // The witness starts at the smallest cyclic node and (being a 10k-node ring) is elided.
     assert!(
         msg.contains("[cycle in 'M.Node.calls': n000000 -> n000001 -> n000002"),
@@ -122,6 +126,68 @@ fn acyclic_on_a_big_ring_fails_with_a_deterministic_cycle_witness() {
         again.verdict.findings[0].message, *msg,
         "witness is deterministic"
     );
+}
+
+#[test]
+fn global_cycles_use_the_first_locatable_witness_member_without_changing_identity() {
+    use siv_runner::baseline::violation_ids;
+    let mut f = String::new();
+    for id in ["b", "a"] {
+        node(&mut f, "Node", id, 1);
+    }
+    edge(&mut f, "b", "a");
+    edge(&mut f, "a", "b");
+    let f = f
+        .replacen(
+            r#""source_file":"g","line":1"#,
+            r#""source_file":"b.py","line":27"#,
+            1,
+        )
+        .replacen(
+            r#""source_file":"g","line":1"#,
+            r#""source_file":"a.py","line":0"#,
+            1,
+        );
+    let result = run("assert acyclic(calls)", &f);
+    let finding = &result.verdict.findings[0];
+    assert_eq!((finding.source_file.as_str(), finding.line), ("b.py", 27));
+    assert_eq!(finding.entity_id, "__system__");
+    assert!(violation_ids(finding).is_empty());
+    let cycle = &finding.evidence.cycles[0];
+    assert_eq!(cycle.nodes, ["a", "b", "a"]);
+    assert_eq!(cycle.relation, "M.Node.calls");
+
+    let located = run(
+        "assert acyclic(calls)",
+        &f.replace(r#""line":0"#, r#""line":3"#),
+    );
+    let first = &located.verdict.findings[0];
+    assert_eq!((first.source_file.as_str(), first.line), ("a.py", 3));
+    assert_eq!(first.evidence, finding.evidence);
+    assert_eq!(violation_ids(first), violation_ids(finding));
+
+    let unknown = run(
+        "assert acyclic(calls)",
+        &f.replace(r#""line":27"#, r#""line":0"#),
+    );
+    let missing = &unknown.verdict.findings[0];
+    assert_eq!((missing.source_file.as_str(), missing.line), ("", 0));
+    assert_eq!(missing.evidence, finding.evidence);
+}
+
+#[test]
+fn per_entity_self_reach_does_not_borrow_an_unrelated_global_cycle() {
+    let mut f = String::new();
+    for id in ["b", "a"] {
+        node(&mut f, "Node", id, 1);
+        edge(&mut f, id, id);
+    }
+    let result = run("for n: Node forbid n.reaches(n, via: calls)", &f);
+    assert_eq!(result.verdict.findings.len(), 2);
+    for finding in &result.verdict.findings {
+        assert!(finding.evidence.cycles.is_empty());
+        assert!(!finding.message.contains("cycle in"));
+    }
 }
 
 #[test]
@@ -429,4 +495,38 @@ fn rels_indexes_serve_both_directions_of_a_relation_driven_join() {
         rev.contains("idx_mm_rels_rev") && !rev.contains("SCAN r"),
         "{rev}"
     );
+}
+
+#[test]
+fn global_comparisons_explain_the_decisive_values_only() {
+    let mut f = String::new();
+    node(&mut f, "Node", "a", 17);
+    node(&mut f, "Node", "b", 25);
+    for (rule, op, expected) in [
+        ("assert sum(n.w for n: Node) <= 40", "<=", true),
+        ("forbid sum(n.w for n: Node) > 40", ">", false),
+    ] {
+        let v = run(rule, &f).verdict;
+        assert_eq!(v.status, VerdictStatus::Fail);
+        let finding = &v.findings[0];
+        assert!(
+            finding
+                .message
+                .contains(&format!("observed 42 {op} 40, expected {expected}"))
+        );
+        assert_eq!(finding.entity_id, "__system__");
+        assert!(finding.tuple.is_empty());
+        let j = serde_json::to_value(finding).unwrap();
+        assert_eq!(
+            j["evidence"]["comparison"],
+            serde_json::json!({
+                "left": 42, "operator": op, "right": 40, "expected": expected,
+            })
+        );
+    }
+    let v = run("assert count(n: Node) == 2 and count(n: Node) == 3", &f).verdict;
+    assert_eq!(v.status, VerdictStatus::Fail);
+    assert!(v.findings[0].evidence.is_empty());
+    let v = run("assert 1 > count(n: Node)", &f).verdict;
+    assert_eq!(v.findings[0].evidence.comparison.as_ref().unwrap().right, 2);
 }
