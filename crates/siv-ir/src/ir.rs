@@ -77,6 +77,10 @@ pub enum CoreFormula {
         var: String,
         check: TemporalCheck,
     },
+    HasPrevious {
+        var: String,
+        field: String,
+    },
     Has {
         var: String,
         field: String,

@@ -1067,6 +1067,17 @@ impl<'a> SqlCtx<'a> {
                     "EXISTS (SELECT 1 FROM {schema}mm_temporal_pairs {alias} WHERE {alias}.{key} = {col}{changed})"
                 ))
             }
+            CoreFormula::HasPrevious { var, field } => {
+                let value = self.lower_term(
+                    &CoreTerm::PreviousAttr {
+                        var: var.clone(),
+                        field: field.clone(),
+                    },
+                    var_cols,
+                    var_types,
+                )?;
+                Ok(format!("({value} IS NOT NULL)"))
+            }
             CoreFormula::Has { var, field } => {
                 let col = var_cols.get(var).ok_or_else(|| {
                     RunnerError::Lowering(format!("unbound variable '{var}' in has()"))

@@ -600,6 +600,7 @@ pub fn collect_formula_strings(f: &CoreFormula, out: &mut Vec<String>) {
         | CoreFormula::Rel { .. }
         | CoreFormula::Reaches { .. }
         | CoreFormula::Temporal { .. }
+        | CoreFormula::HasPrevious { .. }
         | CoreFormula::Has { .. } => {}
         CoreFormula::Not(a) => collect_formula_strings(a, out),
         CoreFormula::And(v) | CoreFormula::Or(v) => {

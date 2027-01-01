@@ -330,6 +330,10 @@ impl Lowerer<'_> {
                 var: names.get(*var)?,
                 check: *check,
             },
+            RFormula::HasPrevious { var, field } => CoreFormula::HasPrevious {
+                var: names.get(*var)?,
+                field: field.clone(),
+            },
             RFormula::Has { var, field } => CoreFormula::Has {
                 var: names.get(*var)?,
                 field: field.clone(),

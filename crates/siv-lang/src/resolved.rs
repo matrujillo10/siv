@@ -70,6 +70,10 @@ pub enum RFormula {
         var: VarId,
         check: siv_ir::ir::TemporalCheck,
     },
+    HasPrevious {
+        var: VarId,
+        field: String,
+    },
     Has {
         var: VarId,
         field: String,
