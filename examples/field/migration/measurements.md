@@ -1,10 +1,10 @@
 # What it cost to migrate 45 checks
 
-A team had a working gate for a large Python and TypeScript product. It
-trialled SIV on the same code, leaving the old gate in charge. The useful
-result was seeing exactly where two implementations of the same supposed
-policy **disagreed**. On a question as basic as whether a deadline was
-configured, a comment could change the old gate's answer.
+A team with a large Python and TypeScript product ran SIV alongside
+its existing gate. The old gate still decided which changes to block.
+Reviewers traced the cases where the two implementations **disagreed**.
+For instance, a comment could convince the old gate that someone had
+configured a deadline.
 
 This is a snapshot of a private pilot. It preserves aggregate measurements.
 The [public gallery](README.md) and [change comparison](changes/README.md)
@@ -28,6 +28,10 @@ exact revisions for independent replay.
   added lines. Even an unchanged verification took seconds. A small edit
   could still trigger a large analysis. A team with one inexpensive,
   reliable lint check may have little to gain by porting it.
+- **Compare the whole workflow.** In [four paired trials](#a-matched-comparison-with-the-existing-gate),
+  the existing gate completed a full check sooner every time. The
+  SIV workflow used less CPU time and peak memory each time. Measure
+  whichever resource limits your team before changing the gate.
 
 ## Repository and adoption cost
 
@@ -54,12 +58,26 @@ Within each revision a path counts once. The extractor table below also
 counts repeated reads by different extractors and a generated rename map.
 The pilot prepared its own comparison inputs.
 
-| Change under review | Files | Added lines |
-|---|---:|---:|
-| Implementation, policies and configuration | 314 | 16,879 |
-| Documentation and guides | 112 | 1,471 |
-| Tests, recorded facts and fixtures | 729 | 34,039 |
-| **Total** | **1,155** | **52,389** |
+| Area | Changed files | Implementation lines | Test and fixture lines | Guide lines | All added lines |
+|---|---:|---:|---:|---:|---:|
+| Extractor packages and shared code | 476 | 9,961 | 26,962 | 465 | 37,388 |
+| Rule packages, including models | 636 | 3,899 | 4,561 | 644 | 9,104 |
+| Project configuration, bindings and approvals | 9 | 982 | 0 | 0 | 982 |
+| Installation, comparison tooling, hooks and CI | 34 | 2,037 | 2,516 | 362 | 4,915 |
+| **Total** | **1,155** | **16,879** | **34,039** | **1,471** | **52,389** |
+
+**Most of the code was in the extractors.** They accounted for 59%
+of the implementation lines and 79% of the tests and fixtures. A team
+considering a first rule should check for a suitable extractor first.
+For example, the [gallery](README.md) needs a project-specific Python
+reader for worker declarations but reuses the SQL package unchanged.
+
+We checked the review inventory against Git's line counts for all 1,155
+changed files. Each file counted in one area and one of three columns.
+The 314 implementation files include configuration, package manifests,
+494 lines of a vendored SDK and a 72-line lockfile. The 729 test and
+fixture files include expected facts. There were 112 guide files.
+These are lines to maintain or review, including generated material.
 
 One line was removed. Reviewers grouped the work into 15 parts. Excluding
 tests and fixtures left 18,351 changed lines. This is the full parallel
@@ -198,8 +216,8 @@ The Python graph dominated one full pass. Its 1,248 inputs formed a single
 scope. In contrast, the per-file Python checks had 2,496 independent scopes.
 The change-complexity extractor saw no eligible changes in this comparison.
 It still read 1,094 inputs. Six unbound kinds accounted for 15,231 raw
-relation facts. These counts describe producer output, not how much code
-the policy proved correct.
+relation facts. The table counts every fact the producers emitted. The
+bindings determine which facts enter the policy model.
 
 The most expensive individual rule checked data loading inside UI rows.
 It took 3.10 s for 2,042 subjects. The next took 1.62 s for 290 tuples.
@@ -304,6 +322,50 @@ changed which functions counted as new. Both gates rejected an average
 complexity of eight against a limit of five. In a separate push simulation,
 the old runner dropped the base and missed the comparison. Preserve the
 base and verify the exact staged tree in a hook.
+
+### A matched comparison with the existing gate
+
+Which gate finished sooner on this particular input? We ran the full
+existing gate and the staged SIV launcher on the same unchanged tree
+and base, four times each. Each used two workers. We alternated which
+one went first. We bypassed SIV's cache on every run to measure full
+work. The old runner used its normal full scope. We did not flush
+filesystem caches or build a fresh machine for each command.
+
+| Round | First | Old wall s | SIV wall s | Old CPU s | SIV CPU s | Old tree MiB | SIV tree MiB |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 1 | Old | 129.72 | 151.75 | 201.01 | 186.72 | 2,793 | 1,048 |
+| 2 | SIV | 140.20 | 143.47 | 216.06 | 180.07 | 2,772 | 1,007 |
+| 3 | Old | 140.38 | 145.17 | 218.50 | 179.99 | 2,818 | 1,044 |
+| 4 | SIV | 130.75 | 139.81 | 204.06 | 175.01 | 2,801 | 1,031 |
+
+With full checks, the existing gate took **135.47 s** at the median and
+SIV took **144.32 s**. Median CPU use was 210.06 and 180.03 CPU seconds,
+respectively. The median of the sampled peaks was 2,797 MiB for
+the old gate and 1,038 MiB for the SIV process tree. Workers can
+consume CPU at the same time, so CPU seconds and elapsed seconds can
+favor different implementations.
+
+Each run returned exit 0. The old gate completed all 45 checks.
+SIV reported 209 passing rules and one baselined rule.
+We checked the findings of each implementation against its own
+recorded report. The gates have different representations of findings
+and different policies in some edge cases. These runs cannot establish
+parity on arbitrary changes.
+
+Wall time includes the launcher and producing a report. The old runner
+used a wrapper that also serialized the computed findings. SIV included
+the JSON profile, logical check and preparation of the staged snapshot.
+CPU seconds sum work across processes. Process-tree RSS uses the sampling
+method described above. Other processes used approximately
+3.9–18.0 CPU seconds per trial. The earlier 175.72 s series invalidated
+and repopulated SIV's cache under a different concurrent load. Its
+timings cannot isolate the cost of cache writes by subtraction.
+
+The comparison describes these complete workflows. It cannot predict
+latency for a smaller pre-commit selection or for other repositories.
+
+### Earlier replay on different revisions
 
 A separate comparison on the four historical pairs used one worker,
 the full old gate and SIV with its cache disabled. Median wall times

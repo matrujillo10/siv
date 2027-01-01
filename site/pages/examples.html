@@ -33,8 +33,9 @@ python3 examples/governance/compare.py ./target/debug/siv
     <p>A team ran SIV alongside its existing gate in a private Python and TypeScript monorepo. The pilot covered 4,669 of 11,549 tracked files in the current tree, plus a comparison revision. Twenty-one extractors supplied 210 active rules.</p>
     <p>The two gates agreed on 523 cases after input repairs, with 17 differences in how they reported the findings. On 82 further probes, they made 13 different decisions. For example, the old gate could read a setting inside a comment as live configuration.</p>
     <dl>
-      <dt>Effort</dt><dd>52,389 added lines, including 34,039 lines of tests and fixtures.</dd>
+      <dt>Effort</dt><dd>52,389 added lines, including 34,039 lines of tests and fixtures. Extractor packages accounted for 59% of implementation lines.</dd>
       <dt>Coverage</dt><dd>The pilot exercised 187 rules in the comparison cases. Separate probes triggered the remaining 23.</dd>
+      <dt>Full checks</dt><dd>Over four paired rounds with two workers, the old gate took a median of 135.47 seconds. SIV took 144.32 seconds with its cache bypassed. Its median sampled peak was 1,038 MiB, compared with 2,797 MiB for the old gate.</dd>
     </dl>
     <p class="links"><a href="repo:examples/field/migration/measurements.md">Timings and limits</a><a href="repo:examples/field/migration/controls.md">All 45 checks</a></p>
   </div>

@@ -15,13 +15,19 @@ to keep the old gate in charge while owners decide what each rule should mean.
 |---|---|
 | 11,549 tracked files | The pilot selected 4,669 distinct current files plus a comparison snapshot. |
 | 45 checks → 210 active rules | 21 extractors supplied 186,539 entities and 261,778 relations. |
-| 52,389 added lines | 34,039 were tests and fixtures. The largest single check became 23 rules. |
+| 52,389 added lines | 34,039 were tests and fixtures. Extractors accounted for 59% of implementation lines. |
+| 135.47 s for the old gate and 144.32 s for SIV | Both ran full checks with two workers. SIV used less CPU time and had a smaller median sampled peak, 1,038 MiB versus 2,797 MiB. |
 | 175.72 s with the SIV cache invalidated | An unchanged run took 9.81 s. Inserting a newline in one Python file took 96.28 s. |
 | 209 passing rules, one baselined | Five known findings remained. Separately, 103 exceptions covered 107 findings. |
 
-The figures above come from one private, frozen pilot. The times are
-medians over three rounds, including the launcher and preparation of
-the staged inputs. See the [method and limitations](measurements.md),
+The figures above come from one private, frozen pilot. The
+[gate comparison](measurements.md#a-matched-comparison-with-the-existing-gate)
+used four paired rounds with SIV's cache bypassed. SIV took longer
+in all four. The separate cache study used three rounds including the
+launcher and preparation of the staged inputs. The launcher could reuse
+a cache across snapshots. The built-in `siv run --staged` command uses
+a fresh store. Both studies report medians on a shared host.
+See the [method and limitations](measurements.md),
 [35 individual observations](timings.csv) and [all 45 checks](controls.md).
 
 ## Run a small version

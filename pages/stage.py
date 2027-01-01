@@ -6,7 +6,7 @@ import sys
 from hashlib import sha256
 from pathlib import Path
 
-SEAL = "ac35eec908e59c1f888b8ae19dc9db65022d3cc4cbf252b3074ad7cd87ce1ab4"
+SEAL = "e66efc2d815ab962e8a1308a60c4525d28e836d1a0ccce52b6abca25b7cb75b3"
 LINK = re.compile(rb'href="https://github[.]com/matrujillo10/siv/(blob|tree)/main/([A-Za-z0-9_./-]+)"')
 OUTPUT = Path("pages-docs-output")
 
