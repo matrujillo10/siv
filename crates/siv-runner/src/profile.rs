@@ -118,6 +118,7 @@ impl Timings {
                         elapsed_ms: ms(elapsed),
                         files: s.files,
                         git_fingerprints: s.git_fingerprints,
+                        cache_env: s.cache_env,
                         cache_hits: s.cache_hits,
                         scopes_extracted: s.scopes_extracted,
                         scopes_removed: s.scopes_removed,

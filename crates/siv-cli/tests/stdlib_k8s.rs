@@ -202,7 +202,7 @@ fn run_siv(root: &Path, args: &[&str]) -> (Option<i32>, String, String) {
 #[test]
 fn rules_over_extracted_kubernetes_facts_bind_through_entities_and_relations() {
     let root = consumer_project("run");
-    let (code, stdout, stderr) = run_siv(&root, &["run", "--static", "--no-cache"]);
+    let (code, stdout, stderr) = run_siv(&root, &["run", "--static", "--invalidate-cache"]);
     // no_latest_tag fails on the `:latest` container (an entity binding); team_label passes
     // only if `k8s.Workload.has_label` was projected into `Infra.Workload.has_label`.
     assert_eq!(code, Some(1), "{stdout}\n{stderr}");

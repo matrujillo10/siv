@@ -44,7 +44,7 @@ from typing import Any, Callable
 
 FACT_IR_SCHEMA_VERSION = 1
 
-CACHE_SCOPES = ("per_file", "directory")
+CACHE_SCOPES = ("per_file", "per_target")
 
 _ENTITY_REQUIRED = ("id", "type", "source_file", "line")
 _ENTITY_OPTIONAL = ("attrs",)
@@ -164,7 +164,7 @@ def _reject_constant(name: str) -> Any:
 def read_payload(stream=None) -> Payload:
     """Reads ONE JSON object (stdin by default) and validates it strictly.
 
-    Required: `project_root` (absolute path), `cache_scope` (`per_file`|`directory`),
+    Required: `project_root` (absolute path), `cache_scope` (`per_file`|`per_target`),
     `options` (object), `targets` (array of objects with `scope_key`, absolute `path` and
     `files`, a list of absolute path strings). Unknown top-level keys are ignored
     (forward compatibility). Raises `PayloadError` naming the offending field.

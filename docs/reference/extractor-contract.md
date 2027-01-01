@@ -30,8 +30,32 @@ Review the command and its dependencies before setting `trusted = true` in that 
 
 When upgrading, review previously active symlinks. If a linked package resolves externally, explicitly authorize its alias or vendor the reviewed package inside the project. The setting `trusted = true` authorizes local code execution. The process can access files with the invoking user's permissions. Limit inherited environment variables and configure time and memory limits.
 
+### Environment inputs
+
+SIV starts extractors with a filtered environment. For a project-specific input such as `JOB_MODE`, add its name to the extractor's table in `siv/runtime.toml`. This example fragment assumes an existing `jobs` extractor.
+
+```toml
+[extractors.jobs]
+targets = ["src"]
+pass_env = ["JOB_MODE"]
+```
+
+Set the value in the environment launching SIV. An unset name stays unset in the child. An empty string is a distinct input. List names only, one per entry. A setting under `[extractors.jobs.options]` becomes payload data and cannot make an environment variable visible.
+
+- SIV automatically forwards and fingerprints `TZ`, `LANG`, `LANGUAGE`, `LC_*` and `SIV_*`. The operator override `SIV_SUBPROCESS_ENV_PASSTHROUGH` lists comma-separated names forwarded to every subprocess. Prefer a narrow `pass_env` for a single extractor.
+- `PATH`, home, temporary directory and Windows startup variables support process launch. Their values are outside the default environment fingerprint. SIV hashes the executable it resolves. If your extractor also reads a startup variable as data, include its name in `pass_env`.
+- Run `siv --format json run --profile` on a successful extraction. Compare `profile.extractors[].cache_env` with `cache_hits` and `scopes_extracted`. A launcher that sets `LC_CTYPE` differently can invalidate a scope even if its files are unchanged. Use the same locale settings in shell, hooks and CI when possible. The profile shows names and presence, so it cannot identify a changed value by itself.
+- If an extractor fails, check its own diagnostics and the runtime table first. A missing input is one possible explanation. Never print sensitive values in errors or emitted facts. SIV can include extractor stderr in a failure report.
+
 ## 3. Testing and certification
 
-Include small, medium and large fixtures under `l2/fixtures/` with expected facts. Include at least one cross-file relationship if the extractor depends on directory scope. Run `siv test-l2` for the package and check coverage on a project with known violations.
+Include small, medium and large fixtures under `l2/fixtures/` with expected facts. Include at least one cross-file relationship if the extractor uses `per_target`. Run `siv test-l2` for the package and check coverage on a project with known violations.
 
-Regenerate derived inputs such as SCIP indexes whenever the source changes. Use `siv run --no-cache` after changing a dependency that the executable cache key cannot track, such as a shared library.
+Regenerate derived inputs such as SCIP indexes whenever the source changes. Bump `package.version` when behavior changes because of an external dependency outside the cache key, such as a shared library. A local `siv run --invalidate-cache` refreshes only that project’s cache.
+
+
+## Migrating cross-file extractors
+
+Rename `cache_scope = "directory"` to `cache_scope = "per_target"`. The manifest and the stdin payload use the same spelling. The old value is rejected. Update vendored Python SDK copies, check custom payload parsers and rebuild Rust extractors with `CacheScope::PerTarget`. The standard SQL, Kubernetes and SCIP packages require matching host and extractor versions. Existing `per_file` manifests stay valid.
+
+Each target is an independent unit. If a fact depends on several files, select all of them under one common target with a list such as `file_patterns = ["src/**/*.py", "config/**/*.toml"]` in the manifest. Changing one matching file re-extracts that entire target. If the files describe independent facts, use separate scopes and join those facts in a rule. A separate target does not become dirty merely because a neighboring target changed.

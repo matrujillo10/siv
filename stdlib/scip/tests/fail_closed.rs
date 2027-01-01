@@ -273,12 +273,12 @@ fn bad_options_and_payloads_are_rejected() {
     let o = run_payload(&payload.to_string());
     assert_eq!((o.code, o.stdout.as_str()), (1, ""));
     assert!(
-        o.stderr.contains("cache_scope = \"directory\""),
+        o.stderr.contains("cache_scope = \"per_target\""),
         "{}",
         o.stderr
     );
 
-    payload["cache_scope"] = json!("directory");
+    payload["cache_scope"] = json!("per_target");
     let o = run_payload(&payload.to_string());
     assert_eq!((o.code, o.stdout.as_str()), (1, ""));
     assert!(o.stderr.contains("must be a directory"), "{}", o.stderr);

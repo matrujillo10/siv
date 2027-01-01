@@ -62,7 +62,7 @@ name='jobs-source'
 version='1.0.0'
 [extractor]
 dependencies=[]
-cache_scope='directory'
+cache_scope='per_target'
 file_patterns=['**/*.jsonl']
 command=['python3','emit.py']
 "#,
@@ -100,6 +100,8 @@ fn automatic_and_warm_rows_are_checked_before_where() {
     drop(store);
     rejected(&p.cli(&["run"], 3));
     p.cli(&["run", "--no-cache"], 1);
+    rejected(&p.cli(&["run"], 3)); // bypass does not repair or replace the cached batch.
+    p.cli(&["run", "--invalidate-cache"], 1);
     p.write(
         "data/jobs.jsonl",
         &VALID.replace("\"active\":true,\"cost\":30", "\"cost\":30"),
@@ -387,4 +389,229 @@ command=['python3','emit.py']
     );
     p.write("data/jobs.jsonl", VALID);
     p.cli(&["run"], 1);
+}
+
+#[test]
+fn extraction_modes_separate_reads_invalidation_and_storage_for_both_scopes() {
+    for kind in ["per_target", "per_file"] {
+        let p = Project::new(kind);
+        p.automatic();
+        p.write("siv/extractors/jobs/schema.siv", SCHEMA);
+        let manifest = "siv/extractors/jobs/siv.extractor.toml";
+        let contents = fs::read_to_string(p.0.join(manifest)).unwrap();
+        p.write(manifest, &contents.replace("per_target", kind));
+        p.write("siv/ingest/manual.siv", SCHEMA);
+        p.write(
+            "siv/binder.siv",
+            "binder jobs { bind jobs.source.Job as M.Job bind manual.source.Job as M.Job }",
+        );
+        p.write(
+            "manual.jsonl",
+            &VALID
+                .replace("good", "manual-good")
+                .replace("bad", "manual-bad"),
+        );
+        p.cli(&["ingest", "manual.jsonl"], 0);
+        let durable = FactStore::ingest_db_path(&p.0);
+        let saved = fs::read(&durable).unwrap();
+        let db = FactStore::default_db_path(&p.0);
+        let run = |flags: &[&str], expected: (u64, u64, usize)| {
+            let v = p.cli(&[&["run", "--profile"][..], flags].concat(), 1);
+            let profile = &v["profile"]["extractors"][0];
+            assert_eq!(profile["cache_hits"], expected.0, "{v}");
+            assert_eq!(profile["scopes_extracted"], expected.1, "{v}");
+            assert_eq!(
+                v["verdicts"][0]["findings"].as_array().unwrap().len(),
+                expected.2
+            );
+            assert_eq!(fs::read(&durable).unwrap(), saved);
+        };
+        run(&["--no-cache"], (0, 1, 2));
+        assert!(!db.exists());
+        run(&[], (0, 1, 2));
+        run(&[], (1, 0, 2));
+        let cached = fs::read(&db).unwrap();
+        // Manual violation still fires after the automatic violation is fixed.
+        p.write("data/jobs.jsonl", &VALID.replace("30", "5"));
+        run(&["--no-cache"], (0, 1, 1));
+        assert_eq!(fs::read(&db).unwrap(), cached);
+        p.write("data/jobs.jsonl", VALID);
+        run(&[], (1, 0, 2));
+        run(&["--invalidate-cache"], (0, 1, 2));
+        run(&[], (1, 0, 2));
+        run(&["--no-cache", "--invalidate-cache"], (0, 1, 2));
+        assert_eq!(
+            FactStore::open(&db)
+                .unwrap()
+                .stats()
+                .unwrap()
+                .total_entities,
+            0
+        );
+        run(&[], (0, 1, 2));
+        run(&[], (1, 0, 2));
+        p.write(manifest, &contents.replace("per_target", "directory"));
+        let old = p.cli(&["run", "--invalidate-cache"], 3);
+        assert!(old.to_string().contains("per_target"), "{old}");
+        assert_eq!(
+            FactStore::open(&db)
+                .unwrap()
+                .stats()
+                .unwrap()
+                .total_entities,
+            2
+        );
+    }
+}
+
+#[test]
+fn malformed_cached_payload_requires_explicit_recovery_and_never_echoes_its_contents() {
+    let p = Project::new("corrupt-payload");
+    p.automatic();
+    p.write("siv/extractors/jobs/schema.siv", SCHEMA);
+    p.cli(&["run"], 1);
+    let db = FactStore::default_db_path(&p.0);
+    FactStore::open(&db)
+        .unwrap()
+        .connection()
+        .execute(
+            "UPDATE raw_entities SET attrs_json='\"DO_NOT_PRINT\"' WHERE id='bad'",
+            [],
+        )
+        .unwrap();
+    for _ in 0..2 {
+        let v = p.cli(&["run"], 3);
+        assert!(v.get("verdicts").is_none());
+        let message = v.to_string();
+        for word in [
+            "jobs-source",
+            "scope",
+            "data",
+            "bad",
+            "attrs_json",
+            "--invalidate-cache",
+        ] {
+            assert!(message.contains(word), "{message}");
+        }
+        assert!(!message.contains("DO_NOT_PRINT"));
+        p.cli(&["run", "--no-cache"], 1);
+    }
+    p.cli(&["run", "--invalidate-cache"], 1);
+    p.cli(&["run"], 1);
+}
+
+#[test]
+fn warm_verdict_tracks_forwarded_inputs_without_disclosing_values() {
+    let p = Project::new("env");
+    p.automatic();
+    p.write("siv/extractors/jobs/schema.siv", SCHEMA);
+    p.write(
+        "siv/runtime.toml",
+        "[extractors.jobs]\ntargets=['data']\npass_env=['JOB_MODE']\n",
+    );
+    p.write(
+        "siv/extractors/jobs/emit.py",
+        r#"import json, os, sys
+sys.stdin.read()
+changed = (os.getenv("TZ") == "Etc/GMT+1" or os.getenv("LANG") == "POSIX" or
+           os.getenv("LANGUAGE") == "fr" or os.getenv("LC_MESSAGES") == "POSIX" or
+           os.getenv("SIV_JOB_INPUT") == "large" or "JOB_MODE" in os.environ or
+           "GLOBAL_JOB_MODE" in os.environ or "FILTERED_JOB_MODE" in os.environ)
+print(json.dumps({"kind":"entity","type":"source.Job","id":"job",
+                  "attrs":{"active":True,"cost":30 if changed else 3},
+                  "source_file":"data/jobs.jsonl","line":1}))
+"#,
+    );
+    const VALUE: &str = "test-only-value-not-for-reports";
+    let command = |name: &str, value: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_siv"));
+        cmd.current_dir(&p.0)
+            .env("TZ", "UTC")
+            .env("LANG", "C")
+            .env("LANGUAGE", "en")
+            .env("LC_MESSAGES", "C")
+            .env("SIV_JOB_INPUT", "small")
+            .env("SIV_SUBPROCESS_ENV_PASSTHROUGH", "GLOBAL_JOB_MODE")
+            .env_remove("GLOBAL_JOB_MODE")
+            .env_remove("JOB_MODE")
+            .env_remove("FILTERED_JOB_MODE")
+            .env(name, value);
+        cmd
+    };
+    let run = |name: &str, value: &str, forced: bool, exit: i32| {
+        let mut cmd = command(name, value);
+        cmd.args(["--format", "json", "run", "--profile"]);
+        if forced {
+            cmd.arg("--no-cache");
+        }
+        let output = cmd.output().unwrap();
+        for stream in [&output.stdout, &output.stderr] {
+            assert!(!String::from_utf8_lossy(stream).contains(VALUE));
+        }
+        assert_eq!(output.status.code(), Some(exit), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    for (name, value) in [
+        ("TZ", "Etc/GMT+1"),
+        ("LANG", "POSIX"),
+        ("LANGUAGE", "fr"),
+        ("LC_MESSAGES", "POSIX"),
+        ("SIV_JOB_INPUT", "large"),
+        ("GLOBAL_JOB_MODE", VALUE),
+        ("JOB_MODE", ""),
+    ] {
+        let initial = run("FILTERED_JOB_MODE", "a", false, 0);
+        let inputs = &initial["profile"]["extractors"][0]["cache_env"];
+        assert_eq!(inputs["JOB_MODE"], false);
+        assert!(inputs.get("FILTERED_JOB_MODE").is_none());
+        let warm = run("FILTERED_JOB_MODE", "b", false, 0);
+        assert_eq!(warm["profile"]["extractors"][0]["cache_hits"], 1);
+        let changed = run(name, value, false, 1);
+        let row = &changed["profile"]["extractors"][0];
+        assert_eq!(row["scopes_extracted"], 1, "{name}");
+        assert_eq!(row["cache_env"][name], true);
+        assert_eq!(changed["verdicts"], run(name, value, true, 1)["verdicts"]);
+    }
+    let output = command("JOB_MODE", VALUE)
+        .args(["run", "--profile"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("\"JOB_MODE\" (set)"));
+    assert!(!text.contains(VALUE));
+    p.write(
+        "siv/runtime.toml",
+        &format!("[extractors.jobs]\ntargets=['data']\npass_env=['JOB_MODE={VALUE}']\n"),
+    );
+    assert!(
+        run("JOB_MODE", VALUE, false, 3)
+            .to_string()
+            .contains("pass_env[0]")
+    );
+}
+
+#[test]
+fn output_schema_changes_refresh_automatic_scopes_even_outside_the_package_digest() {
+    let p = Project::new("schema-refresh");
+    p.automatic();
+    // L2 fixtures are excluded from the package code hash. This isolates
+    // schema identity from incidental invalidation by package file changes.
+    let manifest = "siv/extractors/jobs/siv.extractor.toml";
+    let mut contents = fs::read_to_string(p.0.join(manifest)).unwrap();
+    contents.push_str("schema='l2/output.siv'\n");
+    p.write(manifest, &contents);
+    let path = "siv/extractors/jobs/l2/output.siv";
+    let run = || p.cli(&["run", "--profile"], 1)["profile"]["extractors"][0].clone();
+    p.write(path, SCHEMA);
+    assert_eq!(run()["scopes_extracted"], 1);
+    assert_eq!(run()["cache_hits"], 1);
+    p.write(path, &SCHEMA.replace("note?:", "extra?: Bool note?:"));
+    assert_eq!(run()["scopes_extracted"], 1);
+    assert_eq!(run()["cache_hits"], 1);
+    p.write(path, &SCHEMA.replace("note?:", "extra: Bool note?:"));
+    let rejected = p.cli(&["run"], 3);
+    assert_eq!(rejected["phase"], "extraction");
+    assert!(rejected.to_string().contains("extra"));
+    assert!(rejected.get("verdicts").is_none());
 }

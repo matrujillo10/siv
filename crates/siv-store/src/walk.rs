@@ -26,7 +26,7 @@
 //!   directories such as `venv/` or `node_modules/` remain included unless ignored by `.gitignore`.
 //!   A target directory that is itself matched by a `.gitignore` rule yields no files. Any target
 //!   resolving outside `base` fails closed with [`StoreError::TargetEscapesProject`].
-//! * **`directory` scopes ([`walk_scope_files`], [`walk_scope_files_in_project`], and the host's
+//! * **`per_target` scopes ([`walk_scope_files`], [`walk_scope_files_in_project`], and the host's
 //!   `scope_files_filtered_in_project`):** `.gitignore` is **not** honoured; only `.siv` is
 //!   skipped below the target root unless explicitly targeted (preserving historical `v1`
 //!   selection and single-scope grouping for subdirectories such as `target/` or `venv/` until
@@ -46,7 +46,7 @@ use std::path::{Component, Path, PathBuf};
 /// honour `.gitignore` from `base` downward; explicitly targeting inside one still enters it).
 const PER_FILE_SKIPPED_DIRS: &[&str] = &[".git", ".siv"];
 
-/// Directory names never entered below a target while walking `directory` scopes (which do not
+/// Directory names never entered below a target while walking `per_target` scopes (which do not
 /// honour `.gitignore`; explicitly targeting inside `.siv` still enters it).
 ///
 /// Only `.siv` (siv's own mutable cache directory) is skipped by default in `v1` so upgrades
@@ -619,9 +619,9 @@ fn walk_regular_target_with_gitignore(
     Ok(files)
 }
 
-/// Lists regular files under `dir` for a `directory`-scoped walk contained within `dir`.
+/// Lists regular files under `dir` for a `per_target`-scoped walk contained within `dir`.
 ///
-/// The extractor host (`siv_store::scope_files_filtered_in_project`) computes the `directory`
+/// The extractor host (`siv_store::scope_files_filtered_in_project`) computes the `per_target`
 /// scope list once against `project_root` and `file_patterns` and uses that list both for the
 /// scope's cache hash and for `targets[].files` in the stdin payload (ADR-012 payload v1):
 /// `.gitignore` is **not** honoured; only `.siv` is skipped at `depth > 0` (preserving historical

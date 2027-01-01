@@ -18,7 +18,9 @@ siv init                              # Scaffolds siv/ directory + adds .siv/ to
 # Daily execution (local, pre-commit, CI, agents)
 siv run                               # Runs all configured checks (static regime in v1) + Guarantee Report
 siv run --static                      # Explicit alias of the default: the static regime is the only regime in v1
-siv run --no-cache                    # Re-extracts automatic scopes while retaining manual inputs
+siv run --no-cache                    # Bypass reads and writes of automatic results
+siv run --invalidate-cache            # Clear automatic scopes after preflight and repopulate
+siv run --invalidate-cache --no-cache # Clear automatic scopes and leave the cache empty
 siv run --profile                     # Adds wall-clock and scope metrics to human or JSON output
 siv run --l1                          # Also runs the L1 consistency analysis and reports its status (needs z3)
 siv run --format sarif --include-baselined  # Also emit baselined findings in SARIF results[] as suppressed results

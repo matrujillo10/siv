@@ -28,11 +28,12 @@ const EXTRACTOR_STDERR_EXCERPT: usize = 4096;
 
 /// Host cache-semantics generation folded into automatic extractor scope keys (`content_hash`).
 ///
-/// Covers both `directory` and `per_file` automatic scopes: historical pre-generation hosts could
-/// leave a valid `content_hash` with incomplete facts after pruning a nested `directory` target
+/// Covers both `per_target` and `per_file` automatic scopes: historical pre-generation hosts could
+/// leave a valid `content_hash` with incomplete facts after pruning a nested `per_target` target
 /// or with duplicated relations / incomplete facts after duplicate or equivalent `per_file`
 /// targets. Generation 3 also retires plans from hosts that could fingerprint one executable
 /// and run another by name, or expose a different `argv[0]` to custom tools.
+/// Generation 4 changes the payload spelling of the cross-file scope to `per_target`.
 ///
 /// Bump this generation whenever host-side scope selection, target normalization,
 /// overlap rejection, or fact attribution semantics change. Because the tag is
@@ -40,13 +41,15 @@ const EXTRACTOR_STDERR_EXCERPT: usize = 4096;
 /// and committed atomically together with the refreshed facts inside `replace_scopes_and_prune`,
 /// manual (`extractor_version = 'manual'`) scopes are untouched, and subsequent runs on the same
 /// host generation get normal warm cache hits.
-pub const HOST_CACHE_SEMANTICS_GENERATION: &str = "host_cache_semantics/v3";
+pub const HOST_CACHE_SEMANTICS_GENERATION: &str = "host_cache_semantics/v4";
 
 #[derive(Debug, Clone, Default)]
 pub struct ExtractorRunStats {
     pub extractor_id: String,
     pub files: usize,
     pub targets: Vec<TargetReport>,
+    /// Names and presence only, captured while hashing the cache inputs.
+    pub cache_env: BTreeMap<String, bool>,
     /// Always zero. Retained for consumers of the original profile format.
     pub git_fingerprints: usize,
     pub scopes_removed: usize,
@@ -74,6 +77,7 @@ pub struct PreparedExtractor {
     schema: Option<ExtractorSchema>,
     verification_root: PathBuf,
     env_policy: EnvPolicy,
+    cache_env: BTreeMap<String, bool>,
 }
 
 impl PreparedExtractor {
@@ -111,7 +115,7 @@ impl PreparedExtractor {
 ///   ([`StoreError::InvalidFilePattern`]);
 /// * every declared target resolves inside `project_root` ([`StoreError::TargetEscapesProject`])
 ///   and is accessible ([`StoreError::TargetInaccessible`]);
-/// * for `cache_scope = "directory"`, no two configured targets are identical or nested — either
+/// * for `cache_scope = "per_target"`, no two configured targets are identical or nested — either
 ///   lexically after normalization or after canonicalizing in-project symlinks
 ///   ([`StoreError::OverlappingTargets`]).
 pub fn validate_extractor_targets(
@@ -130,6 +134,15 @@ pub fn validate_extractor_targets(
             extractor: extractor_id.clone(),
         });
     }
+    // Fail without echoing a value accidentally supplied as NAME=value.
+    if let Some(index) = runtime_cfg.pass_env.iter().position(|name| {
+        name.is_empty() || name.contains('=') || name.chars().any(char::is_control)
+    }) {
+        return Err(StoreError::InvalidPassEnv {
+            extractor: extractor_id.clone(),
+            index,
+        });
+    }
     let _ = FilePatterns::new(&manifest.extractor.file_patterns)?;
 
     let project_root = project_root
@@ -143,7 +156,7 @@ pub fn validate_extractor_targets(
         let abs = project_root.join(target);
         let checked = validate_target_contained(&abs, project_root)
             .map_err(|e| attach_extractor_id(e, extractor_id))?;
-        if manifest.extractor.cache_scope == CacheScope::Directory {
+        if manifest.extractor.cache_scope == CacheScope::PerTarget {
             let effective = checked.effective_path(project_root);
             let norm = effective_scope_key(project_root, &effective, target);
             let canon = checked.canon_target;
@@ -293,13 +306,14 @@ fn prepare(
 
     // Older cache entries cannot tell us whether pass_env used to be set. Include the
     // policy version even for an empty list so removing it also invalidates old entries.
-    let code_hash = combine_hashes(&code_hash, &environment_fingerprint(&runtime_cfg.pass_env));
+    let (env_hash, cache_env) = environment_fingerprint(&runtime_cfg.pass_env);
+    let code_hash = combine_hashes(&code_hash, &env_hash);
 
     // Fold the host cache-semantics generation and cache_scope kind into the automatic scope hash
     // so historical caches written under older host target/overlap/attribution semantics refresh
     // once atomically (without a destructive CACHE_SCHEMA_VERSION rebuild or touching manual rows).
     let scope_kind = match manifest.extractor.cache_scope {
-        CacheScope::Directory => "directory",
+        CacheScope::PerTarget => "per_target",
         CacheScope::PerFile => "per_file",
     };
     let code_hash = combine_hashes(
@@ -330,7 +344,7 @@ fn prepare(
                     target: target.to_owned(),
                     patterns: patterns.clone(),
                     base: match manifest.extractor.cache_scope {
-                        CacheScope::Directory => "target",
+                        CacheScope::PerTarget => "target",
                         CacheScope::PerFile => "project root",
                     },
                 });
@@ -343,7 +357,7 @@ fn prepare(
             Ok(())
         };
         match manifest.extractor.cache_scope {
-            CacheScope::Directory => {
+            CacheScope::PerTarget => {
                 // One list drives both the cache hash and the payload's `files`.
                 // Resolve equivalent paths (`a/../b`, `link/../empty`, macOS case variants) while
                 // keeping logical in-project symlink aliases intact.
@@ -355,7 +369,7 @@ fn prepare(
                         .map_err(|e| attach_extractor_id(e, extractor_id))?;
                 record_selection(listed.len())?;
                 // Also reject indirect overlap through in-project symlinks inside one target
-                // pointing into another configured `directory` target.
+                // pointing into another configured `per_target` target.
                 for (file_path, _) in &listed {
                     let resolved = file_path.canonicalize().ok();
                     let canon_file = resolved.unwrap_or_else(|| file_path.clone());
@@ -449,6 +463,7 @@ fn prepare(
         project_root,
         verification_root,
         env_policy,
+        cache_env,
         scopes,
         hashing,
         files,
@@ -518,6 +533,7 @@ pub fn execute_prepared_extractor(
         project_root,
         verification_root,
         env_policy,
+        cache_env,
         scopes,
         files,
         targets,
@@ -535,7 +551,7 @@ pub fn execute_prepared_extractor(
     let active_set: HashSet<&str> = active_keys.iter().map(String::as_str).collect();
 
     // If a persistent cache from an earlier version contains a non-manual scope that overlapped
-    // an active `directory` scope (for example a removed nested target `app/target` under `app`),
+    // an active `per_target` scope (for example a removed nested target `app/target` under `app`),
     // longest-prefix attribution previously stored nested facts only under the pruned child
     // scope. Force re-extraction of the overlapping active scope so pruning never leaves the outer
     // scope cached with missing facts. Manual (`siv ingest`) scopes are never pruned or touched.
@@ -545,7 +561,7 @@ pub fn execute_prepared_extractor(
     for key in cached.keys() {
         if !active_set.contains(key.as_str()) {
             scopes_removed += 1;
-            if manifest.extractor.cache_scope == CacheScope::Directory {
+            if manifest.extractor.cache_scope == CacheScope::PerTarget {
                 pruned_overlapping_dirs.push(key);
             }
         }
@@ -554,6 +570,7 @@ pub fn execute_prepared_extractor(
     let mut stats = ExtractorRunStats {
         files,
         targets,
+        cache_env,
         scopes_removed,
         extractor_id: extractor_id.clone(),
         ..Default::default()
@@ -811,7 +828,7 @@ fn attribute_source_file(
                 source_file: sf_raw.to_string(),
             })
         }
-        CacheScope::Directory => {
+        CacheScope::PerTarget => {
             // Prefer the most specific (longest) directory prefix matching on `/` component boundary
             let mut best: Option<&str> = None;
             for k in dirty.keys() {
@@ -1201,13 +1218,16 @@ fn combine_hashes(a: &str, b: &str) -> String {
 /// `SIV_SUBPROCESS_ENV_PASSTHROUGH`), without storing their values.
 /// Names are a set. Native bytes distinguish non-Unicode values and an empty value
 /// remains distinct from a variable missing from the parent environment.
-fn environment_fingerprint(names: &[String]) -> String {
+fn environment_fingerprint(names: &[String]) -> (String, BTreeMap<String, bool>) {
+    let mut presence = BTreeMap::new();
     let mut hash = Sha256::new();
     hash.update(b"pass_env/v3");
     for name in names.iter().collect::<BTreeSet<_>>() {
         hash.update((name.len() as u64).to_le_bytes());
         hash.update(name.as_bytes());
-        if let Some(value) = std::env::var_os(name) {
+        let value = std::env::var_os(name);
+        presence.insert(name.clone(), value.is_some());
+        if let Some(value) = value {
             let bytes = value.as_encoded_bytes();
             hash.update([1]);
             hash.update((bytes.len() as u64).to_le_bytes());
@@ -1248,6 +1268,7 @@ fn environment_fingerprint(names: &[String]) -> String {
             }
         });
         if matches_prefix || matches_extra {
+            presence.insert(name.to_owned(), true);
             forwarded.insert(k.as_encoded_bytes().to_vec(), v.as_encoded_bytes().to_vec());
         }
     }
@@ -1259,7 +1280,7 @@ fn environment_fingerprint(names: &[String]) -> String {
         hash.update((v.len() as u64).to_le_bytes());
         hash.update(&v);
     }
-    hex_encode(&hash.finalize())
+    (hex_encode(&hash.finalize()), presence)
 }
 
 // A made-up stale hash would miss even if the host generation were accidentally removed.
@@ -1276,7 +1297,7 @@ fn prepared_scopes_invalidate_real_pre_generation_keys() {
     };
     let mut manifest: ExtractorManifest = serde_json::from_value(serde_json::json!({
         "package": {"name": "legacy", "version": "0.1.0"},
-        "extractor": {"dependencies": [], "cache_scope": "directory", "command": ["python3"],
+        "extractor": {"dependencies": [], "cache_scope": "per_target", "command": ["python3"],
                       "file_patterns": ["**/lib.rs"]}
     }))
     .unwrap();
@@ -1290,11 +1311,11 @@ fn prepared_scopes_invalidate_real_pre_generation_keys() {
         false,
     )
     .unwrap();
-    let legacy = combine_hashes(&code, &environment_fingerprint(&rt.pass_env));
+    let legacy = combine_hashes(&code, &environment_fingerprint(&rt.pass_env).0);
     let file = root.join("src/lib.rs");
     for (kind, key, raw) in [
         (
-            CacheScope::Directory,
+            CacheScope::PerTarget,
             "src",
             hash_scope_files(&[(file.clone(), "lib.rs".into())]).unwrap(),
         ),
@@ -1310,11 +1331,16 @@ fn prepared_scopes_invalidate_real_pre_generation_keys() {
         assert_eq!(prepared.scopes[0].3.as_slice(), std::slice::from_ref(&file));
         assert_ne!(prepared.scopes[0].2, combine_hashes(&legacy, &raw), "{key}");
         let scope = match manifest.extractor.cache_scope {
-            CacheScope::Directory => "directory",
+            CacheScope::PerTarget => "directory", // Historical payload spelling.
             CacheScope::PerFile => "per_file",
         };
-        let v2 = combine_hashes(&legacy, &format!("host_cache_semantics/v2\0{scope}"));
-        assert_ne!(prepared.scopes[0].2, combine_hashes(&v2, &raw), "{key}");
+        for generation in [2, 3] {
+            let old = combine_hashes(
+                &legacy,
+                &format!("host_cache_semantics/v{generation}\0{scope}"),
+            );
+            assert_ne!(prepared.scopes[0].2, combine_hashes(&old, &raw), "{key}");
+        }
     }
 }
 

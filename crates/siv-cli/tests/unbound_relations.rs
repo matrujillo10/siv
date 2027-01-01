@@ -24,7 +24,7 @@ fn project(tag: &str, rel: &str) -> PathBuf {
     };
     write(
         "ex/siv.extractor.toml",
-        "[package]\nname = \"toy\"\nversion = \"0.1.0\"\nlicense = \"Apache-2.0\"\n\n[extractor]\ndependencies = []\nschema = \"schema.siv\"\ncache_scope = \"directory\"\nfile_patterns = [\"**/*.txt\"]\ncommand = [\"sh\", \"emit.sh\"]\n",
+        "[package]\nname = \"toy\"\nversion = \"0.1.0\"\nlicense = \"Apache-2.0\"\n\n[extractor]\ndependencies = []\nschema = \"schema.siv\"\ncache_scope = \"per_target\"\nfile_patterns = [\"**/*.txt\"]\ncommand = [\"sh\", \"emit.sh\"]\n",
     );
     write(
         "ex/schema.siv",

@@ -10,7 +10,8 @@ Run SIV at the project root or use `siv --project <path>` before a subcommand. U
 | `siv doctor` | Inspect the local environment and extractor availability. |
 | `siv run` | Evaluate configured rules against extracted facts and print a Guarantee Report. Static analysis is the default. |
 | `siv run --profile` | Include timings, scope reuse and fact counts in the Guarantee Report. |
-| `siv run --no-cache` | Extract facts again. An external index still needs to be regenerated after source changes. |
+| `siv run --no-cache` | Re-extract without reading or storing automatic results. |
+| `siv run --invalidate-cache` | Clear automatic facts after preflight and repopulate them. |
 | `siv ingest <file-or-dash> [--extractor <id>] [--scope <key>]` | Validate Fact IR JSONL against the declared manual producer schema and replace one manual scope. |
 | `siv facts --stats` | Inspect combined automatic and manual facts. |
 | `siv cache clear [--extractor <name>]` | Clear automatic facts. Manual input survives. |
@@ -58,7 +59,7 @@ Both the human report and the JSON `diagnostics` array list the failures in alia
 
 **Migration.** Remove `--strict-coverage` from local hooks, CI and governance jobs. Required target selection and endpoint integrity are enforced on every run. If a nonempty population is a project requirement, state it in a rule or check your expected domain in a fixture. Test a known violation to catch an empty filter or extractor regression. The solver’s `verify --strict` and governance’s strict protection level are independent settings.
 
-Each configured target must select at least one file. If a required target selects zero, SIV aborts preflight (exit 3) before opening the cache or running extractors. Check the pattern base first. A pattern containing `/` is relative to the project root for `per_file` and the target for `directory`.
+Each configured target must select at least one file. If a required target selects zero, SIV aborts preflight (exit 3) before opening the cache or running extractors. Check the pattern base first. A pattern containing `/` is relative to the project root for `per_file` and the target for `per_target`.
 
 If a directory may intentionally contain no matching files, mark that target optional in `siv/runtime.toml`.
 
@@ -115,6 +116,7 @@ The default output stays unchanged. With `--profile`, the human report lists all
 | `total_ms` | Runner wall time from loading the project through report construction, excluding CLI startup, formatting and printing. |
 | `stages` | Project loading, discovery, hashing, store opening and validation, extraction, model merge, binding, evaluation, reporting and optional L1. Hashing includes extractor fingerprints and resolving physical input paths. |
 | `extractors[]` | Name, elapsed time including discovery and hashing, matched files, cached, extracted and removed scopes, current entity and relation counts, and counts written this run. Totals can include manual scopes sharing the package name. |
+| `extractors[].cache_env` | Environment inputs to the cache key, sorted by name. A present name maps to `true` even when its value is empty. An unset name requested in `pass_env` maps to `false`. Values are never included in this field. See [environment inputs](extractor-contract.md#environment-inputs). |
 | `extractors[].git_fingerprints` | Legacy counter, always zero. SIV hashes worktree bytes for every matched file. |
 | `hit_rate` | Hits divided by hits plus extracted scopes, or `null` for no active scopes. A directory can cover many files with one scope. |
 | `rules[]` | Name, elapsed time, reported subject count (possibly unknown), findings after exemptions and baselines, and timings for each backend that ran. Backend times are included in rule time. |
@@ -143,7 +145,18 @@ An ordinary `siv run` hashes the files on disk, including edits made after `git 
 
 Changes to `TZ`, `LANG`, `LANGUAGE`, `LC_*`, `SIV_*`, `pass_env` or variables forwarded through `SIV_SUBPROCESS_ENV_PASSTHROUGH` invalidate extraction. An empty value differs from an unset variable. The cache stores a digest of these inputs. Upgrading refreshes automatic scopes once and preserves manual facts.
 
-Use `siv run --no-cache` to force re-extraction. Rule evaluation and binding still run even on a complete extraction cache hit.
+## Extraction cache controls
+
+| Command | Read automatic results | Clear existing automatic results | Store new automatic results |
+|---|---|---|---|
+| `siv run` | Yes | No | Yes |
+| `siv run --no-cache` | No | No | No |
+| `siv run --invalidate-cache` | No | Yes | Yes |
+| `siv run --invalidate-cache --no-cache` | No | Yes | No |
+
+All four modes load manual input and run binding and evaluation. Bypass uses a temporary store so `siv facts --stats` still describes persisted facts. SIV checks for legacy manual scopes even when bypassing the cache. Invalidation clears automatic facts only after preflight and collision checks, before starting extractors. A later failure can leave the cache empty or partly repopulated. Governance already uses isolated stores and rejects `--invalidate-cache`.
+
+If SIV cannot decode a stored payload, it stops before evaluating rules. Rebuild automatic data with `siv run --invalidate-cache`. Restore damaged manual data from the original JSONL with `siv ingest`, using the same producer and scope. An external index still needs to be regenerated after source changes.
 
 ## Manual inputs and cache lifetime
 

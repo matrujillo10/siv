@@ -5,6 +5,10 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
+    #[error(
+        "extractor '{extractor}' has an invalid pass_env[{index}] in siv/runtime.toml. Provide a variable name only, without '=' or control characters"
+    )]
+    InvalidPassEnv { extractor: String, index: usize },
     #[error("{0}")]
     FactSchema(String),
     #[error("cannot migrate legacy manual facts: {0}")]

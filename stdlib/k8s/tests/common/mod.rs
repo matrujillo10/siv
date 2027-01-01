@@ -51,7 +51,7 @@ impl Project {
     pub fn payload(&self, targets: Vec<Value>, options: Value) -> String {
         json!({
             "project_root": self.root.to_string_lossy(),
-            "cache_scope": "directory",
+            "cache_scope": "per_target",
             "options": options,
             "targets": targets,
         })

@@ -90,7 +90,7 @@ pub fn run_target(project: &Path, target: &Path, options: Value) -> Outcome {
         .into_owned();
     let payload = json!({
         "project_root": project.to_string_lossy(),
-        "cache_scope": "directory",
+        "cache_scope": "per_target",
         "options": options,
         "targets": [{
             "scope_key": if scope_key.is_empty() { ".".to_string() } else { scope_key },

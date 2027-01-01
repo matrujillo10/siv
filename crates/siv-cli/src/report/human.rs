@@ -100,6 +100,14 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
             "    {} entities, {} relations ({} entities and {} relations written)",
             e.entities, e.relations, e.entities_written, e.relations_written
         );
+        if !e.cache_env.is_empty() {
+            let _ = write!(out, "    cache environment");
+            for (name, present) in &e.cache_env {
+                let state = if *present { "set" } else { "unset" };
+                let _ = write!(out, " {name:?} ({state})");
+            }
+            out.push('\n');
+        }
     }
     let mut rules: Vec<_> = profile.rules.iter().collect();
     rules.sort_by(|a, b| b.elapsed_ms.total_cmp(&a.elapsed_ms));

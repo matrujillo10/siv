@@ -30,7 +30,7 @@ pub struct EvaluateArgs {
     /// Use an independent executable search path for the proposed verifier.
     #[arg(long)]
     proposed_path: Option<OsString>,
-    /// Bypass the ordinary cache. Governance always uses fresh, independent stores.
+    /// Skip automatic extraction cache reads and writes. Governance always uses independent stores.
     #[arg(long)]
     pub no_cache: bool,
     /// Include the project's L1 consistency analysis (Z3) in the application verdict.

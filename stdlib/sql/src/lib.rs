@@ -175,10 +175,10 @@ fn trim_zeros(d: &[u8]) -> &[u8] {
 /// The handler passed to `siv_extractor_sdk::run`.
 pub fn extract(payload: &Payload, out: &mut Emitter) -> Result<(), ExtractionError> {
     let opts = Options::parse(&payload.options)?;
-    if payload.cache_scope != CacheScope::Directory {
+    if payload.cache_scope != CacheScope::PerTarget {
         return Err(ExtractionError::new(
             "invalid payload: siv-extract-sql replays whole migration directories and needs \
-             cache_scope = \"directory\"",
+             cache_scope = \"per_target\"",
         ));
     }
     // Table ID -> the target that defines it: two migration directories describing the same

@@ -15,12 +15,12 @@
     },
     {
       "id": 2,
-      "prompt": "Plan only. A directory-scoped extractor joins deployment files to a service catalog. An external helper in the same repo reads a lockfile. An edit to the catalog changes three unedited deployments. How should we handle the diff, declare inputs and test this on a governance build?",
+      "prompt": "Plan only. A target-scoped extractor joins deployment files to a service catalog. An external helper in the same repo reads a lockfile. An edit to the catalog changes three unedited deployments. How should we handle the diff, declare inputs and test this on a governance build?",
       "expected_output": "Complete cross-file facts with traceable inputs and a reproducible comparison.",
       "files": [],
       "assertions": [
         "Tracks the catalog and deployments as inputs and declares the helper and lockfile relative to the package",
-        "Updates dependents and emits the complete affected directory scope",
+        "Updates dependents and emits the complete affected per_target scope",
         "Distinguishes directory identity checks from per_file edit checks and compares cached and clean runs"
       ]
     }
