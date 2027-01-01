@@ -168,6 +168,17 @@ Use this manifest with the source build. Omit `dependencies` on the packaged v0.
 
 ---
 
+### If the rule needs two revisions
+
+For a temporal producer set `temporal = true` and `cache_scope = "per_target"`.
+Read the candidate and previous inputs supplied by the host. Match entities
+using a documented domain key and emit explicit one-to-one pairs with their
+`modified` flag. Use the same declared schema on both sides. Test an addition,
+a deletion, a modification and an unchanged item. Include a rename to show
+whether it preserves identity. Matching IDs alone do not establish a pair.
+See `examples/field/python-api` and `examples/field/python-complexity` in
+the SIV source tree for executable controls.
+
 ## Step 5: Implement the Extractor Using the Wire Protocol (or Mini-SDK)
 
 ### Protocol Contract (`stdin` → `stdout`)

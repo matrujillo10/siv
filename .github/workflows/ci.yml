@@ -130,6 +130,7 @@ jobs:
           python3 examples/field/javascript/run.py
           python3 examples/field/python/run.py
           python3 examples/field/python-api/run.py
+          python3 examples/field/python-complexity/run.py
 
       - name: Run Python SDK unit & parity tests
         run: python3 -m unittest discover -s sdk/python -p 'test_*.py' -v

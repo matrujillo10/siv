@@ -27,6 +27,22 @@ actually mandates. Show the user which edit this design avoids.
 **Test the property.** Pair a harmless lookalike with a violation that
 evades a syntax check. Identify which facts distinguish them.
 
+### When a requirement compares two revisions
+
+Write the ordinary limit separately from a temporal obligation. For a
+function that improved from 15 to 12, a fixed ceiling of 15 cannot detect
+a rise to 13. Use `allow baseline when f.complexity <= baseline.f.complexity`
+only on the ordinary rule. Declare the comparison as a `temporal rule`,
+guard a read of `previous.f.complexity` with `exists(previous.f)`, and
+decide what a newly added function should satisfy. Standing exceptions
+and baselines cannot waive a temporal obligation.
+
+Include a passing pair, a regression, a recovery, and the case where the
+function previously met the limit. Assert both rules separately in the
+shared scenario. Certification uses the raw limit. Verify the governed
+result separately against a real Git base. The complete example lives in
+`examples/field/python-complexity` in the SIV source tree.
+
 ## 2. Build the package
 
 Leave baselining disabled unless the author explicitly wants to allow reviewed legacy violations.

@@ -784,7 +784,7 @@ fn staged_relative_solver_uses_the_index_without_running_an_unstaged_replacement
 #[test]
 fn l1_identity_distinguishes_snapshot_mode_even_for_the_same_assertion() {
     let r = Repo::new("l1-identity");
-    let ordinary = &RULES[RULES.find("rule code.limit").unwrap()..];
+    let ordinary = RULES[RULES.find("rule code.limit").unwrap()..].replace("allow baseline", "");
     r.write("siv/ruleset.siv", "ruleset app { use code.limit }");
     for rule in [
         ordinary.to_owned(),

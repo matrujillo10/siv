@@ -113,6 +113,10 @@ The [workspace policy](siv/README.md) checks that `siv-ir` stays independent
 of the engines and uses the standard import-cycle rule on Cargo dependencies.
 Run `./target/debug/siv run` from a source build with Python 3.11+.
 
+## Keep improvements after adopting a rule
+
+A function with a frozen complexity ceiling of 15 improves to 12. Can a later change raise it to 13? The [Python complexity example](examples/field/python-complexity/README.md) combines an ordinary limit with a temporal rule. The first rule accepts the old debt. The second catches the regression against the pull request base, including in a staged checkout.
+
 ## Use SIV in your project
 
 Run `siv doctor` to identify starter rules and extractors. Once configured, use `siv run` while you code or ask your agent to run it after each change.

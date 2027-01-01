@@ -114,6 +114,23 @@ For a misleading verdict, show the team the smallest change to the facts,
 binding or invariant that separates the two cases. A missing fact cannot
 establish safety.
 
+### When verifying a change over time
+
+Use the project's configured comparison ref, or supply `siv run --against
+origin/main` when that is the intended PR target. Confirm Git can resolve
+the unique merge base. A shallow clone may need more history. For a pre-commit
+check use `siv run --staged --against origin/main`. SIV reads the candidate
+from the index, including the policy and baseline files. Record the resolved
+base commit and candidate reported by SIV. Comparing the branch with itself
+cannot establish how it changed from the target.
+
+An ordinary `BASELINED` result can coexist with a failed temporal rule.
+Inspect both. A recorded measurement stays fixed even after an improvement.
+Use `baseline freeze` or `baseline prune` only for authorized debt maintenance.
+A temporal project without a configured default also requires `--against`
+for these commands. Check governance separately. The current protected
+comparison does not replay temporal extractors.
+
 ## 5. Review verifier changes
 
 When `siv govern` is available, compare against the protected Git revision.
