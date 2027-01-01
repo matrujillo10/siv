@@ -1,8 +1,8 @@
 use crate::error::{Result, SolverError};
 use crate::merger::{MergedModel, MergedRule, bound_class_shared_fields, collect_formula_strings};
 use siv_ir::ast::{AggKind, ArithOp, Literal, PrimType, ScenarioDecl, ScenarioItem};
-use siv_ir::ir::CoreLit;
 use siv_ir::ir::{CoreCmpOp, CoreFormula, CoreTerm};
+use siv_ir::ir::{CoreLit, TemporalCheck};
 use siv_lang::typecheck::Ty;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -115,8 +115,13 @@ impl<'a> SmtEncoder<'a> {
             .flat_map(|ent| ent.fields.values())
             .filter(|finfo| finfo.ty == Ty::Prim(PrimType::String))
             .count();
-        let strings =
-            StringPool::from_literals(strings).with_string_field_count(string_field_count);
+        let strings = StringPool::from_literals(strings).with_string_field_count(
+            if model.has_temporal_rules() {
+                string_field_count.saturating_mul(2)
+            } else {
+                string_field_count
+            },
+        );
 
         Self {
             model,
@@ -179,56 +184,68 @@ impl<'a> SmtEncoder<'a> {
             }
         }
 
+        // Logical slots align the two snapshots. An extractor's changed flag
+        // cannot witness a modification of a current-only entity.
+        let temporal = self.model.has_temporal_rules();
+        if temporal {
+            for i in 0..self.scope {
+                out.push_str(&format!("(declare-const paired_{i} Bool)\n(declare-const modified_{i} Bool)\n(assert (=> modified_{i} paired_{i}))\n"));
+            }
+        }
+
         // 3. Attributes for every root entity (plus presence flags for optional fields).
         //    String attributes range over `[0, domain_size(scope))` (see `StringPool`).
         let string_domain = self.strings.domain_size(self.scope);
         for mm in self.model.env.metamodels.values() {
             for ent in mm.entities.values() {
-                for (fname, finfo) in &ent.fields {
-                    for i in 0..self.scope {
-                        if finfo.optional {
-                            out.push_str(&format!(
-                                "(declare-const {} Bool)\n",
-                                has_sym(&ent.canonical, fname, i)
-                            ));
-                        }
-                        let sym = attr_sym(&ent.canonical, fname, i);
-                        match &finfo.ty {
-                            Ty::Prim(PrimType::Int) => {
-                                out.push_str(&format!("(declare-const {sym} Int)\n"));
-                                // Fact values of `Int` attributes are `i64` (the runner rejects
-                                // anything else as a data-quality error), so Z3 must not invent
-                                // worlds the runner can never see. Intermediate arithmetic stays
-                                // unbounded (see `docs/spec/siv-language.md`, "Integer semantics").
+                let previous = temporal.then(|| previous_root(&ent.canonical));
+                for root in std::iter::once(ent.canonical.as_str()).chain(previous.as_deref()) {
+                    for (fname, finfo) in &ent.fields {
+                        for i in 0..self.scope {
+                            if finfo.optional {
                                 out.push_str(&format!(
-                                    "(assert (and (>= {sym} {}) (<= {sym} {})))\n",
-                                    format_smt_int(i64::MIN),
-                                    format_smt_int(i64::MAX)
+                                    "(declare-const {} Bool)\n",
+                                    has_sym(root, fname, i)
                                 ));
                             }
-                            Ty::Prim(PrimType::Bool) => {
-                                out.push_str(&format!("(declare-const {sym} Bool)\n"));
+                            let sym = attr_sym(root, fname, i);
+                            match &finfo.ty {
+                                Ty::Prim(PrimType::Int) => {
+                                    out.push_str(&format!("(declare-const {sym} Int)\n"));
+                                    // Fact values of `Int` attributes are `i64` (the runner rejects
+                                    // anything else as a data-quality error), so Z3 must not invent
+                                    // worlds the runner can never see. Intermediate arithmetic stays
+                                    // unbounded (see `docs/spec/siv-language.md`, "Integer semantics").
+                                    out.push_str(&format!(
+                                        "(assert (and (>= {sym} {}) (<= {sym} {})))\n",
+                                        format_smt_int(i64::MIN),
+                                        format_smt_int(i64::MAX)
+                                    ));
+                                }
+                                Ty::Prim(PrimType::Bool) => {
+                                    out.push_str(&format!("(declare-const {sym} Bool)\n"));
+                                }
+                                Ty::Prim(PrimType::String) => {
+                                    out.push_str(&format!("(declare-const {sym} Int)\n"));
+                                    out.push_str(&format!(
+                                        "(assert (and (>= {sym} 0) (< {sym} {string_domain})))\n"
+                                    ));
+                                }
+                                Ty::Enum(enum_canon) => {
+                                    let nvars = self
+                                        .model
+                                        .env
+                                        .enums
+                                        .get(enum_canon)
+                                        .map(|v| v.len())
+                                        .unwrap_or(1);
+                                    out.push_str(&format!("(declare-const {sym} Int)\n"));
+                                    out.push_str(&format!(
+                                        "(assert (and (>= {sym} 0) (< {sym} {nvars})))\n"
+                                    ));
+                                }
+                                _ => {}
                             }
-                            Ty::Prim(PrimType::String) => {
-                                out.push_str(&format!("(declare-const {sym} Int)\n"));
-                                out.push_str(&format!(
-                                    "(assert (and (>= {sym} 0) (< {sym} {string_domain})))\n"
-                                ));
-                            }
-                            Ty::Enum(enum_canon) => {
-                                let nvars = self
-                                    .model
-                                    .env
-                                    .enums
-                                    .get(enum_canon)
-                                    .map(|v| v.len())
-                                    .unwrap_or(1);
-                                out.push_str(&format!("(declare-const {sym} Int)\n"));
-                                out.push_str(&format!(
-                                    "(assert (and (>= {sym} 0) (< {sym} {nvars})))\n"
-                                ));
-                            }
-                            _ => {}
                         }
                     }
                 }
@@ -638,6 +655,15 @@ impl<'a> SmtEncoder<'a> {
                 let prefix = self.ensure_reach_table(via, avoiding.as_deref());
                 Ok(format!("{prefix}_step{}_{fslot}_{tslot}", self.scope))
             }
+            CoreFormula::Temporal { var, check } => {
+                let slot = var_slots.get(var).ok_or_else(|| {
+                    SolverError::Encoding(format!("unbound temporal variable '{var}'"))
+                })?;
+                Ok(match check {
+                    TemporalCheck::HasPrevious => format!("paired_{slot}"),
+                    TemporalCheck::Modified => format!("modified_{slot}"),
+                })
+            }
             CoreFormula::Has { var, field } => {
                 let slot = *var_slots.get(var).ok_or_else(|| {
                     SolverError::Encoding(format!("unbound variable '{var}' in has()"))
@@ -709,6 +735,13 @@ impl<'a> SmtEncoder<'a> {
         var_types: &HashMap<String, Vec<String>>,
     ) -> Result<String> {
         match t {
+            CoreTerm::PreviousAttr { var, field } => {
+                let slot = *var_slots.get(var).ok_or_else(|| {
+                    SolverError::Encoding(format!("unbound temporal variable '{var}'"))
+                })?;
+                let root = self.resolve_field_root(var, field, var_types)?;
+                Ok(attr_sym(&previous_root(&root), field, slot))
+            }
             CoreTerm::Attr { var, field } => {
                 let slot = *var_slots.get(var).ok_or_else(|| {
                     SolverError::Encoding(format!("unbound variable '{var}' in attribute"))
@@ -850,6 +883,13 @@ impl<'a> SmtEncoder<'a> {
         out: &mut Vec<String>,
     ) -> Result<()> {
         match t {
+            CoreTerm::PreviousAttr { var, .. } => {
+                let slot = var_slots.get(var).ok_or_else(|| {
+                    SolverError::Encoding(format!("unbound temporal variable '{var}'"))
+                })?;
+                out.push(format!("paired_{slot}"));
+                Ok(())
+            }
             CoreTerm::Attr { var, field } => {
                 let slot = *var_slots.get(var).ok_or_else(|| {
                     SolverError::Encoding(format!("unbound variable '{var}' in attribute"))
@@ -975,6 +1015,11 @@ pub fn sanitize(s: &str) -> String {
         }
     }
     out
+}
+
+fn previous_root(root: &str) -> String {
+    // ':' cannot be introduced by a user-written metamodel identifier.
+    format!("previous:{root}")
 }
 
 pub fn in_sym(canonical_ty: &str, slot: usize) -> String {

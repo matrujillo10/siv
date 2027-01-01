@@ -20,6 +20,14 @@ pub struct MergedModel {
     pub opaque_rules: Vec<String>,
 }
 
+impl MergedModel {
+    pub fn has_temporal_rules(&self) -> bool {
+        self.rules
+            .iter()
+            .any(|r| self.env.rules.get(&r.name).is_some_and(|sig| sig.temporal))
+    }
+}
+
 /// An `except` item that targets a rule the project's `ruleset` does not enable.
 #[derive(Debug, Clone)]
 pub struct InactiveException {
@@ -591,6 +599,7 @@ pub fn collect_formula_strings(f: &CoreFormula, out: &mut Vec<String>) {
         CoreFormula::BoolLit(_)
         | CoreFormula::Rel { .. }
         | CoreFormula::Reaches { .. }
+        | CoreFormula::Temporal { .. }
         | CoreFormula::Has { .. } => {}
         CoreFormula::Not(a) => collect_formula_strings(a, out),
         CoreFormula::And(v) | CoreFormula::Or(v) => {

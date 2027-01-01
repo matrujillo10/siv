@@ -145,7 +145,7 @@ impl Parser {
             Ok(Declaration::Metamodel(self.parse_metamodel()?))
         } else if self.at_kw("predicate") {
             Ok(Declaration::Predicate(self.parse_predicate()?))
-        } else if self.at_kw("rule") || self.at_kw("prohibition") {
+        } else if self.at_kw("rule") || self.at_kw("prohibition") || self.at_kw("temporal") {
             Ok(Declaration::Rule(self.parse_rule()?))
         } else if self.at_kw("opaque") {
             Ok(Declaration::OpaqueRule(self.parse_opaque_rule()?))

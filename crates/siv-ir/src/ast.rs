@@ -169,6 +169,8 @@ pub struct VarDecl {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleDecl {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub temporal: bool,
     pub name: QualIdent,
     pub params: Vec<ParamDecl>,
     pub metamodels: Vec<QualIdent>,

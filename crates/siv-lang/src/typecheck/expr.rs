@@ -10,7 +10,7 @@ use crate::error::{LangError, Result};
 use crate::resolved::{Coefficient, RBinding, RFormula, RTerm, RVar, VarId};
 use siv_ir::Span;
 use siv_ir::ast::*;
-use siv_ir::ir::{CoreCmpOp, CoreLit};
+use siv_ir::ir::{CoreCmpOp, CoreLit, TemporalCheck};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 
@@ -57,6 +57,8 @@ pub(super) struct Scope<'a> {
     /// Facts established by a positive conjunction, keyed by binding site.
     present: BTreeSet<(VarId, String)>,
     require_presence: bool,
+    pub(super) temporal: bool,
+    previous: BTreeSet<VarId>,
 }
 
 impl<'a> Scope<'a> {
@@ -67,6 +69,8 @@ impl<'a> Scope<'a> {
             implicit_receiver: None,
             present: BTreeSet::new(),
             require_presence: true,
+            temporal: false,
+            previous: BTreeSet::new(),
         }
     }
 
@@ -86,6 +90,14 @@ impl<'a> Scope<'a> {
     /// neither side of an OR or implication establishes presence here.
     pub(super) fn assume_presence(&mut self, expr: &Expr) {
         match &expr.kind {
+            ExprKind::ExistsType(qi) if self.temporal => {
+                if let [side, target] = qi.parts.as_slice()
+                    && side == "previous"
+                    && let Some(Binding::Var { id, .. }) = self.names.get(target)
+                {
+                    self.previous.insert(*id);
+                }
+            }
             ExprKind::Has { target, field } => {
                 if let Some(Binding::Var { id, .. }) = self.names.get(target) {
                     self.present.insert((*id, field.clone()));
@@ -276,6 +288,27 @@ impl<'e> Resolver<'e> {
                 self.formula(scope, inner)?,
             )))),
             ExprKind::ExistsType(ty) => {
+                if scope.temporal {
+                    match ty.parts.as_slice() {
+                        [side, target]
+                            if side == "previous" && scope.names.contains_key(target) =>
+                        {
+                            return self.temporal_test(
+                                scope,
+                                target,
+                                TemporalCheck::HasPrevious,
+                                &expr.span,
+                            );
+                        }
+                        [target]
+                            if matches!(scope.names.get(target), Some(Binding::Var { .. })) =>
+                        {
+                            // This binding iterates current entities.
+                            return Ok(Typed::formula(RFormula::BoolLit(true)));
+                        }
+                        _ => {}
+                    }
+                }
                 // No name enters source scope. Lowering alpha-renames the fresh
                 // binding if an enclosing variable has the same display name.
                 let binding = RBinding {
@@ -529,6 +562,20 @@ impl<'e> Resolver<'e> {
                 method,
                 args,
             } => self.method_call(scope, receiver, method, args, &expr.span),
+            ExprKind::Call { callee, args }
+                if scope.temporal && callee.as_dotted() == "modified" =>
+            {
+                if let [arg] = args.as_slice()
+                    && arg.name.is_none()
+                    && let ExprKind::Var(target) = &arg.value.kind
+                {
+                    return self.temporal_test(scope, target, TemporalCheck::Modified, &expr.span);
+                }
+                Err(LangError::Type {
+                    span: expr.span.clone(),
+                    message: "modified() requires one bound entity".into(),
+                })
+            }
             ExprKind::Call { callee, args } => self.predicate_call(scope, callee, args, &expr.span),
             ExprKind::Var(name) => match scope.names.get(name) {
                 Some(Binding::Var { id, ty, .. }) => {
@@ -564,10 +611,81 @@ impl<'e> Resolver<'e> {
                 })
             }
             ExprKind::Literal(lit) => {
+                // Three-component names also denote qualified enum variants.
+                // Reserve previous.<variable> only in a temporal rule.
+                if scope.temporal
+                    && let Literal::EnumRef(qi) = lit
+                    && let [side, target, field] = qi.parts.as_slice()
+                    && side == "previous"
+                    && scope.names.contains_key(target)
+                {
+                    return self.previous_attr(scope, target, field, &expr.span);
+                }
                 let (ty, core) = resolve_literal(env, scope.active, lit)?;
                 Ok(Typed::term(ty, RTerm::Lit(core)))
             }
         }
+    }
+
+    fn temporal_test(
+        &self,
+        scope: &Scope<'_>,
+        target: &str,
+        check: TemporalCheck,
+        span: &Span,
+    ) -> Result<Typed> {
+        let Some(Binding::Var { id, .. }) = scope.names.get(target) else {
+            return Err(LangError::Type {
+                span: span.clone(),
+                message: format!("expected a bound temporal entity, found '{target}'"),
+            });
+        };
+        Ok(Typed::formula(RFormula::Temporal { var: *id, check }))
+    }
+
+    fn previous_attr(
+        &self,
+        scope: &Scope<'_>,
+        target: &str,
+        field: &str,
+        span: &Span,
+    ) -> Result<Typed> {
+        let Some(Binding::Var { id, ty, .. }) = scope.names.get(target) else {
+            return Err(LangError::Type {
+                span: span.clone(),
+                message: format!("previous.{target} requires an entity variable"),
+            });
+        };
+        if !scope.previous.contains(id) {
+            return Err(LangError::Type {
+                span: span.clone(),
+                message: format!(
+                    "guard previous.{target}.{field} with exists(previous.{target}) in 'when' or to the left of 'and'"
+                ),
+            });
+        }
+        let info = self
+            .env
+            .field_info(ty, field)
+            .ok_or_else(|| LangError::Type {
+                span: span.clone(),
+                message: format!("type '{ty}' has no field '{field}'"),
+            })?;
+        if info.optional {
+            return Err(LangError::Type {
+                span: span.clone(),
+                message: format!(
+                    "optional previous.{target}.{field} requires a previous-field presence check"
+                ),
+            });
+        }
+        Ok(Typed::term(
+            info.ty.clone(),
+            RTerm::PreviousAttr {
+                var: *id,
+                field: field.into(),
+            },
+        ))
     }
 
     /// Binds the variable of a `forall`/`exists`/`count`/aggregate into `inner`.

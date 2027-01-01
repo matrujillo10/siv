@@ -242,6 +242,14 @@ pub(crate) fn eval_declarative_evidence(
     summary: &str,
     timing: &mut crate::profile::Breakdown,
 ) -> Result<DeclarativeEvaluation> {
+    if model
+        .env
+        .rules
+        .get(&rule.name)
+        .is_some_and(|sig| sig.temporal)
+    {
+        crate::temporal::require_previous_projection(conn, &rule.name)?;
+    }
     register_checked_arithmetic(conn)?;
     let mut ctx = SqlCtx::new(model, "", "");
 
@@ -1020,6 +1028,21 @@ impl<'a> SqlCtx<'a> {
                     "EXISTS (SELECT 1 FROM {tbl} {ra} WHERE {ra}.src = {from_col} AND {ra}.dst = {to_col})"
                 ))
             }
+            CoreFormula::Temporal { var, check } => {
+                use siv_ir::ir::TemporalCheck;
+                let col = var_cols.get(var).ok_or_else(|| {
+                    RunnerError::Lowering(format!("unbound temporal variable '{var}'"))
+                })?;
+                let alias = self.fresh("pair");
+                let changed = if matches!(check, TemporalCheck::Modified) {
+                    format!(" AND {alias}.modified = 1")
+                } else {
+                    String::new()
+                };
+                Ok(format!(
+                    "EXISTS (SELECT 1 FROM {schema}mm_temporal_pairs {alias} WHERE {alias}.current_id = {col}{changed})"
+                ))
+            }
             CoreFormula::Has { var, field } => {
                 let col = var_cols.get(var).ok_or_else(|| {
                     RunnerError::Lowering(format!("unbound variable '{var}' in has()"))
@@ -1069,7 +1092,10 @@ impl<'a> SqlCtx<'a> {
                     | CoreTerm::Scale { .. }
                     | CoreTerm::Count { .. }
                     | CoreTerm::Aggregate { .. } => true,
-                    CoreTerm::Literal(_) | CoreTerm::Attr { .. } | CoreTerm::Var(_) => false,
+                    CoreTerm::Literal(_)
+                    | CoreTerm::PreviousAttr { .. }
+                    | CoreTerm::Attr { .. }
+                    | CoreTerm::Var(_) => false,
                 };
                 if self.deferred && (fallible(left) || fallible(right)) {
                     // Only integer terms can produce the marker. Each operand
@@ -1090,6 +1116,18 @@ impl<'a> SqlCtx<'a> {
     ) -> Result<String> {
         let schema = self.schema;
         match t {
+            CoreTerm::PreviousAttr { var, field } => {
+                let col = var_cols.get(var).ok_or_else(|| {
+                    RunnerError::Lowering(format!("unbound temporal variable '{var}'"))
+                })?;
+                let pair = self.fresh("pair");
+                let attr = self.fresh("old");
+                let value = self.resolve_attr_sql_col(var_types.get(var), field);
+                Ok(format!(
+                    "(SELECT {attr}.{value} FROM {schema}mm_temporal_pairs {pair} JOIN {schema}mm_previous_attrs {attr} ON {attr}.entity_id = {pair}.previous_id WHERE {pair}.current_id = {col} AND {attr}.attr_name = {})",
+                    sql_str(field)
+                ))
+            }
             CoreTerm::Attr { var, field } => {
                 let col = var_cols.get(var).ok_or_else(|| {
                     RunnerError::Lowering(format!("unbound variable '{var}' in attr"))

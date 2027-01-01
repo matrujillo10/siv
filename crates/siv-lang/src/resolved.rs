@@ -66,6 +66,10 @@ pub enum RFormula {
         relation: String,
         receiver: String,
     },
+    Temporal {
+        var: VarId,
+        check: siv_ir::ir::TemporalCheck,
+    },
     Has {
         var: VarId,
         field: String,
@@ -95,6 +99,10 @@ pub enum Coefficient {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RTerm {
+    PreviousAttr {
+        var: VarId,
+        field: String,
+    },
     Attr {
         var: VarId,
         field: String,

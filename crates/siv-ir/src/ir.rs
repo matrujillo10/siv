@@ -27,6 +27,13 @@ impl fmt::Display for CoreCmpOp {
     }
 }
 
+/// Facts supplied by a temporal extractor, independent of the entity's ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TemporalCheck {
+    HasPrevious,
+    Modified,
+}
+
 /// Desugared, predicate-inlined core formula consumed by `siv-solver` and `siv-runner`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CoreFormula {
@@ -55,6 +62,10 @@ pub enum CoreFormula {
         to: String,
         via: String,
         avoiding: Option<String>,
+    },
+    Temporal {
+        var: String,
+        check: TemporalCheck,
     },
     Has {
         var: String,
@@ -86,6 +97,10 @@ pub enum CoreLit {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CoreTerm {
+    PreviousAttr {
+        var: String,
+        field: String,
+    },
     Attr {
         var: String,
         field: String,
