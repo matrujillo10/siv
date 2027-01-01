@@ -32,7 +32,8 @@ metamodel DataModel {
 
   // Typed subsets of an entity (an entity may belong to multiple subsets)
   subset TenantScoped of Table
-  subset DataRecord of Table
+  entity DataRecord { delete_policy?: DeletePolicy }
+  subset PurgeEligible of DataRecord
 
   relation Table.has(Column)
   relation Operation.deletes(DataRecord)
@@ -52,12 +53,13 @@ rule multi_tenant.require_column(column_name: String = "tenant_id") on DataModel
 }
 
 rule multi_tenant.no_physical_delete on DataModel {
-  summary "Data records must never be physically deleted"
+  summary "Only purge-eligible records may be physically deleted"
   docs "./rules/no_physical_delete.md"
 
   invariant {
     for op: Operation,
         rec: DataRecord
+    when not exists allowed: PurgeEligible where allowed == rec
     forbid op.deletes(rec)
   }
 }
@@ -211,8 +213,13 @@ binder acme_billing {
     because "Shared read-only reference catalogs"
   }
 
+  bind purge_jobs: StorageAsset.PurgeJob as DataModel.Operation
+
   bind invoice_pdfs: storage.BucketObject where prefix == "invoices/"
     as DataModel.DataRecord, StorageAsset.StoredFile
+
+  bind expired_invoice_pdfs: storage.BucketObject where prefix == "invoices/" and status == "ExpiredRetention"
+    as DataModel.PurgeEligible
 
   bind relation StorageAsset.PurgeJob.purges
     as DataModel.Operation.deletes
@@ -222,12 +229,13 @@ binder acme_billing {
 }
 
 exceptions acme_billing {
-  except multi_tenant.no_physical_delete
-    for storage.BucketObject where prefix == "invoices/"
-    when status == Lifecycle.ExpiredRetention
-    because "Required by retention.purge_expired policy"
+  except legacy_archive on retention.purge_expired for invoice_pdfs
+    when path == "invoices/legacy.pdf"
+    because "Archive migration in progress"
 }
 ```
+
+The retention policy allows physical deletion of expired invoices and requires a purge job for them. The example exception excuses a missing purge for one file at runtime. It leaves the rule unchanged in every solver query. If the archive no longer needs that exception, remove it when runtime reports it as stale.
 
 #### Producer names in a project binder
 
@@ -448,7 +456,7 @@ literal         = STRING | INT | "true" | "false" | qual_ident ;
 7. **Static validation of composition:** `ruleset`, `binder`, and `exceptions` are type-checked at compile time, in the scope of the rules and bindings they refer to:
    - **`ruleset`:** every `use` names a declared rule (or opaque rule) and appears at most once per ruleset. Arguments must name declared parameters of that rule, may not repeat, and must be literals of the parameter's type; a parameter without a default must be supplied. (Opaque rules take no parameters.)
    - **`binder`:** `bind` targets and `bind relation` targets must resolve to declared entities, subsets, and relations; enum references in `where` / `exclude where` filters must resolve, and a field compared with an enum must have that enum type when the field's type is known. Filters are matched against raw extractor attributes by a dedicated evaluator and are a strict sublanguage of rule formulas; anything outside it is a type error (see item 16).
-   - **`exceptions`:** `except R for ...` must name a declared, non-opaque rule. A named declaration uses `except label on R`. It may instead specify `fingerprint "sha256:…"` with the full 64 hex digits for a declared rule, including an opaque rule. Fingerprints match at runtime by rule and ordered subject IDs. The following scope checks apply to predicates. The `for` target must resolve to a binding in the checked binders: its label (`for pdfs`), its qualified name (`for app.pdfs`), the source type of an unfiltered binding, or the source type together with the binding's exact `where` filter (compared structurally). The binding's targets must match one of the rule's `for` variables. The `where` filter is checked like a binder filter. The `when` guard must be `Bool` and is checked in the scope of the excepted object: bare names (`status`) are fields of the matching `for` variable (qualified `rec.status` also works), enum literals resolve against the binding's metamodels, and rule parameters are not in scope. `implies` is accepted in `when`; it is not accepted in the `where` filter, which is a binder filter in the sense of item 16 (write `not A or B` there). An exception on a rule that a project's `ruleset` does not enable is still checked but has no effect on the model; it stays accepted and `siv verify` reports it as a warning (`InactiveException`, which fails `--strict`) so the dead waiver is visible rather than silently ignored.
+   - **`exceptions`:** `except R for ...` must name a declared, non-opaque rule. A named declaration uses `except label on R`. It may instead specify `fingerprint "sha256:…"` with the full 64 hex digits for a declared rule, including an opaque rule. Fingerprints match at runtime by rule and ordered subject IDs. The following scope checks apply to predicates. The `for` target must resolve to a binding in the checked binders: its label (`for pdfs`), its qualified name (`for app.pdfs`), the source type of an unfiltered binding, or the source type together with the binding's exact `where` filter (compared structurally). The binding's targets must match one of the rule's `for` variables. The `where` filter is checked like a binder filter. The `when` guard must be `Bool` and is checked in the scope of the excepted object: bare names (`status`) are fields of the matching `for` variable (qualified `rec.status` also works), enum literals resolve against the binding's metamodels, and rule parameters are not in scope. `implies` is accepted in `when`; it is not accepted in the `where` filter, which is a binder filter in the sense of item 16 (write `not A or B` there). The same checks apply to exceptions on disabled rules. The runner reports their usage as undetermined. Exceptions never affect the logical model.
 8. **Optional fields & strict bivalued semantics (`v1`):**
    - Fields without `?` are **required**: a missing value or wrong runtime type produces a grouped, bounded data-quality `ERROR` (`ErrorKind::DataQuality`, `backend_id = "projection:<rule>"`) on affected rules (and is rejected in `scenario` declarations at type-check time). In `v1`, attribution is conservative at **metamodel granularity** (a bad entity in metamodel `M` marks active rules declared `on M` as `ERROR`, leaving rules on other metamodels to evaluate normally; bad entities in metamodels with no active rules are surfaced in `GuaranteeReport.data_quality_unattributed` and force exit `3` after emitting the report).
    - Fields with `?` (`timeout_ms?: Int`) may be absent (`has(x.timeout_ms) == false`). `has(x.f)` requires `x` to be a bound entity variable and `f` to be an optional field declared with `?` (calling `has()` on a required field or non-entity variable is a type error).

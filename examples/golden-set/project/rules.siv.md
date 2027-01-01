@@ -12,7 +12,7 @@ These rules are mechanically enforced by `siv`. Follow them before committing ch
 - **Parameters:** `column_name = "org_id"`
 
 ### `multi_tenant.no_physical_delete`
-- **Summary:** Data records must never be physically deleted
+- **Summary:** Only purge-eligible records may be physically deleted
 - **Package:** `multi-tenant` · **Docs:** `./docs/no_physical_delete.md`
 
 ### `retention.purge_expired`
@@ -34,6 +34,7 @@ These rules are mechanically enforced by `siv`. Follow them before committing ch
 - `sql.Table` where `schema == "public" and name in ["global_currencies", "country_codes"]` → `DataModel.Table`
 - `StorageAsset.PurgeJob` → `DataModel.Operation`
 - `storage.BucketObject` where `prefix == "invoices/"` → `DataModel.DataRecord`, `StorageAsset.StoredFile`
+- `storage.BucketObject` where `prefix == "invoices/" and status == "ExpiredRetention"` → `DataModel.PurgeEligible`
 
 - Relation `sql.Table.columns` implies `DataModel.Table.has`
 - Relation `topology.Service.fronts` implies `ServiceBoundary.Gateway.fronts`
@@ -58,7 +59,3 @@ These rules are mechanically enforced by `siv`. Follow them before committing ch
     relation "sql.Table.columns" uses extractor "siv-extract-sql" for sql.Table.columns
     relation "topology.Ingress.exposes" uses extractor "topology-json-extractor" for topology.Ingress.exposes
     relation "topology.Service.fronts" uses extractor "topology-json-extractor" for topology.Service.fronts
-
-## Approved Exceptions
-
-- **`multi_tenant.no_physical_delete`** exempted for `storage.BucketObject` where `prefix == "invoices/"` when `status == Lifecycle.ExpiredRetention` — *Required by retention.purge_expired policy*

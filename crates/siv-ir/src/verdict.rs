@@ -439,7 +439,7 @@ pub enum L1Severity {
     Error,
 }
 
-/// One finding of the L1 analysis (a conflict, a dead class/rule/exception, a redundant rule, ...).
+/// One finding of the L1 analysis (a conflict, a dead class/rule, a redundant rule, ...).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct L1Finding {
     /// `snake_case` finding kind of `siv-solver` (`global_unsat`, `dead_bound_class`, ...).

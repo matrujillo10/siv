@@ -16,6 +16,9 @@ binder acme_billing {
   bind invoice_pdfs: storage.BucketObject where prefix == "invoices/"
     as DataModel.DataRecord, StorageAsset.StoredFile
 
+  bind expired_invoice_pdfs: storage.BucketObject where prefix == "invoices/" and status == "ExpiredRetention"
+    as DataModel.PurgeEligible
+
   bind relation StorageAsset.PurgeJob.purges
     as DataModel.Operation.deletes
 

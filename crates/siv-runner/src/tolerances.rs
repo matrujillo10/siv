@@ -36,18 +36,22 @@ pub(crate) struct Exceptions {
 impl Exceptions {
     pub(crate) fn new(merged: &MergedModel, exceptions: Option<&ExceptionsDecl>) -> Self {
         let mut tracker = Self::default();
-        for exception in &merged.exceptions {
-            tracker
-                .declared
-                .entry(exception.rule_name.clone())
-                .or_default()
-                .insert(
-                    exception.id.clone(),
-                    Declaration {
-                        kind: ExceptionKind::Predicate,
-                        line: exception.line,
-                    },
-                );
+        let active = merged
+            .exceptions
+            .iter()
+            .map(|e| (&e.rule_name, &e.id, e.line));
+        let inactive = merged
+            .inactive_exceptions
+            .iter()
+            .map(|e| (&e.rule_name, &e.id, e.line));
+        for (rule, id, line) in active.chain(inactive) {
+            tracker.declared.entry(rule.clone()).or_default().insert(
+                id.clone(),
+                Declaration {
+                    kind: ExceptionKind::Predicate,
+                    line,
+                },
+            );
         }
         if let Some(exceptions) = exceptions {
             for item in &exceptions.items {

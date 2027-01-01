@@ -13,8 +13,7 @@ pub struct MergedModel {
     pub bound_relations: Vec<BoundRelation>,
     pub exceptions: Vec<AppliedException>,
     /// Exceptions whose rule exists but is not enabled by the project's `ruleset`. They have no
-    /// effect on the model; the analyzer reports each one as a warning so a stale exception is
-    /// visible instead of silently ignored.
+    /// effect on the model. The runner reports their usage as undetermined.
     pub inactive_exceptions: Vec<InactiveException>,
     pub opaque_rules: Vec<String>,
 }
@@ -22,6 +21,7 @@ pub struct MergedModel {
 /// An `except` item that targets a rule the project's `ruleset` does not enable.
 #[derive(Debug, Clone)]
 pub struct InactiveException {
+    pub line: usize,
     pub id: String,
     pub rule_name: String,
     pub because: String,
@@ -405,8 +405,9 @@ pub fn merge_l1_project(
                 if rule_map.contains_key(&rname) {
                     // The rule exists but the `ruleset` does not enable it: the exception has no
                     // effect. It stays accepted (the typechecker already validated it) and is
-                    // surfaced as a warning by the analyzer.
+                    // tracked as undetermined by the runner.
                     inactive_exceptions.push(InactiveException {
+                        line: item.span.line,
                         id: item
                             .name
                             .clone()

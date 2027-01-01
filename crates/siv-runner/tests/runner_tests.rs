@@ -70,7 +70,7 @@ fn run_golden_on_jsonl(jsonl: &str) -> (siv_ir::verdict::GuaranteeReport, ExitCo
 }
 
 #[test]
-fn golden_set_compliant_facts_pass_including_overrides_and_exceptions() {
+fn golden_set_compliant_facts_pass_including_overrides_and_explicit_purge_eligibility() {
     let jsonl = r#"
 {"kind":"entity","id":"tbl:invoices","type":"sql.Table","attrs":{"name":"invoices","schema":"public","rls_enabled":false,"rls_forced":false,"has_primary_key":true},"source_file":"db/001.sql","line":3}
 {"kind":"entity","id":"col:invoices.org_id","type":"sql.Column","attrs":{"name":"org_id","data_type":"text","nullable":false,"has_default":false,"primary_key":false,"unique":false,"indexed":true},"source_file":"db/001.sql","line":4}
@@ -117,6 +117,40 @@ fn golden_set_catches_missing_org_id_active_delete_and_inverted_timeout() {
     assert!(failed_rules.contains(&"multi_tenant.require_column"));
     assert!(failed_rules.contains(&"multi_tenant.no_physical_delete"));
     assert!(failed_rules.contains(&"timeout_chain.ordered"));
+}
+
+#[test]
+fn golden_set_eligibility_applies_only_to_expired_records_and_purge_is_still_required() {
+    let records = r#"
+{"kind":"entity","id":"expired","type":"storage.BucketObject","attrs":{"prefix":"invoices/","path":"invoices/a.pdf","status":"ExpiredRetention"},"source_file":"objects.json","line":1}
+{"kind":"entity","id":"active","type":"storage.BucketObject","attrs":{"prefix":"invoices/","path":"invoices/b.pdf","status":"Active"},"source_file":"objects.json","line":2}
+{"kind":"entity","id":"job","type":"StorageAsset.PurgeJob","attrs":{"name":"purge"},"source_file":"jobs.py","line":3}
+"#;
+    let (report, code) = run_golden_on_jsonl(records);
+    assert_eq!(code, ExitCode::Fail, "{report:#?}");
+    assert_eq!(report.failed, 1);
+    assert!(
+        report
+            .verdicts
+            .iter()
+            .any(|v| v.rule == "retention.purge_expired" && v.status == VerdictStatus::Fail)
+    );
+
+    let edges = r#"
+{"kind":"relation","name":"StorageAsset.PurgeJob.purges","from":"job","to":"expired","source_file":"jobs.py","line":4}
+{"kind":"relation","name":"StorageAsset.PurgeJob.purges","from":"job","to":"active","source_file":"jobs.py","line":5}
+"#;
+    let (report, code) = run_golden_on_jsonl(&format!("{records}{edges}"));
+    assert_eq!(code, ExitCode::Fail, "{report:#?}");
+    assert_eq!(report.failed, 1);
+    let failed = report
+        .verdicts
+        .iter()
+        .find(|v| v.status == VerdictStatus::Fail)
+        .unwrap();
+    assert_eq!(failed.rule, "multi_tenant.no_physical_delete");
+    assert_eq!(failed.findings.len(), 1);
+    assert_eq!(failed.findings[0].tuple, ["job", "active"]);
 }
 
 #[test]

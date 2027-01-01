@@ -7,8 +7,8 @@ use siv_ir::ir::{ResolvedBinder, ResolvedBinding, ResolvedRelationBinding};
 use siv_lang::{parse_file, typecheck_files};
 use siv_solver::smt::SmtEncoder;
 use siv_solver::{
-    FindingKind, FindingSeverity, MergedModel, SolverConfig, SolverError, VerificationLevel,
-    analyze_model, merge_l0_package, merge_l1_project,
+    MergedModel, SolverConfig, SolverError, VerificationLevel, analyze_model, merge_l0_package,
+    merge_l1_project,
 };
 use std::process::Command;
 
@@ -168,7 +168,7 @@ fn a_raw_extractor_relation_binding_is_still_not_a_rule_relation() {
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn an_exception_on_a_rule_the_ruleset_does_not_enable_is_accepted_and_reported() {
+fn an_exception_on_a_rule_the_ruleset_does_not_enable_is_accepted_but_excluded_from_analysis() {
     if !require_z3() {
         return;
     }
@@ -211,13 +211,8 @@ fn an_exception_on_a_rule_the_ruleset_does_not_enable_is_accepted_and_reported()
         ..Default::default()
     };
     let report = analyze_model(&model, VerificationLevel::L1, &cfg).expect("analyze");
-    let finding = report
-        .findings
-        .iter()
-        .find(|f| f.kind == FindingKind::InactiveException)
-        .unwrap_or_else(|| panic!("expected an inactive-exception finding: {report:#?}"));
-    assert_eq!(finding.severity, FindingSeverity::Warn);
-    assert!(finding.subject.contains("r.off"), "{}", finding.subject);
+    assert!(report.findings.is_empty(), "{report:?}");
+    assert_eq!(report.exceptions_checked, 0);
 }
 
 // ---------------------------------------------------------------------------------------------

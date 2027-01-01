@@ -99,7 +99,7 @@ fn cli_binder_resolved_human_and_json() {
     assert_eq!(json_out.status.code(), Some(0));
     let parsed: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
     assert_eq!(parsed["name"], "acme_billing");
-    assert_eq!(parsed["bindings"].as_array().unwrap().len(), 8);
+    assert_eq!(parsed["bindings"].as_array().unwrap().len(), 9);
 }
 
 #[test]
@@ -326,7 +326,7 @@ fn cli_ingest_run_and_emit_rules_check_workflow() {
     let rules_md = std::fs::read_to_string(proj_dir.join("rules.siv.md")).unwrap();
     assert!(rules_md.contains("`column_name = \"org_id\"`"));
     assert!(rules_md.contains("Shared read-only reference catalogs"));
-    assert!(rules_md.contains("Required by retention.purge_expired policy"));
+    assert!(rules_md.contains("Only purge-eligible records may be physically deleted"));
 
     let check_fresh = Command::new(siv_bin())
         .args([
@@ -3242,6 +3242,38 @@ fn exception_where_resolves_the_binding_and_when_narrows_its_subjects() {
     let (code, report, _) = fx.run(&[]);
     assert_eq!(code, Some(3), "{report}");
     assert_eq!(report["status"], "aborted");
+}
+
+#[test]
+fn predicate_usage_is_undetermined_for_inactive_rules_and_stale_only_after_evaluation() {
+    let fx = BaselineFx::new("usage_inactive", "use base.pair");
+    std::fs::write(
+        fx.proj.join("siv/exceptions.siv"),
+        r#"exceptions consumer {
+  except historical on base.min for items when v < 0 and v >= 0 because "Legacy"
+}"#,
+    )
+    .unwrap();
+    fx.ingest(&[("a", 12, 0, "a.sql", 1)]);
+    let (code, report, _) = fx.run(&[]);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(
+        report["undetermined_exception_rules"],
+        serde_json::json!(["base.min"])
+    );
+    assert_eq!(report["exception_usage"][0]["line"], 2);
+    assert_eq!(report["exception_usage"][0]["conclusive"], false);
+    assert_eq!(len_of(&report, "stale_exceptions"), 0);
+
+    std::fs::write(
+        fx.proj.join("siv/ruleset.siv"),
+        "ruleset consumer { use base.min(floor: 10) }",
+    )
+    .unwrap();
+    let (code, report, _) = fx.run(&[]);
+    assert_eq!(code, Some(1), "{report}");
+    assert_eq!(report["exception_usage"][0]["conclusive"], true);
+    assert_eq!(report["stale_exceptions"][0]["name"], "historical");
 }
 
 #[test]
