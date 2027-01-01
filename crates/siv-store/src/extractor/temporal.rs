@@ -4,7 +4,6 @@ use super::*;
 use crate::{TemporalSnapshot, store::validate_record_ids};
 use serde::{Deserialize, Deserializer};
 use siv_ir::manifest::ExtractorTarget;
-use std::path::Component;
 
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -65,7 +64,7 @@ impl TemporalSnapshot {
                 .targets
                 .iter()
                 .zip(std::mem::take(&mut plan.scopes))
-                .map(|(target, scope)| (normalize_rel_path(target.path()), scope))
+                .map(|(target, scope)| (target.path().to_owned(), scope))
                 .collect::<BTreeMap<_, _>>();
             Ok((plan, scopes))
         };
@@ -74,7 +73,16 @@ impl TemporalSnapshot {
         let mut inputs = BTreeMap::new();
         let producer = &manifest.package.name;
         for target in &runtime.targets {
-            let key = normalize_rel_path(target.path());
+            let new_scope = current.get(target.path());
+            let old_scope = previous.get(target.path());
+            let key = new_scope
+                .or(old_scope)
+                .map(|scope| scope.0.clone())
+                .ok_or_else(|| StoreError::TargetInaccessible {
+                    extractor: Some(producer.clone()),
+                    target: target.path().into(),
+                    reason: "path is absent from both snapshots".into(),
+                })?;
             if let Some(other) = inputs
                 .keys()
                 .find(|k: &&String| scope_keys_overlap(k, &key))
@@ -85,8 +93,8 @@ impl TemporalSnapshot {
                     target_b: key,
                 });
             }
-            let new = Input::from_scope(self.candidate(), &key, current.get(&key))?;
-            let old = Input::from_scope(self.previous(), &key, previous.get(&key))?;
+            let new = Input::from_scope(self.candidate(), &key, new_scope)?;
+            let old = Input::from_scope(self.previous(), &key, old_scope)?;
             self.validate_inputs(new.files, old.files)
                 .map_err(invalid)?;
             if new.files.is_empty() && old.files.is_empty() {
@@ -106,8 +114,6 @@ impl TemporalSnapshot {
         // One isolated pair per invocation. A move across independent targets is
         // a deletion and an addition. Group dependent files in one target.
         let mut results = Vec::new();
-        let mut current_ids = HashSet::new();
-        let mut previous_ids = HashSet::new();
         for (key, (new, old)) in inputs {
             let payload = serde_json::json!({
                 "project_root": self.candidate(),
@@ -125,17 +131,12 @@ impl TemporalSnapshot {
                 &combine_hashes(old.digest, new.digest),
             );
             let mut scope = decode(&stdout, key, fingerprint)?;
-            validate_side(&mut scope.current, &new, producer, schema, &mut current_ids)?;
-            validate_side(
-                &mut scope.previous,
-                &old,
-                producer,
-                schema,
-                &mut previous_ids,
-            )?;
+            validate_side(&mut scope.current, &new, producer, schema)?;
+            validate_side(&mut scope.previous, &old, producer, schema)?;
             validate_pairs(&scope)?;
             results.push(scope);
         }
+        validate_shared_entities(&results)?;
         Ok(results)
     }
 }
@@ -148,27 +149,62 @@ fn invalid(message: impl std::fmt::Display) -> StoreError {
 /// inaccessible directory or path escape must still fail preflight.
 fn present(root: &Path, target: &str) -> Result<bool> {
     if target.is_empty()
-        || Path::new(target).components().any(|p| {
-            !matches!(p, Component::Normal(_) | Component::CurDir) || p.as_os_str() == ".git"
-        })
+        || !Path::new(target).is_relative()
+        || Path::new(target)
+            .components()
+            .any(|p| p.as_os_str() == ".git")
     {
         return Err(invalid(format!(
             "expected a project-relative target, got {target:?}"
         )));
     }
-    let mut path = root.to_path_buf();
-    for component in Path::new(target).components() {
-        path.push(component);
-        match path.symlink_metadata() {
-            Ok(meta) if meta.is_symlink() => {
-                validate_target_contained(&path, root)?;
+    // A whole subproject may be new. An inaccessible root is still an error.
+    if !root.try_exists().map_err(|source| StoreError::Io {
+        path: root.to_owned(),
+        source,
+    })? {
+        return Ok(false);
+    }
+    Ok(crate::walk::resolve_target(&root.join(target), root)?.is_some())
+}
+
+/// At projection time each ID has just one interpretation per snapshot. A
+/// shared node may appear in independent scopes only with identical evidence,
+/// including a matching pair (or the absence of one) on each occurrence.
+fn validate_shared_entities(scopes: &[TemporalScope]) -> Result<()> {
+    if scopes.len() < 2 {
+        return Ok(());
+    }
+    let mut current = HashMap::new();
+    let mut previous = HashMap::new();
+    for scope in scopes {
+        let reverse = scope
+            .pairs
+            .iter()
+            .map(|(id, p)| (&p.previous_id, (id, p.modified)))
+            .collect::<HashMap<_, _>>();
+        for row in &scope.current {
+            if let FactRecord::Entity { id, .. } = row {
+                let value = (row, scope.pairs.get(id));
+                if current.insert(id, value).is_some_and(|v| v != value) {
+                    return Err(invalid(format!(
+                        "conflicting current entity or pair for {id:?} across targets"
+                    )));
+                }
             }
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(source) => return Err(StoreError::Io { path, source }),
+        }
+        for row in &scope.previous {
+            if let FactRecord::Entity { id, .. } = row {
+                let value = (row, reverse.get(id).copied());
+                if previous.insert(id, value).is_some_and(|v| v != value) {
+                    return Err(invalid(format!(
+                        "conflicting previous entity or pair for {id:?} across targets"
+                    )));
+                }
+            }
         }
     }
-    Ok(true)
+    Ok(())
 }
 
 struct Input<'a> {
@@ -303,8 +339,8 @@ fn validate_side(
     input: &Input<'_>,
     producer: &str,
     schema: &ExtractorSchema,
-    seen: &mut HashSet<String>,
 ) -> Result<()> {
+    let mut seen = HashSet::new();
     validate_record_ids(producer, facts)?;
     schema.check_batch(producer, facts)?;
     if input.files.is_empty() && !facts.is_empty() {
@@ -318,7 +354,7 @@ fn validate_side(
             } => {
                 if !seen.insert(id.clone()) {
                     return Err(invalid(format!(
-                        "duplicate entity ID {id:?} within one snapshot"
+                        "duplicate entity ID {id:?} within one snapshot target"
                     )));
                 }
                 source_file
