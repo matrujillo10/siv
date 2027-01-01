@@ -32,6 +32,7 @@ pub enum FindingKind {
     VacuousType,
     DeadAntecedent,
     RedundantRule,
+    InactiveException,
     Inconclusive,
 }
 
@@ -51,7 +52,7 @@ pub struct AnalysisReport {
     pub rules_checked: usize,
     pub opaque_rules: Vec<String>,
     pub bound_classes_checked: usize,
-    /// Preserved in serialized reports. Project exceptions are checked at runtime only.
+    /// Statically checked declarations, including inactive predicates and fingerprints.
     pub exceptions_checked: usize,
     pub findings: Vec<AnalysisFinding>,
 }
@@ -106,7 +107,22 @@ pub fn analyze_model_with_profile(
     cfg: &SolverConfig,
     queries: Option<&mut Vec<SolverQueryProfile>>,
 ) -> Result<AnalysisReport> {
-    analyze(model, level, cfg, queries, true)
+    let mut report = analyze(model, level, cfg, queries, true)?;
+    // A static declaration check, independent of Z3 and of any runtime
+    // consistency cache. The runner reports inactive usage separately.
+    for e in &model.inactive_exceptions {
+        report.findings.push(AnalysisFinding {
+            kind: FindingKind::InactiveException,
+            severity: FindingSeverity::Warn,
+            subject: e.id.clone(),
+            message: format!(
+                "Exception '{}' on line {} has no effect because rule '{}' is disabled (reason: {})",
+                e.id, e.line, e.rule_name, e.because
+            ),
+            unsat_core: Vec::new(),
+        });
+    }
+    Ok(report)
 }
 
 /// Check the composed model during a run. Implication between rules is an
@@ -336,7 +352,7 @@ fn analyze(
                 rules_checked: model.rules.len(),
                 opaque_rules: model.opaque_rules.clone(),
                 bound_classes_checked: model.bound_classes.len(),
-                exceptions_checked: 0,
+                exceptions_checked: model.exception_count,
                 findings,
             });
         }
@@ -349,7 +365,7 @@ fn analyze(
                 rules_checked: model.rules.len(),
                 opaque_rules: model.opaque_rules.clone(),
                 bound_classes_checked: model.bound_classes.len(),
-                exceptions_checked: 0,
+                exceptions_checked: model.exception_count,
                 findings,
             });
         }
@@ -545,7 +561,7 @@ fn analyze(
         rules_checked: model.rules.len(),
         opaque_rules: model.opaque_rules.clone(),
         bound_classes_checked: model.bound_classes.len(),
-        exceptions_checked: 0,
+        exceptions_checked: model.exception_count,
         findings,
     })
 }

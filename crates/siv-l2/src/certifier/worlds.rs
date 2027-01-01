@@ -230,6 +230,7 @@ pub(super) fn single_rule_model(merged: &MergedModel, rule: &MergedRule) -> Merg
         bound_classes: Vec::new(),
         bound_relations: Vec::new(),
         exceptions: Vec::new(),
+        exception_count: 0,
         inactive_exceptions: Vec::new(),
         opaque_rules: Vec::new(),
     }

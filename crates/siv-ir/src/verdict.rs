@@ -506,6 +506,9 @@ pub struct ExceptionUsage {
     pub line: usize,
     /// A rule and ordered tuple count once across backends.
     pub matched_violations: usize,
+    /// The project ruleset explicitly leaves the target rule disabled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inactive: bool,
     /// Counts can be partial if evaluation was inconclusive.
     pub conclusive: bool,
 }

@@ -227,7 +227,7 @@ exceptions acme_billing {{
                 .any(|f| f.kind == FindingKind::GlobalUnsat),
             "{guard}: {report:?}"
         );
-        assert_eq!(report.exceptions_checked, 0);
+        assert_eq!(report.exceptions_checked, 1);
         assert_eq!(model.exceptions.len(), 1);
         assert!(
             report
@@ -842,7 +842,7 @@ exceptions app {
     .unwrap();
     let rep_dead = analyze_model(&m_dead, VerificationLevel::L1, &cfg).unwrap();
     assert_eq!(rep_dead.findings, rep_ok.findings);
-    assert_eq!(rep_dead.exceptions_checked, 0);
+    assert_eq!(rep_dead.exceptions_checked, 1);
 
     // 3. `implies` in a `when` guard: bare fields are qualified on both sides by the merger.
     let implies_exc = |when: &str| {

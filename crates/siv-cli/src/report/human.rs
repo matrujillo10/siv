@@ -278,7 +278,9 @@ fn exceptions_section(out: &mut String, report: &GuaranteeReport) {
                 siv_ir::verdict::ExceptionKind::Predicate => "predicate",
                 siv_ir::verdict::ExceptionKind::Fingerprint => "fingerprint",
             };
-            let partial = if usage.conclusive {
+            let partial = if usage.inactive {
+                " (rule inactive)"
+            } else if usage.conclusive {
                 ""
             } else {
                 " (inconclusive)"

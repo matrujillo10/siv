@@ -3245,23 +3245,43 @@ fn exception_where_resolves_the_binding_and_when_narrows_its_subjects() {
 }
 
 #[test]
-fn predicate_usage_is_undetermined_for_inactive_rules_and_stale_only_after_evaluation() {
+fn inactive_exceptions_warn_statically_and_are_not_stale_until_evaluated() {
     let fx = BaselineFx::new("usage_inactive", "use base.pair");
     std::fs::write(
         fx.proj.join("siv/exceptions.siv"),
         r#"exceptions consumer {
   except historical on base.min for items when v < 0 and v >= 0 because "Legacy"
+  except known on base.min fingerprint "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" because "Old"
 }"#,
     )
     .unwrap();
     fx.ingest(&[("a", 12, 0, "a.sql", 1)]);
     let (code, report, _) = fx.run(&[]);
     assert_eq!(code, Some(0), "{report}");
-    assert_eq!(
-        report["undetermined_exception_rules"],
-        serde_json::json!(["base.min"])
-    );
+    assert_eq!(len_of(&report, "undetermined_exception_rules"), 0);
+    assert_eq!(len_of(&report, "exception_usage"), 2);
+    assert_eq!(report["exception_usage"][0]["inactive"], true);
+    assert_eq!(report["exception_usage"][1]["inactive"], true);
+    assert_eq!(report["exception_usage"][1]["kind"], "fingerprint");
     assert_eq!(report["exception_usage"][0]["line"], 2);
+    assert!(fx.cmd(&["run"]).1.contains("rule inactive"));
+    assert!(
+        fx.cmd(&["--format", "sarif", "run"])
+            .1
+            .contains("inactive_exception")
+    );
+    let out = fx.siv(&["--format", "json", "verify"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let check: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(check["exceptions_checked"], 2);
+    let inactive: Vec<_> = check["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["kind"] == "inactive_exception")
+        .collect();
+    assert_eq!(inactive.len(), 2);
+    assert_eq!(fx.cmd(&["verify", "--strict"]).0, Some(1));
     assert_eq!(report["exception_usage"][0]["conclusive"], false);
     assert_eq!(len_of(&report, "stale_exceptions"), 0);
 

@@ -546,6 +546,7 @@ fn single_rule_model(pkg: &Path, rule: &str) -> MergedModel {
         bound_classes: Vec::new(),
         bound_relations: Vec::new(),
         exceptions: Vec::new(),
+        exception_count: 0,
         inactive_exceptions: Vec::new(),
         opaque_rules: Vec::new(),
     }
@@ -1553,6 +1554,7 @@ metamodel M {
         bound_classes: Vec::new(),
         bound_relations: Vec::new(),
         exceptions: Vec::new(),
+        exception_count: 0,
         inactive_exceptions: Vec::new(),
         opaque_rules: Vec::new(),
     };

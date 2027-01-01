@@ -579,6 +579,21 @@ fn notifications(
             ],
         ));
     }
+    for usage in report.exception_usage.iter().filter(|entry| entry.inactive) {
+        out.push(notification(
+            "warning",
+            &format!(
+                "{}: inactive rule, exception '{}' has no effect",
+                usage.rule, usage.name
+            ),
+            None,
+            vec![
+                ("kind", json!("inactive_exception")),
+                ("name", json!(usage.name)),
+                ("rule", json!(usage.rule)),
+            ],
+        ));
+    }
     for rule in &report.undetermined_exception_rules {
         out.push(notification(
             "warning",

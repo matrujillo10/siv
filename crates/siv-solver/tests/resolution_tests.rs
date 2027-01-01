@@ -168,7 +168,7 @@ fn a_raw_extractor_relation_binding_is_still_not_a_rule_relation() {
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn an_exception_on_a_rule_the_ruleset_does_not_enable_is_accepted_but_excluded_from_analysis() {
+fn inactive_exception_warns_only_during_authoring() {
     if !require_z3() {
         return;
     }
@@ -211,8 +211,16 @@ fn an_exception_on_a_rule_the_ruleset_does_not_enable_is_accepted_but_excluded_f
         ..Default::default()
     };
     let report = analyze_model(&model, VerificationLevel::L1, &cfg).expect("analyze");
-    assert!(report.findings.is_empty(), "{report:?}");
-    assert_eq!(report.exceptions_checked, 0);
+    assert_eq!(report.exceptions_checked, 1);
+    assert_eq!(report.findings.len(), 1);
+    assert_eq!(
+        report.findings[0].kind,
+        siv_solver::FindingKind::InactiveException
+    );
+    assert!(!report.has_failures(false));
+    assert!(report.has_failures(true));
+    let runtime = siv_solver::analyzer::analyze_runtime_l1(&model, &cfg, None).unwrap();
+    assert!(runtime.findings.is_empty());
 }
 
 // ---------------------------------------------------------------------------------------------
