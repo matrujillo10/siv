@@ -132,7 +132,7 @@ after upgrading to the new command fingerprints. All formal backends
 and programmatic backends with an explicit `.pyc` entry change keys.
 An earlier certificate stays on disk under the old key. Until you
 recertify, `siv run` reports `uncertified` and skips reuse of the old
-opaque result. See [certificate compatibility](../adr/007-l2-certifier.md).
+opaque result.
 
 - `test` does not run Z3 or issue, revoke or refresh certificates. Its JSON
   uses `passed`. A ruleset test with no applicable scenarios fails.
