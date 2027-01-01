@@ -283,7 +283,7 @@ fn omitting_the_only_binding_of_a_required_relation_is_an_error() {
         Command::new(siv_bin())
             .arg("--project")
             .arg(&root)
-            .args(["verify", "--strict"])
+            .args(["check", "--strict"])
             .output()
             .unwrap(),
     ] {

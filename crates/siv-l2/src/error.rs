@@ -11,6 +11,12 @@ pub enum L2Error {
     #[error("{0}")]
     Lang(#[from] siv_lang::LangError),
 
+    #[error("unknown rule '{0}' in this package (use its full dotted name)")]
+    UnknownRule(String),
+
+    #[error("L0 consistency analysis failed: {0}")]
+    Consistency(String),
+
     #[error("{0}")]
     Solver(#[from] siv_solver::SolverError),
 

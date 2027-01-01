@@ -19,7 +19,7 @@ python3 examples/field/javascript/run.py --express /tmp/express-siv
 
 The script exports `package.json`, `index.js` and `lib/` from commit `cd7d4397c398a3f3ecadeaf9ef6ac1377bd414c4` into a temporary project. It leaves the checkout unchanged. It uses npm to install the extractor's locked Acorn parser with lifecycle scripts disabled. npm needs registry access or the cached Acorn tarball. It never installs Express dependencies or executes Express code.
 
-The script requires `siv verify --strict`, `siv test-l2 policy` and `siv test-l2 extractor` to succeed. Then it checks JSON output and process exit codes from `siv --format json run --profile`.
+The script requires `siv check --strict`, `siv certify policy` and `siv certify extractor` to succeed. Then it checks JSON output and process exit codes from `siv --format json run --profile`.
 
 | Scratch project | Loads evaluated | Facts | Cache hits | Expected result |
 |---|---:|---:|---:|---|

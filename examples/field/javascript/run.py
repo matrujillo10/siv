@@ -37,10 +37,10 @@ def exercise(project, repo):
             raise AssertionError(f"{args}: exit {result.returncode}\n{result.stdout}")
         return json.loads(result.stdout)
 
-    if siv("verify", "--strict")["rules_checked"] != 1:
+    if siv("check", "--strict")["rules_checked"] != 1:
         raise AssertionError("Expected one checked rule")
     for package in ("extractor", "policy"):
-        if not siv("test-l2", package)["certified"]:
+        if not siv("certify", package)["certified"]:
             raise AssertionError(f"{package} failed certification")
 
     def check(label, files, loads, facts, extracted, finding=None, *extra):

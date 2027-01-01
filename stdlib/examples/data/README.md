@@ -8,7 +8,7 @@
 
 ```bash
 cargo install --path stdlib/sql        # puts siv-extract-sql on PATH
-siv --project stdlib/examples/data verify --strict
+siv --project stdlib/examples/data check --strict
 siv --project stdlib/examples/data run --static
 ```
 

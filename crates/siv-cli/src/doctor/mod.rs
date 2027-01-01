@@ -58,7 +58,7 @@ const CANONICAL_TOOLS: &[ToolSpec] = &[
         binaries: &["z3"],
         version_args: &["--version"],
         install_hint: "brew install z3  # or: apt-get install z3",
-        notes: Some("Required by `siv verify` (L0/L1/L2 bounded model checking)"),
+        notes: Some("Required by `siv check` (L0/L1/L2 bounded model checking)"),
     },
     ToolSpec {
         id: "python3",

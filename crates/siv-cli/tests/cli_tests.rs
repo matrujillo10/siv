@@ -149,22 +149,22 @@ fn cli_missing_project_returns_exit_code_3() {
 }
 
 #[test]
-fn cli_verify_l1_l0_and_can_exist() {
+fn cli_check_l1_l0_and_can_exist() {
     if !require_z3() {
         return;
     }
-    // 1. L1 verify on Golden Set project -> exit 0
+    // 1. L1 check on Golden Set project -> exit 0
     let out = Command::new(siv_bin())
         .args([
             "--project",
             golden_project().to_str().unwrap(),
-            "verify",
+            "check",
             "--strict",
             "--scope",
             "4",
         ])
         .output()
-        .expect("failed to execute siv verify");
+        .expect("failed to execute siv check");
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -174,13 +174,13 @@ fn cli_verify_l1_l0_and_can_exist() {
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(stdout.contains("[L1 (Composed) PASS]"));
 
-    // 2. L0 verify inside a single ruleset package -> exit 0
+    // 2. L0 check inside a single ruleset package -> exit 0
     let pkg = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/golden-set/packages/multi-tenant");
     let out_l0 = Command::new(siv_bin())
-        .args(["--project", pkg.to_str().unwrap(), "verify", "--scope", "4"])
+        .args(["--project", pkg.to_str().unwrap(), "check", "--scope", "4"])
         .output()
-        .expect("failed to execute siv verify L0");
+        .expect("failed to execute siv check L0");
     assert_eq!(out_l0.status.code(), Some(0));
     let stdout_l0 = String::from_utf8(out_l0.stdout).unwrap();
     assert!(stdout_l0.contains("[L0 (Intrinsic) PASS]"));
@@ -192,14 +192,14 @@ fn cli_verify_l1_l0_and_can_exist() {
         .args([
             "--project",
             golden_project().to_str().unwrap(),
-            "verify",
+            "check",
             "--scope",
             "4",
             "--can-exist",
             bad_sc.to_str().unwrap(),
         ])
         .output()
-        .expect("failed to execute siv verify --can-exist");
+        .expect("failed to execute siv check --can-exist");
     assert_eq!(out_ce.status.code(), Some(1));
     let stdout_ce = String::from_utf8(out_ce.stdout).unwrap();
     assert!(stdout_ce.contains("[CAN-EXIST BLOCKED]"));
@@ -343,25 +343,25 @@ fn cli_ingest_run_and_emit_rules_check_workflow() {
 }
 
 #[test]
-fn cli_test_l2_certifies_timeout_chain_in_configured_mode() {
+fn cli_certify_timeout_chain_in_configured_mode() {
     if !require_z3() {
         return;
     }
     let pkg = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/golden-set/packages/timeout-chain");
-    // `test-l2` persists certification artifacts under `<project>/.siv/cache/l2/`: use a scratch project.
-    let scratch = std::env::temp_dir().join(format!("siv_test_l2_scratch_{}", std::process::id()));
+    // `certify` persists certification artifacts under `<project>/.siv/cache/l2/`: use a scratch project.
+    let scratch = std::env::temp_dir().join(format!("siv_certify_scratch_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
     let out = Command::new(siv_bin())
         .args([
             "--project",
             scratch.to_str().unwrap(),
-            "test-l2",
+            "certify",
             pkg.to_str().unwrap(),
         ])
         .output()
-        .expect("failed to run siv test-l2");
+        .expect("failed to run siv certify");
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -391,7 +391,7 @@ fn cli_test_l2_certifies_timeout_chain_in_configured_mode() {
 }
 
 #[test]
-fn cli_test_l2_certifies_external_reference_extractors() {
+fn cli_certify_external_reference_extractors() {
     let root = repo_root();
     let sql_path = path_with(&siv_extract_sql_dir());
     let scratch =
@@ -405,11 +405,11 @@ fn cli_test_l2_certifies_external_reference_extractors() {
         .args([
             "--project",
             scratch.to_str().unwrap(),
-            "test-l2",
+            "certify",
             root.join("stdlib/sql").to_str().unwrap(),
         ])
         .output()
-        .expect("failed running siv test-l2 on stdlib/sql");
+        .expect("failed running siv certify on stdlib/sql");
     assert_eq!(
         sql_out.status.code(),
         Some(0),
@@ -428,13 +428,13 @@ fn cli_test_l2_certifies_external_reference_extractors() {
         .args([
             "--project",
             scratch.to_str().unwrap(),
-            "test-l2",
+            "certify",
             root.join("examples/golden-set/extractors/topology-json-extractor")
                 .to_str()
                 .unwrap(),
         ])
         .output()
-        .expect("failed running siv test-l2 on topology-json-extractor");
+        .expect("failed running siv certify on topology-json-extractor");
     assert_eq!(
         topo_out.status.code(),
         Some(0),
@@ -487,13 +487,13 @@ fn cli_full_v0_golden_set_end_to_end_without_manual_jsonl() {
         std::fs::copy(golden_project().join(rel), proj.join(rel)).unwrap();
     }
 
-    // 1. L1 verify -> exit 0
+    // 1. L1 check -> exit 0
     if require_z3() {
         let ver = Command::new(siv_bin())
             .args([
                 "--project",
                 proj.to_str().unwrap(),
-                "verify",
+                "check",
                 "--strict",
                 "--scope",
                 "4",
@@ -519,7 +519,7 @@ fn cli_full_v0_golden_set_end_to_end_without_manual_jsonl() {
     let out1 = String::from_utf8(run1.stdout).unwrap();
     assert!(out1.contains("pass=4 fail=0"));
 
-    // 2b. The programmatic WASM Back-end is `uncertified` until `siv test-l2` certifies it in this
+    // 2b. The programmatic WASM Back-end is `uncertified` until `siv certify` certifies it in this
     // project; the aggregate tier is the minimum over declarative_exact + the WASM Back-end.
     if require_z3() {
         let tier_of = |proj: &std::path::Path| -> String {
@@ -552,7 +552,7 @@ fn cli_full_v0_golden_set_end_to_end_without_manual_jsonl() {
             ("declarative_exact", "declarative_exact")
         };
         assert_eq!(tier_of(&proj), before);
-        let (code, out) = test_l2(&proj, &pkg);
+        let (code, out) = certify(&proj, &pkg);
         assert_eq!(code, Some(0), "{out}");
         assert_eq!(tier_of(&proj), after);
     }
@@ -651,7 +651,7 @@ fn cli_checks_extractor_configuration_reports_empty_domains_and_preserves_ingest
 
     // 2. Extractor in deps.toml omitted from runtime.toml MUST fail with exit 3
     std::fs::write(proj.join("siv/runtime.toml"), "").unwrap();
-    for args in [&["run", "--static"][..], &["verify"]] {
+    for args in [&["run", "--static"][..], &["check"]] {
         let missing_rt = Command::new(siv_bin())
             .arg("--project")
             .arg(&proj)
@@ -961,8 +961,8 @@ fn cli_rejects_flags_removed_from_v1_surface() {
     let cases: [&[&str]; 4] = [
         &["run", "--dynamic"],
         &["run", "--static", "--dynamic"],
-        &["verify", "--diff", "main"],
-        &["test-l2", "--formal"],
+        &["check", "--diff", "main"],
+        &["certify", "--formal"],
     ];
     for args in cases {
         let out = Command::new(siv_bin())
@@ -981,7 +981,7 @@ fn cli_rejects_flags_removed_from_v1_surface() {
 
 #[test]
 fn cli_help_omits_retired_and_deferred_flags() {
-    for sub in ["run", "verify", "test-l2", "govern", "govern evaluate"] {
+    for sub in ["run", "check", "certify", "govern", "govern evaluate"] {
         let out = Command::new(siv_bin())
             .args(sub.split_whitespace())
             .arg("--help")
@@ -1259,12 +1259,12 @@ fn verdict_of<'a>(report: &'a serde_json::Value, rule: &str) -> &'a serde_json::
         .unwrap_or_else(|| panic!("no verdict for {rule}: {report}"))
 }
 
-fn test_l2(proj: &std::path::Path, pkg: &std::path::Path) -> (Option<i32>, String) {
+fn certify(proj: &std::path::Path, pkg: &std::path::Path) -> (Option<i32>, String) {
     let out = Command::new(siv_bin())
         .args([
             "--project",
             proj.to_str().unwrap(),
-            "test-l2",
+            "certify",
             pkg.to_str().unwrap(),
         ])
         .output()
@@ -1499,8 +1499,8 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
         String::from_utf8_lossy(&human.stdout)
     );
 
-    // 2. `siv test-l2` against the project writes `<project>/.siv/cache/l2/<sha256>.json`.
-    let (code, out) = test_l2(&proj, &pkg);
+    // 2. `siv certify` against the project writes `<project>/.siv/cache/l2/<sha256>.json`.
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("[L2 artifact] wrote"), "{out}");
     let files = artifact_files(&proj);
@@ -1538,7 +1538,7 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
     );
 
     // 5. Re-certifying the edited backend restores a certified tier (new key, old file stays inert).
-    let (code, out) = test_l2(&proj, &pkg);
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(0), "{out}");
     let (_, report, _) = run_json(&proj);
     assert_eq!(
@@ -1586,7 +1586,7 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
 
     // 8. Changing the metamodel the rule declares (here: a new optional field) invalidates the
     //    certification even though the rule's formula is unchanged.
-    let (code, out) = test_l2(&proj, &pkg);
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(0), "{out}");
     assert_eq!(
         verdict_of(&run_json(&proj).1, "tier_pkg.min_val")["l2_tier"],
@@ -1614,7 +1614,7 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
             proj.to_str().unwrap(),
             "--format",
             "json",
-            "test-l2",
+            "certify",
             pkg.to_str().unwrap(),
         ])
         .output()
@@ -1686,7 +1686,7 @@ fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios()
     std::fs::create_dir_all(pkg.join("backends/min-checker")).unwrap();
     write_project(&proj, &pkg, "opq-pkg", "use opq_pkg.min_val");
 
-    let (code, out) = test_l2(&proj, &pkg);
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(1), "{out}");
     assert!(
         out.contains("NO_EVIDENCE") && out.contains("opq_pkg.min_val"),
@@ -1701,7 +1701,7 @@ fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios()
     )
     .unwrap();
     std::fs::write(dir.join("check.py"), MIN_CHECKER_PY).unwrap();
-    let (code, out) = test_l2(&proj, &pkg);
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(1), "{out}");
     assert!(
         out.contains("NO_EVIDENCE") && out.contains("scenarios=0/0"),
@@ -1718,7 +1718,7 @@ fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios()
         "scenario low on M expect fail { Item a { v: 1 } }",
     )
     .unwrap();
-    let (code, out) = test_l2(&proj, &pkg);
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("expected=FAIL, actual=FAIL"), "{out}");
     assert_eq!(artifact_files(&proj).len(), 1);
@@ -1735,7 +1735,7 @@ fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios()
     };
     std::fs::remove_file(&scenario).unwrap();
     assert_uncertified();
-    let (code, out) = test_l2(&proj, &pkg);
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(1), "{out}");
     assert_eq!(artifact_files(&proj), original);
 
@@ -1746,7 +1746,7 @@ fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios()
     )
     .unwrap();
     assert_uncertified();
-    let (code, out) = test_l2(&proj, &pkg);
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(1), "{out}");
     assert!(
         out.contains("expected=FAIL, actual=PASS") && out.contains("FN=1"),
@@ -1757,7 +1757,7 @@ fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios()
 }
 
 #[test]
-fn cli_opaque_rule_backend_is_uncertified_until_test_l2_writes_empirical_artifact() {
+fn cli_opaque_rule_backend_is_uncertified_until_certify_writes_empirical_artifact() {
     if !require_z3() {
         return;
     }
@@ -1790,7 +1790,7 @@ fn cli_opaque_rule_backend_is_uncertified_until_test_l2_writes_empirical_artifac
     assert_eq!(v["blocking_no_evidence"], false);
     assert_eq!(v["l2_tier"], "uncertified");
 
-    let (code, out) = test_l2(&proj, &pkg);
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(0), "{out}");
     assert_eq!(artifact_files(&proj).len(), 1, "{out}");
 
@@ -1807,7 +1807,7 @@ fn cli_opaque_rule_backend_is_uncertified_until_test_l2_writes_empirical_artifac
         "import sys\nprint('{\"entity_id\": \"x\", \"message\": \"always fails\"}')\n",
     )
     .unwrap();
-    let (code, _) = test_l2(&proj, &pkg);
+    let (code, _) = certify(&proj, &pkg);
     assert_eq!(code, Some(1), "buggy backend must fail L2");
     let (_, report, _) = run_json(&proj);
     assert_eq!(
@@ -1855,7 +1855,7 @@ fn cli_l2_tier_follows_shared_scenarios_scope_and_schema() {
         );
         stderr
     };
-    let (code, out) = test_l2(&proj, &pkg);
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(0), "{out}");
     let files = artifact_files(&proj);
     let artifact: serde_json::Value =
@@ -1876,7 +1876,7 @@ fn cli_l2_tier_follows_shared_scenarios_scope_and_schema() {
     tier("uncertified");
     std::fs::write(&example, source.replace("v: 20", "v: 21")).unwrap();
     tier("uncertified");
-    let (code, out) = test_l2(&proj, &pkg);
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(0), "{out}");
     assert_eq!(artifact_files(&proj).len(), 2);
     tier("empirical");
@@ -2008,7 +2008,7 @@ print('{"kind":"entity","id":"one","type":"Demo.Item","attrs":{"name":"one"},"so
     let config = "[extractors.link]\ntargets = ['src']\n";
     fs::write(&runtime, config).unwrap();
     if require_z3() {
-        let checked = invoke("verify");
+        let checked = invoke("check");
         assert!(checked.status.success(), "{checked:?}");
     }
     let refused = invoke("run");
@@ -2476,7 +2476,7 @@ fn cli_no_io_in_tx_example_reports_exact_violations_and_verifies() {
     let (tmp, proj) = no_io_in_tx_copy("exact");
 
     let verify = Command::new(siv_bin())
-        .args(["--project", proj.to_str().unwrap(), "verify", "--strict"])
+        .args(["--project", proj.to_str().unwrap(), "check", "--strict"])
         .output()
         .unwrap();
     assert_eq!(
@@ -4193,4 +4193,261 @@ fn closed_stdout_preserves_the_run_exit_code() {
             assert!(!String::from_utf8_lossy(&out.stderr).contains("panicked"));
         }
     }
+}
+
+#[test]
+fn cli_package_test_selects_named_expectations_and_never_needs_z3() {
+    let tmp = std::env::temp_dir().join(format!("siv_test_select_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    write_opaque_pkg(&pkg);
+    std::fs::write(
+        pkg.join("rules/min_val.siv"),
+        r#"
+        rule opq_pkg.min_val on M { summary "floor" docs "x.md" invariant { for i: Item assert i.v >= 10 } }
+        rule opq_pkg.max_val on M { summary "ceiling" docs "x.md" invariant { for i: Item assert i.v <= 20 } }
+        "#,
+    ).unwrap();
+    let suite = pkg.join("l2/scenarios");
+    std::fs::create_dir_all(&suite).unwrap();
+    let cases = suite.join("shared.siv");
+    std::fs::write(&cases,
+        "scenario ok on M expect pass { Item a { v: 10 } }
+         scenario small on M expect { opq_pkg.min_val: fail, opq_pkg.max_val: pass } { Item a { v: 1 } }
+         scenario large on M expect { opq_pkg.max_val: fail } { Item a { v: 15 } }").unwrap();
+    let invoke = |args: &[&str], code| {
+        let out = Command::new(siv_bin())
+            .env("PATH", "")
+            .current_dir(&pkg)
+            .args(["--format", "json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let report = invoke(&["test", "--rule", "opq_pkg.min_val"], 0);
+    assert_eq!(report["passed"], true);
+    assert_eq!(report["rule"], "opq_pkg.min_val");
+    assert!(report.get("certified").is_none());
+    let cases_run = report["scenarios"].as_array().unwrap();
+    assert_eq!(cases_run.len(), 2);
+    for case in cases_run {
+        assert_eq!(case["observations"].as_array().unwrap().len(), 1);
+        assert_eq!(case["observations"][0]["rule"], "opq_pkg.min_val");
+    }
+    assert_eq!(
+        invoke(&["test", "--rule", "opq_pkg.max_val"], 1)["passed"],
+        false
+    );
+    assert_eq!(
+        invoke(&["test"], 1)["scenarios"].as_array().unwrap().len(),
+        3
+    );
+    assert!(
+        invoke(&["test", "--rule", "opq_pkg.typo"], 3)["message"]
+            .as_str()
+            .unwrap()
+            .contains("unknown rule")
+    );
+    assert_eq!(invoke(&["certify"], 3)["status"], "ERROR");
+    assert_eq!(invoke(&["check"], 3)["status"], "ERROR");
+    assert!(!pkg.join(".siv").exists());
+
+    std::fs::write(
+        &cases,
+        "scenario one on M expect { opq_pkg.max_val: pass } { Item a { v: 15 } }",
+    )
+    .unwrap();
+    let no_tests = invoke(&["test", "--rule", "opq_pkg.min_val"], 1);
+    assert!(
+        no_tests["failures"][0]
+            .as_str()
+            .unwrap()
+            .contains("no applicable")
+    );
+    std::fs::remove_dir_all(suite).unwrap();
+    std::fs::create_dir_all(pkg.join("l2/negative")).unwrap();
+    std::fs::write(
+        pkg.join("l2/negative/shared.siv"),
+        "scenario small on M expect fail { Item a { v: 1 } }",
+    )
+    .unwrap();
+    assert_eq!(invoke(&["test"], 0)["passed"], true);
+    let legacy = invoke(&["test", "--rule", "opq_pkg.min_val"], 1);
+    assert!(
+        legacy["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("skipped"))
+    );
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn cli_opaque_tests_cannot_issue_or_revoke_a_certificate() {
+    let tmp = std::env::temp_dir().join(format!("siv_test_artifacts_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    let proj = tmp.join("proj");
+    write_opaque_pkg(&pkg);
+    let backend = pkg.join("backends/min-checker");
+    std::fs::create_dir_all(&backend).unwrap();
+    std::fs::write(
+        backend.join("backend.toml"),
+        backend_toml("min-checker", "opq_pkg.min_val"),
+    )
+    .unwrap();
+    std::fs::write(backend.join("check.py"), MIN_CHECKER_PY).unwrap();
+    let suite = pkg.join("l2/scenarios");
+    std::fs::create_dir_all(&suite).unwrap();
+    let path = suite.join("examples.siv");
+    let valid = "scenario ok on M expect pass { Item a { v: 10 } }
+                 scenario small on M expect { opq_pkg.min_val: fail } { Item a { v: 1 } }";
+    std::fs::write(&path, valid).unwrap();
+    std::fs::create_dir_all(proj.join("siv")).unwrap();
+    std::fs::write(
+        proj.join("siv/runtime.toml"),
+        "[solver]\nbinary='does-not-exist'\n",
+    )
+    .unwrap();
+    let test = |code| {
+        let out = Command::new(siv_bin())
+            .current_dir(&proj)
+            .arg("test")
+            .arg(&pkg)
+            .args(["--rule", "opq_pkg.min_val"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(stdout.contains("[TEST "), "{stdout}");
+        assert!(!stdout.contains("CERTIFIED"));
+    };
+    test(0);
+    assert!(artifact_files(&proj).is_empty());
+    let (code, out) = certify(&proj, &pkg);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("l0=SKIPPED"), "{out}");
+    let artifacts = artifact_files(&proj);
+    assert_eq!(artifacts.len(), 1);
+    let before = std::fs::read(&artifacts[0]).unwrap();
+    test(0);
+    std::fs::write(&path, valid.replace("v: 1 }", "v: 20 }")).unwrap();
+    test(1);
+    assert_eq!(artifact_files(&proj), artifacts);
+    assert_eq!(std::fs::read(&artifacts[0]).unwrap(), before);
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn cli_retires_old_commands_and_keeps_selection_exclusive_to_test() {
+    for args in [
+        &["verify"][..],
+        &["test-l2"],
+        &["certify", "--rule", "abc"],
+        &["run", "--rule", "abc"],
+    ] {
+        let out = Command::new(siv_bin()).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+    }
+    let extractor = repo_root().join("examples/golden-set/extractors/topology-json-extractor");
+    let out = Command::new(siv_bin())
+        .args(["test", "--format", "json"])
+        .arg(&extractor)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["passed"], true);
+    assert!(report.get("certified").is_none());
+    let out = Command::new(siv_bin())
+        .arg("test")
+        .arg(&extractor)
+        .args(["--rule", "abc"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--rule requires a ruleset package"));
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_certify_obeys_scope_timeout_and_distinguishes_inconclusive_queries() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = std::env::temp_dir().join(format!("siv_certify_solver_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    write_opaque_pkg(&pkg);
+    std::fs::write(pkg.join("rules/min_val.siv"), r#"
+        rule opq_pkg.min_val on M { summary "floor" docs "x.md" invariant { for i: Item assert i.v >= 10 } }
+        rule opq_pkg.max_val on M { summary "ceiling" docs "x.md" invariant { for i: Item assert i.v <= 20 } }
+    "#).unwrap();
+    std::fs::create_dir_all(pkg.join("l2/scenarios")).unwrap();
+    std::fs::write(
+        pkg.join("l2/scenarios/limits.siv"),
+        "scenario ok on M expect pass { Item a { v: 10 } }
+         scenario small on M expect { opq_pkg.min_val: fail } { Item a { v: 1 } }
+         scenario large on M expect { opq_pkg.max_val: fail } { Item a { v: 21 } }",
+    )
+    .unwrap();
+    std::fs::create_dir_all(tmp.join("siv")).unwrap();
+    let solver = tmp.join("solver");
+    std::fs::write(
+        &solver,
+        r#"#!/bin/sh
+answer=sat
+while IFS= read -r line; do
+  case "$line" in
+    '(set-option :timeout 1234)') limit=yes ;;
+    '(define-fun siv_sweep_'*) answer=unknown ;;
+    '(check-sat)')
+      test "$limit" = yes || exit 42
+      if test -e "$0.block"; then echo unknown; else echo "$answer"; fi
+      ;;
+    '(get-value '*) exit 43 ;;
+  esac
+done
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        tmp.join("siv/runtime.toml"),
+        format!(
+            "[solver]\nbinary = '{}'\ndefault_scope = 1\ntimeout_ms = 1234\n",
+            solver.display()
+        ),
+    )
+    .unwrap();
+    let invoke = |code| {
+        let out = Command::new(siv_bin())
+            .current_dir(&tmp)
+            .args(["--format", "json", "certify", "pkg"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    // A scope of one must not silently turn into two for differential synthesis.
+    let report = invoke(0);
+    assert_eq!(report["l0_scope"], 1);
+    assert_eq!(report["certified"], true);
+    assert!(
+        report["l0_messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f.as_str().unwrap().contains("redundancy"))
+    );
+    std::fs::write(tmp.join("solver.block"), "").unwrap();
+    let error = invoke(3);
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("scope=1") && message.contains("timeout_ms=1234"),
+        "{message}"
+    );
+    assert!(artifact_files(&tmp).is_empty());
+    std::fs::remove_dir_all(tmp).unwrap();
 }

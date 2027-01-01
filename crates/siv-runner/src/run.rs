@@ -827,7 +827,7 @@ struct ConfiguredBackend<'a> {
 /// Runs every programmatic/formal custom Back-end attached to one rule.
 ///
 /// The L2 tier of each Back-end is never assumed: it is read from the certification artifact
-/// written by `siv test-l2` (`<project>/.siv/cache/l2/<key>.json`) and is `uncertified` when no
+/// written by `siv certify` (`<project>/.siv/cache/l2/<key>.json`) and is `uncertified` when no
 /// valid artifact exists for the current Back-end package and rule (ADR-007 / ADR-010).
 /// Failing to build a Back-end's input is a technical `ERROR` for that rule (fail closed),
 /// never a silently dropped Back-end.

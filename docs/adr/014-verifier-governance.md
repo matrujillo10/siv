@@ -9,7 +9,7 @@
 
 A developer or coding agent can change both the application and the verifier that judges it. A pull request can turn a failing check green by fixing the code, narrowing a binding, changing an extractor dependency, relaxing a rule or waiving existing debt. The final verdict alone cannot distinguish these actions. This creates an incentive for reward hacking.
 
-Governance answers three questions. What changed in the verifier or in the debt the project accepts? Which guarantees could the change affect? Who, if anyone, authorized that change? Ordinary rules still describe the system. `siv verify` still checks logical consistency, `siv test-l2` certifies packages and `siv run` checks the application. Approval cannot convert a failing application invariant into a pass.
+Governance answers three questions. What changed in the verifier or in the debt the project accepts? Which guarantees could the change affect? Who, if anyone, authorized that change? Ordinary rules still describe the system. `siv check` still checks logical consistency, `siv certify` certifies packages and `siv run` checks the application. Approval cannot convert a failing application invariant into a pass.
 
 ## Decision
 
@@ -226,7 +226,7 @@ Replay affected packages and extractors, widening when impact is uncertain. Prot
 
 Under behavioral or strict protection, changes to or deletion of existing fixtures, including expected facts, require review. A changed extractor with no original fixtures also needs review. Newly supplied fixtures cannot substitute for missing protected evidence. New fixtures are allowed. Keep the fixture verdict against `expected.facts.jsonl` separate from the cross-revision comparison. Derive fingerprints for review and retain only the relevant differences in the report. Ignore standalone line and source_file hints when ownership is unchanged. An ID or owning scope change remains significant.
 
-In `siv test-l2` only, for both `per_target` and `per_file` extractors, select the fixture with the most input files and check identity across clean roots, reversed file creation order and cached/uncached executions with fixed dependencies and options. IDs, types and relation endpoints must agree.
+In `siv test` and `siv certify`, for both `per_target` and `per_file` extractors, select the fixture with the most input files and check identity across clean roots, reversed file creation order and cached/uncached executions with fixed dependencies and options. IDs, types and relation endpoints must agree.
 
 ### 6. Exceptions and accepted debt
 

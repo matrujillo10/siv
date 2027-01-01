@@ -19,9 +19,9 @@ build scripts during extraction.
 
 ```bash
 cargo build --locked -p siv-cli
-./target/debug/siv test-l2 siv/cargo
-./target/debug/siv test-l2 siv/architecture
-./target/debug/siv verify --strict
+./target/debug/siv certify siv/cargo
+./target/debug/siv certify siv/architecture
+./target/debug/siv check --strict
 ./target/debug/siv run
 python3 siv/check.py ./target/debug/siv
 ```

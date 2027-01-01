@@ -1,0 +1,13 @@
+scenario own_database on Layers expect pass {
+  Dependency helper { layer: "service", target: "db", same_module: true }
+  Query lookup { layer: "db", method: "execute" }
+}
+
+scenario inline_sql on Layers expect { arch.queries_in_db: fail, arch.module_imports: pass } {
+  Dependency helper { layer: "service", target: "db", same_module: true }
+  Query lookup { layer: "service", method: "execute" }
+}
+
+scenario foreign_database on Layers expect { arch.module_imports: fail } {
+  Dependency helper { layer: "service", target: "db", same_module: false }
+}
