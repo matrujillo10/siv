@@ -884,19 +884,7 @@ impl<'e> Resolver<'e> {
                     } else {
                         CoreCmpOp::Ne
                     };
-                    if prev.is_formula() || rhs_t.is_formula() {
-                        RFormula::BoolCmp {
-                            op: core_op,
-                            left: Box::new(into_formula(prev.clone())),
-                            right: Box::new(into_formula(rhs_t.clone())),
-                        }
-                    } else {
-                        RFormula::Cmp {
-                            op: core_op,
-                            left: into_term(&prev, &prev_span)?,
-                            right: into_term(&rhs_t, &rhs.span)?,
-                        }
-                    }
+                    equality(core_op, &prev, &prev_span, &rhs_t, &rhs.span)?
                 }
                 CmpOp::Lt | CmpOp::Le | CmpOp::Gt | CmpOp::Ge => {
                     if prev.ty != Ty::Prim(PrimType::Int) || rhs_t.ty != Ty::Prim(PrimType::Int) {
@@ -931,22 +919,19 @@ impl<'e> Resolver<'e> {
                                 ),
                             });
                         }
-                        // Inlining a Bool argument can leave a formula here.
-                        // Match each literal exactly as for Boolean equality.
+                        // Membership is a disjunction of ordinary equalities,
+                        // including when an inlined Bool argument is a formula.
                         let mut choices = Vec::with_capacity(lits.len());
                         for lit in lits {
-                            choices.push(match (&prev.node, lit) {
-                                (Node::Formula(left), CoreLit::Bool(value)) => RFormula::BoolCmp {
-                                    op: CoreCmpOp::Eq,
-                                    left: Box::new(left.clone()),
-                                    right: Box::new(RFormula::BoolLit(*value)),
-                                },
-                                _ => RFormula::Cmp {
-                                    op: CoreCmpOp::Eq,
-                                    left: into_term(&prev, &prev_span)?,
-                                    right: RTerm::Lit(lit.clone()),
-                                },
-                            });
+                            let right =
+                                Typed::term(elem_ty.as_ref().clone(), RTerm::Lit(lit.clone()));
+                            choices.push(equality(
+                                CoreCmpOp::Eq,
+                                &prev,
+                                &prev_span,
+                                &right,
+                                &rhs.span,
+                            )?);
                         }
                         RFormula::Or(choices)
                     }
@@ -1404,6 +1389,29 @@ fn field_of<'a>(
 ) -> Option<&'a super::env::FieldInfo> {
     env.field_info(ty, field)
         .or_else(|| extra_owners.iter().find_map(|o| env.field_info(o, field)))
+}
+
+/// Lower two operands after the caller checks their types for equality.
+fn equality(
+    op: CoreCmpOp,
+    left: &Typed,
+    left_span: &Span,
+    right: &Typed,
+    right_span: &Span,
+) -> Result<RFormula> {
+    if left.is_formula() || right.is_formula() {
+        Ok(RFormula::BoolCmp {
+            op,
+            left: Box::new(into_formula(left.clone())),
+            right: Box::new(into_formula(right.clone())),
+        })
+    } else {
+        Ok(RFormula::Cmp {
+            op,
+            left: into_term(left, left_span)?,
+            right: into_term(right, right_span)?,
+        })
+    }
 }
 
 fn into_formula(t: Typed) -> RFormula {
