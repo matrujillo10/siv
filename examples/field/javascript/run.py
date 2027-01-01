@@ -64,7 +64,7 @@ def exercise(project, repo):
 
     target = project / "source"
     if repo is None:
-        shutil.copytree(project / "extractor/l2/fixtures/imports/input", target)
+        shutil.copytree(project / "extractor/l2/fixtures/small/input", target)
         check("fixture", 3, 3, 4, 1, ("source/lib/math.js", 8, "load:lib/math.js:test-kit:1"))
         return
 
