@@ -1134,21 +1134,21 @@ fn extractor_identity_determinism_is_root_order_and_cache_independent() {
         let manifest = std::fs::read_to_string(&manifest_path).unwrap();
         std::fs::write(&manifest_path, manifest.replace("per_file", "per_target")).unwrap();
     }
-    let directory_clean_a = run(&root_a, true);
-    let directory_clean_b = run(&root_b, true);
+    let per_target_clean_a = run(&root_a, true);
+    let per_target_clean_b = run(&root_b, true);
     assert_eq!(
-        directory_clean_a, directory_clean_b,
-        "directory extractors must be independent of clean root and file-creation order"
+        per_target_clean_a, per_target_clean_b,
+        "per_target extractors must be independent of clean root and file-creation order"
     );
     assert_eq!(
-        directory_clean_a,
+        per_target_clean_a,
         run(&root_a, false),
-        "cached directory execution must equal uncached execution"
+        "cached per_target execution must equal uncached execution"
     );
     assert_eq!(
-        directory_clean_a,
+        per_target_clean_a,
         run(&root_a, false),
-        "cached directory repeat must preserve facts"
+        "cached per_target repeat must preserve facts"
     );
     let _ = std::fs::remove_dir_all(root_a);
     let _ = std::fs::remove_dir_all(root_b);
