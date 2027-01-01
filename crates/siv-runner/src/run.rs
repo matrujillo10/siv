@@ -394,7 +394,6 @@ pub(crate) fn run_loaded_project(
     // Evaluate all active declarative rules + any attached WASM/formal Back-ends
     let mut metas = Vec::new();
     let mut backend_verdicts = Vec::new();
-    let mut coverage_kinds = BTreeMap::new();
     let mut covered_dq_mms: HashSet<String> = HashSet::new();
     for rule in &merged.rules {
         let mut timer = RuleTiming::start();
@@ -429,7 +428,6 @@ pub(crate) fn run_loaded_project(
         )
         .map_err(RunProjectError::error)?;
         timer.backends.push(start.elapsed());
-        coverage_kinds.insert(rule.name.as_str(), raw.coverage_kind);
         let (declarative, exemptions) = exceptions
             .declarative(
                 store.connection(),
@@ -548,16 +546,6 @@ pub(crate) fn run_loaded_project(
     }
 
     let mut consolidated = aggregate_verdicts(&metas, &backend_verdicts);
-    for v in &mut consolidated {
-        // A secondary backend can supply an entity count when the
-        // declarative backend had no enumerable domain.
-        if let Some(&kind) = coverage_kinds.get(v.rule.as_str())
-            && (v.entities_evaluated.is_none()
-                || matches!(v.backends.first(), Some(b) if b.entities_evaluated.is_some()))
-        {
-            v.coverage_kind = kind;
-        }
-    }
     if opts.strict_coverage {
         apply_strict_coverage(&mut consolidated);
     }
@@ -862,6 +850,7 @@ fn run_custom_backends(
                             }),
                             blind_spots: lb.manifest.blind_spots.clone(),
                             entities_evaluated: None,
+                            coverage_kind: siv_ir::verdict::CoverageKind::Unknown,
                         },
                         start.elapsed(),
                     ));

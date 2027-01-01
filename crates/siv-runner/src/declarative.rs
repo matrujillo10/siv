@@ -175,6 +175,7 @@ fn overflow_verdict(rule: &MergedRule, detail: &str) -> BackendVerdict {
         }),
         blind_spots: Vec::new(),
         entities_evaluated: None,
+        coverage_kind: CoverageKind::Unknown,
     }
 }
 
@@ -207,7 +208,6 @@ pub fn eval_declarative_rule(
 /// The unfiltered declarative findings, and the matching scope exceptions for each finding.
 pub(crate) struct DeclarativeEvaluation {
     pub raw: BackendVerdict,
-    pub coverage_kind: CoverageKind,
     pub matched: Vec<Vec<usize>>,
     pub raw_domain_nonempty: bool,
     pub enumerable_domain: bool,
@@ -259,7 +259,6 @@ pub(crate) fn eval_declarative_evidence(
             return match overflow_detail(&e) {
                 Some(detail) => Ok(DeclarativeEvaluation {
                     raw: overflow_verdict(rule, &detail),
-                    coverage_kind: CoverageKind::Unknown,
                     matched: Vec::new(),
                     raw_domain_nonempty: false,
                     enumerable_domain: !rule.for_vars.is_empty(),
@@ -280,8 +279,8 @@ pub(crate) fn eval_declarative_evidence(
     };
 
     Ok(DeclarativeEvaluation {
-        coverage_kind,
         raw: BackendVerdict {
+            coverage_kind,
             backend_id: format!("declarative:{}", rule.name),
             rule: rule.name.clone(),
             regime: Regime::ExactStatic,
