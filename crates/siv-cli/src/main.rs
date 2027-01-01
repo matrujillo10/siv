@@ -1213,7 +1213,7 @@ fn print_l2_ruleset_report(report: &L2Report, format: OutputFormat) {
                 }
                 if b.scenarios_skipped > 0 {
                     println!(
-                        "    {} scenario(s) not applicable to this Back-end (no per-rule expectation)",
+                        "    {} scenario(s) ran without a per-rule expectation and earned no credit",
                         b.scenarios_skipped
                     );
                 }

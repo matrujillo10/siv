@@ -287,7 +287,7 @@ pub(super) struct CertifyCtx<'a> {
 /// only violates another rule says nothing about this one). Opaque rules have no oracle: the
 /// package-level `expect` is used only where it determines their verdict unambiguously
 /// (`expect pass`: every rule passes; `expect fail` with no formal rule failing and a single
-/// opaque rule: that rule is the culprit); otherwise the scenario is skipped for the Back-end.
+/// opaque rule: that rule is the culprit); otherwise there is no individual expectation.
 pub(super) fn tier1_expectation(
     ctx: &CertifyCtx<'_>,
     single_model: &MergedModel,
@@ -379,18 +379,8 @@ pub(super) fn certify_single_backend(
             opaque_metamodels.is_some(),
             sc,
         )?;
-        // With >1 opaque rule and a package-level `expect fail` not already explained by a formal
-        // rule, evaluate every opaque Back-end so the culprit can witness the failure without
-        // blaming the others for passing.
-        let ambiguous_opaque_fail = expected.is_none()
-            && opaque_metamodels.is_some()
-            && ctx.opaque_rule_count > 1
-            && sc.package_expected == VerdictStatus::Fail
-            && sc.package_oracle == VerdictStatus::Pass;
-        if expected.is_none() && !ambiguous_opaque_fail {
-            tally.scenarios_skipped += 1;
-            continue;
-        }
+        // Even an unattributed scenario can expose a technical failure. Run it
+        // without granting credit for a failure already explained by the oracle.
         let bv = run_custom_backend_on_facts(env, lb, subject, &rule_params, &sc.facts)?;
         // Merge opaque Back-end verdicts into the package scenario outcome (`Error > Fail > Pass`).
         if opaque_metamodels.is_some() {
@@ -415,7 +405,7 @@ pub(super) fn certify_single_backend(
                 sc.package_expected,
                 &bv,
             );
-        } else if bv.status == VerdictStatus::Fail {
+        } else if bv.status == VerdictStatus::Fail && sc.package_oracle == VerdictStatus::Pass {
             // This opaque rule witnessed the package-level `expect fail`.
             tally.scenarios_run += 1;
         } else {
@@ -481,7 +471,7 @@ pub(super) fn certify_single_backend(
         L2Tier::Uncertified
     };
 
-    let certified = (opaque_metamodels.is_none() || tally.scenarios_run > 0)
+    let certified = tier != L2Tier::Uncertified
         && tally.certified(lb.manifest.regime, lb.manifest.error_direction);
 
     let certification = (target_rule.is_some() || opaque_metamodels.is_some())

@@ -52,10 +52,11 @@ pub struct BackendL2Summary {
     pub rule: String,
     pub regime: Regime,
     pub tier: L2Tier,
+    /// Scenario comparisons counted for this Back-end, including technical failures.
     pub scenarios_run: usize,
     pub scenarios_failed: usize,
-    /// Author scenarios not run against this Back-end because no per-rule expectation can be
-    /// derived for it (opaque rule, ambiguous package-level `expect fail`).
+    /// Scenarios executed without a per-rule expectation that earned no credit.
+    /// Technical errors count as failed comparisons instead.
     #[serde(default)]
     pub scenarios_skipped: usize,
     /// Distinct observable worlds (Z3 positive/negative worlds and oracle-checked mutants) on
