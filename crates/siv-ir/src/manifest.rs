@@ -86,7 +86,7 @@ fn default_metamodel_path() -> String {
 #[serde(rename_all = "snake_case")]
 pub enum CacheScope {
     PerFile,
-    Directory,
+    PerTarget,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

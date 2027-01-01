@@ -13,7 +13,7 @@
 
 Every shareable package declares its type directly in its root manifest filename (one manifest per package directory), enabling instant visual identification and strict per-kind JSON Schema validation in editors:
 - **`siv.ruleset.toml`** — Ruleset package (`metamodel.siv`, `rules/*.siv`, `docs/*.md`, optional `backends/<id>/` containing `backend.toml`, `src/`, and compiled `.wasm`, plus `l2/{positive,negative,mutants}/*.siv` and optional `l2/formal/`).
-- **`siv.extractor.toml`** — Extractor package (`src/`, executable run via `command`, `cache_scope = "per_file" | "directory"`, `README.md`, and `l2/fixtures/{small,medium,large}/`).
+- **`siv.extractor.toml`** — Extractor package (`src/`, executable run via `command`, `cache_scope = "per_file" | "per_target"`, `README.md`, and `l2/fixtures/{small,medium,large}/`).
 - **`siv.preset.toml`** — Reusable Binder preset (`preset.siv` + required ruleset/extractor version ranges).
 
 ### 2. Source Code & OSS Provenance

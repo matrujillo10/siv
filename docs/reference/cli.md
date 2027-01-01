@@ -11,7 +11,8 @@ Run SIV at the project root or use `siv --project <path>` before a subcommand. U
 | `siv run` | Evaluate configured rules against extracted facts and print a Guarantee Report. Static analysis is the default. |
 | `siv run --profile` | Include timings, scope reuse and fact counts in the Guarantee Report. |
 | `siv run --strict-coverage` | Make zero or unknown coverage block a successful run. |
-| `siv run --no-cache` | Extract facts again. An external index still needs to be regenerated after source changes. |
+| `siv run --no-cache` | Re-extract without reading or storing automatic results. |
+| `siv run --invalidate-cache` | Clear automatic facts after preflight and repopulate them. |
 | `siv ingest <file-or-dash> [--extractor <id>] [--scope <key>]` | Validate Fact IR JSONL against the declared manual producer schema and replace one manual scope. |
 | `siv facts --stats` | Inspect combined automatic and manual facts. |
 | `siv cache clear [--extractor <name>]` | Clear automatic facts. Manual input survives. |
@@ -51,7 +52,7 @@ When combining validation and governance, technical errors take precedence over 
 
 ## Verdicts and coverage
 
-Each configured target must select at least one file. If a required target selects zero, SIV aborts preflight (exit 3) before opening the cache or running extractors. Check the pattern base first. A pattern containing `/` is relative to the project root for `per_file` and the target for `directory`.
+Each configured target must select at least one file. If a required target selects zero, SIV aborts preflight (exit 3) before opening the cache or running extractors. Check the pattern base first. A pattern containing `/` is relative to the project root for `per_file` and the target for `per_target`.
 
 If a directory may intentionally contain no matching files, mark that target optional in `siv/runtime.toml`.
 
@@ -137,7 +138,18 @@ An ordinary `siv run` hashes the files on disk, including edits made after `git 
 
 Changes to `TZ`, `LANG`, `LANGUAGE`, `LC_*`, `SIV_*`, `pass_env` or variables forwarded through `SIV_SUBPROCESS_ENV_PASSTHROUGH` invalidate extraction. An empty value differs from an unset variable. The cache stores a digest of these inputs. Upgrading refreshes automatic scopes once and preserves manual facts.
 
-Use `siv run --no-cache` to force re-extraction. Rule evaluation and binding still run even on a complete extraction cache hit.
+## Extraction cache controls
+
+| Command | Read automatic results | Clear existing automatic results | Store new automatic results |
+|---|---|---|---|
+| `siv run` | Yes | No | Yes |
+| `siv run --no-cache` | No | No | No |
+| `siv run --invalidate-cache` | No | Yes | Yes |
+| `siv run --invalidate-cache --no-cache` | No | Yes | No |
+
+All four modes load manual input and run binding and evaluation. Bypass uses a temporary store so `siv facts --stats` still describes persisted facts. SIV checks for legacy manual scopes even when bypassing the cache. Invalidation clears automatic facts only after preflight and collision checks, before starting extractors. A later failure can leave the cache empty or partly repopulated. Governance already uses isolated stores and rejects `--invalidate-cache`.
+
+If SIV cannot decode a stored payload, it stops before evaluating rules. Rebuild automatic data with `siv run --invalidate-cache`. Restore damaged manual data from the original JSONL with `siv ingest`, using the same producer and scope. An unreadable database can contain legacy manual scopes. If SIV cannot inspect those scopes, back up both databases and restore the damaged store before retrying, even with `--no-cache`. An external index still needs to be regenerated after source changes.
 
 ## Manual inputs and cache lifetime
 

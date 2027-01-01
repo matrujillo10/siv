@@ -62,7 +62,7 @@ name='jobs-source'
 version='1.0.0'
 [extractor]
 dependencies=[]
-cache_scope='directory'
+cache_scope='per_target'
 file_patterns=['**/*.jsonl']
 command=['python3','emit.py']
 "#,
@@ -100,6 +100,8 @@ fn automatic_and_warm_rows_are_checked_before_where() {
     drop(store);
     rejected(&p.cli(&["run"], 3));
     p.cli(&["run", "--no-cache"], 1);
+    rejected(&p.cli(&["run"], 3)); // bypass does not repair or replace the cached batch.
+    p.cli(&["run", "--invalidate-cache"], 1);
     p.write(
         "data/jobs.jsonl",
         &VALID.replace("\"active\":true,\"cost\":30", "\"cost\":30"),
@@ -293,6 +295,115 @@ fn agent_guide_tracks_producer_changes_without_a_binder_edit() {
         );
         p.cli(&["emit-rules", "--check"], 0);
     }
+}
+
+#[test]
+fn extraction_modes_separate_reads_invalidation_and_storage_for_both_scopes() {
+    for kind in ["per_target", "per_file"] {
+        let p = Project::new(kind);
+        p.automatic();
+        p.write("siv/extractors/jobs/schema.siv", SCHEMA);
+        let manifest = "siv/extractors/jobs/siv.extractor.toml";
+        let contents = fs::read_to_string(p.0.join(manifest)).unwrap();
+        p.write(manifest, &contents.replace("per_target", kind));
+        p.write("siv/ingest/manual.siv", SCHEMA);
+        p.write(
+            "siv/binder.siv",
+            "binder jobs { bind jobs.source.Job as M.Job bind manual.source.Job as M.Job }",
+        );
+        p.write(
+            "manual.jsonl",
+            &VALID
+                .replace("good", "manual-good")
+                .replace("bad", "manual-bad"),
+        );
+        p.cli(&["ingest", "manual.jsonl"], 0);
+        let durable = FactStore::ingest_db_path(&p.0);
+        let saved = fs::read(&durable).unwrap();
+        let db = FactStore::default_db_path(&p.0);
+        let run = |flags: &[&str], expected: (u64, u64, usize)| {
+            let v = p.cli(&[&["run", "--profile"][..], flags].concat(), 1);
+            let profile = &v["profile"]["extractors"][0];
+            assert_eq!(profile["cache_hits"], expected.0, "{v}");
+            assert_eq!(profile["scopes_extracted"], expected.1, "{v}");
+            assert_eq!(
+                v["verdicts"][0]["findings"].as_array().unwrap().len(),
+                expected.2
+            );
+            assert_eq!(fs::read(&durable).unwrap(), saved);
+        };
+        run(&["--no-cache"], (0, 1, 2));
+        assert!(!db.exists());
+        run(&[], (0, 1, 2));
+        run(&[], (1, 0, 2));
+        let cached = fs::read(&db).unwrap();
+        // Manual violation still fires after the automatic violation is fixed.
+        p.write("data/jobs.jsonl", &VALID.replace("30", "5"));
+        run(&["--no-cache"], (0, 1, 1));
+        assert_eq!(fs::read(&db).unwrap(), cached);
+        p.write("data/jobs.jsonl", VALID);
+        run(&[], (1, 0, 2));
+        run(&["--invalidate-cache"], (0, 1, 2));
+        run(&[], (1, 0, 2));
+        run(&["--no-cache", "--invalidate-cache"], (0, 1, 2));
+        assert_eq!(
+            FactStore::open(&db)
+                .unwrap()
+                .stats()
+                .unwrap()
+                .total_entities,
+            0
+        );
+        run(&[], (0, 1, 2));
+        run(&[], (1, 0, 2));
+        p.write(manifest, &contents.replace("per_target", "directory"));
+        let old = p.cli(&["run", "--invalidate-cache"], 3);
+        assert!(old.to_string().contains("per_target"), "{old}");
+        assert_eq!(
+            FactStore::open(&db)
+                .unwrap()
+                .stats()
+                .unwrap()
+                .total_entities,
+            2
+        );
+    }
+}
+
+#[test]
+fn malformed_cached_payload_requires_explicit_recovery_and_never_echoes_its_contents() {
+    let p = Project::new("corrupt-payload");
+    p.automatic();
+    p.write("siv/extractors/jobs/schema.siv", SCHEMA);
+    p.cli(&["run"], 1);
+    let db = FactStore::default_db_path(&p.0);
+    FactStore::open(&db)
+        .unwrap()
+        .connection()
+        .execute(
+            "UPDATE raw_entities SET attrs_json='\"DO_NOT_PRINT\"' WHERE id='bad'",
+            [],
+        )
+        .unwrap();
+    for _ in 0..2 {
+        let v = p.cli(&["run"], 3);
+        assert!(v.get("verdicts").is_none());
+        let message = v.to_string();
+        for word in [
+            "jobs-source",
+            "scope",
+            "data",
+            "bad",
+            "attrs_json",
+            "--invalidate-cache",
+        ] {
+            assert!(message.contains(word), "{message}");
+        }
+        assert!(!message.contains("DO_NOT_PRINT"));
+        p.cli(&["run", "--no-cache"], 1);
+    }
+    p.cli(&["run", "--invalidate-cache"], 1);
+    p.cli(&["run"], 1);
 }
 
 #[test]

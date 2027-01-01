@@ -37,13 +37,15 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
-/// Inputs of [`run_project`] (`siv --project <root> run [--no-cache] [--strict-coverage] [--l1]`).
+/// Inputs of [`run_project`] (`siv --project <root> run [--no-cache] [--invalidate-cache] [--strict-coverage] [--l1]`).
 #[derive(Debug, Clone)]
 pub struct RunOptions {
     /// Consumer project root (the directory containing `siv/deps.toml`).
     pub project_root: PathBuf,
-    /// Re-run every extractor instead of trusting the incremental Fact Store cache.
+    /// Bypass automatic cache reads and writes, keeping manual input visible.
     pub no_cache: bool,
+    /// Clear automatic facts after successful preflight, even when bypassing the cache.
+    pub invalidate_cache: bool,
     /// Treat 0-entity / unknown-coverage rules as blocking `NO_EVIDENCE`.
     pub strict_coverage: bool,
     /// Do not fail a rule because its baseline has stale entries (ADR-013). The entries are
@@ -59,6 +61,7 @@ impl RunOptions {
         Self {
             project_root: project_root.into(),
             no_cache: false,
+            invalidate_cache: false,
             strict_coverage: false,
             allow_stale: false,
             l1: false,
@@ -146,8 +149,14 @@ fn run_project_inner(
     evaluation.strict_coverage = opts.strict_coverage;
     evaluation.allow_stale = opts.allow_stale;
     evaluation.l1 = opts.l1;
-    let (mut report, baseline, _, _) =
-        run_loaded_project(&project, &evaluation, None, opts.no_cache, &mut timings)?;
+    let (mut report, baseline, _, _) = run_loaded_project(
+        &project,
+        &evaluation,
+        None,
+        opts.no_cache,
+        opts.invalidate_cache,
+        &mut timings,
+    )?;
     if profile {
         report.profile = Some(timings.finish(&report));
     }
@@ -159,6 +168,7 @@ pub(crate) fn run_loaded_project(
     opts: &EvaluationOptions,
     scratch: Option<&Path>,
     no_cache: bool,
+    invalidate_cache: bool,
     timings: &mut Timings,
 ) -> Result<(GuaranteeReport, BaselineState, MergedModel, RunEvidence), RunProjectError> {
     let project_root = opts.verification_root.as_path();
@@ -252,6 +262,7 @@ pub(crate) fn run_loaded_project(
     timings.preflight(hashing);
     let mut store = match scratch {
         Some(dir) => FactStore::open(&evaluation_db_path(dir)),
+        None if no_cache && !invalidate_cache => FactStore::open_uncached_project(project_root),
         None => FactStore::open_project(project_root),
     }
     .map_err(|err| RunProjectError::at("store_open", err))?;
@@ -275,6 +286,19 @@ pub(crate) fn run_loaded_project(
     store
         .check_unconfigured_manual_collisions(&active_extractor_ids)
         .map_err(|err| RunProjectError::at("store_open", err))?;
+
+    // Clear only after *all* targets, commands and manual-scope collisions are checked.
+    // open_project has migrated legacy manual inputs out of the disposable cache.
+    if invalidate_cache {
+        store
+            .clear_all()
+            .map_err(|err| RunProjectError::at("store_open", err))?;
+        if no_cache {
+            drop(store);
+            store = FactStore::open_uncached_project(project_root)
+                .map_err(|err| RunProjectError::at("store_open", err))?;
+        }
+    }
 
     // Run configured external CLI extractors (per-extractor atomic commits via `replace_scopes_and_prune`)
     timings.stage("store_open");

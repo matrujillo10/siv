@@ -26,10 +26,10 @@ struct Origin {
 /// The extractor: one independent extraction per target of the payload.
 pub fn extract(payload: &Payload, em: &mut Emitter) -> Result<(), ExtractionError> {
     let opts = Options::from_map(&payload.options)?;
-    if payload.cache_scope != CacheScope::Directory {
+    if payload.cache_scope != CacheScope::PerTarget {
         return Err(ExtractionError::new(
             "invalid payload: siv-extract-k8s resolves selectors and references across a target \
-             directory and needs cache_scope = \"directory\"",
+             directory and needs cache_scope = \"per_target\"",
         ));
     }
     let mut seen: BTreeMap<String, Origin> = BTreeMap::new();

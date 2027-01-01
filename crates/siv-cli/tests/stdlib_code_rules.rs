@@ -265,7 +265,7 @@ fn the_example_reports_exactly_the_intentional_violations_and_exits_one() {
     let (tmp, root) = example_project("run");
     let (code, stdout, stderr) = siv(
         &root,
-        &["--format", "json", "run", "--static", "--no-cache"],
+        &["--format", "json", "run", "--static", "--invalidate-cache"],
     );
     assert_eq!(code, Some(1), "{stdout}\n{stderr}");
     let report = json(&stdout);

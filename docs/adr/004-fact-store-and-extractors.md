@@ -22,9 +22,9 @@
 ## Decision
 
 1. **Fact Store (`SQLite` bundled):** Store extracted facts in a local SQLite database (`.siv/cache/facts.db`) indexed by `(extractor_id, extractor_version, scope_key, content_hash)`. SQLite also serves as the direct query engine for declarative Back-ends lowered from `siv-ir`.
-2. **Explicit Cache Granularity (`per_file` | `directory`):** Every extractor declares its cache scope:
+2. **Explicit Cache Granularity (`per_file` | `per_target`):** Every extractor declares its cache scope:
    - `per_file` (default): incremental file-by-file invalidation via content hash (code, K8s YAML, Terraform files).
-   - `directory`: combined hash over a target directory for order-dependent artifacts (e.g., cumulative SQL migrations with `ALTER`/`DROP`, or SCIP indexes).
+   - `per_target`: combined hash over a target directory for order-dependent artifacts (e.g., cumulative SQL migrations with `ALTER`/`DROP`, or SCIP indexes).
 3. **Single `Fact IR` (JSONL) Envelope, Extractors Outside Core:** `siv` Core embeds **no** language-specific parsers or query DSLs. It defines only the minimal `Fact IR` envelope (`entity` and `relation` lines tagged with `source_file` and `line`) while extractors freely choose their domain type/attribute names (mapped later by the Binder).
    - **`v0` ingestion:** `siv ingest` (Push from tests/CI/scripts) + CLI subprocess extractors (`stdin` JSON payload — scopes to extract, their exact file lists and consumer `options`, ADR-012 amendment 5 — → `stdout` JSONL, marked `trusted`). Reference extractors ship as separate packages.
    - **`v1`/`v2` evolution:** SCIP semantic adapters and sandboxed WASM/WASI (`wasmtime`) extractors plug into the exact same `Fact IR` contract.
@@ -33,7 +33,7 @@
 
 ### Positive
 - `siv` Core remains small, fast, and completely stack-agnostic.
-- Incremental invalidation stays exact for both independent files (`per_file`) and cumulative artifacts like SQL migrations (`directory`).
+- Incremental invalidation stays exact for both independent files (`per_file`) and cumulative artifacts like SQL migrations (`per_target`).
 - Unifies static extractors, dynamic test probes, and external CI tools behind one tiny JSONL contract.
 
 ### Negative / Trade-offs

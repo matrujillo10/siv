@@ -73,7 +73,7 @@ version = "0.1.0"
 [extractor]
 dependencies = []
 schema = "schema.siv"
-cache_scope = "directory"
+cache_scope = "per_target"
 file_patterns = ["**/*.jsonl"]
 command = ["python3", "extract.py"]
 "#,

@@ -212,7 +212,7 @@ fn run_project_validates_all_extractors_before_mutating_sqlite() {
         );
     }
 
-    // 3. Same global pre-validation for overlapping `directory` targets on `siv-extract-sql`:
+    // 3. Same global pre-validation for overlapping `per_target` targets on `siv-extract-sql`:
     //    even if `topology` has changes, neither extractor runs and SQLite stays untouched.
     fs::create_dir_all(root.join("db/migrations/sub")).unwrap();
     let bad_overlap_rt = orig_rt.replace(
@@ -699,6 +699,24 @@ fn mixed_versions_keep_the_violating_hit_and_prune_only_retired_scopes() {
 fn previously_pruned_real_legacy_key_recovers_violation_then_hits() {
     let cli = std::env::var_os("SIV_TEST_LEGACY_CLI").expect("path to 1c4789e siv");
     let (tmp, root) = python_upgrade_project("legacy");
+    // Exercise the old CLI with its own protocol, then migrate the complete
+    // package to the current manifest and SDK before opening the legacy cache.
+    let package = root
+        .parent()
+        .unwrap()
+        .join("extractors/python-transactions");
+    let manifest = package.join("siv.extractor.toml");
+    let sdk = package.join("src/siv_extractor.py");
+    let current_manifest = fs::read_to_string(&manifest).unwrap();
+    let current_sdk = fs::read_to_string(&sdk).unwrap();
+    fs::write(
+        &manifest,
+        current_manifest
+            .replace("dependencies = []\n", "")
+            .replace("per_target", "directory"),
+    )
+    .unwrap();
+    fs::write(&sdk, current_sdk.replace("per_target", "directory")).unwrap();
     let run_old = |status| {
         let output = Command::new(&cli)
             .arg("--project")
@@ -733,6 +751,8 @@ fn previously_pruned_real_legacy_key_recovers_violation_then_hits() {
     assert!(pruned[2].is_empty());
     run_old(0);
     assert_eq!(stored_rows(&db, ext), pruned);
+    fs::write(manifest, current_manifest).unwrap();
+    fs::write(sdk, current_sdk).unwrap();
 
     let mut opts = RunOptions::new(&root);
     let upgraded = run_project(&opts).unwrap();
@@ -782,9 +802,9 @@ fn historical_upgrade_recovers_verdicts_and_coverage_and_guards_manual_collision
 
     let (tmp_base, root) = python_upgrade_project("verdicts");
 
-    // 1. Clean ground truth via `--no-cache`.
+    // 1. Force clean extraction and persist the reference rows for comparison.
     let mut cold_opts = RunOptions::new(&root);
-    cold_opts.no_cache = true;
+    cold_opts.invalidate_cache = true;
     let clean_report = run_project(&cold_opts).expect("clean run");
     assert_eq!(clean_report.exit_code, ExitCode::Fail);
     assert_eq!(clean_report.verdicts.len(), 1);

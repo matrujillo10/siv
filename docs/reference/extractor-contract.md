@@ -10,11 +10,11 @@ Every extractor requires a schema. The default path is `schema.siv` within the p
 
 The host validates emitted types, required fields, scalar types, enum variants and relation names before writing the batch. Only optional fields accept null. Use canonical relation names such as `network.Service.calls`. A short name such as `Service.calls` must be unique in that producer’s schema. Within a batch, a relation may precede its endpoints. References across scopes are resolved after assembly. A change to the schema can trigger re-extraction. Stored rows are checked before projection, including rows that would fail a binder filter.
 
-When a relation refers to a type supplied by another producer, declare its endpoint signature in the schema and set `reference_types = ["network.Service"]` under `[extractor]`. Use the full canonical name. This producer can emit edges to that type but cannot emit its entities or supply a binding for them. Bind those entities from their actual producer. A different file within the same extractor is a separate scope of the same producer and needs no such declaration.
+When a relation refers to a type supplied by another producer, declare its endpoint signature in the schema and set `reference_types = ["network.Service"]` under `[extractor]`. Use the full canonical name. This producer can emit edges to that type but cannot emit its entities or supply a binding for them. Bind those entities from their actual producer. A reference to a fact from the same extractor needs no such declaration, even across scopes.
 
 For builds with verifier governance, declare `dependencies` under `[extractor]`. Use `dependencies = []` for a self-contained extractor. List external helpers and lockfiles relative to the package, for example `dependencies = ["../shared", "../requirements.lock"]`. Keep these paths inside the repository. Their contents affect cache invalidation and governance. The packaged 0.1.1 CLI uses the earlier manifest format without this field.
 
-The host provides the project root, cache scope, matched files and configured options. Process only the inputs for the current scope. Directory scope supports relationships across files in a target. Per-file scope is suitable for independent inputs.
+The host provides the project root, cache scope, matched files and configured options. Process only the inputs for the current scope. Use `per_target` for cross-file analysis within a target. Use `per_file` for independent inputs.
 
 ## 2. Distribution and trust
 
@@ -49,6 +49,14 @@ Set the value in the environment launching SIV. An unset name stays unset in the
 
 ## 3. Testing and certification
 
-Include small, medium and large fixtures under `l2/fixtures/` with expected facts. Include at least one cross-file relationship if the extractor depends on directory scope. Run `siv test-l2` for the package and check coverage on a project with known violations.
+Include small, medium and large fixtures under `l2/fixtures/` with expected facts. Include at least one cross-file relationship if the extractor uses `per_target`. Run `siv test-l2` for the package and check coverage on a project with known violations.
 
-Regenerate derived inputs such as SCIP indexes whenever the source changes. Use `siv run --no-cache` after changing a dependency that the executable cache key cannot track, such as a shared library.
+Regenerate derived inputs such as SCIP indexes whenever the source changes. Bump `package.version` when behavior changes because of an external dependency outside the cache key, such as a shared library. A local `siv run --invalidate-cache` refreshes only that project’s cache.
+
+## Migrating cross-file extractors
+
+Rename `cache_scope = "directory"` to `cache_scope = "per_target"`. The manifest and the stdin payload use the same spelling. The old value is rejected. Update vendored Python SDK copies, check custom payload parsers and rebuild Rust extractors with `CacheScope::PerTarget`. The standard SQL, Kubernetes and SCIP packages require matching host and extractor versions. Existing `per_file` manifests stay valid.
+
+Governance loads both revisions with the same CLI. If either revision still declares `directory`, the new CLI cannot evaluate the pair. Plan a separately authorized migration PR. Verify the base with its matching host and extractors, verify the candidate with the upgraded tools, and review their reports before switching CI. Resume ordinary governance comparisons once both revisions use the new spelling.
+
+Each target is an independent unit. If a fact depends on several files, select all of them under one common target with a list such as `file_patterns = ["src/**/*.py", "config/**/*.toml"]` in the manifest. Changing one matching file re-extracts that entire target. If the files describe independent facts, use separate scopes and join those facts in a rule. A separate target does not become dirty merely because a neighboring target changed.

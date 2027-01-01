@@ -115,7 +115,7 @@ def inventory(root, group, outputs):
 
 
 def extract(exe, root, paths):
-    payload = {"project_root": str(root), "cache_scope": "directory", "options": {},
+    payload = {"project_root": str(root), "cache_scope": "per_target", "options": {},
                "targets": [{"scope_key": ".", "path": str(root), "files": sorted(map(str, paths))}]}
     return subprocess.run([exe], input=json.dumps(payload).encode(), check=True,
                           stdout=subprocess.PIPE).stdout

@@ -41,11 +41,11 @@ taint analyzer. Pick the simplest rung that soundly captures the required facts:
 
 | Rung | Context / Property to Extract | Canonical Toolset | SDK Adapter (`sdk/python/`) | `cache_scope` | What It Captures / Limits |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **1. Format Parser** | Declarative & structured formats (SQL migrations, K8s YAML, Terraform/HCL, OpenAPI, Protobuf, TOML/JSON) | Native parsers (`sqlglot`/`sqlparser-rs`, `PyYAML`, `tomllib`, `hcl2`) | `siv_extractor.py` | `directory` (cumulative SQL) or `per_file` (YAML/TF) | Check dialect and version support. |
+| **1. Format Parser** | Declarative & structured formats (SQL migrations, K8s YAML, Terraform/HCL, OpenAPI, Protobuf, TOML/JSON) | Native parsers (`sqlglot`/`sqlparser-rs`, `PyYAML`, `tomllib`, `hcl2`) | `siv_extractor.py` | `per_target` (cumulative SQL) or `per_file` (YAML/TF) | Check dialect and version support. |
 | **2. Local AST / CST** | Single-file code structure & framework patterns (modules, classes, decorators, imports, timeouts, loop-local queries) | **`ast-grep`** (20+ languages via Tree-sitter) or native AST (Python `ast`, `go/ast`, `syn`) | `siv_astgrep.py` + `siv_extractor.py` | `per_file` | Supports incremental parsing by file. **Blind spot:** no cross-file types or dynamic dispatch. |
-| **3. Native AST + SCIP** | Cross-file call graphs, types, inheritance & interface/`Protocol` implementations (`reaches` / `avoiding` across modules) | Native AST + **SCIP** (`scip-python`, `scip-typescript`, `scip-go`, `rust-analyzer scip`, `scip-java`) | `siv_scip.py` + `siv_extractor.py` | `directory` | Compiler-grade cross-file symbols without hand-rolling a type checker; native AST handles local scopes (`for`, `with`, callbacks). **Blind spot:** no branch-dominance ordering. |
-| **4. CFG (Dominance)** | Mandatory ordering across all branches (`if/else`, early `return`, `try/finally`) | **Semgrep OSS** (or CodeQL) | `siv_sarif.py` + `siv_extractor.py` | `per_file` or `directory` | Captures control-flow dominance. |
-| **5. Dataflow / Taint** | Value propagation `Source -> Sink` without `Sanitizer` (PII in logs, unsanitized SQL/command inputs) | **Semgrep OSS** (taint mode) or **CodeQL** (whole-program Datalog) | `siv_sarif.py` + `siv_extractor.py` | `per_file` (Semgrep) or `directory` (CodeQL) | Models variable/taint flow. **License note:** CodeQL CLI requires GHAS for private commercial repos; `siv` Core remains strictly independent. |
+| **3. Native AST + SCIP** | Cross-file call graphs, types, inheritance & interface/`Protocol` implementations (`reaches` / `avoiding` across modules) | Native AST + **SCIP** (`scip-python`, `scip-typescript`, `scip-go`, `rust-analyzer scip`, `scip-java`) | `siv_scip.py` + `siv_extractor.py` | `per_target` | Compiler-grade cross-file symbols without hand-rolling a type checker; native AST handles local scopes (`for`, `with`, callbacks). **Blind spot:** no branch-dominance ordering. |
+| **4. CFG (Dominance)** | Mandatory ordering across all branches (`if/else`, early `return`, `try/finally`) | **Semgrep OSS** (or CodeQL) | `siv_sarif.py` + `siv_extractor.py` | `per_file` or `per_target` | Captures control-flow dominance. |
+| **5. Dataflow / Taint** | Value propagation `Source -> Sink` without `Sanitizer` (PII in logs, unsanitized SQL/command inputs) | **Semgrep OSS** (taint mode) or **CodeQL** (whole-program Datalog) | `siv_sarif.py` + `siv_extractor.py` | `per_file` (Semgrep) or `per_target` (CodeQL) | Models variable/taint flow. **License note:** CodeQL CLI requires GHAS for private commercial repos; `siv` Core remains strictly independent. |
 | **6. Dynamic Probe** | Runtime-dependent behavior (live Postgres RLS, reflection, dynamic DI, live ORM query counts) | Test-runner / DB catalog hook emitting `Fact IR` / `Event IR` (`siv ingest`) | `siv_extractor.py` | N/A (dynamic) | Only observes exercised paths and environments. |
 
 **Install-First, Degrade-Only-On-Refusal policy:**
@@ -129,7 +129,7 @@ license = "Apache-2.0"
 [extractor]
 dependencies = []
 schema = "schema.siv"
-cache_scope = "per_file"             # or "directory" for cumulative/cross-file extractors
+cache_scope = "per_file"             # or "per_target" for cumulative/cross-file extractors
 file_patterns = ["**/*.py"]          # globs scoping both discovery and cache hashing
 command = ["python3", "src/extract.py"]
 blind_spots = [
@@ -150,7 +150,14 @@ Omit `dependencies` on 0.1.1.
 
 - For independent inputs use `per_file`. Let SIV send changed scopes. A Git
   diff alone misses changes to options, helpers and dependencies.
-- For cross-file resolution use `directory`. Reuse a fresh index across
+- For cross-file resolution use `per_target`. Each target is independent.
+  If one fact needs code and metadata together, use one common target and
+  list both patterns in `file_patterns`. Changes to another target cannot
+  invalidate it. For independent facts, join them in rules instead.
+  When porting a `directory` manifest, update the payload parser and
+  vendored SDK to accept `per_target`. Raise `package.version` when
+  changes outside the fingerprint affect output.
+- Reuse a fresh index across
   checks. Track it as an input and refresh it when sources, build settings
   or dependencies change. If freshness is unknown, rebuild or report a gap.
 - If updating an index by diff, remove deleted or renamed entries and
@@ -177,7 +184,7 @@ Omit `dependencies` on 0.1.1.
     ]
   }
   ```
-  - **`files`** lists, sorted and absolute, exactly the files `siv` hashed for that scope's cache key (`per_file`: the one file; `directory`: every file under `path` matching `file_patterns`). **Read only `files`**: never walk `path` yourself, or the facts can depend on files the cache does not track (stale results).
+  - **`files`** lists, sorted and absolute, exactly the files `siv` hashed for that scope's cache key (`per_file`: the one file; `per_target`: every file under `path` matching `file_patterns`). **Read only `files`**: never walk `path` yourself, or the facts can depend on files the cache does not track (stale results).
   - **`options`** is always present (`{}` when unset). It is the project's `[extractors.<name>.options]` table from `siv/runtime.toml`, passed through as JSON, and it is part of the cache key: changing an option re-extracts. Validate it strictly (unknown keys and wrong types are errors, not silently ignored).
 - **Failure contract:** if any input cannot be understood, write nothing to `stdout`, print `error: <rel_file>:<line>: <message>` to `stderr` and exit non-zero. Never emit partial facts: a missing fact is a silent false negative.
 - **`stdout` `Fact IR` v1 JSONL**:
@@ -291,7 +298,7 @@ siv test-l2 <path/to/extractor-dir>
    [extractors."<name-or-ruleset/stack>".options]   # optional, extractor-specific
    io_calls = ["mycorp.http.*"]
    ```
-   Check `extractors[].targets[].matched_files` in the JSON report for every target, including on cache hits. A path must select at least one file. For an existing directory that may legitimately have no matching files, use `{ path = "src", optional = true }` in the array. Patterns with a slash are anchored at the project root for `per_file` and at the target for `directory`.
+   Check `extractors[].targets[].matched_files` in the JSON report for every target, including on cache hits. A path must select at least one file. For an existing directory that may legitimately have no matching files, use `{ path = "src", optional = true }` in the array. Patterns with a slash are anchored at the project root for `per_file` and at the target for `per_target`.
    The environment is filtered. Use `pass_env` under the extractor table for additional inputs, outside `options`. Their values affect reuse. Check `profile.extractors[].cache_env` in `siv --format json run --profile` for names and presence. Test a changed input against a forced run and avoid printing sensitive values. See [environment inputs](../../docs/reference/extractor-contract.md#environment-inputs).
    Options must be representable as JSON: TOML datetimes, `nan` and `inf` are rejected when the project loads.
 3. Bind both endpoint types explicitly. A relationship never adds membership. A missing, excluded or incompatible endpoint stops the run after assembly. If another producer supplies an endpoint type, declare its canonical name in the extractor manifest's `reference_types` list. When several producers emit the same name, qualify the source with the producer alias.

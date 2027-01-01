@@ -63,7 +63,7 @@ impl std::error::Error for ExtractionError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CacheScope {
     PerFile,
-    Directory,
+    PerTarget,
 }
 
 /// One scope to (re-)extract.
@@ -151,10 +151,10 @@ impl Payload {
         let project_root = need_abs(need_str(&doc, "project_root", "")?, "project_root")?;
         let cache_scope = match need_str(&doc, "cache_scope", "")? {
             "per_file" => CacheScope::PerFile,
-            "directory" => CacheScope::Directory,
+            "per_target" => CacheScope::PerTarget,
             other => {
                 return Err(payload_error(format!(
-                    "cache_scope must be one of [\"per_file\", \"directory\"], got {other:?}"
+                    "cache_scope must be one of [\"per_file\", \"per_target\"], got {other:?}"
                 )));
             }
         };
@@ -301,7 +301,7 @@ pub struct Emitter {
     relations: BTreeSet<RelationKey>,
 }
 
-/// Scope-bound view over [`Emitter`] for multi-target extractors (e.g. `cache_scope = "directory"`).
+/// Scope-bound view over [`Emitter`] for multi-target extractors (e.g. `cache_scope = "per_target"`).
 ///
 /// Within one scope, duplicate entity IDs must match on type, attributes, and location (matching
 /// [`Emitter::entity`]). Across distinct scopes in the same batch, sharing an entity ID with
@@ -656,7 +656,7 @@ fn is_version_request(mut args: impl Iterator<Item = std::ffi::OsString>) -> boo
 mod tests {
     use super::*;
 
-    const PAYLOAD: &str = r#"{"project_root":"/p","cache_scope":"directory","options":{"k":1},
+    const PAYLOAD: &str = r#"{"project_root":"/p","cache_scope":"per_target","options":{"k":1},
         "targets":[{"scope_key":"db","path":"/p/db","files":["/p/db/b.sql","/p/db/a.sql"]},
                    {"scope_key":"x","path":"/p/x","files":["/p/db/a.sql"]}]}"#;
 
@@ -686,7 +686,7 @@ mod tests {
     #[test]
     fn parses_payload_v1_and_unions_files() {
         let p = Payload::parse(PAYLOAD).unwrap();
-        assert_eq!(p.cache_scope, CacheScope::Directory);
+        assert_eq!(p.cache_scope, CacheScope::PerTarget);
         assert_eq!(p.options["k"], 1);
         assert_eq!(
             p.files(),
