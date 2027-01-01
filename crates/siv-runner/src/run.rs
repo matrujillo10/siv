@@ -501,7 +501,7 @@ pub(crate) fn run_loaded_project(
     let merged = merged?;
     timings.binding.start(timings.detailed);
     let mut reuse = if !no_cache && !comparable {
-        crate::reuse::Reuse::prepare(&store, project, &merged, &meta_map)
+        crate::reuse::Reuse::prepare(&store, project, &merged, &meta_map, opts.explain)
     } else {
         None
     };

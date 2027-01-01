@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 
 mod deferred;
 mod explain;
+pub(crate) use explain::witness_formula;
 mod graph;
 
 /// `Finding::entity_id` of a violation of a rule without top-level `for` variables (a global

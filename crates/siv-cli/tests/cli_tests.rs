@@ -2848,6 +2848,51 @@ fn explain_fx(tag: &str, body: &str) -> BaselineFx {
 }
 
 #[test]
+fn explain_reuses_sufficient_decisions_in_both_directions() {
+    let fx = BaselineFx::new("explain-reuse", "use base.min\n use base.pair");
+    std::fs::write(
+        fx.tmp.join("pkg/rules/min.siv"),
+        r#"rule base.min on M { summary "limit" docs "d.md"
+            invariant { for i: Item forbid exists j: Item where j.v > i.v }
+        }"#,
+    )
+    .unwrap();
+    fx.ingest(&[("a", 2, 0, "src/a", 1), ("b", 4, 0, "src/b", 2)]);
+    let check = |flags: &[&str], min_hit: bool, pair_hit: bool| {
+        let (code, r, e) = fx.run(flags);
+        assert_eq!(code, Some(1), "{r} {e}");
+        assert_eq!(r["projection_skipped"], min_hit && pair_hit);
+        let v = verdict_of(&r, "base.min");
+        let pair = verdict_of(&r, "base.pair");
+        assert_eq!(v["backends"][0]["cache_hit"], min_hit);
+        assert_eq!(pair["backends"][0]["cache_hit"], pair_hit);
+        let finding = &v["findings"][0];
+        if flags.contains(&"--explain") {
+            assert_eq!(
+                finding["evidence"]["quantifiers"][0]["matches"][0]["entity_id"],
+                "b"
+            );
+        } else {
+            assert!(finding["evidence"]["quantifiers"].is_null());
+        }
+        (v["findings"].clone(), pair["findings"].clone())
+    };
+    let plain = check(&[], false, false);
+    let full = check(&["--explain"], false, true);
+    assert_eq!(check(&["--explain"], true, true), full);
+    assert_eq!(check(&[], true, true), plain);
+    assert_eq!(check(&["--explain", "--no-cache"], false, false), full);
+    assert_eq!(check(&["--explain"], true, true), full);
+    assert_eq!(check(&["--no-cache"], false, false), plain);
+    // Neither a pass nor a rule without quantifiers needs a witness query.
+    fx.ingest(&[("a", 2, 0, "src/a", 1)]);
+    assert_eq!(fx.run(&[]).0, Some(0));
+    let (code, r, e) = fx.run(&["--explain"]);
+    assert_eq!(code, Some(0), "{r} {e}");
+    assert_eq!(r["projection_skipped"], true);
+}
+
+#[test]
 fn explain_keeps_sorted_nested_matches_attached_to_their_outer_subject() {
     let fx = explain_fx(
         "nested-evidence",

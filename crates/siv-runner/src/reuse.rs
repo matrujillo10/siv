@@ -16,10 +16,11 @@ use siv_store::{FactStore, sha256_hex};
 use std::collections::BTreeMap;
 
 // Bump on changes to schema validation, projection, SQL or evidence semantics.
-const FORMAT: &str = "raw-verification-v2";
+const FORMAT: &str = "raw-verification-v3";
 
 #[derive(Serialize, Deserialize)]
 struct SavedRule {
+    complete: bool,
     key: String,
     evidence: DeclarativeEvaluation,
 }
@@ -59,6 +60,7 @@ struct Record {
 /// A single bounded generation in the automatically rebuildable store. No
 /// database handle or transaction survives across the evaluation.
 pub(crate) struct Reuse {
+    explain: bool,
     record: Record,
     keys: BTreeMap<String, String>,
     versions: Vec<i64>,
@@ -114,12 +116,20 @@ fn read(store: &FactStore) -> Option<Record> {
     serde_json::from_slice(&bytes).ok()
 }
 
+fn without_witnesses(evidence: &mut DeclarativeEvaluation) {
+    for finding in &mut evidence.raw.findings {
+        finding.evidence.quantifiers.clear();
+        finding.evidence.incomplete = None;
+    }
+}
+
 impl Reuse {
     pub fn prepare(
         store: &FactStore,
         project: &LoadedProject,
         model: &MergedModel,
         meta: &BTreeMap<String, InvariantMeta>,
+        explain: bool,
     ) -> Option<Self> {
         if model.rules.is_empty() {
             return None;
@@ -203,12 +213,13 @@ impl Reuse {
         record.rules.retain(|name, _| keys.contains_key(name));
         for rule in &model.rules {
             if let Some(saved) = record.rules.get(&rule.name)
-                && !saved.valid(rule, &keys[&rule.name])
+                && (!saved.valid(rule, &keys[&rule.name]) || (explain && !saved.complete))
             {
                 record.rules.remove(&rule.name);
             }
         }
         Some(Self {
+            explain,
             record,
             keys,
             versions: before,
@@ -236,7 +247,11 @@ impl Reuse {
     }
 
     pub fn get(&self, name: &str) -> Option<DeclarativeEvaluation> {
-        self.record.rules.get(name).map(|s| s.evidence.clone())
+        let mut result = self.record.rules.get(name)?.evidence.clone();
+        if !self.explain {
+            without_witnesses(&mut result);
+        }
+        Some(result)
     }
 
     pub fn observe(&mut self, rule: &MergedRule, evaluation: &DeclarativeEvaluation) {
@@ -244,9 +259,24 @@ impl Reuse {
             return;
         }
         let key = self.keys[&rule.name].clone();
+        // The same cached decision serves both modes. A failed expansion
+        // remains useful for ordinary runs, never as a complete explanation.
+        let complete = evaluation.raw.findings.is_empty()
+            || crate::declarative::witness_formula(rule).is_none()
+            || (self.explain
+                && evaluation
+                    .raw
+                    .findings
+                    .iter()
+                    .all(|f| f.evidence.incomplete.is_none()));
+        let mut evidence = evaluation.clone();
+        if !complete {
+            without_witnesses(&mut evidence);
+        }
         let saved = SavedRule {
             key,
-            evidence: evaluation.clone(),
+            complete,
+            evidence,
         };
         if saved.valid(rule, &self.keys[&rule.name]) {
             self.record.rules.insert(rule.name.clone(), saved);

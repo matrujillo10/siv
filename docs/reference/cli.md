@@ -121,6 +121,8 @@ For a failed top-level `acyclic` assertion, `evidence.cycles[]` contains the rel
 
 ### Explaining quantifier witnesses
 
+When a previous run already has complete evidence, `--explain` reuses it. Only a failed rule with missing or incomplete quantifier evidence needs another query on an unchanged projection. An ordinary run still omits the extra witnesses, including on a hit after an explained run.
+
 Use `siv --format json run --explain` to investigate a violation without rewriting the rule. For example, a rule that forbids an operation when a matching call exists reports one violation for that operation. The finding's `evidence.quantifiers[]` lists each matching call under `matches`, ordered by entity ID. A universal assertion reports counterexamples. If a required witness is absent, the match list is empty.
 
 - Each entry names the quantifier, the variable and its canonical entity type. Matches carry `entity_id`, any compared attribute `values` and any `nested` evidence for that match. A presence test alone never includes the value. Treat the output as project data.

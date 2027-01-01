@@ -14,23 +14,28 @@ fn limit_message() -> String {
     format!("witness limit {MATCHES_PER_RULE} reached for this rule")
 }
 
+// The subject prefix is already represented by the finding tuple.
+// It cannot require a second query to recover quantifier evidence.
+pub(crate) fn witness_formula(rule: &MergedRule) -> Option<&F> {
+    let mut formula = &rule.formula;
+    for _ in &rule.for_vars {
+        let F::Forall { body, .. } = formula else {
+            return None;
+        };
+        formula = body;
+    }
+    quantified(formula).then_some(formula)
+}
+
 pub(super) fn append(
     conn: &Connection,
     ctx: &mut SqlCtx<'_>,
     rule: &MergedRule,
     findings: &mut [Finding],
 ) {
-    let mut formula = &rule.formula;
-    for _ in &rule.for_vars {
-        // build_violation_query already checked this prefix.
-        let F::Forall { body, .. } = formula else {
-            return;
-        };
-        formula = body;
-    }
-    if !quantified(formula) {
+    let Some(formula) = witness_formula(rule) else {
         return;
-    }
+    };
     if !ctx.deferred {
         if let Err(e) = deferred::register(conn) {
             for f in findings {
