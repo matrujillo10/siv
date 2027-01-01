@@ -77,7 +77,7 @@ python3 examples/governance/compare.py ./target/debug/siv
   <p>Timeouts must grow from worker to gateway to ingress. Two packaged scenarios test the rule itself, without an extractor.</p>
   <dl><dt>Needs</dt><dd>Z3 on your <code>PATH</code></dd><dt>Expect</dt><dd>Two <code>[scenario PASS]</code> lines. The second passes because the rule rejects inverted timeouts.</dd></dl>
 {{code:bash}}
-./target/debug/siv --project "$(mktemp -d)" test-l2 examples/golden-set/packages/timeout-chain
+./target/debug/siv --project "$(mktemp -d)" certify examples/golden-set/packages/timeout-chain
 {{/code}}
   <p class="links"><a href="repo:examples/golden-set/packages/timeout-chain/rules/ordered.siv">Rule</a><a href="repo:examples/golden-set/packages/timeout-chain/l2">Scenarios</a></p></div>
   <div class="ex-code">{{file:examples/golden-set/packages/timeout-chain/l2/negative/inverted_timeouts.siv}}</div>
@@ -88,7 +88,7 @@ python3 examples/governance/compare.py ./target/debug/siv
   <p>Tenant, retention and timeout packages bound to one project. The binder selects expired invoice PDFs for deletion. Retention requires their purge and active invoices remain protected.</p>
   <dl><dt>Needs</dt><dd>Z3 on your <code>PATH</code> for this command</dd><dt>Expect</dt><dd>Exit 0. The four rules are consistent at scope 4.</dd></dl>
 {{code:bash}}
-./target/debug/siv --project examples/golden-set/project verify --strict --scope 4
+./target/debug/siv --project examples/golden-set/project check --strict --scope 4
 {{/code}}
   <p class="links"><a href="../docs/tutorial.html#explore-the-golden-set">Full setup</a><a href="repo:examples/golden-set/project">Project files</a><a href="repo:examples/golden-set/project/rules.siv.md">Generated agent guide</a></p></div>
   <div class="ex-code">{{file:examples/golden-set/project/siv/ruleset.siv}}{{file:examples/golden-set/packages/multi-tenant/rules/no_physical_delete.siv}}</div>

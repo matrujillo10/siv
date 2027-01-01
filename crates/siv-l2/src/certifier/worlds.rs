@@ -94,7 +94,7 @@ pub(super) fn synthesize_worlds(
     if synth_count == 0 {
         return Ok(worlds);
     }
-    let max_scope = solver_cfg.scope.clamp(MIN_DIFF_SCOPE, MAX_DIFF_SCOPE);
+    let max_scope = solver_cfg.scope.min(MAX_DIFF_SCOPE);
     for (negate, polarity, label) in [
         (false, WorldPolarity::Positive, "positive"),
         (true, WorldPolarity::Negative, "negative"),

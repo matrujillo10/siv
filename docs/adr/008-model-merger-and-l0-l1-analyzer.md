@@ -28,14 +28,14 @@ All queries reuse a single incremental Z3 process via `push`/`pop` and `:named` 
 2. **Redundancy Sweep (`WARN` by default, `FAIL` with `--strict`):** For each rule $R_i$, test `Rest and not R_i`; if `UNSAT`, $R_i$ is already implied by the remaining rules.
 3. **Dead classes and rules.** For every bound class and ordinary rule guard $P$, test `AllRules and exists x: P(x)` within scope. If `UNSAT`, inspect the conflicting rules via `(get-unsat-core)`. Amendment 1 covers intentional prohibitions.
 4. **Witness & Counterexample Synthesis:** Extract concrete models via selective `(get-value ...)` (see amendment 9) + blocking clauses to feed L2 differential testing (ADR-007) and, in `v2`, Semantic Diff.
-5. **Derived Obligations (`siv verify --can-exist <scenario>`, included in `v0`):** Assert `AllRules and Scenario`; if `UNSAT`, the rule set collectively forbids that architectural pattern and `(get-unsat-core)` reports which combination of rules forces the alternative design.
+5. **Derived Obligations (`siv check --can-exist <scenario>`, included in `v0`):** Assert `AllRules and Scenario`; if `UNSAT`, the rule set collectively forbids that architectural pattern and `(get-unsat-core)` reports which combination of rules forces the alternative design.
 
 ## Consequences
 
 ### Positive
 - Eliminates vacuous-truth false greens in L0/L1 consistency checks.
 - Inclusion-based Binder fusion prevents spurious cross-package conflicts while catching real overlaps on shared project classes.
-- `siv verify --can-exist` ships in `v0` with minimal extra code by reusing the exact same scenario + Z3 pipeline.
+- `siv check --can-exist` ships in `v0` with minimal extra code by reusing the exact same scenario + Z3 pipeline.
 
 ### Negative / Trade-offs
 - Running redundancy and dead-class checks scales linearly with the number of active rules/bound classes (mitigated by Z3 incremental `push`/`pop` and the fact that L0/L1 only runs when rules, metamodels, or binders change).
@@ -53,7 +53,7 @@ All queries reuse a single incremental Z3 process via `push`/`pop` and `:named` 
    - *Shared attributes.* Attributes are encoded per root entity (`attr_<root>_<field>_<slot>`), but the runtime projector keys attributes by `(entity_id, attr_name)`, so a bound class `X as M1.A, M2.B` is one object whose same-named fields are one value. For every bound class and every field name declared by two or more of its targets (distinct root entities; an entity and its subsets already share variables) the prelude asserts `bc_X_i => attr_M1_A_f_i = attr_M2_B_f_i` for each slot `i`, named `ax_binder_attrs_<n>` and reported in cores as `binder_shared_attrs:<class>`. For optional fields presence is equated as well (`has_..._i` equal; a required field counts as always present, and the value equation is conditioned on presence when both sides are optional).
    - *Incompatible types.* The same field name with different types in two targets of one bound class (`Int` vs `String`, two different enums, ...) is a hard `MergeError` naming the class, both types and the field. The check lives in `merger::bound_class_shared_fields`, runs in `merge_l1_project` and is re-run by the encoder (`SmtEncoder::emit_prelude` returns `Err`) so a hand-built `MergedModel` cannot bypass it. Differing optionality is not an error. Different field names are independent; fields shared across *separate* bound classes are not related by this axiom. This check does not cover types that one entity accumulates in other ways (its own type, separate bound classes): there the projector reports an enum/`String` value that the two types would read differently as a data-quality `ERROR` (see `docs/spec/siv-language.md`, item 16, final normalization).
    - *Typed relations.* Relation variables are guarded by endpoint membership axioms `rel_R_u_v => in_Recv_u /\ in_Param_v` (receiver and parameter types as declared, subsets via the subset-inheritance axioms). A `reaches` path therefore cannot pass through "phantom" slots that belong to no type, and an `avoiding` subset sees every intermediate node.
-5. **Semantic Diff Deferred to `v2`:** `siv verify --diff` is not part of the `v1` CLI (the flag does not exist) and is scheduled for `v2`.
+5. **Semantic Diff Deferred to `v2`:** `siv check --diff` is not part of the `v1` CLI (the flag does not exist) and is scheduled for `v2`.
 6. **SMT Fidelity Details (milestone 2):**
    - *String domain.* String attributes range over `[0, n_literals + scope)`: one code per literal plus `scope` codes for non-literal strings (previously every non-literal string shared a single sentinel, which made uniqueness-style rules such as `a.n != b.n => a.name != b.name` look dead). It guarantees that the values of one string attribute can be pairwise distinct across the `scope` slots, but not that every string attribute of every entity can be simultaneously distinct from all the others.
    - *Injective, deterministic encoding.* `sanitize` is injective and underscore-free, and the SMT text is byte-for-byte reproducible and independent of the declaration order of subsets, fields and relations (see ADR-003, "Encoding Details").

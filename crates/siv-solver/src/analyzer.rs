@@ -567,7 +567,7 @@ fn analyze(
 }
 
 /// Query 5 (ADR-008): Derived Obligations — checks whether a concrete `.siv` `scenario`
-/// can exist under all active rules + Binder (`siv verify --can-exist`).
+/// can exist under all active rules + Binder (`siv check --can-exist`).
 pub fn check_can_exist(
     model: &MergedModel,
     scenario: &ScenarioDecl,

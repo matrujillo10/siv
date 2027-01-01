@@ -207,7 +207,7 @@ modelled.
 cargo test -p siv-extract-k8s                 # unit + per-kind + fail-closed + binary tests
 cargo test -p siv-cli --test stdlib_k8s       # L2 certification and a consumer project through `siv run`
 # manually, on a copy outside the repository:
-PATH=target/debug:$PATH siv test-l2 <copy of stdlib/k8s>
+PATH=target/debug:$PATH siv certify <copy of stdlib/k8s>
 ```
 
 Fixtures: `l2/fixtures/small` (Deployment + Service), `medium` (a full application with RBAC,

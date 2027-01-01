@@ -31,7 +31,7 @@ def siv(*args, code=0):
 
 
 def certify(active):
-    report = siv("test-l2", PACKAGE)
+    report = siv("certify", PACKAGE)
     require(report["certified"] and report["l0_passed"], report)
     require(len(report["scenarios"]) == 2, report["scenarios"])
     cases = [(s["name"], s["actual"]) for s in report["scenarios"] if s["passed"]]
@@ -106,7 +106,7 @@ def check(work):
     valid = template.read_bytes()
     template.write_text("id = [")
     shutil.copyfile(template, manifest)
-    error = siv("test-l2", PACKAGE, code=3)
+    error = siv("certify", PACKAGE, code=3)
     require(error["status"] == "ERROR" and "TOML parse error" in error["message"]
             and "backend.toml" in error["message"], error)
     print("malformed template rejected on activation")

@@ -60,4 +60,4 @@ Declared in `blind_spots` of [siv.extractor.toml](siv.extractor.toml). The main 
 
 ## Tests
 
-`siv test-l2 extractors/python-transactions` (run on a copy) and `python3 -m unittest discover -s tests`.
+`siv certify extractors/python-transactions` (run on a copy) and `python3 -m unittest discover -s tests`.

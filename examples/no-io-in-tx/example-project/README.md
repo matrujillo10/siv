@@ -10,7 +10,7 @@ A small shop whose `app/` package is checked with `no-io-in-tx`.
 | `app/exports.py` | `boto3` and `subprocess` inside `with transaction.atomic()` | **violation** |
 
 ```bash
-siv --project example-project verify --strict
+siv --project example-project check --strict
 siv --project example-project run --static     # exit 1
 ```
 

@@ -60,7 +60,7 @@ See the [language specification](../../docs/spec/siv-language.md) and
 - **Extract** facts with stable identities and locations. Check existing
   output first. Use syntax for declarations, resolved symbols for targets
   and dataflow for value origin and lifetime. For new or changed extractors,
-  follow `create-extractor` and run `siv test-l2 <package>`.
+  follow `create-extractor` and run `siv certify <package>`.
 - **Bind** the extractor schema to the rule model in `siv/binder.siv`.
   Inspect `binder --resolved` for presets, filters and exclusions first.
   Check required fields, IDs and both endpoints of relations. Trace a
@@ -74,13 +74,15 @@ See the [language specification](../../docs/spec/siv-language.md) and
 
 ## 4. Verify and report
 
-For custom backends, run `siv test-l2 <ruleset-dir>` from the consumer
+Use `siv test <ruleset-dir> --rule <qualified-name>` for focused feedback
+before changing a rule. The test leaves all existing certificates alone.
+For custom backends, run `siv certify <ruleset-dir>` from the consumer
 root so this project can find the certificate. Check the tier in the report.
 
 From the consumer root, run the following checks.
 
 ```bash
-siv verify --strict
+siv check --strict
 siv run --static
 siv facts --stats
 siv binder --resolved
@@ -98,7 +100,7 @@ After extractor changes, compare cached and
 
 Report `blind_spots` and the original verdict separately from your conclusion.
 `L1 consistency: NOT RUN` means this run skipped L1. Cite the separate
-`verify --strict` result or use `run --l1` with Z3. Report
+`check --strict` result or use `run --l1` with Z3. Report
 confirmed violations, false positives, unresolved paths and skipped checks.
 For a misleading verdict, show the team the smallest change to the facts,
 binding or invariant that separates the two cases. A missing fact cannot

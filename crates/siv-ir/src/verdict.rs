@@ -472,7 +472,7 @@ impl L1Report {
         Self {
             status: L1State::NotRun,
             reason: Some(
-                "not computed by `siv run`; pass --l1 to run it here, or run `siv verify`".into(),
+                "not computed by `siv run`; pass --l1 to run it here, or run `siv check`".into(),
             ),
             scope: None,
             rules_checked: None,

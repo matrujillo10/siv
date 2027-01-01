@@ -1,7 +1,7 @@
 # Optional timeout checker
 
 The golden set runs the declarative `timeout_chain.ordered` rule with SQLite.
-With Z3, `test-l2` checks its two scenarios and the SMT/SQL agreement.
+With Z3, `certify` checks its two scenarios and the SMT/SQL agreement.
 The default tier is `declarative_exact`. No WASM module or active backend
 manifest is shipped in this directory.
 
@@ -37,7 +37,7 @@ From the root of a fresh copy, run this block in a POSIX shell.
   test -s "$module"
   cp "$module" "$dir/checker.wasm"
   cp "$dir/backend.template.toml" "$dir/backend.toml"
-  ./target/debug/siv --project "$out" test-l2 "$pkg"
+  ./target/debug/siv --project "$out" certify "$pkg"
 )
 ```
 
@@ -47,7 +47,7 @@ manifest with a missing module causes an error. The template alone is inert.
 Check for two passing scenarios, `wasm-timeout-checker`, `tier=differential`
 and zero false positives, false negatives and errors. Certification belongs
 to the project passed to `--project`. For the golden set itself, repeat
-`test-l2` with `--project examples/golden-set/project` in the disposable copy.
+`certify` with `--project examples/golden-set/project` in the disposable copy.
 An enabled checker starts as `uncertified` there until its own certification.
 Recheck after changing the module. Discard the disposable copy after use.
 
