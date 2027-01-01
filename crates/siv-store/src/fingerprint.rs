@@ -8,6 +8,71 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex_encode(&Sha256::digest(bytes))
 }
 
+/// A local file selected by a verifier argument. Resolve before reading so
+/// governance can require the file to be inside its snapshot first.
+pub struct CommandFile<'a> {
+    pub path: PathBuf,
+    position: usize,
+    name: &'a str,
+    in_package: bool,
+    package_lookup: bool,
+}
+
+impl<'a> CommandFile<'a> {
+    pub fn resolve(
+        root: &Path,
+        package: &Path,
+        position: usize,
+        name: &'a str,
+    ) -> Result<Option<Self>> {
+        // Extractors and formal backends both select package files first,
+        // then cwd files. Only their rendering of cwd files in argv differs.
+        let part = siv_process::VerifierPart::ExtractorArg(package).resolve(root, name);
+        let Some(file) = part.input.filter(|p| p.is_file()) else {
+            return Ok(None);
+        };
+        Self::resolved(package, position, name, &file).map(Some)
+    }
+
+    /// Programs have a different search order. Pass the executable selected
+    /// by the launcher, including when it was resolved via PATH.
+    pub fn resolved(package: &Path, position: usize, name: &'a str, file: &Path) -> Result<Self> {
+        let canonical = |p: &Path| {
+            p.canonicalize().map_err(|source| StoreError::Io {
+                path: p.to_path_buf(),
+                source,
+            })
+        };
+        let path = canonical(file)?;
+        // Path dependencies commonly contain ".." or a symlink. Compare
+        // canonical paths on both sides, and never hash a checkout prefix.
+        let in_package = path.starts_with(canonical(package)?);
+        // Even a cwd symlink pointing back into the package is passed as
+        // a relative extractor argument, unlike a package-local script.
+        let package_lookup = position != 0 && package.join(name) == file;
+        Ok(Self {
+            path,
+            position,
+            name,
+            in_package,
+            package_lookup,
+        })
+    }
+
+    /// A file can change behavior without changing bytes, e.g. when two
+    /// optional filters swap roles, or a file stops shadowing a cwd input.
+    pub fn fingerprint(&self) -> Result<String> {
+        let mut key = Sha256::new();
+        key.update(b"command-file/v1\0");
+        key.update((self.position as u64).to_le_bytes());
+        key.update([u8::from(self.in_package), u8::from(self.package_lookup)]);
+        key.update(self.name.as_bytes());
+        key.update(b"\0");
+        key.update(crate::hash_file_streaming(&self.path)?);
+        Ok(hex_encode(&key.finalize()))
+    }
+}
+
 /// Computes a deterministic SHA-256 fingerprint over a package directory (excluding test fixtures,
 /// virtualenvs, and build caches) plus `extra_files` (e.g. a script referenced from a manifest
 /// `command`, or a compiled module living in an otherwise excluded directory).
@@ -159,6 +224,41 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_file_origin_uses_canonical_package_even_through_an_alias() {
+        let root = tmp("command-origin");
+        let pkg = root.join("package");
+        fs::create_dir_all(&pkg).unwrap();
+        fs::create_dir_all(root.join("siv")).unwrap();
+        let relative = root.join("siv/../package");
+        let key = |p: &Path| {
+            CommandFile::resolve(&root, p, 1, "script")
+                .unwrap()
+                .unwrap()
+                .fingerprint()
+                .unwrap()
+        };
+        fs::write(root.join("script"), "same").unwrap();
+        let cwd = key(&relative);
+        fs::write(pkg.join("script"), "same").unwrap();
+        let local = key(&relative);
+        assert_ne!(local, cwd);
+        assert_eq!(local, key(&pkg));
+        #[cfg(unix)]
+        {
+            let link = root.join("alias");
+            std::os::unix::fs::symlink(&pkg, &link).unwrap();
+            assert_eq!(local, key(&link));
+            fs::remove_file(pkg.join("script")).unwrap();
+            assert_eq!(cwd, key(&link));
+            fs::write(pkg.join("other"), "same").unwrap();
+            fs::remove_file(root.join("script")).unwrap();
+            std::os::unix::fs::symlink(pkg.join("other"), root.join("script")).unwrap();
+            assert_ne!(local, key(&link));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn moving_package_across_external_program_does_not_change_key() {

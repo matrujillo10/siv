@@ -12,6 +12,7 @@ use siv_ir::{
 use siv_pkg::LoadedProject;
 use siv_runner::InputScope;
 use siv_runner::formal::FormalEnvironment;
+use siv_store::fingerprint::CommandFile;
 use siv_store::{dependency_fingerprint, fingerprint_package_dir, sha256_hex};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -246,18 +247,12 @@ fn command_inputs(
     if Path::new(name).components().count() > 1 {
         local(&program)?;
     }
-    let mut digests = vec![siv_store::hash_file_streaming(&program)?];
+    let mut digests = vec![CommandFile::resolved(package, 0, name, &program)?.fingerprint()?];
     for (position, arg) in args.iter().enumerate() {
-        if let Some(file) = env.verifier_file(package, arg) {
-            local(&file)?;
-            // If only one of two optional inputs exists, the same bytes can
-            // switch roles (e.g. keep vs omit) without changing the manifest.
-            digests.push(hash(&(
-                position + 1,
-                arg,
-                file.starts_with(package),
-                siv_store::hash_file_streaming(&file)?,
-            )));
+        if let Some(file) = CommandFile::resolve(env.verification_root, package, position + 1, arg)?
+        {
+            local(&file.path)?;
+            digests.push(file.fingerprint()?);
         } else if Path::new(arg).is_absolute()
             || Path::new(arg)
                 .components()

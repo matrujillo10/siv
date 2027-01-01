@@ -1127,33 +1127,19 @@ fn compute_extractor_fingerprint(
     env: &EnvPolicy,
     program_digests: Option<&mut ProgramDigests>,
 ) -> Result<(String, PreparedProgram)> {
-    // Use the launcher's package-first lookup. Package files are read once
-    // by the normal walk, including explicit inputs under excluded paths.
-    // A relative script can also be supplied by the verifier's working
-    // directory. Record its bytes without hashing the temporary checkout path.
-    let mut referenced = Vec::new();
-    let mut args = Sha256::new();
-    args.update(b"command-files/v1\0");
-    for (position, arg) in command.iter().enumerate().skip(1) {
-        let part = VerifierPart::ExtractorArg(extractor_dir).resolve(project_root, arg);
-        let Some(file) = part.input.filter(|p| p.is_file()) else {
-            continue;
-        };
-        args.update((position as u64).to_le_bytes());
-        args.update(arg.as_bytes());
-        args.update(b"\0");
-        if file.starts_with(extractor_dir) {
-            args.update(b"package\0");
-            referenced.push(file);
-        } else {
-            args.update(b"external-file\0");
-            args.update(hash_file_streaming(&file)?);
-        }
-    }
-    let mut code = fingerprint_package_dir(extractor_dir, &referenced)?;
+    let mut code = fingerprint_package_dir(extractor_dir, &[])?;
     if command.len() > 1 {
-        // Version even the empty file set. A now-missing script must not
-        // recover a hit written when working-directory scripts were ignored.
+        // Version even the empty file set. Removing a script must not recover
+        // a hit written when working-directory scripts were ignored.
+        let mut args = Sha256::new();
+        args.update(b"command-files/v2\0");
+        for (i, name) in command.iter().enumerate().skip(1) {
+            if let Some(file) =
+                crate::fingerprint::CommandFile::resolve(project_root, extractor_dir, i, name)?
+            {
+                args.update(file.fingerprint()?);
+            }
+        }
         code = combine_hashes(&code, &hex_encode(&args.finalize()));
     }
     let name = &command[0];

@@ -935,6 +935,44 @@ fn monorepo_uses_the_same_project_subdirectory_and_ignores_nonsemantic_edits() {
 }
 
 #[test]
+fn moving_an_explicit_file_out_of_a_relative_package_replays_the_fixture() {
+    let r = Repo::new("filter-origin");
+    r.extractor(); // deps.toml refers to ../extractor
+    let manifest = "extractor/siv.extractor.toml";
+    let config = fs::read_to_string(r.0.join(manifest)).unwrap();
+    r.file(
+        manifest,
+        &config.replace("'src/extract.py'", "'src/extract.py','build/filter.list'"),
+    );
+    let script = "extractor/src/extract.py";
+    let source = fs::read_to_string(r.0.join(script)).unwrap();
+    r.file(
+        script,
+        &source.replace(
+            "    print(json.dumps",
+            r#"    # Package files are passed by absolute path. A project-local
+    # filter is passed relative to the verifier's work directory.
+    if not os.path.isabs(sys.argv[1]):
+        with open(sys.argv[1]) as entries:
+            if text in entries.read().split(): continue
+    print(json.dumps"#,
+        ),
+    );
+    // build/ is outside the ordinary package walk. The argument's spelling,
+    // position and bytes stay constant. Only its origin changes.
+    r.file("extractor/build/filter.list", "alpha\n");
+    r.commit();
+    assert_eq!(r.evaluate()["requests"], json!([]));
+    fs::remove_file(r.0.join("extractor/build/filter.list")).unwrap();
+    r.file("build/filter.list", "alpha\n");
+    let report = r.evaluate();
+    assert_eq!(report["complete"], true, "{report}");
+    let changes = &report["requests"][0]["evidence"]["l2"]["extractors"]["toy"]["small"];
+    assert_eq!(changes["count"], 1, "{report}");
+    assert_eq!(changes["sample"][0]["kind"], "removed", "{report}");
+}
+
+#[test]
 fn moving_one_filter_between_arguments_replays_the_protected_fixture() {
     let r = Repo::new("filter-positions");
     r.extractor();

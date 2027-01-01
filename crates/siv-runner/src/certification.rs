@@ -17,6 +17,7 @@ use siv_lang::TypeEnv;
 use siv_pkg::loader::ScenarioSuite;
 use siv_process::SubprocessError;
 use siv_solver::merger::MergedRule;
+use siv_store::fingerprint::CommandFile;
 use siv_store::{StoreError, fingerprint_package_dir, sha256_hex};
 use std::collections::BTreeMap;
 use std::fs;
@@ -335,19 +336,14 @@ fn backend_fingerprint(
     let mut inputs = Vec::new();
     for (i, name) in command.iter().enumerate() {
         let file = if i == 0 {
-            let resolved = env.resolve_verifier_program(dir, name)?;
-            resolved.canonicalize().unwrap_or(resolved)
-        } else if let Some(file) = env.verifier_file(dir, name) {
+            let program = env.resolve_verifier_program(dir, name)?;
+            CommandFile::resolved(dir, i, name, &program)?
+        } else if let Some(file) = CommandFile::resolve(env.verification_root, dir, i, name)? {
             file
         } else {
             continue;
         };
-        inputs.push((
-            i,
-            name,
-            file.starts_with(dir),
-            siv_store::hash_file_streaming(&file)?,
-        ));
+        inputs.push(file.fingerprint()?);
     }
     let package = fingerprint_package_dir(dir, &[])?;
     Ok(sha256_hex(&serde_json::to_vec(&(package, inputs))?))
