@@ -87,9 +87,43 @@ would count some work twice.
 
 ### Repeated trials on the frozen tree
 
-A second series used an isolated in-memory Git checkout, two workers
-and the same comparison revision. See the first-run profile above for
-the cost breakdown.
+Three rounds used the same staged tree, base and two workers. The table
+gives launcher wall time in seconds. Memory columns show the largest
+sampled peak across rounds two and three. The process tree includes
+the launcher, SIV and its descendants. The SIV column isolates the engine.
+
+| Condition | Median | Range | Scopes extracted | Rule cache hits / 210 | Tree MiB | SIV MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| Invalidate cache | 175.72 | 167.12–216.62 | 2,520 | 0 | 1,105 | 482 |
+| No change | 9.81 | 6.18–9.91 | 0 | 210 | 184 | 42 |
+| One Python file | 96.28 | 88.53–111.57 | 7 | 184 | 899 | 471 |
+| One TSX file | 71.69 | 66.64–87.79 | 6 | 198 | 831 | 460 |
+| Both files | 159.22 | 142.08–165.43 | 11 | 182 | 1,074 | 479 |
+| Tighten one rule | 31.64 | 28.07–31.89 | 0 | 209 | 485 | 450 |
+
+[All 35 observations](timings.csv) include 18 main measurements, 12
+restorations and five matching cache-bypassed controls. We compared
+each report against the corresponding fresh result. We excluded the
+profile, projection-reuse flag and cache-hit flags. We retained findings,
+locations, rule identities, counts, exceptions, debt and exit codes.
+All 35 matched. The initial tree also matched the handoff report.
+
+The measurement host was a shared x86-64 Linux worker with an Intel
+Xeon Platinum 8573C, a four-CPU quota, 16 GiB memory limit and a
+temporary in-memory checkout. It ran a release build of
+[SIV 9f08fe6](https://github.com/matrujillo10/siv/tree/9f08fe6f8d7d2203fc86689c2b8efa4829cefb10),
+Z3 4.15.4 at scope three, Python 3.14.10 and Node 24.22.3.
+The launcher wrapped staged verification against the fixed comparison
+revision. We timed the subprocess with a monotonic clock, redirected
+the complete JSON profile to a file and varied edit order by round.
+Only the SIV cache was invalidated. We did not flush OS or language caches.
+
+Other builds and analyses shared this machine. The CSV includes
+approximate concurrent CPU seconds from the container. We sampled
+resident memory through Linux process statistics approximately every
+100 ms. A tree sum can count shared pages twice and miss short peaks.
+The first round lacked complete process-tree sampling and has blank memory
+cells. These are small-sample observations, unsuitable as CI time limits.
 
 The Python and TSX edits each inserted one leading newline into an
 application file. The two-file edit combined them. Source locations
@@ -103,6 +137,19 @@ one file can mean reading just that file again. In a per-target
 extractor, the same edit can invalidate a graph of thousands of files.
 The two edits shared two extractors. Adding the individual costs would
 overstate the combined work.
+
+On the Python edit, seven scopes needed fresh work. One of them held
+a 1,248-file graph. The median for the entire extraction stage was
+80.75 s. The median for evaluating rules was 1.52 s, with 184 results
+reused. For the rule edit, extraction took about 0.05 s, while checking
+logical consistency took 13.30 s and binding took 11.00 s at the median.
+We report these medians independently. They come from different runs
+and cannot be added to reconstruct a wall time.
+
+The CSV records seconds for launcher and CPU times, milliseconds for
+engine stages and KiB for sampled peaks. An empty overlap field means
+the profile emitted no overlap value. The rule edit and its uncached
+control returned exit 1 as expected. All other commands returned 0.
 
 ### Extractor costs
 

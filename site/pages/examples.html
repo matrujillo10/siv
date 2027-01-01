@@ -34,7 +34,7 @@ python3 examples/governance/compare.py ./target/debug/siv
     <p>The two gates agreed on 523 cases after input repairs, with 17 differences in how they reported the findings. On 82 further probes, they made 13 different decisions. For example, the old gate could read a setting inside a comment as live configuration.</p>
     <dl>
       <dt>Effort</dt><dd>52,389 added lines, including 34,039 lines of tests and fixtures.</dd>
-      <dt>Cost</dt><dd>One full run took 145.20 s with the SIV cache invalidated. An unchanged repeat took 6.12 s. Editing one file can still rerun a whole extractor.</dd>
+      <dt>Coverage</dt><dd>The pilot exercised 187 rules in the comparison cases. Separate probes triggered the remaining 23.</dd>
     </dl>
     <p class="links"><a href="repo:examples/field/migration/measurements.md">Timings and limits</a><a href="repo:examples/field/migration/controls.md">All 45 checks</a></p>
   </div>
@@ -48,11 +48,21 @@ python3 examples/field/migration/changes/run.py
 {{/code}}
     <p class="links"><a href="repo:examples/field/migration/policy/rules/deadlines.siv">Read the deadlines</a><a href="repo:examples/field/migration/changes/README.md">Compare snapshots</a></p>
   </div>
+  <div>
+    <h3>What does another run cost?</h3>
+    <p>A repeat reused all 210 rule results. A one-line Python edit still reused 184, but the extractor rebuilt a graph spanning 1,248 files. Extraction alone took a median of 81 seconds.</p>
+    <p>Changing a rule reused all extracted facts. SIV checked the new logic, rebuilt the model and found one new violation. For this project, the first performance question is which inputs really need to be read together.</p>
+  </div>
+  <figure class="pilot-times">
+    <figcaption>Median wall time in seconds</figcaption>
+    <ul>{{pilot_times}}</ul>
+    <p>Three runs per condition on a shared Linux worker, including snapshot preparation. Each file edit added a newline. Two workers ran the checks.</p>
+  </figure>
 </article>
 <article class="ex" id="survey">
   <div class="ex-text">
     <h3>Five checks on 49 open source projects</h3>
-    <p>We marked one package private in a copy of TanStack Query. SIV identified six unchanged consumers that needed it for release. We made one edit per trial and restored the original. These independent experiments make no claim of upstream adoption.</p>
+    <p>We marked one package private in a copy of TanStack Query. SIV identified six unchanged manifests that still listed it as a required dependency. We made one edit per trial and restored the original. These independent experiments make no claim of upstream adoption.</p>
     <p>Use Python 3.12, Z3 and the <a href="repo:examples/field/README.md">source CLI</a>. The first command works offline. The other two read pinned GitHub archives.</p>
 {{code:bash}}
 python3 examples/field/survey/run.py python
@@ -71,7 +81,7 @@ python3 examples/field/survey/history.py dubbo
 <section class="trials" aria-labelledby="observations">
   <h3 id="observations">Compare the measured runs</h3>
   <p>Each row shows the total files in one snapshot, the files selected and the number of subjects checked. <strong>Found</strong> counts existing findings. <strong>New</strong> counts the findings from one deliberate edit. Cargo and Ruff each appear twice.</p>
-  <p>Times are milliseconds for a fresh project cache, an unchanged repeat and the edit. Each is one observation on a shared machine, excluding download and setup. <a href="repo:examples/field/survey/results.md">Check the commits and method</a>.</p>
+  <p>Times are median milliseconds over three rounds for a fresh project cache, an unchanged repeat and the edit. We excluded download and setup. <a href="repo:examples/field/survey/results.md">Check the commits and method</a>.</p>
   {{survey}}
 </section>
 

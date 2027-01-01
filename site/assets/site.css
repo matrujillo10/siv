@@ -481,6 +481,18 @@ td { border-bottom: 1px solid var(--rule); }
 .chapter-note { margin: 1.2rem 0 0; max-width: 46rem; }
 .ex { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.5rem clamp(1.5rem, 4vw, 4rem); padding: 2.5rem 0; }
 .ex + .ex { border-top: 1px solid var(--rule); }
+.pilot-times { margin: 0; }
+.pilot-times figcaption { font-weight: 600; }
+.pilot-times ul { margin: .75rem 0; padding: 0; list-style: none; }
+.pilot-times li { display: grid; grid-template-columns: 8.5rem minmax(0,1fr) 4.6rem; align-items: center; gap: .75rem; margin: .45rem 0; font-size: .93rem; }
+.pilot-times li span:last-child { font-variant-numeric: tabular-nums; text-align: right; }
+.pilot-times svg { background: var(--tint); fill: var(--accent); }
+.pilot-times li:last-child svg { fill: var(--green); }
+.pilot-times p { font-size: .89rem; color: var(--ink-soft); margin-bottom: 0; }
+@media (max-width: 399px) {
+  .pilot-times li { grid-template-columns: minmax(0,1fr) auto; gap: .15rem; }
+  .pilot-times svg { grid-row: 2; grid-column: span 2; }
+}
 .trials { padding-block: 1rem 2rem; border-bottom: 1px solid var(--rule); }
 .trials h3 { font-size: 1.4rem; margin-bottom: .75rem; }
 .trials p { max-width: 80ch; }

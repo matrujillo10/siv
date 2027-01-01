@@ -88,13 +88,15 @@ maintainers' account. We only inspected the manifests.
 
 ### A partial fix still leaves a failing check
 
-The [Cargo policy](rust/README.md) requires each selected member to
-inherit the workspace lints. [Bevy's new example](https://github.com/bevyengine/bevy/blob/5aa1a5107a3c1102c9d419dc2d66b8c23cc87274/examples/large_scenes/zero_day/Cargo.toml#L26-L27)
+The [Cargo policy](rust/README.md) flags a missing `[lints]` table when
+the root defines shared lints. An explicit local or empty table also
+satisfies the default policy. These changes chose inheritance.
+[Bevy's new example](https://github.com/bevyengine/bevy/blob/5aa1a5107a3c1102c9d419dc2d66b8c23cc87274/examples/large_scenes/zero_day/Cargo.toml#L26-L27)
 and [six uv packages](https://github.com/astral-sh/uv/commit/c996e8e3f3194f186237fd083f1587d938d25f7d)
 gained inheritance. The first DataFusion change fixed five members,
-leaving `proto` and `proto-common` outside the policy. SIV still
-returned exit 1. By the second change, a third member also lacked
-inheritance. [All three opted in](https://github.com/apache/datafusion/commit/c1366b554994b8ae99bbbe2cfd38abda8bf98cea).
+leaving `proto` and `proto-common` without lint tables. SIV still
+returned exit 1. By the second change, a third member also lacked a
+lint table. [All three opted in](https://github.com/apache/datafusion/commit/c1366b554994b8ae99bbbe2cfd38abda8bf98cea).
 The two changes have different parents. Do not treat them as consecutive commits.
 
 Without a record of the affected subjects, both results for the first

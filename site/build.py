@@ -7,8 +7,9 @@
     python3 site/build.py --allow-modified  also accept tracked files with unstaged edits
 
 What can be published is decided by an allowlist, and any doubt stops the build before dist changes:
-a repository file must be in Git's index, be under SOURCES, have a type in TYPES, not be a symbolic
-link or sit behind one, and match its indexed content. Files of the site itself are listed by name.
+a repository file must be in Git's index, be under SOURCES, have an allowed type, be a regular
+file without symlink traversal, and match its indexed content. FIELD_TYPES only applies to field
+examples. Files of the site itself are listed by name.
 
 Technical references come from the repository. Short guides are explicit HTML templates. Pages under
 site/pages are templates; `{{file:path}}` and `{{lines:path:a-b}}` quote real files, so a quoted
@@ -18,11 +19,13 @@ import csv
 import hashlib
 import html
 import json
+import math
 import os
 import posixpath
 import re
 import shutil
 import stat
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -107,7 +110,8 @@ LANG = {".siv": "siv", ".py": "python", ".rs": "rust", ".toml": "toml", ".json":
         ".go": "go", ".xml": "xml", ".tsx": "tsx", ".csv": "csv",
         ".sql": "sql", ".yml": "yaml", ".yaml": "yaml", ".sh": "bash"}
 IMAGES = {".png", ".gif", ".svg", ".webp"}
-TYPES = set(LANG) | IMAGES | {".md", ".txt", ".lock", ".ts"}
+FIELD_TYPES = {".go", ".xml", ".tsx", ".csv"}
+TYPES = (set(LANG) - FIELD_TYPES) | IMAGES | {".md", ".txt", ".lock", ".ts"}
 SOURCES = (
     "README.md", "Cargo.toml", "rust-toolchain.toml", ".github/workflows/ci.yml", "crates/siv-cli/tests/cli_tests.rs",
     "docs/", "examples/", "sdk/python/",
@@ -238,11 +242,12 @@ class Sources:
             return not hidden and any(s.endswith("/") and f"{path}/".startswith(s) for s in SOURCES)
         if path in SOURCES:
             return path in self.blobs
+        kind = posixpath.splitext(path)[1].lower()
         return (
             path in self.blobs
             and not any(part.startswith(".") for part in path.split("/"))
             and any(s.endswith("/") and path.startswith(s) for s in SOURCES)
-            and posixpath.splitext(path)[1].lower() in TYPES
+            and (kind in TYPES or (path.startswith("examples/field/") and kind in FIELD_TYPES))
         )
 
     def children(self, folder):
@@ -499,6 +504,27 @@ class Site:
         example = path.startswith(("examples", "stdlib/examples"))
         self.shell(page, f"{path} | SIV", f'<main id="main" class="prose wide" tabindex="-1">{"".join(body)}</main>', f"{path} in the SIV repository.", "examples" if example else "docs", "is-source")
 
+    def pilot_times(self):
+        """Compare the six primary trials. Restorations and uncached controls have their own rows."""
+        names = ("Invalidate cache", "Both files", "One Python file", "One TSX file",
+                 "Tighten one rule", "No change")
+        rows = list(csv.DictReader(self.sources.text("examples/field/migration/timings.csv").splitlines()))
+        medians = {}
+        for name in names:
+            trials = [r for r in rows if r["condition"] == name and r["round"] != "bypass"]
+            if sorted(r["round"] for r in trials) != ["1", "2", "3"]:
+                raise BuildError(f"Expected three observations for {name}")
+            times = [float(r["wall_s"]) for r in trials]
+            if any(not math.isfinite(t) or t <= 0 for t in times):
+                raise BuildError(f"Invalid elapsed time for {name}")
+            medians[name] = statistics.median(times)
+        longest = max(medians.values())
+        return "".join(
+            f'<li><span>{name}</span>'
+            f'<svg width="100%" height="10" aria-hidden="true"><rect width="{100 * seconds / longest:.2f}%" height="10"/></svg>'
+            f'<span>{seconds:.2f} s</span></li>' for name, seconds in medians.items()
+        )
+
     def survey_tables(self):
         """Show the recorded inputs and times, with no downloads at build time."""
         labels = {
@@ -562,8 +588,9 @@ class Site:
 
         text = re.sub(r"repo:([^\"\s]+)", link, text)
         if name == "examples.html":
-            if text.count("{{survey}}") != 1:
-                raise BuildError("examples.html: expected one survey")
+            if text.count("{{survey}}") != 1 or text.count("{{pilot_times}}") != 1:
+                raise BuildError("examples.html: expected both field studies")
+            text = text.replace("{{pilot_times}}", self.pilot_times())
             text = text.replace("{{survey}}", self.survey_tables())
         if name == "docs.html":
             if text.count("{{references}}") != 1:

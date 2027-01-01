@@ -1,12 +1,12 @@
 # Five checks on 49 open source repositories
 
-One edit in a temporary copy of TanStack Query marked a package private.
-**Six unchanged consumers** still needed that package at release time.
-A rule looking only at the changed file would have missed where to fix it.
+We marked `@tanstack/query-devtools` private in a temporary copy of TanStack
+Query. SIV pointed to **six unchanged manifests** that still listed it as a
+required dependency. Reading only the edited file would miss all six.
 
 Try one check on a small local example, then replay the same check against
 a real source tree. These are independent experiments on pinned commits.
-The projects have not endorsed the policies or claimed to run SIV.
+We make no claim of upstream endorsement or adoption.
 
 ## Choose a starting point
 
@@ -14,14 +14,15 @@ The projects have not endorsed the policies or claimed to run SIV.
 |---|---|---:|---:|---:|---:|
 | A passing suite lost a test | [Python duplicate test names](python/README.md) | 10 | 140,020 definitions | 4 | 10 |
 | A test compiles but the runner skips its file | [Go test filenames](go/README.md) | 8 | 35,815 entry points | 0 | 8 |
-| A new crate missed the shared lint policy | [Rust workspace lints](rust/README.md) | 9 | 793 members | 29 | 9 |
+| A new crate omitted its lint settings | [Rust workspace lints](rust/README.md) | 9 | 793 members | 29 | 9 |
 | An internal release dependency cannot be resolved uniquely | [JS and TS workspace links](typescript/README.md) | 14 | 2,263 declarations | 0 | 20 |
 | A test dependency closes a build cycle | [Java and Maven dependency cycles](java/README.md) | 8 | 3,999 local dependencies | 0 | 24 |
 | The same cycle policy across a different build system | [Cargo path dependencies](rust-cycles/README.md) | 2 | 358 local dependencies | 0 | 6 |
 
 [The results](results.md) include the revision, repository size, selected
 files, findings and cost. The [measurement table](measurements.csv) also
-gives the input digest and all five timings. Cargo and Ruff each ran two
+gives the input digest and the five median timings. See the
+[individual observations](trial-times.csv). Cargo and Ruff each ran two
 different checks. That gives **51 trials on 49 distinct repositories**.
 SIV reported the expected subjects on all 51 one-file edits.
 One edit can have more than one consequence. The 77 added findings come
@@ -172,7 +173,7 @@ examples. These sizes depend on what can be reused.
 |---|---:|---:|---:|---:|
 | Python test names | 66 | 23 | 15 | 209 |
 | Go filenames | 154 | 25 | 9 | 176 |
-| Rust lint inheritance | 142 | 30 | 13 | 186 |
+| Rust lint choices | 142 | 30 | 13 | 186 |
 | JS and TS links | 132 | 39 | 15 | 279 |
 | Maven cycles | 165 | 24 | 14 | 349 |
 | Cargo cycles | 160 | Shared with Maven | 14 | 175 |

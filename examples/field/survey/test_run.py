@@ -4,6 +4,7 @@ import io
 from pathlib import Path
 import runpy
 import shutil
+import statistics
 import subprocess
 import sys
 import tarfile
@@ -116,6 +117,29 @@ class Evidence(unittest.TestCase):
                     self.assertGreater(min(side[k] for k in ("files", "bytes", "subjects")), 0)
         self.assertEqual({k for k, c in pairs.items() if c["change"]["findings"]},
                          {"datafusion-20577", "evervault"})
+
+    def test_survey_timings_and_populations_are_auditable(self):
+        def read(file):
+            with (run.ROOT / file).open(newline="", encoding="utf-8") as stream:
+                return list(csv.DictReader(stream))
+
+        summary = read("measurements.csv")
+        timing = read("trial-times.csv")
+        self.assertEqual(len(timing), 3 * len(summary))
+        unique = {}
+        for row in summary:
+            inputs = tuple(row[k] for k in ("rev", "archive_files", "archive_bytes",
+                                             "files", "bytes", "sha256"))
+            self.assertEqual(unique.setdefault(row["repo"], inputs), inputs)
+            group = [t for t in timing if (t["lane"], t["repo"]) == (row["lane"], row["repo"])]
+            self.assertEqual(sorted(t["round"] for t in group), ["1", "2", "3"])
+            for key in ("cold_ms", "warm_ms", "edit_ms", "uncached_edit_ms", "restored_ms"):
+                values = [float(t[key]) for t in group]
+                self.assertGreater(min(values), 0)
+                self.assertEqual(float(row[key]), statistics.median(values))
+        self.assertEqual(len(unique), 49)
+        self.assertEqual(tuple(sum(int(v[i]) for v in unique.values()) for i in range(1, 5)),
+                         (470910, 4694012717, 39855, 396352974))
 
     def test_history_replay_checks_the_subject_and_digest_offline(self):
         fixture = run.ROOT / "python/fixture/test_cart.py"

@@ -87,6 +87,7 @@ class BuildTest(unittest.TestCase):
         self.put(f"{FOLDER}/.env", f"X={MARK}-hidden\n", track=True)
         self.put(f"{FOLDER}/.local/config.toml", f"x = '{MARK}-hidden'\n", track=True)
         self.put(f"{FOLDER}/synthetic.pem", f"{MARK}-type\n", track=True)
+        self.put(f"{FOLDER}/synthetic.csv", f"{MARK}-nonfield\n", track=True)
         self.put("private/plan.md", f"# {MARK}-place\n", track=True)
         self.put("site/assets/stray_synthetic.txt", f"{MARK}-asset\n", track=True)
         (self.outside / "target.py").write_text(f"# {MARK}-outside\n")
@@ -95,7 +96,7 @@ class BuildTest(unittest.TestCase):
         os.symlink(self.outside, self.root / FOLDER / "untracked_link")
         self.ok("--check")
         self.assertTrue(self.published(f"{MARK}-tracked"))
-        for hidden in ("untracked", "ignored", "hidden", "type", "place", "asset", "outside"):
+        for hidden in ("untracked", "ignored", "hidden", "type", "nonfield", "place", "asset", "outside"):
             self.assertEqual(self.published(f"{MARK}-{hidden}"), [], hidden)
         for name in ("untracked_local", "untracked_dir", "local.ignored", "tracked_link", "untracked_link", "stray_synthetic"):
             self.assertEqual(self.published(name), [], name)
@@ -356,6 +357,10 @@ class BuildTest(unittest.TestCase):
         self.assertIn('href="docs/cli.html#verifier-governance"', (self.dist / "index.html").read_text())
         self.assertIn("validation_exit_code", (self.dist / "docs/cli.html").read_text())
         examples = (self.dist / "examples/index.html").read_text()
+        graph = examples.split('<figure class="pilot-times">', 1)[1].split('</figure>', 1)[0]
+        self.assertEqual(graph.count("<li>"), 6)
+        for label in ("175.72 s", "159.22 s", "96.28 s", "71.69 s", "31.64 s", "9.81 s"):
+            self.assertIn(f"<span>{label}</span>", graph)
         trials = examples.split('id="observations"', 1)[1].split('</section>', 1)[0]
         self.assertEqual(trials.count("<details>"), 6)
         self.assertEqual(trials.count('<th scope="row">'), 51)

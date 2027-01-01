@@ -16,13 +16,13 @@ to keep the old gate in charge while owners decide what each rule should mean.
 | 11,549 tracked files | The pilot selected 4,669 distinct current files plus a comparison snapshot. |
 | 45 checks → 210 active rules | 21 extractors supplied 186,539 entities and 261,778 relations. |
 | 52,389 added lines | 34,039 were tests and fixtures. The largest single check became 23 rules. |
-| 145.20 s with the SIV cache invalidated | A repeat on the same input took 6.12 s. A changed file can invalidate a whole target. |
+| 175.72 s with the SIV cache invalidated | An unchanged run took 9.81 s. Inserting a newline in one Python file took 96.28 s. |
 | 209 passing rules, one baselined | Five known findings remained. Separately, 103 exceptions covered 107 findings. |
 
-The figures above come from one private, frozen pilot. The two timings
-are individual wall-clock observations of the full launcher. See the
-[measurements, repeated trials and limitations](measurements.md) and the
-[ledger of all 45 checks](controls.md).
+The figures above come from one private, frozen pilot. The times are
+medians over three rounds, including the launcher and preparation of
+the staged inputs. See the [method and limitations](measurements.md),
+[35 individual observations](timings.csv) and [all 45 checks](controls.md).
 
 ## Run a small version
 
