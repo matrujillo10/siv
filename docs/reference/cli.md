@@ -201,6 +201,8 @@ For a predicate, `where` identifies an existing filtered binding. Its expression
 | 2 | Missing evidence, unclassified entities under a blocking policy or invalid command usage | Read the diagnostic and check inputs and arguments. |
 | 3 | Technical error | Inspect syntax, extractor failures, timeouts and solver availability. |
 
+SIV includes every active declarative rule when checking consistency. When deciding whether other rules imply a rule, SIV excludes rules that allow baselines from the premises. See [baseline permissions](../spec/siv-language.md#permission-to-record-existing-violations).
+
 An inconclusive redundancy check warns by default. In `check --strict` it is a technical error (exit 3). A proven redundancy alone blocks strict verification with exit 1. An inconclusive consistency check always returns 3.
 
 When combining validation and governance, technical errors take precedence over violations, then missing evidence, then success. The combined `exit_code` can differ from the individual `validation.exit_code`. Closing a report pipe early preserves the computed exit code.

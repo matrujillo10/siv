@@ -534,27 +534,40 @@ fn analyze(
     if check_redundancy && !has_conflicts && encoded_rules.len() >= 2 {
         // Share closed formulas within this sweep. Keep :named labels on the
         // individual assertions so the unsat core still identifies each rule.
-        for (idx, (_, _, expr)) in encoded_rules.iter().enumerate() {
+        // A project can tolerate existing violations of a baseline-eligible
+        // rule. It cannot justify removing another obligation, such as a
+        // temporal ratchet. Keep it as a candidate, and in all consistency
+        // checks above. This depends only on the author's declaration.
+        let mut premises = Vec::new();
+        for (idx, (name, rule, expr)) in encoded_rules.iter().enumerate() {
             z3.send(&format!("(define-fun siv_sweep_{idx} () Bool {expr})"))?;
+            if !model
+                .env
+                .rules
+                .get(rule)
+                .is_some_and(|sig| sig.allow_baseline)
+            {
+                premises.push((idx, name));
+            }
         }
-        for i in 0..encoded_rules.len() {
+        for (i, (_, candidate, _)) in encoded_rules.iter().enumerate() {
             let start = enabled.then(Instant::now);
             z3.push()?;
-            for (j, (name, _, _)) in encoded_rules.iter().enumerate() {
+            for &(j, name) in &premises {
                 if j != i {
                     z3.send(&format!("(assert (! siv_sweep_{j} :named {name}))"))?;
                 }
             }
             z3.send(&format!("(assert (not siv_sweep_{i}))"))?;
-            match check(&mut z3, start, "redundancy", &encoded_rules[i].1)? {
+            match check(&mut z3, start, "redundancy", candidate)? {
                 SatStatus::Unsat => {
                     findings.push(AnalysisFinding {
                         kind: FindingKind::RedundantRule,
                         severity: FindingSeverity::Warn,
-                        subject: encoded_rules[i].1.clone(),
+                        subject: candidate.clone(),
                         message: format!(
                             "Rule '{}' is already implied by the remaining active rules (within scope {})",
-                            encoded_rules[i].1, cfg.scope
+                            candidate, cfg.scope
                         ),
                         unsat_core: z3.get_unsat_core()?.into_iter().map(|s| enc.human_label(&s)).collect(),
                     });
@@ -563,8 +576,8 @@ fn analyze(
                     // An unknown implication cannot establish redundancy.
                     // Consistency was determined independently above.
                     let mut warning = inconclusive_finding(
-                        &encoded_rules[i].1,
-                        &format!("redundancy check for rule '{}'", encoded_rules[i].1),
+                        candidate,
+                        &format!("redundancy check for rule '{}'", candidate),
                         cfg,
                     );
                     warning.severity = FindingSeverity::Warn;

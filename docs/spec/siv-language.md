@@ -42,7 +42,7 @@ metamodel DataModel {
 
 ### Permission to record existing violations
 
-An ordinary rule, prohibition or opaque rule may declare `allow baseline` once in its body, alongside `summary` and `docs`. Temporal rules cannot opt into baselines. The default is off. This permission belongs to the author. It changes which findings projects can record under [monotonic baselines](../reference/baselines.md) without changing the rule’s truth conditions, test expectations or solver obligations.
+An ordinary rule, prohibition or opaque rule may declare `allow baseline` once in its body, alongside `summary` and `docs`. Temporal rules cannot opt into baselines. The default is off. This permission belongs to the author. It changes which findings projects can record under [monotonic baselines](../reference/baselines.md) without changing the rule’s truth conditions, test expectations or consistency constraints. The redundancy check cannot rely on an obligation that projects can baseline to prove another rule unnecessary. It still tests whether other rules that disallow baselines imply the eligible rule.
 
 Declarative rules may qualify that permission with `allow baseline when f.complexity <= baseline.f.complexity`. Both sides refer to the same required `Int` field of the same top-level `for` variable. The right side reads the measurement stored by `baseline freeze`. This comparison is applied to an existing finding after exception handling. It cannot turn a passing rule into a failure. The stored value stays fixed until the entry is removed. See [frozen measurements](../reference/baselines.md#frozen-measurements).
 

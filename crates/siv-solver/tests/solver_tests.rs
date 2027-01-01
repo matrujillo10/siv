@@ -2188,3 +2188,111 @@ done
     assert!(runtime.findings.is_empty());
     std::fs::remove_dir_all(tmp).unwrap();
 }
+
+#[test]
+fn a_baseline_eligible_limit_cannot_make_temporal_progress_redundant() {
+    if !require_z3() {
+        return;
+    }
+    let source = r#"
+metamodel Code { entity Function { complexity: Int } }
+rule code.limit on Code {
+  summary "Limit" docs "d.md"
+  ALLOW
+  invariant { for f: Function assert f.complexity <= 10 }
+}
+temporal rule code.progress on Code {
+  summary "Progress" docs "d.md"
+  invariant {
+    for f: Function when exists(previous.f)
+    assert f.complexity <= 10 or f.complexity <= previous.f.complexity
+  }
+}"#;
+    for eligibility in [
+        "",
+        "allow baseline",
+        "allow baseline when f.complexity <= baseline.f.complexity",
+    ] {
+        let mut model = synth_model(&source.replace("ALLOW", eligibility));
+        let cfg = SolverConfig {
+            scope: 2,
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let report = analyze_model(&model, VerificationLevel::L0, &cfg).unwrap();
+            assert!(!report.has_failures(false), "{report:#?}");
+            if eligibility.is_empty() {
+                let [finding] = report.findings.as_slice() else {
+                    panic!("{report:#?}")
+                };
+                assert_eq!(finding.kind, FindingKind::RedundantRule);
+                assert_eq!(finding.subject, "code.progress");
+            } else {
+                // A frozen ceiling of 15 tolerates 12 -> 13, while progress rejects it.
+                assert!(!report.has_failures(true), "{report:#?}");
+            }
+            model.rules.reverse();
+        }
+    }
+}
+
+#[test]
+fn hard_rules_still_imply_both_hard_and_baseline_eligible_rules() {
+    if !require_z3() {
+        return;
+    }
+    let model = synth_model(
+        r#"
+metamodel M { entity Job { retries: Int } }
+rule m.tight on M { summary "tight" docs "d" allow baseline invariant { for j: Job assert j.retries <= 1 } }
+rule m.limit on M { summary "limit" docs "d" invariant { for j: Job assert j.retries <= 2 } }
+rule m.weak on M { summary "weak" docs "d" invariant { for j: Job assert j.retries <= 3 } }
+rule m.loose on M { summary "loose" docs "d" allow baseline invariant { for j: Job assert j.retries <= 4 } }
+"#,
+    );
+    let report = analyze_model(&model, VerificationLevel::L0, &SolverConfig::default()).unwrap();
+    let mut subjects = Vec::new();
+    for finding in &report.findings {
+        assert_eq!(finding.kind, FindingKind::RedundantRule, "{report:#?}");
+        assert!(!finding.unsat_core.is_empty());
+        assert!(
+            finding
+                .unsat_core
+                .iter()
+                .all(|r| r == "rule:m.limit" || r == "rule:m.weak")
+        );
+        subjects.push(finding.subject.as_str());
+    }
+    subjects.sort_unstable();
+    assert_eq!(subjects, ["m.loose", "m.weak"]);
+}
+
+#[test]
+fn consistency_still_rejects_contradictions_with_baseline_eligible_rules() {
+    if !require_z3() {
+        return;
+    }
+    let model = synth_model(
+        r#"
+metamodel M { entity Job { retries: Int } }
+rule m.limit on M { summary "limit" docs "d" allow baseline invariant { for j: Job assert j.retries <= 1 } }
+rule m.floor on M { summary "floor" docs "d" invariant { for j: Job assert j.retries > 1 } }
+"#,
+    );
+    let cfg = SolverConfig::default();
+    for report in [
+        analyze_model(&model, VerificationLevel::L0, &cfg).unwrap(),
+        analyze_runtime_l1(&model, &cfg, None).unwrap(),
+    ] {
+        assert!(report.has_failures(false), "{report:#?}");
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.kind == FindingKind::VacuousType
+                    && f.unsat_core.iter().any(|s| s == "rule:m.limit")
+                    && f.unsat_core.iter().any(|s| s == "rule:m.floor")),
+            "{report:#?}"
+        );
+    }
+}

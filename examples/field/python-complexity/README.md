@@ -26,11 +26,12 @@ certifies the extractor and rules, and creates the baseline with
 and `"frozen": {"0.complexity": 15}` in
 `siv/baselines/code.limit.json`. The file belongs in version control.
 
-The static checker warns that the limit implies the progress rule. This is
-expected. Solver analysis and [certification](policy/l2/scenarios/changes.siv)
-test obligations before applying any project baselines. For 15 → 12 the
-raw limit fails and progress passes. Only the project run can accept the
-remaining debt. `siv check --strict` would escalate the redundancy warning.
+The driver requires `siv check --strict` to pass. Both rules participate in
+consistency checks. SIV excludes `code.limit` when checking whether other
+rules imply `code.progress` because the limit permits baselines.
+[Certification](policy/l2/scenarios/changes.siv) tests both rules before
+applying project baselines. For 15 → 12 the raw limit fails and progress
+passes. The project run then accepts the remaining debt.
 
 | Previous | Candidate | Limit with ceiling 15 | Progress | Run |
 |---:|---:|---|---|---|
