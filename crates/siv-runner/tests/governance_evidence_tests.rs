@@ -455,10 +455,14 @@ binder sample {
         })
     ));
     write(&pair.candidate, location, &data);
-    let candidate = pair.evaluate(&pair.candidate);
-    let comparison = compare_evaluations(&base, &candidate).unwrap();
-    assert_eq!(comparison.backends[0].state, EvidenceState::Inconclusive);
-    assert_eq!(comparison.diagnostics.len(), 1);
+    for verifier in [&pair.base, &pair.candidate] {
+        let project = siv_pkg::load_project(verifier).unwrap();
+        let err = evaluate_project(&project, &EvaluationOptions::new(verifier, &pair.candidate))
+            .err()
+            .expect("neither side may evaluate an invalid graph");
+        assert_eq!(err.phase, "binding");
+        assert!(err.message.contains("to 'missing'"), "{err}");
+    }
 }
 
 #[test]

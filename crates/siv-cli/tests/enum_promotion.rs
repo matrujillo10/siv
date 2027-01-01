@@ -146,3 +146,23 @@ fn enum_spellings_of_bound_entities_cannot_turn_a_run_green() {
         assert!(detail.contains(part), "missing `{part}`: {detail}");
     }
 }
+
+#[test]
+fn an_untyped_endpoint_aborts_before_dispatching_either_backend() {
+    let (code, report) = run(
+        "untyped",
+        "bind items: raw.Item where false as M.Item\n  bind relation raw.Root.owns as M.Root.owns",
+        "Pending",
+        "Done",
+    );
+    assert_eq!(code, Some(3), "{report}");
+    assert_eq!(report["status"], "aborted");
+    assert_eq!(report["phase"], "binding");
+    assert!(report.get("verdicts").is_none());
+    assert!(
+        report["message"]
+            .as_str()
+            .unwrap()
+            .contains("to 'i' expected M.Item")
+    );
+}

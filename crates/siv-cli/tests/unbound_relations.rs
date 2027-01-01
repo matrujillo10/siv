@@ -246,6 +246,32 @@ fn a_forbidden_edge_resolves_across_per_file_outputs() {
         .replace(r#""name":"w""#, r#""name":"edited""#);
     fs::write(a, changed).unwrap();
     check(1);
+
+    // If only the destination disappears, the unchanged file still contributes
+    // a cached edge. A fresh assembly must fail just like a clean extraction.
+    let b = root.join("data/b.txt");
+    let destination = fs::read(&b).unwrap();
+    fs::remove_file(&b).unwrap();
+    for out in [strict_run(&root), run(&root, Some("json"))] {
+        assert_eq!(out.status.code(), Some(3), "{out:?}");
+        let doc = json(&out);
+        assert_eq!(doc["phase"], "binding", "{doc}");
+        assert!(doc.get("verdicts").is_none(), "{doc}");
+        let message = doc["message"].as_str().unwrap();
+        for text in ["toy.W.has_c: 1 missing", "to 'c1'", "data/a.txt:2", "M.C"] {
+            assert!(message.contains(text), "{message}");
+        }
+    }
+    fs::write(&b, destination).unwrap();
+    // Reintroducing a file can change the target inventory. Assert the
+    // recovered finding first, then verify reuse on an unchanged target.
+    let recovered = strict_run(&root);
+    assert_eq!(recovered.status.code(), Some(1), "{recovered:?}");
+    assert_eq!(
+        json(&recovered)["verdicts"][0]["findings"][0]["tuple"],
+        serde_json::json!(["w1", "c1"])
+    );
+    check(2);
     let _ = fs::remove_dir_all(root);
 }
 

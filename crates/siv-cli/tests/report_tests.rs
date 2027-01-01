@@ -1071,7 +1071,7 @@ fn sarif_omits_baselined_findings_by_default_and_emits_them_with_include_baselin
 }
 
 #[test]
-fn strict_coverage_dangling_endpoints_are_coherent_across_human_json_sarif_and_exit_code() {
+fn dangling_endpoints_abort_before_verdicts_in_all_formats_even_without_strict_coverage() {
     let tmp = temp("strict_dangling");
     let pkg = tmp.join("pkg");
     let proj = tmp.join("project");
@@ -1127,183 +1127,38 @@ fn strict_coverage_dangling_endpoints_are_coherent_across_human_json_sarif_and_e
         .unwrap();
     assert!(ing.status.success(), "{ing:?}");
 
-    // Without --strict-coverage: exit 0, non-blocking warning in SARIF, blocking_dangling_endpoints omitted.
-    let plain_json_out = run(&proj, Some("json"), &[]);
-    assert_eq!(plain_json_out.status.code(), Some(0));
-    let plain_json = stdout_json(&plain_json_out);
-    assert_eq!(plain_json["exit_code"], 0);
-    assert!(plain_json.get("blocking_dangling_endpoints").is_none());
-    assert_eq!(
-        plain_json["dangling_endpoints"].as_array().unwrap().len(),
-        1
-    );
-    let plain_sarif = stdout_json(&run(&proj, Some("sarif"), &[]));
-    assert_valid_sarif(&plain_sarif);
-    let plain_notes = plain_sarif["runs"][0]["invocations"][0]["toolExecutionNotifications"]
-        .as_array()
-        .unwrap();
-    assert!(
-        plain_notes.iter().any(|n| n["level"] == "warning"
-            && n["properties"]["kind"] == "dangling_endpoint"
-            && n["properties"]["blocking"] == false),
-        "{plain_notes:#?}"
-    );
-
-    // With --strict-coverage: exit 2 across all formats, with explicit blocking explanation in
-    // human, JSON, and SARIF (level = "error", blocking = true).
-    let strict_human_out = run(&proj, None, &["--strict-coverage"]);
-    assert_eq!(strict_human_out.status.code(), Some(2));
-    let strict_human = String::from_utf8(strict_human_out.stdout).unwrap();
-    assert!(
-        strict_human.contains("DANGLING ENDPOINT — BLOCKING (--strict-coverage)")
-            && strict_human.contains("NO_EVIDENCE (--strict-coverage): 1 dangling relation endpoint(s) block the run (exit 2)"),
-        "{strict_human}"
-    );
-
-    let strict_json_out = run(&proj, Some("json"), &["--strict-coverage"]);
-    assert_eq!(strict_json_out.status.code(), Some(2));
-    let strict_json = stdout_json(&strict_json_out);
-    assert_eq!(strict_json["exit_code"], 2);
-    assert_eq!(strict_json["passed"], 1);
-    assert_eq!(strict_json["blocking_dangling_endpoints"], true);
-    assert_eq!(
-        strict_json["dangling_endpoints"].as_array().unwrap().len(),
-        1
-    );
-
-    let strict_sarif_out = run(&proj, Some("sarif"), &["--strict-coverage"]);
-    assert_eq!(strict_sarif_out.status.code(), Some(2));
-    let strict_sarif = stdout_json(&strict_sarif_out);
-    assert_valid_sarif(&strict_sarif);
-    let summary = &strict_sarif["runs"][0]["properties"]["siv"]["summary"];
-    assert_eq!(summary["danglingEndpoints"], 1);
-    assert_eq!(summary["blockingDanglingEndpoints"], true);
-    let strict_notes = strict_sarif["runs"][0]["invocations"][0]["toolExecutionNotifications"]
-        .as_array()
-        .unwrap();
-    assert!(
-        strict_notes.iter().any(|n| n["level"] == "error"
-            && n["properties"]["kind"] == "dangling_endpoint"
-            && n["properties"]["blocking"] == true
-            && n["message"]["text"]
-                .as_str()
-                .unwrap()
-                .contains("--strict-coverage")),
-        "{strict_notes:#?}"
-    );
-    assert_eq!(
-        strict_sarif["runs"][0]["invocations"][0]["executionSuccessful"],
-        true
-    );
-
-    // Precedence FAIL (1) > NO_EVIDENCE (2): with a failing rule AND a dangling endpoint under
-    // `--strict-coverage`, exit code is 1 across process, JSON, SARIF, and human never claims exit 2.
-    std::fs::write(
-        &facts,
-        concat!(
-            "{\"kind\":\"entity\",\"id\":\"a1\",\"type\":\"M.A\",\"attrs\":{\"n\":-5},\"source_file\":\"f.json\",\"line\":1}\n",
-            "{\"kind\":\"relation\",\"name\":\"M.A.links\",\"from\":\"a1\",\"to\":\"ghost\",\"source_file\":\"f.json\",\"line\":2}\n",
-        ),
-    )
-    .unwrap();
-    let ing_fail = Command::new(siv_bin())
-        .arg("--project")
-        .arg(&proj)
-        .args(["ingest", facts.to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert!(ing_fail.status.success(), "{ing_fail:?}");
-
-    let fail_human_out = run(&proj, None, &["--strict-coverage"]);
-    assert_eq!(fail_human_out.status.code(), Some(1));
-    let fail_human = String::from_utf8(fail_human_out.stdout).unwrap();
-    assert!(
-        fail_human.contains("DANGLING ENDPOINT — BLOCKING (--strict-coverage)")
-            && fail_human.contains("effective exit 1")
-            && !fail_human.contains("(exit 2)"),
-        "{fail_human}"
-    );
-    let fail_json_out = run(&proj, Some("json"), &["--strict-coverage"]);
-    assert_eq!(fail_json_out.status.code(), Some(1));
-    let fail_json = stdout_json(&fail_json_out);
-    assert_eq!(fail_json["exit_code"], 1);
-    assert_eq!(fail_json["failed"], 1);
-    assert_eq!(fail_json["blocking_dangling_endpoints"], true);
-    let fail_sarif_out = run(&proj, Some("sarif"), &["--strict-coverage"]);
-    assert_eq!(fail_sarif_out.status.code(), Some(1));
-    let fail_sarif = stdout_json(&fail_sarif_out);
-    assert_valid_sarif(&fail_sarif);
-    assert_eq!(
-        fail_sarif["runs"][0]["invocations"][0]["executionSuccessful"],
-        true
-    );
-    assert_eq!(
-        fail_sarif["runs"][0]["results"].as_array().unwrap().len(),
-        1
-    );
-    assert!(
-        fail_sarif["runs"][0]["invocations"][0]["toolExecutionNotifications"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|n| n["level"] == "error"
-                && n["properties"]["kind"] == "dangling_endpoint"
-                && n["properties"]["blocking"] == true),
-        "{fail_sarif:#}"
-    );
-
-    // Precedence ERROR (3) > NO_EVIDENCE (2): with a data-quality ERROR AND a dangling endpoint
-    // under `--strict-coverage`, exit code is 3 across process, JSON, SARIF (`executionSuccessful = false`),
-    // and human reports effective exit 3 rather than `(exit 2)`.
-    std::fs::write(
-        &facts,
-        concat!(
-            "{\"kind\":\"entity\",\"id\":\"a1\",\"type\":\"M.A\",\"attrs\":{},\"source_file\":\"f.json\",\"line\":1}\n",
-            "{\"kind\":\"relation\",\"name\":\"M.A.links\",\"from\":\"a1\",\"to\":\"ghost\",\"source_file\":\"f.json\",\"line\":2}\n",
-        ),
-    )
-    .unwrap();
-    let ing_err = Command::new(siv_bin())
-        .arg("--project")
-        .arg(&proj)
-        .args(["ingest", facts.to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert!(ing_err.status.success(), "{ing_err:?}");
-
-    let err_human_out = run(&proj, None, &["--strict-coverage"]);
-    assert_eq!(err_human_out.status.code(), Some(3));
-    let err_human = String::from_utf8(err_human_out.stdout).unwrap();
-    assert!(
-        err_human.contains("DANGLING ENDPOINT — BLOCKING (--strict-coverage)")
-            && err_human.contains("effective exit 3")
-            && !err_human.contains("(exit 2)"),
-        "{err_human}"
-    );
-    let err_json_out = run(&proj, Some("json"), &["--strict-coverage"]);
-    assert_eq!(err_json_out.status.code(), Some(3));
-    let err_json = stdout_json(&err_json_out);
-    assert_eq!(err_json["exit_code"], 3);
-    assert_eq!(err_json["errors"], 1);
-    assert_eq!(err_json["blocking_dangling_endpoints"], true);
-    let err_sarif_out = run(&proj, Some("sarif"), &["--strict-coverage"]);
-    assert_eq!(err_sarif_out.status.code(), Some(3));
-    let err_sarif = stdout_json(&err_sarif_out);
-    assert_valid_sarif(&err_sarif);
-    assert_eq!(
-        err_sarif["runs"][0]["invocations"][0]["executionSuccessful"],
-        false
-    );
-    assert!(
-        err_sarif["runs"][0]["invocations"][0]["toolExecutionNotifications"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|n| n["level"] == "error"
-                && n["properties"]["kind"] == "dangling_endpoint"
-                && n["properties"]["blocking"] == true),
-        "{err_sarif:#}"
-    );
+    for flags in [&[][..], &["--strict-coverage"]] {
+        let json = run(&proj, Some("json"), flags);
+        assert_eq!(json.status.code(), Some(3));
+        let report = stdout_json(&json);
+        assert_eq!(report["status"], "aborted");
+        assert_eq!(report["phase"], "binding");
+        assert_eq!(report["exit_code"], 3);
+        assert!(report.get("verdicts").is_none(), "{report}");
+        let message = report["message"].as_str().unwrap();
+        for text in ["M.A.links: 1 missing", "f.json:2", "to 'ghost'", "M.B"] {
+            assert!(message.contains(text), "{message}");
+        }
+        let human = run(&proj, None, flags);
+        assert_eq!(human.status.code(), Some(3));
+        assert!(
+            String::from_utf8_lossy(&human.stderr).contains("to 'ghost'"),
+            "{human:?}"
+        );
+        assert!(human.stdout.is_empty(), "{human:?}");
+        let sarif = run(&proj, Some("sarif"), flags);
+        assert_eq!(sarif.status.code(), Some(3));
+        let doc = stdout_json(&sarif);
+        assert_valid_sarif(&doc);
+        let invocation = &doc["runs"][0]["invocations"][0];
+        assert_eq!(invocation["executionSuccessful"], false);
+        assert!(
+            invocation["toolExecutionNotifications"]
+                .to_string()
+                .contains("to 'ghost'")
+        );
+        assert!(doc["runs"][0]["results"].as_array().unwrap().is_empty());
+    }
 
     let _ = std::fs::remove_dir_all(tmp);
 }

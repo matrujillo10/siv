@@ -809,17 +809,15 @@ fn deleting_a_raw_or_transitive_relation_binding_is_reviewed_without_data_loss()
             v["diagnostics"].to_string().contains("relation 'M.T.edge'"),
             "{v}"
         );
-        // app.first reads the edge. app.second reads T, which the binding can populate.
+        // Only app.first reads this edge. Relations never confer T membership.
         let requests = v["requests"].as_array().unwrap();
-        assert_eq!(requests.len(), 2, "{v}");
-        for rule in ["app.first", "app.second"] {
-            assert!(
-                requests.iter().any(|q| q["rule"] == rule
-                    && q["change"]["binding:relation:raw.Thing.calls->M.T.link"]["before"]
-                        .is_string()),
-                "{v}"
-            );
-        }
+        assert_eq!(requests.len(), 1, "{v}");
+        assert_eq!(requests[0]["rule"], "app.first");
+        assert!(
+            requests[0]["change"]["binding:relation:raw.Thing.calls->M.T.link"]["before"]
+                .is_string(),
+            "{v}"
+        );
     }
 }
 
@@ -1069,9 +1067,9 @@ printf '%s\n' '{"kind":"done","status":"pass"}'
 }
 
 #[test]
-fn strict_tracks_promoted_relation_endpoints_even_without_a_relation_read() {
+fn strict_tracks_entity_bindings_and_rejects_untyped_relation_endpoints() {
     for (receiver, param) in [("Link", "Tagged"), ("Tagged", "Link")] {
-        let r = extracted_project("promoted-endpoints");
+        let r = extracted_project("typed-endpoints");
         r.file(
             "siv/governance.siv",
             "governance p { default { protection strict } }",
@@ -1107,7 +1105,7 @@ fn strict_tracks_promoted_relation_endpoints_even_without_a_relation_read() {
         r.commit();
         r.cli(&["run"], 0);
 
-        // Only the relation can promote these otherwise unrelated facts into Policy.
+        // Neither position on the relation grants membership in Policy.
         r.file("siv/extractors/shadow/siv.extractor.toml", "[package]\nname='shadow'\nversion='1.0.0'\n[extractor]\ndependencies=[]\ncache_scope='directory'\nfile_patterns=['**/*.jsonl']\ncommand=['python3','extract.py']\n");
         r.file(
             "siv/extractors/shadow/schema.siv",
@@ -1126,6 +1124,15 @@ print('{"kind":"relation","name":"dummy.Node.edge","from":"shadow","to":["shadow
             "siv/binder.siv",
             &format!("binder p {{ {base} bind relation dummy.Node.edge as {relation} }}"),
         );
+        let bad = r.cli(&["run", "--govern", "--against", "HEAD"], 3);
+        assert_eq!(bad["validation"]["status"], "aborted", "{bad}");
+        assert_eq!(bad["validation"]["phase"], "binding", "{bad}");
+        assert!(bad["validation"].get("verdicts").is_none());
+
+        r.file(
+            "siv/binder.siv",
+            &format!("binder p {{ {base} bind nodes: dummy.Node as M.Link, M.Tagged bind relation dummy.Node.edge as {relation} }}"),
+        );
         let check = |v: &Value| {
             assert_eq!(v["status"], "PENDING_APPROVAL", "{v}");
             // app.second reads T only and must remain unaffected.
@@ -1139,7 +1146,8 @@ print('{"kind":"relation","name":"dummy.Node.edge","from":"shadow","to":["shadow
         let v = r.evaluate();
         check(&v);
         let key = format!("binding:relation:dummy.Node.edge->{relation}");
-        assert!(v["requests"][0]["change"][key]["after"].is_string(), "{v}");
+        // app.first reads Policy members but never navigates the relation.
+        assert!(v["requests"][0]["change"].get(key).is_none(), "{v}");
         r.commit();
         r.file(
             "siv/extractors/shadow/extract.py",

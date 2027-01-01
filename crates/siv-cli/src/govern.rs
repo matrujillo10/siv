@@ -33,7 +33,7 @@ pub struct EvaluateArgs {
     /// Bypass the ordinary cache. Governance always uses fresh, independent stores.
     #[arg(long)]
     pub no_cache: bool,
-    /// Treat zero or unknown coverage and dangling relation endpoints as blocking NO_EVIDENCE.
+    /// Treat zero or unknown coverage as blocking NO_EVIDENCE.
     #[arg(long)]
     pub strict_coverage: bool,
     /// Include the project's L1 consistency analysis (Z3) in the application verdict.
