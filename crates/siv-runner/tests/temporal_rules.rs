@@ -296,6 +296,44 @@ fn deletion_evidence_uses_the_old_location_even_if_the_id_was_reused() {
 }
 
 #[test]
+fn mixed_tuples_keep_snapshot_and_location_in_declaration_order() {
+    for (domain, sides, line) in [
+        (
+            "old: previous.Function, now: Function",
+            ["previous", "current"],
+            4,
+        ),
+        (
+            "now: Function, old: previous.Function",
+            ["current", "previous"],
+            23,
+        ),
+    ] {
+        let source = format!(
+            r#"metamodel Code {{ entity Function {{ complexity: Int }} }}
+            temporal rule code.compare on Code {{
+                summary "Compare" docs "d"
+                invariant {{ for {domain} assert now.complexity <= previous.old.complexity }}
+            }}"#
+        );
+        let file = parse_file("history.siv", &source).unwrap();
+        let env = typecheck_files(std::slice::from_ref(&file)).unwrap();
+        let m = merge_l0_package(&env, &[file]).unwrap();
+        let old = projected(&m, "reused", 1, 4);
+        let mut now = projected(&m, "reused", 2, 23);
+        link_previous_projection(&mut now, &old, &m.env, []).unwrap();
+        let result = eval_declarative_rule(now.connection(), &m, &m.rules[0], "compare").unwrap();
+        let [f] = result.findings.as_slice() else {
+            panic!("{result:?}")
+        };
+        assert_eq!(f.line, line);
+        assert_eq!(f.tuple, ["reused", "reused"]);
+        let finding = serde_json::to_value(f).unwrap();
+        assert_eq!(finding["tuple_snapshots"], serde_json::json!(sides));
+    }
+}
+
+#[test]
 fn a_previous_aggregate_only_skips_an_absent_value_on_its_own_row() {
     compile(
         "temporal ",
