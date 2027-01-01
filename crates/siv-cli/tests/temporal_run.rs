@@ -302,6 +302,35 @@ fn deletion_and_reused_id_do_not_confer_membership_on_the_current_side() {
 }
 
 #[test]
+fn baseline_maintenance_for_ordinary_rules_can_select_temporal_inputs_explicitly() {
+    let r = Repo::new("baseline-against");
+    r.write("siv/runtime.toml", "[extractors.audit]\ntargets=['src']\n");
+    r.write("src/app.fn", "renamed 16 original\n");
+    let path = r.0.join("siv/baselines/code.limit.json");
+    let maintain = |action, reference: &[&str]| {
+        r.cmd(
+            env!("CARGO_BIN_EXE_siv"),
+            &[&["baseline", action, "--rule", "code.limit"][..], reference].concat(),
+        )
+    };
+    assert_eq!(maintain("freeze", &[]).status.code(), Some(3));
+    assert!(!path.exists());
+    let created = maintain("freeze", &["--against", "main"]);
+    assert!(created.status.success(), "{created:?}");
+    let frozen = fs::read(&path).unwrap();
+    r.write("src/app.fn", "renamed 14 original\n");
+    assert_eq!(
+        maintain("prune", &["--against", "missing"]).status.code(),
+        Some(3)
+    );
+    assert_eq!(fs::read(&path).unwrap(), frozen);
+    r.write("siv/runtime.toml", &RUNTIME.replace("main", "missing"));
+    let removed = maintain("prune", &["--against", "HEAD"]);
+    assert!(removed.status.success(), "{removed:?}");
+    assert!(!path.exists());
+}
+
+#[test]
 fn temporal_debt_and_waivers_are_refused_while_ordinary_baselines_still_work() {
     let r = Repo::new("debt");
     r.write("src/app.fn", "renamed 16 original\n");
