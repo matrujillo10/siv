@@ -62,23 +62,62 @@ enum Expect {
 }
 
 #[derive(Serialize)]
+struct SuiteResult {
+    exit_code: ExitCode,
+    cases: Vec<CaseResult>,
+}
+
+#[derive(Serialize)]
 struct CaseResult {
     case: String,
     exit_code: ExitCode,
-    diagnostics: Vec<String>,
+    errors: Vec<CaseError>,
+    mismatches: Vec<Mismatch>,
+}
+
+#[derive(Serialize)]
+struct CaseError {
+    phase: &'static str,
+    exit_code: ExitCode,
+    message: String,
+    extractors: Vec<siv_runner::ExtractorDiagnostic>,
+}
+
+impl From<String> for CaseError {
+    fn from(message: String) -> Self {
+        Self {
+            phase: "fixture",
+            exit_code: ExitCode::Error,
+            message,
+            extractors: Vec::new(),
+        }
+    }
+}
+
+impl From<siv_runner::RunProjectError> for CaseError {
+    fn from(e: siv_runner::RunProjectError) -> Self {
+        Self {
+            phase: e.phase,
+            exit_code: e.exit_code,
+            message: e.message,
+            extractors: e.diagnostics,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Mismatch {
+    rule: String,
+    expected_status: VerdictStatus,
+    observed_status: VerdictStatus,
+    missing: Vec<Vec<String>>,
+    unexpected: Vec<Vec<String>>,
 }
 
 impl CaseResult {
-    fn error(&mut self, message: String) {
+    fn error(&mut self, error: CaseError) {
         self.exit_code = ExitCode::Error;
-        self.diagnostics.push(message);
-    }
-
-    fn mismatch(&mut self, message: String) {
-        if self.exit_code == ExitCode::Pass {
-            self.exit_code = ExitCode::Fail;
-        }
-        self.diagnostics.push(message);
+        self.errors.push(error);
     }
 
     fn compare(&mut self, case: &Case, report: &GuaranteeReport) {
@@ -89,12 +128,14 @@ impl CaseResult {
             .any(|t| t.matched_files > 0)
         {
             self.error(
-                "no extractor selected a fixture file. Check targets and file patterns".into(),
+                "no extractor selected a fixture file. Check targets and file patterns"
+                    .to_owned()
+                    .into(),
             );
         }
         for name in case.expect.keys() {
             if !report.verdicts.iter().any(|v| &v.rule == name) {
-                self.error(format!("expected rule '{name}' is not active"));
+                self.error(format!("expected rule '{name}' is not active").into());
             }
         }
         for v in &report.verdicts {
@@ -104,24 +145,32 @@ impl CaseResult {
                 None | Some(Expect::Outcome(Outcome::Pass)) => VerdictStatus::Pass,
                 _ => VerdictStatus::Fail,
             };
-            if v.status != status {
-                self.mismatch(format!(
-                    "{}: expected {status}, observed {} ({} findings)",
-                    v.rule,
-                    v.status,
-                    v.findings.len()
-                ));
-                continue;
-            }
-            if let Some(Expect::Subjects { fail }) = expected {
-                let actual: BTreeSet<_> = v.findings.iter().map(violation_ids).collect();
-                let expected: BTreeSet<_> = fail.iter().cloned().collect();
-                if actual != expected {
-                    self.mismatch(format!(
-                        "{}: expected violating tuples {expected:?}, observed {actual:?}",
-                        v.rule
-                    ));
+            let (missing, unexpected) = match expected {
+                Some(Expect::Subjects { fail }) => {
+                    let actual: BTreeSet<_> = v.findings.iter().map(violation_ids).collect();
+                    let wanted: BTreeSet<_> = fail.iter().cloned().collect();
+                    (
+                        wanted.difference(&actual).cloned().collect::<Vec<_>>(),
+                        actual.difference(&wanted).cloned().collect::<Vec<_>>(),
+                    )
                 }
+                _ if status == VerdictStatus::Pass => {
+                    let tuples: BTreeSet<_> = v.findings.iter().map(violation_ids).collect();
+                    (Vec::new(), tuples.into_iter().collect())
+                }
+                _ => (Vec::new(), Vec::new()),
+            };
+            if v.status != status || !missing.is_empty() || !unexpected.is_empty() {
+                if self.exit_code == ExitCode::Pass {
+                    self.exit_code = ExitCode::Fail;
+                }
+                self.mismatches.push(Mismatch {
+                    rule: v.rule.clone(),
+                    expected_status: status,
+                    observed_status: v.status,
+                    missing,
+                    unexpected,
+                });
             }
         }
     }
@@ -180,16 +229,17 @@ fn evaluate(root: &Path) -> Result<Vec<CaseResult>, String> {
         let mut result = CaseResult {
             case: path.file_name().unwrap().to_string_lossy().into_owned(),
             exit_code: ExitCode::Pass,
-            diagnostics: Vec::new(),
+            errors: Vec::new(),
+            mismatches: Vec::new(),
         };
-        let run_case = || {
+        let run_case = || -> Result<_, CaseError> {
             let case = read_case(&path)?;
             let inputs = case
                 .files
                 .iter()
                 .map(|(key, src)| Ok((key.clone(), src.bytes(&dir)?)))
                 .collect::<Result<_, String>>()?;
-            let report = siv_runner::evaluate_fixture(&project, &inputs).map_err(|e| e.message)?;
+            let report = siv_runner::evaluate_fixture(&project, &inputs)?;
             Ok((case, report))
         };
         match run_case() {
@@ -216,7 +266,14 @@ pub fn run(root: &Path, format: OutputFormat) -> ExitCode {
         .unwrap_or(ExitCode::Error);
     match format {
         OutputFormat::Json => {
-            println!("{}", serde_json::json!({"exit_code": code, "cases": cases}))
+            println!(
+                "{}",
+                serde_json::to_string(&SuiteResult {
+                    exit_code: code,
+                    cases
+                })
+                .expect("serializable integration results")
+            )
         }
         OutputFormat::Human => {
             for case in &cases {
@@ -226,8 +283,20 @@ pub fn run(root: &Path, format: OutputFormat) -> ExitCode {
                     _ => "ERROR",
                 };
                 println!("[INTEGRATION {status}] {}", case.case);
-                for msg in &case.diagnostics {
-                    println!("  {msg}");
+                for e in &case.errors {
+                    println!("  [{}] {}", e.phase, e.message);
+                }
+                for m in &case.mismatches {
+                    println!(
+                        "  {}: expected {}, observed {}",
+                        m.rule, m.expected_status, m.observed_status
+                    );
+                    if !m.missing.is_empty() || !m.unexpected.is_empty() {
+                        println!(
+                            "    missing tuples {:?}, unexpected tuples {:?}",
+                            m.missing, m.unexpected
+                        );
+                    }
                 }
             }
         }

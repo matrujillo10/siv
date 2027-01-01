@@ -4537,10 +4537,11 @@ fn integration_cases_observe_real_binding_and_exact_subjects_in_isolation() {
     .unwrap();
     let doc = run(1);
     assert_eq!(doc["cases"][0]["exit_code"], 0);
-    assert!(
-        doc.to_string().contains("expected FAIL, observed PASS"),
-        "{doc}"
-    );
+    let m = &doc["cases"][1]["mismatches"][0];
+    assert_eq!(m["rule"], "arch.queries_in_db");
+    assert_eq!(m["expected_status"], "FAIL");
+    assert_eq!(m["observed_status"], "PASS");
+    assert_eq!(m["missing"][0][0], "app/users/service.py:Query:execute:1");
     fs::write(&binder, original).unwrap();
 
     let bad = cases.join("inline-query.toml");
@@ -4551,9 +4552,13 @@ fn integration_cases_observe_real_binding_and_exact_subjects_in_isolation() {
     )
     .unwrap();
     let doc = run(1);
-    assert!(
-        doc.to_string().contains("expected violating tuples"),
-        "{doc}"
+    let m = &doc["cases"][1]["mismatches"][0];
+    assert_eq!(m["expected_status"], "FAIL");
+    assert_eq!(m["observed_status"], "FAIL");
+    assert_eq!(m["missing"][0][0], "app/users/db/lookup.py:Query:execute:1");
+    assert_eq!(
+        m["unexpected"][0][0],
+        "app/users/service.py:Query:execute:1"
     );
     assert!(
         doc.to_string()
@@ -4569,11 +4574,11 @@ fn integration_cases_observe_real_binding_and_exact_subjects_in_isolation() {
     )
     .unwrap();
     let doc = run(1);
-    assert!(
-        doc.to_string()
-            .contains("arch.module_imports: expected PASS, observed FAIL"),
-        "{doc}"
-    );
+    let m = &doc["cases"][1]["mismatches"][0];
+    assert_eq!(m["rule"], "arch.module_imports");
+    assert_eq!(m["expected_status"], "PASS");
+    assert_eq!(m["observed_status"], "FAIL");
+    assert_eq!(m["unexpected"].as_array().unwrap().len(), 1);
     fs::write(&bad, input.replace("arch.queries_in_db", "arch.typo")).unwrap();
     assert!(run(3).to_string().contains("not active"));
     fs::write(&bad, input.replace("app/users/service.py", "../escape.py")).unwrap();
@@ -4581,6 +4586,12 @@ fn integration_cases_observe_real_binding_and_exact_subjects_in_isolation() {
     fs::write(&bad, input.replace("def lookup(db):", "def lookup(:")).unwrap();
     let doc = run(3);
     assert_eq!(doc["cases"][0]["exit_code"], 0);
+    let error = &doc["cases"][1]["errors"][0];
+    assert_eq!(error["phase"], "extraction", "{doc}");
+    assert_eq!(error["exit_code"], 3);
+    assert_eq!(error["extractors"][0]["extractor"], "python-access");
+    assert!(error["extractors"][0]["message"].is_string());
+    assert_eq!(doc["cases"][1]["mismatches"], serde_json::json!([]));
     assert_eq!(doc["cases"][1]["exit_code"], 3);
     assert_eq!(
         fs::read_to_string(tmp.join("app/users/service.py")).unwrap(),

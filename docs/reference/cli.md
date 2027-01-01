@@ -122,7 +122,11 @@ makes the same call in two places and expects only the service call to violate t
   No manual facts, baseline entries or project waivers apply to these fixtures.
   Review extractor code before execution. A temporary directory isolates inputs
   and provides no OS sandbox.
-- `--format json` reports cases in file-name order. A mismatch exits 1. Invalid
+- `--format json` reports cases in file-name order. Each case lists `errors`
+  with the phase, underlying exit code, message and extractor diagnostics,
+  including `timeout_key` when available. Each item in `mismatches` names the
+  rule, expected and observed statuses, and the `missing` and `unexpected`
+  subject tuples. A mismatch exits 1. Invalid
   input, a missing suite, an inactive rule expectation or an inconclusive check
   exits 3 even if a different case mismatches. No certificates change.
 
