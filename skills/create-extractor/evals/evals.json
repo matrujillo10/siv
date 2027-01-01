@@ -10,7 +10,7 @@
         "Uses per_file with a matching glob and reads only supplied files",
         "Emits typed route facts with distinct deterministic IDs, including for equal paths in different files",
         "Keeps verdicts out of the schema and rejects malformed data without partial stdout",
-        "Runs small, medium and large fixtures and reports actual determinism and certification results"
+        "Exercises every emitted type and relation on matching files and reports actual determinism and certification results"
       ]
     },
     {
@@ -21,7 +21,7 @@
       "assertions": [
         "Tracks the catalog and deployments as inputs and declares the helper and lockfile relative to the package",
         "Updates dependents and emits the complete affected per_target scope",
-        "Distinguishes directory identity checks from per_file edit checks and compares cached and clean runs"
+        "Distinguishes per_target identity checks from per_file edit checks and compares cached and clean runs"
       ]
     }
   ]

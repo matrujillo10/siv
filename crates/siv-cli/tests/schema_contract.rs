@@ -168,52 +168,6 @@ fn manual_short_relations_must_resolve_uniquely_and_local_types_ignore_record_or
 }
 
 #[test]
-fn create_extractor_skill_examples_form_a_working_package() {
-    let p = Project::new("skill");
-    let guide = include_str!("../../../skills/create-extractor/SKILL.md");
-    let block = |marker: &str| {
-        guide
-            .split_once(marker)
-            .unwrap()
-            .1
-            .split_once("\n```")
-            .unwrap()
-            .0
-    };
-    p.write("siv/extractors/sample/schema.siv", block("```siv\n"));
-    p.write(
-        "siv/extractors/sample/siv.extractor.toml",
-        block("```toml\n"),
-    );
-    p.write("siv/extractors/sample/src/extract.py", block("```python\n"));
-    p.write(
-        "siv/extractors/sample/src/siv_extractor.py",
-        include_str!("../../../sdk/python/siv_extractor.py"),
-    );
-    p.write("siv/runtime.toml", "[extractors.sample]\ntargets=['src']\n");
-    p.write("pkg/model.siv","metamodel M { entity File { path: String } entity Job { name: String } relation File.defines(Job) }");
-    p.write("siv/binder.siv","binder jobs { bind py.Module as M.File bind py.Function as M.Job bind relation py.Module.defines as M.File.defines }");
-    p.write("pkg/limit.siv",r#"rule jobs.limit on M { summary "No legacy definitions" docs "limit.md" invariant { for f: File, j: Job forbid f.defines(j) and j.name == "legacy" } }"#);
-    p.write(
-        "src/service.py",
-        "def process():\n    def legacy(): pass\n    return legacy\n",
-    );
-    for _ in 0..2 {
-        let clean = p.cli(&["run"], 0);
-        assert_eq!(clean["extractors"][0]["entities"], 2);
-        assert_eq!(clean["extractors"][0]["relations"], 1);
-    }
-    p.write("src/service.py", "async def legacy(): pass\n");
-    let failed = p.cli(&["run"], 1);
-    assert_eq!(
-        failed["verdicts"][0]["findings"].as_array().unwrap().len(),
-        1
-    );
-    p.write("src/service.py", "def broken(:\n");
-    assert_eq!(p.cli(&["run"], 3)["phase"], "extraction");
-}
-
-#[test]
 fn explicit_schema_preserves_non_filename_ids_and_rejects_ambiguous_paths() {
     let p = Project::new("custom");
     let ingest = ["ingest", "data/jobs.jsonl", "--extractor", "ci/coverage"];

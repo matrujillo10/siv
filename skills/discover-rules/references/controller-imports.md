@@ -2,7 +2,7 @@
 
 Assume the project requires controllers to import only their own service
 among the dependencies observed here. Copy only `app/` and the reviewed
-`extractor/` from the [Python layers example](https://github.com/matrujillo10/siv/tree/55c2719219f2519340eb66d61aea9e49b8a44128/examples/python-layers)
+`extractor/` from the [Python layers example](../../../examples/python-layers)
 into a **scratch project**. Use a source build with `siv govern` and run
 `siv init` there. Keep `dependencies = []` in this extractor's manifest.
 The `python-access` extractor supplies one
@@ -109,7 +109,7 @@ expected count and locations too.
 ## Diagnose an empty binding
 
 In the scratch project, restore the original controller and temporarily
-replace the binding with this deliberately empty filter.
+replace the binding with this deliberately empty filter (a fragment of the binder).
 
 ```text
 bind imports: py.Dependency where layer == "absent" as Layers.Dependency

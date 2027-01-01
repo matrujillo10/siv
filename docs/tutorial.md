@@ -65,6 +65,7 @@ Guarantee Report (checkout) — total=1 pass=0 fail=1 error=0 no_evidence=0 skip
   L1 consistency: NOT RUN (not computed by `siv run`; pass --l1 to run it here, or run `siv verify`)
   Extractors (1):
     - python-transactions 0.3.0 — 5 entities, 4 relations, 8 declared blind spot(s)
+      target app (required): 2 matched files
   [FAIL] reliability.no_io_in_tx (L2: declarative_exact, 2 tuples)
     extractors: python-transactions (8 declared blind spot(s), see Blind spots)
     - app/checkout.py:6: Code running inside a database transaction must not reach external I/O without crossing a post-commit or async boundary (violating entity: app.checkout.place#tx@6; tuple: app.checkout.place#tx@6, io:app:boto3.client) (docs: ./docs/no_io_in_tx.md)
@@ -138,6 +139,7 @@ Guarantee Report (checkout) — total=1 pass=1 fail=0 error=0 no_evidence=0 skip
   L1 consistency: NOT RUN (not computed by `siv run`; pass --l1 to run it here, or run `siv verify`)
   Extractors (1):
     - python-transactions 0.3.0 — 6 entities, 5 relations, 8 declared blind spot(s)
+      target app (required): 2 matched files
   [PASS] reliability.no_io_in_tx (L2: declarative_exact, 2 tuples)
     extractors: python-transactions (8 declared blind spot(s), see Blind spots)
 ```
