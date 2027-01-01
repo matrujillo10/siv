@@ -173,7 +173,32 @@ impl ExtractorSchema {
         }
     }
 
-    pub fn check_record(&self, producer: &str, record: &FactRecord) -> Result<()> {
+    // A relation can precede its endpoints in the stream. Validate local types
+    // before committing and leave cross-scope references for assembly.
+    pub(crate) fn check_batch(&self, producer: &str, records: &[FactRecord]) -> Result<()> {
+        let mut types = std::collections::HashMap::new();
+        if records
+            .iter()
+            .any(|r| matches!(r, FactRecord::Relation { .. }))
+        {
+            for r in records {
+                if let FactRecord::Entity { id, fact_type, .. } = r {
+                    types.insert(id.as_str(), fact_type.as_str());
+                }
+            }
+        }
+        for record in records {
+            self.check_record(producer, record, &types)?;
+        }
+        Ok(())
+    }
+
+    fn check_record(
+        &self,
+        producer: &str,
+        record: &FactRecord,
+        types: &std::collections::HashMap<&str, &str>,
+    ) -> Result<()> {
         let mut failure = None;
         let mut error = |msg: String| {
             failure.get_or_insert(msg);
@@ -197,7 +222,7 @@ impl ExtractorSchema {
                 source_file,
                 line,
             } => {
-                self.check_relation(name, from, to, |_| None, &mut error);
+                self.check_relation(name, from, to, |id| types.get(id).copied(), &mut error);
                 (source_file, line)
             }
         };

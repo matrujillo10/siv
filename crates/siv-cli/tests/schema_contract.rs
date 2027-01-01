@@ -147,3 +147,24 @@ fn manual_contract_required_and_failed_replacement_keeps_prior_scope() {
             .contains("siv/ingest/manual.siv")
     );
 }
+
+#[test]
+fn manual_short_relations_must_resolve_uniquely_and_local_types_ignore_record_order() {
+    let p = Project::new("relations");
+    let a = "metamodel A { entity Job {} entity Group {} relation Job.in_group(Group) }";
+    let b = a.replace("metamodel A", "metamodel B");
+    let rel = r#"{"kind":"relation","name":"Job.in_group","from":"j","to":["g"],"source_file":"x","line":1}
+{"kind":"entity","type":"A.Job","id":"j","source_file":"x","line":2}
+{"kind":"entity","type":"A.Group","id":"g","source_file":"x","line":3}"#;
+    let ingest = ["ingest", "data/jobs.jsonl"];
+    p.write("siv/ingest/manual.siv", a);
+    p.write("data/jobs.jsonl", rel);
+    p.cli(&ingest, 0);
+    p.write("siv/ingest/manual.siv", &format!("{a}\n{b}"));
+    assert!(p.cli(&ingest, 3).to_string().contains("ambiguous"));
+    let canonical = rel.replace("Job.in_group", "A.Job.in_group");
+    p.write("data/jobs.jsonl", &canonical);
+    p.cli(&ingest, 0);
+    p.write("data/jobs.jsonl", &canonical.replace("A.Group", "B.Group"));
+    assert!(p.cli(&ingest, 3).to_string().contains("expects target"));
+}

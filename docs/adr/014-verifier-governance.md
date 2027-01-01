@@ -436,7 +436,7 @@ Install the [evaluation](../../crates/siv-cli/templates/siv-governance-evaluate.
 | Remove one binder target, preserve another | Report the removed edge and affected base consumers |
 | Swap two covered or failing identities at unchanged counts | Detect both losses and gains |
 | Change a shared helper or lockfile only | Trace direct and transitive consumers, then apply all relevant policies |
-| Missing optional schema versus unverified pinned package | Widen impact for the former, mark the latter inconclusive |
+| Missing producer schema versus unverified pinned package | Reject the former, mark the latter inconclusive |
 | Drop findings from one backend while another still fails | Preserve the individual loss before aggregation |
 | Edit a rule and delete its negative case in one PR | Replay the original case and report the test change |
 | Change an extractor attribute without changing IDs or counts | Explain the old and new values on the original fixture |
