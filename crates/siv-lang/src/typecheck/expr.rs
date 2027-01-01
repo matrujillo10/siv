@@ -10,7 +10,7 @@ use crate::error::{LangError, Result};
 use crate::resolved::{Coefficient, RBinding, RFormula, RTerm, RVar, VarId};
 use siv_ir::Span;
 use siv_ir::ast::*;
-use siv_ir::ir::{CoreCmpOp, CoreLit, TemporalCheck};
+use siv_ir::ir::{CoreCmpOp, CoreLit, TemporalCheck, previous_base, previous_type};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 
@@ -59,6 +59,8 @@ pub(super) struct Scope<'a> {
     require_presence: bool,
     pub(super) temporal: bool,
     previous: BTreeSet<VarId>,
+    historical: BTreeSet<VarId>,
+    current: BTreeSet<VarId>,
 }
 
 impl<'a> Scope<'a> {
@@ -71,6 +73,8 @@ impl<'a> Scope<'a> {
             require_presence: true,
             temporal: false,
             previous: BTreeSet::new(),
+            historical: BTreeSet::new(),
+            current: BTreeSet::new(),
         }
     }
 
@@ -96,6 +100,10 @@ impl<'a> Scope<'a> {
                     && let Some(Binding::Var { id, .. }) = self.names.get(target)
                 {
                     self.previous.insert(*id);
+                } else if let [target] = qi.parts.as_slice()
+                    && let Some(Binding::Var { id, .. }) = self.names.get(target)
+                {
+                    self.current.insert(*id);
                 }
             }
             ExprKind::Has { target, field } => {
@@ -117,6 +125,36 @@ impl<'a> Scope<'a> {
                 span: span.clone(),
                 message: format!(
                     "optional field '{target}.{field}' needs an explicit has({target}.{field}) in 'when' or to the left of 'and'"
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn domain(&self, env: &TypeEnv, ty: &QualIdent) -> Result<String> {
+        if self.temporal && ty.parts.len() >= 2 && ty.parts[0] == "previous" {
+            let prior = QualIdent::new(ty.parts[1..].to_vec(), ty.span.clone());
+            return Ok(previous_type(
+                &env.resolve_entity_or_subset(self.active, &prior)?,
+            ));
+        }
+        env.resolve_entity_or_subset(self.active, ty)
+    }
+    pub(super) fn bind_domain(&mut self, name: &str, id: VarId, domain: &str) {
+        if let Some(base) = previous_base(domain) {
+            self.historical.insert(id);
+            self.previous.insert(id);
+            self.bind_var(name, id, base.into());
+        } else {
+            self.bind_var(name, id, domain.into());
+        }
+    }
+    fn check_current(&self, id: VarId, target: &str, span: &Span) -> Result<()> {
+        if self.historical.contains(&id) && !self.current.contains(&id) {
+            return Err(LangError::Type {
+                span: span.clone(),
+                message: format!(
+                    "guard a current field of '{target}' with exists({target}) or read previous.{target}"
                 ),
             });
         }
@@ -303,8 +341,12 @@ impl<'e> Resolver<'e> {
                         [target]
                             if matches!(scope.names.get(target), Some(Binding::Var { .. })) =>
                         {
-                            // This binding iterates current entities.
-                            return Ok(Typed::formula(RFormula::BoolLit(true)));
+                            return self.temporal_test(
+                                scope,
+                                target,
+                                TemporalCheck::HasCurrent,
+                                &expr.span,
+                            );
                         }
                         _ => {}
                     }
@@ -316,7 +358,7 @@ impl<'e> Resolver<'e> {
                         id: self.fresh_var(),
                         name: "witness".into(),
                     },
-                    ty: env.resolve_entity_or_subset(scope.active, ty)?,
+                    ty: scope.domain(env, ty)?,
                 };
                 Ok(Typed::formula(RFormula::Quant {
                     kind: QuantKind::Exists,
@@ -419,6 +461,7 @@ impl<'e> Resolver<'e> {
                         ty,
                         extra_owners,
                     } => {
+                        scope.check_current(*id, target, &expr.span)?;
                         if !env.entity_fields.contains_key(ty) {
                             return Err(LangError::Type {
                                 span: expr.span.clone(),
@@ -507,6 +550,7 @@ impl<'e> Resolver<'e> {
                             ty,
                             extra_owners,
                         } => {
+                            scope.check_current(*id, target, &expr.span)?;
                             if !env.entity_fields.contains_key(ty) {
                                 return Err(LangError::Type {
                                     span: expr.span.clone(),
@@ -563,22 +607,42 @@ impl<'e> Resolver<'e> {
                 args,
             } => self.method_call(scope, receiver, method, args, &expr.span),
             ExprKind::Call { callee, args }
-                if scope.temporal && callee.as_dotted() == "modified" =>
+                if scope.temporal
+                    && matches!(
+                        callee.as_dotted().as_str(),
+                        "modified" | "added" | "deleted"
+                    ) =>
             {
                 if let [arg] = args.as_slice()
                     && arg.name.is_none()
                     && let ExprKind::Var(target) = &arg.value.kind
                 {
-                    return self.temporal_test(scope, target, TemporalCheck::Modified, &expr.span);
+                    let test = match callee.last() {
+                        "added" => TemporalCheck::HasPrevious,
+                        "deleted" => TemporalCheck::HasCurrent,
+                        _ => TemporalCheck::Modified,
+                    };
+                    let t = self.temporal_test(scope, target, test, &expr.span)?;
+                    return Ok(if test == TemporalCheck::Modified {
+                        t
+                    } else {
+                        Typed::formula(RFormula::Not(Box::new(t.into_formula())))
+                    });
                 }
                 Err(LangError::Type {
                     span: expr.span.clone(),
-                    message: "modified() requires one bound entity".into(),
+                    message: format!("{}() requires one bound entity", callee.last()),
                 })
             }
             ExprKind::Call { callee, args } => self.predicate_call(scope, callee, args, &expr.span),
             ExprKind::Var(name) => match scope.names.get(name) {
                 Some(Binding::Var { id, ty, .. }) => {
+                    if scope.historical.contains(id) {
+                        return Err(LangError::Type {
+                            span: expr.span.clone(),
+                            message: "use explicit fields of a previous-domain variable".into(),
+                        });
+                    }
                     Ok(Typed::term(Ty::Entity(ty.clone()), RTerm::Var(*id)))
                 }
                 Some(Binding::Param(p)) => Ok(*p.clone()),
@@ -640,6 +704,12 @@ impl<'e> Resolver<'e> {
                 message: format!("expected a bound temporal entity, found '{target}'"),
             });
         };
+        let old = scope.historical.contains(id);
+        if (old && check == TemporalCheck::HasPrevious)
+            || (!old && check == TemporalCheck::HasCurrent)
+        {
+            return Ok(Typed::formula(RFormula::BoolLit(true)));
+        }
         Ok(Typed::formula(RFormula::Temporal { var: *id, check }))
     }
 
@@ -704,9 +774,9 @@ impl<'e> Resolver<'e> {
                 ),
             });
         }
-        let canon = self.env.resolve_entity_or_subset(outer.active, &v.ty)?;
+        let canon = outer.domain(self.env, &v.ty)?;
         let id = self.fresh_var();
-        inner.bind_var(&v.name, id, canon.clone());
+        inner.bind_domain(&v.name, id, &canon);
         Ok(RBinding {
             var: RVar {
                 id,
@@ -874,6 +944,12 @@ impl<'e> Resolver<'e> {
             }
         };
 
+        if scope.historical.contains(&recv_id) {
+            return Err(LangError::Type {
+                span: span.clone(),
+                message: "previous-domain relations are not supported".into(),
+            });
+        }
         if method == "reaches" {
             return self.reaches_call(scope, recv_id, &recv_canon, &recv_extra, args, span);
         }

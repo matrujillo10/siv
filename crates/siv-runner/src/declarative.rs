@@ -1,13 +1,21 @@
 use crate::error::{Result, RunnerError};
 use rusqlite::Connection;
 use siv_ir::ast::{AggKind, ArithOp, PrimType};
-use siv_ir::ir::{CoreCmpOp, CoreFormula, CoreLit, CoreTerm};
+use siv_ir::ir::{CoreCmpOp, CoreFormula, CoreLit, CoreTerm, previous_base};
 use siv_ir::verdict::{
     BackendVerdict, CoverageKind, ErrorDetail, ErrorKind, Finding, L2Tier, Regime, VerdictStatus,
 };
 use siv_lang::typecheck::Ty;
 use siv_solver::merger::{MergedModel, MergedRule};
 use std::collections::{BTreeMap, HashMap};
+
+fn members_of(ty: &str) -> &'static str {
+    if previous_base(ty).is_some() {
+        "mm_previous_members"
+    } else {
+        "mm_members"
+    }
+}
 
 mod deferred;
 mod graph;
@@ -670,7 +678,7 @@ impl<'a> SqlCtx<'a> {
             let id = format!("{alias}.entity_id");
             domain
                 .tables
-                .push(format!("{}mm_members {alias}", self.schema));
+                .push(format!("{}{} {alias}", self.schema, members_of(ty)));
             domain
                 .conditions
                 .push(format!("{alias}.canonical_type = {}", sql_str(ty)));
@@ -829,9 +837,14 @@ impl<'a> SqlCtx<'a> {
         let mut selected = domain.ids.clone();
         if let Some(first) = domain.ids.first() {
             let alias = self.fresh("e");
+            let entities = if previous_base(&vars[0].1).is_some() {
+                "mm_previous_entities"
+            } else {
+                "mm_entities"
+            };
             let table = domain.tables.last_mut().expect("one source per variable");
             table.push_str(&format!(
-                " LEFT JOIN {}mm_entities {alias} ON {alias}.id = {first}",
+                " LEFT JOIN {}{entities} {alias} ON {alias}.id = {first}",
                 self.schema
             ));
             selected.push(format!("COALESCE({alias}.source_file, '')"));
@@ -902,6 +915,7 @@ impl<'a> SqlCtx<'a> {
                 Ok(format!("((NOT ({sa})) OR ({sb}))"))
             }
             CoreFormula::Exists { var, ty, body } => {
+                let members = members_of(ty);
                 let alias = self.fresh("ex");
                 let mut next_cols = var_cols.clone();
                 let mut next_types = var_types.clone();
@@ -938,7 +952,7 @@ impl<'a> SqlCtx<'a> {
                     // A missing edge makes the conjunction false even if
                     // another term is unknown. Both plans can use the index.
                     let domain = format!(
-                        "{schema}mm_rels {ra} CROSS JOIN {schema}mm_members {alias} \
+                        "{schema}mm_rels {ra} CROSS JOIN {schema}{members} {alias} \
                          ON {alias}.canonical_type = {} AND {alias}.entity_id = {ra}.{new_side} \
                          WHERE {ra}.canonical_rel = {} AND {ra}.{bound_side} = {}",
                         sql_str(ty),
@@ -949,12 +963,13 @@ impl<'a> SqlCtx<'a> {
                 }
                 let bsql = self.lower_formula(body, &next_cols, &next_types)?;
                 let domain = format!(
-                    "{schema}mm_members {alias} WHERE {alias}.canonical_type = {}",
+                    "{schema}{members} {alias} WHERE {alias}.canonical_type = {}",
                     sql_str(ty)
                 );
                 Ok(self.existential(&domain, &bsql))
             }
             CoreFormula::Forall { var, ty, body } => {
+                let members = members_of(ty);
                 let alias = self.fresh("fa");
                 let mut next_cols = var_cols.clone();
                 let mut next_types = var_types.clone();
@@ -962,7 +977,7 @@ impl<'a> SqlCtx<'a> {
                 next_types.insert(var.clone(), ty.clone());
                 let bsql = self.lower_formula(body, &next_cols, &next_types)?;
                 let domain = format!(
-                    "{schema}mm_members {alias} WHERE {alias}.canonical_type = {}",
+                    "{schema}{members} {alias} WHERE {alias}.canonical_type = {}",
                     sql_str(ty)
                 );
                 if self.deferred {
@@ -1034,19 +1049,29 @@ impl<'a> SqlCtx<'a> {
                     RunnerError::Lowering(format!("unbound temporal variable '{var}'"))
                 })?;
                 let alias = self.fresh("pair");
+                let key = if var_types
+                    .get(var)
+                    .and_then(|ty| previous_base(ty))
+                    .is_some()
+                {
+                    "previous_id"
+                } else {
+                    "current_id"
+                };
                 let changed = if matches!(check, TemporalCheck::Modified) {
                     format!(" AND {alias}.modified = 1")
                 } else {
                     String::new()
                 };
                 Ok(format!(
-                    "EXISTS (SELECT 1 FROM {schema}mm_temporal_pairs {alias} WHERE {alias}.current_id = {col}{changed})"
+                    "EXISTS (SELECT 1 FROM {schema}mm_temporal_pairs {alias} WHERE {alias}.{key} = {col}{changed})"
                 ))
             }
             CoreFormula::Has { var, field } => {
                 let col = var_cols.get(var).ok_or_else(|| {
                     RunnerError::Lowering(format!("unbound variable '{var}' in has()"))
                 })?;
+                let col = self.current_key(var_types.get(var), col);
                 let aa = self.fresh("h");
                 let val_col = self.resolve_attr_sql_col(var_types.get(var), field);
                 Ok(format!(
@@ -1120,11 +1145,22 @@ impl<'a> SqlCtx<'a> {
                 let col = var_cols.get(var).ok_or_else(|| {
                     RunnerError::Lowering(format!("unbound temporal variable '{var}'"))
                 })?;
-                let pair = self.fresh("pair");
                 let attr = self.fresh("old");
                 let value = self.resolve_attr_sql_col(var_types.get(var), field);
+                let key = if var_types
+                    .get(var)
+                    .and_then(|ty| previous_base(ty))
+                    .is_some()
+                {
+                    col.clone()
+                } else {
+                    let pair = self.fresh("pair");
+                    format!(
+                        "(SELECT {pair}.previous_id FROM {schema}mm_temporal_pairs {pair} WHERE {pair}.current_id={col})"
+                    )
+                };
                 Ok(format!(
-                    "(SELECT {attr}.{value} FROM {schema}mm_temporal_pairs {pair} JOIN {schema}mm_previous_attrs {attr} ON {attr}.entity_id = {pair}.previous_id WHERE {pair}.current_id = {col} AND {attr}.attr_name = {})",
+                    "(SELECT {attr}.{value} FROM {schema}mm_previous_attrs {attr} WHERE {attr}.entity_id={key} AND {attr}.attr_name={})",
                     sql_str(field)
                 ))
             }
@@ -1132,6 +1168,7 @@ impl<'a> SqlCtx<'a> {
                 let col = var_cols.get(var).ok_or_else(|| {
                     RunnerError::Lowering(format!("unbound variable '{var}' in attr"))
                 })?;
+                let col = self.current_key(var_types.get(var), col);
                 let aa = self.fresh("a");
                 // Determine expected column (`val_int`, `val_bool`, `val_text`) from metamodel field type
                 let val_col = self.resolve_attr_sql_col(var_types.get(var), field);
@@ -1173,6 +1210,7 @@ impl<'a> SqlCtx<'a> {
                 Ok(format!("{mul}({coeff}, ({st}))"))
             }
             CoreTerm::Count { var, ty, filter } => {
+                let members = members_of(ty);
                 let alias = self.fresh("cnt");
                 let mut next_cols = var_cols.clone();
                 let mut next_types = var_types.clone();
@@ -1185,7 +1223,7 @@ impl<'a> SqlCtx<'a> {
                     // Without an inner column SQLite can bind the aggregate
                     // to an enclosing query when the filter only uses outer vars.
                     return Ok(format!(
-                        "(SELECT siv_try_sum({alias}.entity_id IS NOT NULL, ({predicate})) FROM {schema}mm_members {alias} WHERE {alias}.canonical_type = {})",
+                        "(SELECT siv_try_sum({alias}.entity_id IS NOT NULL, ({predicate})) FROM {schema}{members} {alias} WHERE {alias}.canonical_type = {})",
                         sql_str(ty)
                     ));
                 }
@@ -1196,7 +1234,7 @@ impl<'a> SqlCtx<'a> {
                     None => String::new(),
                 };
                 Ok(format!(
-                    "(SELECT COUNT(*) FROM {schema}mm_members {alias} WHERE {alias}.canonical_type = {}{extra})",
+                    "(SELECT COUNT(*) FROM {schema}{members} {alias} WHERE {alias}.canonical_type = {}{extra})",
                     sql_str(ty)
                 ))
             }
@@ -1207,6 +1245,7 @@ impl<'a> SqlCtx<'a> {
                 ty,
                 filter,
             } => {
+                let members = members_of(ty);
                 let alias = self.fresh("agg");
                 let mut next_cols = var_cols.clone();
                 let mut next_types = var_types.clone();
@@ -1228,7 +1267,7 @@ impl<'a> SqlCtx<'a> {
                         AggKind::Max => "siv_try_max",
                     };
                     return Ok(format!(
-                        "(SELECT {aggregate}(({val_sql}), ({predicate})) FROM {schema}mm_members {alias} WHERE {alias}.canonical_type = {})",
+                        "(SELECT {aggregate}(({val_sql}), ({predicate})) FROM {schema}{members} {alias} WHERE {alias}.canonical_type = {})",
                         sql_str(ty)
                     ));
                 }
@@ -1244,16 +1283,32 @@ impl<'a> SqlCtx<'a> {
                     AggKind::Max => "COALESCE(MAX",
                 };
                 Ok(format!(
-                    "(SELECT {fn_name}({val_sql}), 0) FROM {schema}mm_members {alias} WHERE {alias}.canonical_type = {}{extra})",
+                    "(SELECT {fn_name}({val_sql}), 0) FROM {schema}{members} {alias} WHERE {alias}.canonical_type = {}{extra})",
                     sql_str(ty)
                 ))
             }
         }
     }
 
+    fn current_key<'a>(&mut self, ty: Option<&String>, col: &'a str) -> std::borrow::Cow<'a, str> {
+        if ty.and_then(|t| previous_base(t)).is_some() {
+            let alias = self.fresh("pair");
+            format!(
+                "(SELECT {alias}.current_id FROM {}mm_temporal_pairs {alias} WHERE {alias}.previous_id={col})",
+                self.schema
+            ).into()
+        } else {
+            col.into()
+        }
+    }
+
     fn resolve_attr_sql_col(&self, var_ty: Option<&String>, field: &str) -> &'static str {
         if let Some(vt) = var_ty
-            && let Some(fields) = self.model.env.entity_fields.get(vt)
+            && let Some(fields) = self
+                .model
+                .env
+                .entity_fields
+                .get(previous_base(vt).unwrap_or(vt))
             && let Some(finfo) = fields.get(field)
         {
             return match finfo.ty {

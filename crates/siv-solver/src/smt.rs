@@ -2,7 +2,7 @@ use crate::error::{Result, SolverError};
 use crate::merger::{MergedModel, MergedRule, bound_class_shared_fields, collect_formula_strings};
 use siv_ir::ast::{AggKind, ArithOp, Literal, PrimType, ScenarioDecl, ScenarioItem};
 use siv_ir::ir::{CoreCmpOp, CoreFormula, CoreTerm};
-use siv_ir::ir::{CoreLit, TemporalCheck};
+use siv_ir::ir::{CoreLit, TemporalCheck, previous_base, previous_type};
 use siv_lang::typecheck::Ty;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -189,7 +189,26 @@ impl<'a> SmtEncoder<'a> {
         let temporal = self.model.has_temporal_rules();
         if temporal {
             for i in 0..self.scope {
-                out.push_str(&format!("(declare-const paired_{i} Bool)\n(declare-const modified_{i} Bool)\n(assert (=> modified_{i} paired_{i}))\n"));
+                // An unpaired addition and deletion require two independent
+                // slots, even when the producer reused a textual identifier.
+                let mut current = Vec::new();
+                let mut old = Vec::new();
+                for ty in &declared_types {
+                    let now = in_sym(ty, i);
+                    let prior = in_sym(&previous_type(ty), i);
+                    out.push_str(&format!("(declare-const {prior} Bool)\n"));
+                    if !self.model.env.subset_parent.contains_key(ty) {
+                        current.push(now);
+                        old.push(prior);
+                    }
+                }
+                out.push_str(&format!(
+                    "(define-fun paired_{i} () Bool (and {} {}))\n(declare-const modified_{i} Bool)\n(assert (=> modified_{i} paired_{i}))\n",
+                    smt_or(&current),smt_or(&old)
+                ));
+                for (now, prior) in current.iter().zip(&old) {
+                    out.push_str(&format!("(assert (=> paired_{i} (= {now} {prior})))\n"));
+                }
             }
         }
 
@@ -198,7 +217,7 @@ impl<'a> SmtEncoder<'a> {
         let string_domain = self.strings.domain_size(self.scope);
         for mm in self.model.env.metamodels.values() {
             for ent in mm.entities.values() {
-                let previous = temporal.then(|| previous_root(&ent.canonical));
+                let previous = temporal.then(|| previous_type(&ent.canonical));
                 for root in std::iter::once(ent.canonical.as_str()).chain(previous.as_deref()) {
                     for (fname, finfo) in &ent.fields {
                         for i in 0..self.scope {
@@ -275,6 +294,13 @@ impl<'a> SmtEncoder<'a> {
                     in_sym(sub_canon, i),
                     in_sym(parent_canon, i)
                 ));
+                if temporal {
+                    clauses.push(format!(
+                        "(=> {} {})",
+                        in_sym(&previous_type(sub_canon), i),
+                        in_sym(&previous_type(parent_canon), i)
+                    ));
+                }
             }
             out.push_str(&format!("(assert {})\n", smt_and(&clauses)));
         }
@@ -660,7 +686,9 @@ impl<'a> SmtEncoder<'a> {
                     SolverError::Encoding(format!("unbound temporal variable '{var}'"))
                 })?;
                 Ok(match check {
-                    TemporalCheck::HasPrevious => format!("paired_{slot}"),
+                    TemporalCheck::HasCurrent | TemporalCheck::HasPrevious => {
+                        format!("paired_{slot}")
+                    }
                     TemporalCheck::Modified => format!("modified_{slot}"),
                 })
             }
@@ -711,13 +739,14 @@ impl<'a> SmtEncoder<'a> {
             .get(var)
             .ok_or_else(|| SolverError::Encoding(format!("unknown type for variable '{var}'")))?;
         for cand in candidates {
+            let cand = previous_base(cand).unwrap_or(cand);
             let root = self
                 .model
                 .env
                 .root_entity
                 .get(cand)
                 .map(String::as_str)
-                .unwrap_or(cand.as_str());
+                .unwrap_or(cand);
             if self.model.env.field_info(root, field).is_some() {
                 return Ok(root.to_string());
             }
@@ -740,7 +769,7 @@ impl<'a> SmtEncoder<'a> {
                     SolverError::Encoding(format!("unbound temporal variable '{var}'"))
                 })?;
                 let root = self.resolve_field_root(var, field, var_types)?;
-                Ok(attr_sym(&previous_root(&root), field, slot))
+                Ok(attr_sym(&previous_type(&root), field, slot))
             }
             CoreTerm::Attr { var, field } => {
                 let slot = *var_slots.get(var).ok_or_else(|| {
@@ -887,7 +916,12 @@ impl<'a> SmtEncoder<'a> {
                 let slot = var_slots.get(var).ok_or_else(|| {
                     SolverError::Encoding(format!("unbound temporal variable '{var}'"))
                 })?;
-                out.push(format!("paired_{slot}"));
+                if !var_types
+                    .get(var)
+                    .is_some_and(|types| types.iter().any(|ty| previous_base(ty).is_some()))
+                {
+                    out.push(format!("paired_{slot}"));
+                }
                 Ok(())
             }
             CoreTerm::Attr { var, field } => {
@@ -1015,11 +1049,6 @@ pub fn sanitize(s: &str) -> String {
         }
     }
     out
-}
-
-fn previous_root(root: &str) -> String {
-    // ':' cannot be introduced by a user-written metamodel identifier.
-    format!("previous:{root}")
 }
 
 pub fn in_sym(canonical_ty: &str, slot: usize) -> String {
