@@ -220,6 +220,9 @@ fn header(out: &mut String, report: &GuaranteeReport) {
             }
         );
     }
+    if report.projection_skipped {
+        let _ = writeln!(out, "  Projection: skipped (cached evidence)");
+    }
     // Distinguish a successful local replay from a fresh solver run.
     let l1 = &report.l1;
     match l1.status {
@@ -389,10 +392,15 @@ fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict) 
         .map(|t| t.to_string())
         .unwrap_or_else(|| "none".to_string());
     let coverage = coverage_label(v.coverage_kind, v.entities_evaluated);
+    let cached = if !show_backends(v) && v.backends.iter().any(|b| b.cache_hit) {
+        " (cached)"
+    } else {
+        ""
+    };
     let opaque = if v.opaque { " [opaque]" } else { "" };
     let _ = writeln!(
         out,
-        "  [{}] {} (L2: {tier}, {coverage}){opaque}",
+        "  [{}] {} (L2: {tier}, {coverage}){opaque}{cached}",
         status_label(v),
         v.rule
     );
@@ -502,8 +510,9 @@ fn backend_line(b: &BackendSummary) -> String {
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_default();
+    let cached = if b.cache_hit { " (cached)" } else { "" };
     format!(
-        "{}: {}, regime={regime}, L2={}, {cov}",
+        "{}: {}, regime={regime}, L2={}, {cov}{cached}",
         b.backend_id, b.status, b.l2_tier
     )
 }
@@ -681,6 +690,7 @@ mod tests {
 
     fn report(verdicts: Vec<InvariantVerdict>) -> GuaranteeReport {
         GuaranteeReport {
+            projection_skipped: false,
             profile: None,
             schema_version: REPORT_SCHEMA_VERSION,
             project: "p".into(),
@@ -769,6 +779,7 @@ mod tests {
         v.l2_tier = Some(L2Tier::Uncertified);
         v.backends = vec![
             BackendSummary {
+                cache_hit: false,
                 backend_id: "declarative:a".into(),
                 regime: Regime::ExactStatic,
                 l2_tier: L2Tier::DeclarativeExact,
@@ -778,6 +789,7 @@ mod tests {
                 blind_spots: Vec::new(),
             },
             BackendSummary {
+                cache_hit: false,
                 backend_id: "wasm-a".into(),
                 regime: Regime::SoundyStatic,
                 l2_tier: L2Tier::Uncertified,

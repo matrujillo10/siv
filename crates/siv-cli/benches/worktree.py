@@ -104,6 +104,12 @@ def comparable(report):
     if report.get("status", "completed" if version == 2 else None) != "completed":
         raise RuntimeError("Expected a completed verification")
     comparable = {k: v for k, v in report.items() if k not in ("build", "status", "schema_version")}
+    comparable.pop("projection_skipped", None)
+    comparable["verdicts"] = [
+        dict(v, backends=[{k: x for k, x in b.items() if k != "cache_hit"}
+                          for b in v["backends"]])
+        for v in report["verdicts"]
+    ]
     # Evidence provenance varies by design between warm and uncached runs.
     if "l1" in comparable:
         comparable["l1"] = {k: v for k, v in report["l1"].items() if k != "cache_hit"}

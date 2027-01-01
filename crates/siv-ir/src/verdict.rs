@@ -249,6 +249,9 @@ impl BackendVerdict {
 /// the rule, under which regime, at which real L2 tier, and what each one evaluated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackendSummary {
+    /// The runner reused this backend's raw evidence before applying current policy.
+    #[serde(default)]
+    pub cache_hit: bool,
     pub backend_id: String,
     pub regime: Regime,
     pub l2_tier: L2Tier,
@@ -524,6 +527,9 @@ pub struct StaleException {
 /// Top-level Guarantee Report produced by `siv run` (ADR-010 / ADR-011).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GuaranteeReport {
+    /// All required evidence was available from a previous valid projection.
+    #[serde(default)]
+    pub projection_skipped: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<crate::profile::RunProfile>,
     #[serde(default = "default_report_schema_version")]

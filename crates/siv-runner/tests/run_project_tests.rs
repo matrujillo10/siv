@@ -87,6 +87,13 @@ fn golden_set_copy(tag: &str) -> PathBuf {
     dst.join("project")
 }
 
+fn clear_verification_provenance(report: &mut siv_ir::verdict::GuaranteeReport) {
+    report.projection_skipped = false;
+    for backend in report.verdicts.iter_mut().flat_map(|v| &mut v.backends) {
+        backend.cache_hit = false;
+    }
+}
+
 #[test]
 fn run_project_returns_the_guarantee_report_cold_and_warm() {
     let root = golden_set_copy("golden");
@@ -108,6 +115,9 @@ fn run_project_returns_the_guarantee_report_cold_and_warm() {
     let mut warm = run_project(&opts).unwrap();
     assert!(!cold.l1.cache_hit && !first.l1.cache_hit && warm.l1.cache_hit);
     warm.l1.cache_hit = false;
+    assert!(warm.projection_skipped);
+    assert!(warm.verdicts.iter().all(|v| v.backends[0].cache_hit));
+    clear_verification_provenance(&mut warm);
     assert_eq!(
         serde_json::to_value(&cold).unwrap(),
         serde_json::to_value(&first).unwrap()
@@ -1150,6 +1160,7 @@ fn per_file_profile_counts_only_changed_and_removed_scopes() {
     let fresh = run_project(&forced).unwrap();
     assert!(cached.l1.cache_hit && !fresh.l1.cache_hit);
     cached.l1.cache_hit = false;
+    clear_verification_provenance(&mut cached);
     assert_eq!(cached, fresh);
 
     // Removing the referenced scope invalidates a cached edge. There must
@@ -1181,6 +1192,7 @@ fn byte_fingerprints_follow_the_worktree_even_after_partial_staging() {
     let run = || {
         let mut report = siv_runner::run_project_profiled(&opts).unwrap();
         let profile = report.profile.take().unwrap();
+        clear_verification_provenance(&mut report);
         let stats = |pkg: &str| {
             let x = profile.extractors.iter().find(|e| e.name == pkg).unwrap();
             assert_eq!(x.git_fingerprints, 0);
@@ -1262,6 +1274,17 @@ fn assert_reuse(opts: &RunOptions, hits: usize, skipped: bool) -> siv_ir::verdic
             .filter(|r| r.cache_hit)
             .all(|r| r.sql_ms.is_empty())
     );
+    assert_eq!(result.projection_skipped, skipped);
+    assert_eq!(
+        result
+            .verdicts
+            .iter()
+            .flat_map(|v| &v.backends)
+            .filter(|b| b.cache_hit)
+            .count(),
+        hits
+    );
+    clear_verification_provenance(&mut result);
     result.l1.cache_hit = false;
     result
 }
