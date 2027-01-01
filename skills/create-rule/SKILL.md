@@ -29,6 +29,10 @@ evades a syntax check. Identify which facts distinguish them.
 
 ## 2. Build the package
 
+Leave baselining disabled unless the author explicitly wants to allow reviewed legacy violations.
+In that case add `allow baseline` alongside `summary` in the rule body. Removing permission
+later requires reviewing and removing any committed baseline for that rule.
+
 Extend the appropriate ruleset when possible. Preserve names, parameters,
 existing scenarios and unrelated files. For a new package, use the
 [controller imports example](assets/controller-imports) as a complete layout.

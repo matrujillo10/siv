@@ -33,6 +33,9 @@ pub struct EvaluationOptions {
     pub temp_dir: Option<PathBuf>,
     /// Search path for subprocesses of this verifier.
     pub path: Option<OsString>,
+    /// Governance's protected reference alone may be evaluated with legacy
+    /// unpermitted baseline files excluded. The candidate always validates them.
+    pub governance_reference: bool,
     pub allow_stale: bool,
     /// Collect witnesses for declarative failures after the verdict is decided.
     pub explain: bool,
@@ -48,6 +51,7 @@ impl EvaluationOptions {
             system_root: system_root.into(),
             temp_dir: None,
             path: None,
+            governance_reference: false,
             allow_stale: false,
             explain: false,
             l1: false,
@@ -352,6 +356,12 @@ pub fn compare_evaluations(
         .chain(candidate.baseline_state.files.keys())
         .collect();
     for rule in rules {
+        if let (Some(old), Some(current)) = (
+            base.baseline_state.files.get(rule),
+            candidate.baseline_state.files.get(rule),
+        ) {
+            current.check_frozen(old)?;
+        }
         report
             .baselines
             .insert(rule.clone(), compare_stored(&store, rule, None, false)?);

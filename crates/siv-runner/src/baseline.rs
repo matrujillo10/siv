@@ -257,6 +257,35 @@ impl BaselineFile {
         }
     }
 
+    /// A reviewed entry retains its original measurements. Removing an
+    /// entry is allowed. A newly recorded identity is governed separately.
+    pub(crate) fn check_frozen(&self, previous: &Self) -> Result<(), BaselineError> {
+        let old: BTreeMap<_, _> = previous
+            .entries
+            .iter()
+            .map(|item| {
+                (
+                    previous.canonical_fingerprint(item),
+                    item.extra.get("frozen"),
+                )
+            })
+            .collect();
+        for entry in &self.entries {
+            let id = self.canonical_fingerprint(entry);
+            if let Some(frozen) = old.get(&id)
+                && *frozen != entry.extra.get("frozen")
+            {
+                return Err(BaselineError::Invalid {
+                    path: format!("{BASELINE_DIR}/{}.json", self.rule),
+                    message: format!(
+                        "frozen evidence changed for {id}. Restore the recorded value or remove the entry"
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Parses and validates one baseline file (`schema_version` 1 or 2). `expected_rule` is the
     /// rule named by the file name.
     pub fn parse(text: &str, expected_rule: &str, path: &str) -> Result<Self, BaselineError> {
@@ -462,6 +491,10 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), BaselineError> {
 pub struct BaselineState {
     /// Rules the project evaluates (formal and opaque).
     pub active_rules: BTreeSet<String>,
+    /// Rule declarations with explicit author permission, independent of project selection.
+    pub eligible_rules: BTreeSet<String>,
+    /// Legacy files excluded from the protected reference's accepted debt.
+    pub ignored_reference_rules: BTreeSet<String>,
     /// Params hash of every active rule instance.
     pub params_hashes: BTreeMap<String, String>,
     /// The baseline files loaded at the start of the run.
@@ -472,11 +505,77 @@ pub struct BaselineState {
 }
 
 impl BaselineState {
+    /// Validate author permission before extraction. An unknown rule remains an orphan
+    /// (reported by `warnings`), never a source of waivers for a different rule.
+    pub(crate) fn check_permission(
+        &mut self,
+        env: &siv_lang::TypeEnv,
+        reference: bool,
+    ) -> Result<(), BaselineError> {
+        // A pre-upgrade protected branch cannot be amended retroactively. Its
+        // raw findings still constrain the candidate. Exclude unpermitted debt
+        // *before* collecting comparison evidence, so re-enabling a waiver in
+        // the candidate is subject to the normal baseline growth policy.
+        for (name, rule) in &env.rules {
+            if !rule.allow_baseline && self.files.contains_key(name) {
+                if reference {
+                    self.files.remove(name);
+                    self.ignored_reference_rules.insert(name.clone());
+                    continue;
+                }
+                return Err(BaselineError::Invalid {
+                    path: format!("{BASELINE_DIR}/{name}.json"),
+                    message: format!(
+                        "rule '{name}' does not declare `allow baseline`. Review and explicitly remove this baseline before running again"
+                    ),
+                });
+            }
+            if let Some(file) = self.files.get(name) {
+                let path = rule.baseline_limit.as_ref().map(|limit| limit.path());
+                for item in &file.entries {
+                    let valid = match (&path, item.extra.get("frozen")) {
+                        (Some(field), Some(values)) => values.as_object().is_some_and(|fields| {
+                            fields.len() == 1
+                                && values.get(field).is_some_and(serde_json::Value::is_i64)
+                        }),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if !valid {
+                        let need = path
+                            .as_ref()
+                            .map(|field| format!("one frozen integer for '{field}'"))
+                            .unwrap_or_else(|| "no frozen values".into());
+                        return Err(BaselineError::Invalid {
+                            path: format!("{BASELINE_DIR}/{name}.json"),
+                            message: format!(
+                                "entry {} requires {need}. Restore the matching evidence or remove the entry",
+                                item.fingerprint
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        self.eligible_rules = env
+            .rules
+            .values()
+            .filter(|r| r.allow_baseline)
+            .map(|r| r.name.clone())
+            .collect();
+        Ok(())
+    }
+
     /// Rules with a baseline file but no active rule, and rules whose header `params_hash`
     /// differs from the current rule parameters (entries still match by `(rule, tuple)`
     /// fingerprint). Reported on stderr and in `GuaranteeReport.baseline_warnings`.
     pub fn warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
+        for name in &self.ignored_reference_rules {
+            out.push(format!(
+                "ignored {BASELINE_DIR}/{name}.json because rule '{name}' lacks `allow baseline`"
+            ));
+        }
         for (rule, file) in &self.files {
             if !self.active_rules.contains(rule) {
                 out.push(format!(
@@ -580,28 +679,57 @@ pub fn apply_baselines(
             state.conclusive.insert(v.rule.clone());
         }
 
+        // The runner rejects revoked files at preflight. A manually assembled
+        // state must also never grant permission just by containing a file.
+        if !state.eligible_rules.contains(&v.rule) {
+            continue;
+        }
         let Some(file) = state.files.get(&v.rule) else {
             continue;
         };
-        let recorded: HashSet<String> = file
+        let recorded: BTreeMap<_, _> = file
             .entries
             .iter()
-            .map(|e| file.canonical_fingerprint(e))
+            .map(|e| (file.canonical_fingerprint(e), e))
             .collect();
-
+        for finding in &mut v.findings {
+            if let Some(reading) = &mut finding.evidence.baseline {
+                reading.frozen = recorded
+                    .get(&finding.fingerprint)
+                    .and_then(|item| item.extra.get("frozen"))
+                    .and_then(|values| values.get(&reading.field))
+                    .and_then(serde_json::Value::as_i64);
+                if let Some(limit) = reading.frozen {
+                    finding.message.push_str(&format!(
+                        " ({} = {}, frozen limit = {})",
+                        reading.field, reading.current, limit
+                    ));
+                }
+            }
+        }
+        let accepted = |f: &Finding| {
+            let Some(item) = recorded.get(&f.fingerprint) else {
+                return false;
+            };
+            match (&f.evidence.baseline, item.extra.get("frozen")) {
+                (None, None) => true,
+                (Some(current), Some(frozen)) => frozen
+                    .get(&current.field)
+                    .and_then(serde_json::Value::as_i64)
+                    .is_some_and(|limit| current.current <= limit),
+                _ => false,
+            }
+        };
         let (baselined, new): (Vec<Finding>, Vec<Finding>) = std::mem::take(&mut v.findings)
             .into_iter()
-            .partition(|f| recorded.contains(f.fingerprint.as_str()));
+            .partition(|f| accepted(f));
         v.findings = new;
         v.baselined_findings = baselined;
 
         if v.status == VerdictStatus::Fail {
             let blocking_fail = items.iter().any(|b| {
                 b.status == VerdictStatus::Fail
-                    && (b.findings.is_empty()
-                        || b.findings
-                            .iter()
-                            .any(|f| !recorded.contains(f.fingerprint.as_str())))
+                    && (b.findings.is_empty() || b.findings.iter().any(|f| !accepted(f)))
             });
             if !blocking_fail && !v.baselined_findings.is_empty() {
                 if items.iter().any(|b| b.status == VerdictStatus::Error) {
@@ -733,6 +861,13 @@ pub fn describe_entry(e: &BaselineEntry) -> String {
 }
 
 fn new_entry(f: &Finding) -> BaselineEntry {
+    let mut extra = BTreeMap::new();
+    if let Some(reading) = &f.evidence.baseline {
+        extra.insert(
+            "frozen".into(),
+            serde_json::json!({(reading.field.as_str()):reading.current}),
+        );
+    }
     BaselineEntry {
         fingerprint: f.fingerprint.clone(),
         tuple: violation_ids(f),
@@ -743,7 +878,7 @@ fn new_entry(f: &Finding) -> BaselineEntry {
                 format!("{}:{}", f.source_file, f.line)
             }
         }),
-        extra: BTreeMap::new(),
+        extra,
     }
 }
 
@@ -786,6 +921,15 @@ pub fn plan_baseline(
             ));
             continue;
         }
+        if !state.eligible_rules.contains(&rule) {
+            if rule_filter.is_some() || existing.is_some() {
+                refused.push((
+                    rule,
+                    "the rule author has not declared `allow baseline`".into(),
+                ));
+            }
+            continue;
+        }
         let verdict = report.verdicts.iter().find(|v| v.rule == rule);
         if !state.conclusive.contains(&rule) || verdict.is_none() {
             let freezing = matches!(command, BaselineCommand::Freeze { .. });
@@ -806,9 +950,12 @@ pub fn plan_baseline(
             .get(&rule)
             .expect("active rule has a params hash");
 
+        // A violation above its ceiling is still present. Retain the
+        // original entry on prune, and never re-freeze it with --allow-grow.
         let kept_fps: HashSet<&str> = verdict
             .baselined_findings
             .iter()
+            .chain(&verdict.findings)
             .map(|f| f.fingerprint.as_str())
             .collect();
         let mut kept = Vec::new();
@@ -830,7 +977,7 @@ pub fn plan_baseline(
 
         let mut added = Vec::new();
         if matches!(command, BaselineCommand::Freeze { .. }) {
-            let mut seen = HashSet::new();
+            let mut seen: HashSet<_> = kept.iter().map(|e| e.fingerprint.as_str()).collect();
             for f in &verdict.findings {
                 if seen.insert(f.fingerprint.as_str()) {
                     added.push(new_entry(f));
@@ -1241,6 +1388,7 @@ pub fn check_against(
             )));
         }
         let old = BaselineFile::parse(&shown.stdout_lossy(), rule, &format!("{git_ref}:{rel}"))?;
+        file.check_frozen(&old)?;
         let old_fps: HashSet<String> = old
             .entries
             .iter()
@@ -1527,11 +1675,29 @@ mod tests {
             .collect();
         let mut state = BaselineState::default();
         state.active_rules.insert(rule.into());
+        state.eligible_rules.insert(rule.into());
         state.params_hashes.insert(rule.into(), ph.clone());
         state
             .files
             .insert(rule.into(), BaselineFile::new(rule, &ph, entries));
         state
+    }
+
+    #[test]
+    fn baseline_matching_cannot_bypass_author_permission_in_a_manual_state() {
+        let mut state = state_with("r", &["a"]);
+        state.eligible_rules.clear();
+        let backends = vec![backend(
+            "decl",
+            "r",
+            VerdictStatus::Fail,
+            vec![stamped("r", "a")],
+        )];
+        let mut verdicts = vec![consolidate("r", &backends)];
+        apply_baselines(&mut verdicts, &backends, &mut state, true, &[]);
+        assert_eq!(verdicts[0].status, VerdictStatus::Fail);
+        assert_eq!(verdicts[0].findings.len(), 1);
+        assert!(verdicts[0].baselined_findings.is_empty());
     }
 
     #[test]
@@ -1923,6 +2089,7 @@ mod tests {
         // is FAIL, `resolved` is stale, and warnings report both legacy schema_version 1 and params_hash.
         let mut state = BaselineState::default();
         state.active_rules.insert("r".into());
+        state.eligible_rules.insert("r".into());
         state.params_hashes.insert("r".into(), new_ph.clone());
         state.files.insert("r".into(), parsed.clone());
 
@@ -2085,6 +2252,7 @@ mod tests {
         // Migrate with `prune`: preserves `kept`, its `source_hint`, AND all extra metadata.
         let mut state = BaselineState::default();
         state.active_rules.insert("r".into());
+        state.eligible_rules.insert("r".into());
         state.params_hashes.insert("r".into(), ph.clone());
         state.files.insert("r".into(), parsed);
         let backends = vec![backend(

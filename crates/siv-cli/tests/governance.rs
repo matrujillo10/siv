@@ -102,6 +102,7 @@ impl Repo {
             &format!("pkg/{rule}.siv"),
             &format!(
                 r#"rule app.{rule} on M {{
+            allow baseline
             summary "check name" docs "./rule.md"
             invariant {{ for t: T assert t.name {op} "{value}" }}
         }}"#
@@ -647,6 +648,68 @@ fn newly_accepted_debt_is_governed_even_when_the_rule_does_not_change() {
     assert_eq!(v["requests"].as_array().unwrap().len(), 1, "{v}");
     assert_eq!(v["requests"][0]["operation"], "baselines");
     assert_eq!(v["requests"][0]["evidence"]["accepted"]["count"], 1);
+}
+
+#[test]
+fn governed_legacy_baseline_can_be_removed_but_reauthorization_is_reviewed() {
+    let r = extracted_project("legacy-debt");
+    r.file(
+        "siv/governance.siv",
+        r#"governance p { ruleset "security" { baselines deny } }"#,
+    );
+    r.cli(&["baseline", "freeze", "--rule", "app.first"], 0);
+    let path = r.0.join("siv/baselines/app.first.json");
+    let legacy = fs::read_to_string(&path).unwrap();
+    let permitted = fs::read_to_string(r.0.join("pkg/first.siv")).unwrap();
+    r.file("pkg/first.siv", &permitted.replace("allow baseline", ""));
+    r.commit();
+
+    // Permission cannot be inferred from the presence of a committed file.
+    r.cli(&["run"], 3);
+    let broken = r.evaluate();
+    assert_eq!(broken["complete"], false, "{broken}");
+    assert!(
+        broken.to_string().contains("candidate execution"),
+        "{broken}"
+    );
+
+    // Removing the stale file makes ordinary validation actionable again.
+    fs::remove_file(&path).unwrap();
+    let repair = r.evaluate();
+    let warns = |doc: &serde_json::Value| {
+        doc["diagnostics"].as_array().unwrap().iter().any(|d| {
+            d.as_str().is_some_and(|s| {
+                s.contains("reference: ignored siv/baselines/app.first.json")
+                    && s.contains("allow baseline")
+            })
+        })
+    };
+    assert!(warns(&repair), "{repair}");
+    assert_eq!(repair["complete"], true, "{repair}");
+    assert_eq!(repair["validation_exit_code"], 1, "{repair}");
+    assert!(
+        repair["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["operation"] != "baselines")
+    );
+
+    // Restoring the permission activates previously unauthorized debt.
+    r.file("pkg/first.siv", &permitted);
+    fs::write(path, legacy).unwrap();
+    let report = r.evaluate();
+    assert!(warns(&report), "{report}");
+    assert_eq!(report["complete"], true, "{report}");
+    assert_eq!(report["status"], "DENIED", "{report}");
+    assert!(
+        report["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["operation"] == "baselines" && v["evidence"]["accepted"]["count"] == 1),
+        "{report}"
+    );
 }
 
 #[test]

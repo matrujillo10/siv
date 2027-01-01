@@ -207,6 +207,10 @@ pub(crate) fn run_loaded_project(
         }
     }
 
+    baseline_state
+        .check_permission(&project.type_env, comparable && opts.governance_reference)
+        .map_err(RunProjectError::loading_error)?;
+
     // Reject ambiguous extractor aliases that map to the same Fact Store identity (`package.name`)
     // before opening or mutating `.siv/cache/facts.db` (ADR-012 amendment 10).
     project

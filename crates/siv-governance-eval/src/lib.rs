@@ -210,6 +210,7 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
     ));
     let mut comparison = RunComparison::default();
     let mut run_a = EvaluationOptions::new(&base.root, system);
+    run_a.governance_reference = true;
     run_a.path = opts.reference_path.clone();
     run_a.temp_dir = Some(temp.clone());
     let mut run_b = EvaluationOptions::new(&candidate.root, system);
@@ -219,6 +220,16 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
     run_b.explain = opts.explain;
     run_b.l1 = report.validation_options.l1;
     let reference = evaluate_project(base, &run_a);
+    if let Ok(run) = &reference {
+        // Retain the protected side’s baseline decisions even on a repair
+        // with no approval request. These warnings do not invalidate evidence.
+        report.diagnostics.extend(
+            run.report
+                .baseline_warnings
+                .iter()
+                .map(|w| format!("reference: {w}")),
+        );
+    }
     let proposed_run = evaluate_project(candidate, &run_b);
     match (&reference, &proposed_run) {
         (Ok(a), Ok(b)) => match compare_evaluations(a, b) {

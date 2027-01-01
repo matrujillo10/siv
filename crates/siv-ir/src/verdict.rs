@@ -230,6 +230,8 @@ pub struct QuantifierMatch {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FindingEvidence {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<BaselineReading>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comparison: Option<ObservedComparison>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cycles: Vec<CycleWitness>,
@@ -242,11 +244,21 @@ pub struct FindingEvidence {
 
 impl FindingEvidence {
     pub fn is_empty(&self) -> bool {
-        self.comparison.is_none()
+        self.baseline.is_none()
+            && self.comparison.is_none()
             && self.cycles.is_empty()
             && self.quantifiers.is_empty()
             && self.incomplete.is_none()
     }
+}
+
+/// Observed during evaluation. Only the policy step supplies a prior limit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaselineReading {
+    pub field: String,
+    pub current: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen: Option<i64>,
 }
 
 /// Actionable violation finding emitted by a Back-end.

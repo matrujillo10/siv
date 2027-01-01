@@ -5,6 +5,7 @@ rule arch.forbidden_external_imports(
   forbidden_3: String = "",
   forbidden_4: String = ""
 ) on CodeGraph {
+  allow baseline
   summary "Modules of a layer must not import the forbidden external packages"
   docs "./docs/forbidden_external_imports.md"
 

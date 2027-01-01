@@ -1,4 +1,5 @@
 rule arch.no_import_cycles on CodeGraph {
+  allow baseline
   summary "Modules must not import each other in a cycle"
   docs "./docs/no_import_cycles.md"
 

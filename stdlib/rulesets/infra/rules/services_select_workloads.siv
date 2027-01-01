@@ -1,4 +1,5 @@
 rule infra.services_select_workloads on Infra {
+  allow baseline
   summary "Every Service with a selector must select at least one workload"
   docs "./docs/services_select_workloads.md"
 

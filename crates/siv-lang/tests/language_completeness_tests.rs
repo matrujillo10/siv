@@ -1076,3 +1076,28 @@ fn exception_guards_still_reject_arguments_no_target_type_fits() {
     .to_string();
     assert_has(&err, &["only_c", "expects 'M.C'"]);
 }
+
+#[test]
+fn allow_baseline_is_optional_rule_author_metadata() {
+    let src = r#"
+        metamodel M { entity T { n: Int } }
+        rule ordinary on M { summary "s" docs "d" invariant { for x: T assert x.n > 0 } }
+        prohibition rule ban on M { allow baseline summary "s" docs "d" invariant { for x: T } }
+        opaque rule external on M { summary "s" docs "d" reason "r" allow baseline }
+    "#;
+    let file = parse_file("policy.siv", src).unwrap();
+    let env = typecheck_files(&[file]).unwrap();
+    assert!(!env.rules["ordinary"].allow_baseline);
+    assert!(env.rules["ban"].allow_baseline);
+    assert!(env.rules["external"].allow_baseline);
+    for duplicate in [
+        src.replacen("allow baseline", "allow baseline allow baseline", 1),
+        src.replace("allow baseline }", "allow baseline allow baseline }"),
+    ] {
+        let err = parse_file("duplicate.siv", &duplicate)
+            .unwrap_err()
+            .to_string();
+        assert_has(&err, &["duplicate 'allow baseline'"]);
+    }
+    assert!(parse_file("consumer.siv", "ruleset p { use ordinary allow baseline }").is_err());
+}

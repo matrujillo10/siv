@@ -243,6 +243,20 @@ pub(super) fn check_rule(
         }
     }
 
+    if let Some(limit) = &rule.baseline_limit {
+        let field = for_vars
+            .iter()
+            .find(|binding| binding.var.name == limit.variable)
+            .and_then(|binding| env.entity_fields.get(&binding.ty))
+            .and_then(|fields| fields.get(&limit.field));
+        if !field.is_some_and(|f| !f.optional && f.ty == Ty::Prim(PrimType::Int)) {
+            errors.push(LangError::Type {
+                span: rule.span.clone(),
+                message: format!("baseline condition `{}` requires a non-optional Int field of a top-level `for` variable",limit.path()),
+            });
+        }
+    }
+
     let when = match &rule.invariant.when {
         Some(when_expr) => match resolver.expr(&scope, when_expr) {
             Ok(t) if t.ty == Ty::Prim(PrimType::Bool) => Some(t.into_formula()),
