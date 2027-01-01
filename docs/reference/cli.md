@@ -201,7 +201,7 @@ For a predicate, `where` identifies an existing filtered binding. Its expression
 | 2 | Missing evidence, unclassified entities under a blocking policy or invalid command usage | Read the diagnostic and check inputs and arguments. |
 | 3 | Technical error | Inspect syntax, extractor failures, timeouts and solver availability. |
 
-SIV includes every active declarative rule when checking consistency. When deciding whether other rules imply a rule, SIV excludes rules that allow baselines from the premises. See [baseline permissions](../spec/siv-language.md#permission-to-record-existing-violations).
+SIV checks global satisfiability across all active declarative rules. Baseline eligibility leaves type and bound-class occupancy and unguarded tuple checks unchanged. When a rule that allows baselines blocks another rule’s explicit `when` guard, SIV rechecks the guard without that premise. The rule being checked keeps its own obligation. A contradiction still blocks the run. When deciding whether other rules imply a rule, SIV excludes rules that allow baselines from the premises. See [baseline permissions](../spec/siv-language.md#permission-to-record-existing-violations).
 
 An inconclusive redundancy check warns by default. In `check --strict` it is a technical error (exit 3). A proven redundancy alone blocks strict verification with exit 1. An inconclusive consistency check always returns 3.
 
