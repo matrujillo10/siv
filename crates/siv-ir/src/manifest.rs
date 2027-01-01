@@ -193,6 +193,9 @@ pub struct RuntimeManifest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IngestConfig {
+    /// Declared relation endpoints supplied by other producers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_types: Vec<String>,
     /// Relative to the project root.
     pub schema: String,
 }

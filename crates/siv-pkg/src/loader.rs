@@ -566,7 +566,10 @@ fn collect_ingest_schemas(
     let mut schemas = BTreeMap::new();
     for (id, config) in &runtime.ingest {
         let file = contain_within_dir(root, &config.schema)?;
-        schemas.insert(id.clone(), read_fact_schema(&file)?);
+        schemas.insert(
+            id.clone(),
+            read_fact_schema(&file, &config.reference_types)?,
+        );
     }
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
