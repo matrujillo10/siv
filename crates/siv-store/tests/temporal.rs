@@ -1,5 +1,9 @@
 use siv_store::TemporalSnapshot;
-use std::{fs, path::PathBuf, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 struct Repo(PathBuf);
 impl Drop for Repo {
@@ -329,7 +333,7 @@ fn staged_honors_only_the_calling_worktrees_alternate_index() {
     repo.git(&["worktree", "add", "--quiet", "--detach", "second", "HEAD"]);
     let original = fs::read(repo.0.join(".git/index")).unwrap();
 
-    let child = |root: &std::path::Path, path: &std::path::Path, expected: &str| {
+    let child = |cwd: &Path, root: &Path, path: &Path, expected: &str, env: &[(&str, &str)]| {
         let mut cmd = Command::new(std::env::current_exe().unwrap());
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().starts_with("GIT_") {
@@ -337,7 +341,8 @@ fn staged_honors_only_the_calling_worktrees_alternate_index() {
             }
         }
         let output = cmd
-            .current_dir(&repo.0)
+            .current_dir(cwd)
+            .envs(env.iter().copied())
             .arg("staged_honors_only_the_calling_worktrees_alternate_index")
             .env("SIV_SNAPSHOT_TEST_PROJECT", root)
             .env("SIV_SNAPSHOT_TEST_EXPECTED", expected)
@@ -350,14 +355,55 @@ fn staged_honors_only_the_calling_worktrees_alternate_index() {
             String::from_utf8_lossy(&output.stdout)
         );
     };
-    child(&repo.project(), &index, "partial");
+    let project = repo.project();
+    let linked = repo.0.join("second/module");
+    child(&repo.0, &project, &index, "partial", &[]);
     child(
-        &repo.project(),
+        &repo.0,
+        &project,
         index.strip_prefix(&repo.0).unwrap(),
         "partial",
+        &[],
     );
-    child(&repo.0.join("second/module"), &index, "common");
-    child(&repo.project(), &repo.0.join(".git/missing"), "missing");
+    child(&repo.0, &linked, &index, "common", &[]);
+    child(
+        &repo.0,
+        &project,
+        &repo.0.join(".git/missing"),
+        "missing",
+        &[],
+    );
+
+    // A stale index in the caller's directory must not mask a partial
+    // commit. Git resolves relative names from the discovered worktree.
+    let name = Path::new("other-index");
+    fs::write(repo.0.join(name), &alternate).unwrap();
+    fs::write(project.join(name), &original).unwrap();
+    child(&project, &project, name, "partial", &[]);
+    child(&project, &project, &index, "partial", &[]);
+    // An explicit GIT_DIR changes how Git resolves a relative index.
+    child(
+        &project,
+        &project,
+        name,
+        "normal",
+        &[("GIT_DIR", "../.git")],
+    );
+    child(
+        &project,
+        &project,
+        name,
+        "partial",
+        &[("GIT_DIR", "../.git"), ("GIT_WORK_TREE", "..")],
+    );
+
+    // A linked worktree shares objects but has its own index. The hook's
+    // alternate must not leak to another worktree or an unrelated project.
+    fs::write(repo.0.join("second").join(name), &original).unwrap();
+    child(&linked, &linked, name, "normal", &[]);
+    child(&project, &linked, name, "common", &[]);
+    let other = Repo::new("hook-other");
+    child(&project, &other.project(), name, "common", &[]);
     assert_eq!(fs::read(index).unwrap(), alternate);
     assert_eq!(fs::read(repo.0.join(".git/index")).unwrap(), original);
 }
