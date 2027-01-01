@@ -409,7 +409,7 @@ fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict) 
             out,
             "    - {}: {} (docs: {})",
             finding_location(f),
-            f.message,
+            super::finding_message(f),
             v.docs
         );
     }
@@ -418,7 +418,7 @@ fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict) 
             out,
             "    ~ baselined: {}: {}",
             finding_location(f),
-            f.message
+            super::finding_message(f)
         );
     }
     if !v.stale_baseline_entries.is_empty() {

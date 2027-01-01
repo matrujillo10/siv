@@ -200,6 +200,32 @@ pub struct ObservedComparison {
     pub expected: bool,
 }
 
+/// Every satisfying existential binding or failing universal binding. Keep
+/// nested results with the parent that made them relevant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuantifierEvidence {
+    pub variable: String,
+    pub entity_type: String,
+    pub quantifier: QuantifierKind,
+    pub matches: Vec<QuantifierMatch>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuantifierKind {
+    Exists,
+    Forall,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuantifierMatch {
+    pub entity_id: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub values: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nested: Vec<QuantifierEvidence>,
+}
+
 /// Display evidence. The fingerprint is based solely on the rule and tuple.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FindingEvidence {
@@ -207,11 +233,19 @@ pub struct FindingEvidence {
     pub comparison: Option<ObservedComparison>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cycles: Vec<CycleWitness>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quantifiers: Vec<QuantifierEvidence>,
+    /// A conclusive result may have an incomplete enumeration of witnesses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<String>,
 }
 
 impl FindingEvidence {
     pub fn is_empty(&self) -> bool {
-        self.comparison.is_none() && self.cycles.is_empty()
+        self.comparison.is_none()
+            && self.cycles.is_empty()
+            && self.quantifiers.is_empty()
+            && self.incomplete.is_none()
     }
 }
 

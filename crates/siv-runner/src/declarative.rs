@@ -10,6 +10,7 @@ use siv_solver::merger::{MergedModel, MergedRule};
 use std::collections::{BTreeMap, HashMap};
 
 mod deferred;
+mod explain;
 mod graph;
 
 /// `Finding::entity_id` of a violation of a rule without top-level `for` variables (a global
@@ -192,7 +193,7 @@ pub fn eval_declarative_rule(
     summary: &str,
 ) -> Result<BackendVerdict> {
     let evaluation =
-        eval_declarative_evidence(conn, model, rule, summary, &mut Default::default())?;
+        eval_declarative_evidence(conn, model, rule, summary, &mut Default::default(), false)?;
     Ok(apply_scope_exceptions(evaluation))
 }
 
@@ -241,14 +242,30 @@ pub(crate) fn eval_declarative_evidence(
     rule: &MergedRule,
     summary: &str,
     timing: &mut crate::profile::Breakdown,
+    explain: bool,
 ) -> Result<DeclarativeEvaluation> {
     register_checked_arithmetic(conn)?;
     let mut ctx = SqlCtx::new(model, "", "");
 
+    let mut evaluation = decide(conn, &mut ctx, rule, summary, timing)?;
+    if explain && !evaluation.raw.findings.is_empty() {
+        explain::append(conn, &mut ctx, rule, &mut evaluation.raw.findings);
+        timing.mark("explain");
+    }
+    Ok(evaluation)
+}
+
+fn decide(
+    conn: &Connection,
+    ctx: &mut SqlCtx<'_>,
+    rule: &MergedRule,
+    summary: &str,
+    timing: &mut crate::profile::Breakdown,
+) -> Result<DeclarativeEvaluation> {
     // Keep the normal short-circuit queries. Only an arithmetic error
     // triggers a retry, on the same snapshot and prepared graph tables.
     // Never mix partial findings or exception matches from two attempts.
-    let detail = match query_rule(conn, &mut ctx, rule, summary, timing, true) {
+    let detail = match query_rule(conn, ctx, rule, summary, timing, true) {
         Err(RunnerError::Sqlite(e)) => match overflow_detail(&e) {
             Some(detail) => detail,
             None => return Err(e.into()),
@@ -257,7 +274,7 @@ pub(crate) fn eval_declarative_evidence(
     };
     deferred::register(conn)?;
     ctx.deferred = true;
-    match query_rule(conn, &mut ctx, rule, summary, timing, false) {
+    match query_rule(conn, ctx, rule, summary, timing, false) {
         Err(RunnerError::Sqlite(e)) if overflow_detail(&e).is_some() => Ok(DeclarativeEvaluation {
             raw: overflow_verdict(rule, &detail),
             matched: Vec::new(),

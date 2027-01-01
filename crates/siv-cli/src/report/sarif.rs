@@ -456,7 +456,11 @@ fn finding_result(
     let mut r = SarifResult::builder()
         .rule_id(v.rule.clone())
         .level(ResultLevel::Error)
-        .message(Message::builder().text(f.message.clone()).build())
+        .message(
+            Message::builder()
+                .text(super::finding_message(f).into_owned())
+                .build(),
+        )
         .locations(vec![location(&f.source_file, f.line, &f.entity_id, root)])
         .build();
     r.rule_index = index_of.get(v.rule.as_str()).copied();

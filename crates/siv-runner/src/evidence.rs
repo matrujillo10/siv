@@ -34,6 +34,8 @@ pub struct EvaluationOptions {
     /// Search path for subprocesses of this verifier.
     pub path: Option<OsString>,
     pub allow_stale: bool,
+    /// Collect witnesses for declarative failures after the verdict is decided.
+    pub explain: bool,
     pub l1: bool,
 }
 
@@ -45,6 +47,7 @@ impl EvaluationOptions {
             temp_dir: None,
             path: None,
             allow_stale: false,
+            explain: false,
             l1: false,
         }
     }

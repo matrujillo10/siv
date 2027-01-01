@@ -49,6 +49,8 @@ pub struct RunOptions {
     /// Do not fail a rule because its baseline has stale entries (ADR-013). The entries are
     /// still listed in the report.
     pub allow_stale: bool,
+    /// Collect witnesses for declarative failures after the verdict is decided.
+    pub explain: bool,
     /// Also run the L1 consistency analysis of the project (Z3, ADR-008) and report its status.
     /// When `false` the report's L1 status is an explicit `not_run`.
     pub l1: bool,
@@ -61,6 +63,7 @@ impl RunOptions {
             no_cache: false,
             invalidate_cache: false,
             allow_stale: false,
+            explain: false,
             l1: false,
         }
     }
@@ -153,6 +156,7 @@ fn run_project_inner(
 
     let mut evaluation = EvaluationOptions::new(project_root, project_root);
     evaluation.allow_stale = opts.allow_stale;
+    evaluation.explain = opts.explain;
     evaluation.l1 = opts.l1;
     let (mut report, baseline, _, _) = run_loaded_project(
         &project,
@@ -480,6 +484,7 @@ pub(crate) fn run_loaded_project(
             rule,
             &meta.summary,
             &mut timer.sql,
+            opts.explain,
         )
         .map_err(RunProjectError::error)?;
         timer.backends.push(start.elapsed());
