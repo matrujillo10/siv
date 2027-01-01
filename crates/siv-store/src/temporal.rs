@@ -375,18 +375,30 @@ fn copy_index(repo: &Path, destination: &Path) -> io::Result<()> {
     let mut index = git_dir.join("index");
     if let Some(hook_index) = std::env::var_os("GIT_INDEX_FILE") {
         let cwd = std::env::current_dir()?;
-        let mut caller = command(&cwd);
-        for key in ["GIT_DIR", "GIT_WORK_TREE"] {
-            if let Some(value) = std::env::var_os(key) {
-                caller.env(key, value);
+        let caller = || {
+            let mut cmd = command(&cwd);
+            for key in ["GIT_DIR", "GIT_WORK_TREE"] {
+                if let Some(value) = std::env::var_os(key) {
+                    cmd.env(key, value);
+                }
             }
-        }
-        let owner = caller.args(["rev-parse", "--absolute-git-dir"]).output()?;
+            cmd
+        };
+        let owner = caller()
+            .args(["rev-parse", "--absolute-git-dir"])
+            .output()?;
         if owner.status.success() {
             let owner = git_path(owner.stdout)?;
             if owner.canonicalize()? == git_dir.canonicalize()? {
-                // Resolve relative hook paths before changing directory to the repo.
-                index = cwd.join(hook_index);
+                // Normal discovery resolves a relative index at the worktree
+                // root. An explicit GIT_DIR can change that base, so ask Git
+                // in the caller's context rather than joining either directory.
+                index = git_path(checked(caller().env("GIT_INDEX_FILE", hook_index).args([
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-path",
+                    "index",
+                ]))?)?;
             }
         } else if cwd.starts_with(repo) {
             return Err(Error::other(
