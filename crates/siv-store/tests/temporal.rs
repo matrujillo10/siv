@@ -443,6 +443,110 @@ fn symlinks_survive_even_when_global_git_settings_disable_them() {
     );
 }
 
+#[test]
+fn local_inputs_use_checkout_eol_and_ident_while_staged_inputs_stay_raw() {
+    let repo = Repo::new("local-eol");
+    repo.file("module/.gitattributes", "*.txt text eol=crlf ident\n");
+    repo.file("module/deep/file.txt", "a\n$Id$\n");
+    repo.file("module/auto", "b\n");
+    repo.commit();
+    repo.git(&["config", "core.autocrlf", "true"]);
+    for name in ["deep/file.txt", "auto"] {
+        fs::remove_file(repo.project().join(name)).unwrap();
+    }
+    let checkout = Command::new("git")
+        .current_dir(&repo.0)
+        .args(["checkout-index", "--all"])
+        .output()
+        .unwrap();
+    assert!(checkout.status.success());
+    let filename = "deep/file.txt";
+    let clean = fs::read(repo.project().join(filename)).unwrap();
+    assert!(clean.starts_with(b"a\r\n$Id: "));
+    let local = TemporalSnapshot::prepare(&repo.project(), "HEAD", false).unwrap();
+    assert_eq!(fs::read(local.previous().join(filename)).unwrap(), clean);
+    for side in [local.candidate(), local.previous()] {
+        assert_eq!(fs::read(side.join("auto")).unwrap(), b"b\r\n");
+    }
+    let staged = TemporalSnapshot::prepare(&repo.project(), "HEAD", true).unwrap();
+    for side in [staged.candidate(), staged.previous()] {
+        assert_eq!(fs::read(side.join(filename)).unwrap(), b"a\n$Id$\n");
+        assert_eq!(fs::read(side.join("auto")).unwrap(), b"b\n");
+    }
+    repo.file("module/deep/file.txt", "changed locally\n");
+    assert_eq!(
+        fs::read(local.candidate().join(filename)).unwrap(),
+        b"changed locally\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn nested_filters_are_never_launched_and_only_selected_inputs_block() {
+    if let Some(project) = std::env::var_os("SIV_SNAPSHOT_ATTRIBUTE_TEST") {
+        let project = PathBuf::from(project);
+        let local = TemporalSnapshot::prepare(&project, "HEAD", false).unwrap();
+        let file = "deep/data.bin";
+        let base = local.previous().join(file);
+        let current = local.candidate().join(file);
+        local
+            .validate_inputs(
+                &[project.join("a file")],
+                &[local.previous().join("a file")],
+            )
+            .unwrap();
+        let err = local
+            .validate_inputs(&[], std::slice::from_ref(&base))
+            .unwrap_err();
+        assert!(err.to_string().contains("filter"), "{err}");
+        // Only the old tree names the external filter.
+        local
+            .validate_inputs(std::slice::from_ref(&current), &[])
+            .unwrap();
+        let encoded = project.join("deep/encoded.txt");
+        let err = local.validate_inputs(&[encoded], &[]).unwrap_err();
+        assert!(err.to_string().contains("working-tree-encoding"), "{err}");
+        assert_eq!(fs::read(&base).unwrap(), b"blob");
+        let staged = TemporalSnapshot::prepare(&project, "HEAD", true).unwrap();
+        staged
+            .validate_inputs(
+                &[staged.candidate().join(file)],
+                &[staged.previous().join(file)],
+            )
+            .unwrap();
+        return;
+    }
+    let repo = Repo::new("filters");
+    repo.file("module/deep/data.bin", "blob");
+    repo.file("module/deep/.gitattributes", "*.bin filter=test\n");
+    repo.commit();
+    repo.file("module/deep/encoded.txt", "new");
+    repo.file(
+        "module/deep/.gitattributes",
+        "*.txt working-tree-encoding=UTF-16LE\n",
+    );
+    let marker = repo.0.join("ran");
+    repo.file(
+        "home/.gitconfig",
+        &format!(
+            "[filter \"test\"]\nsmudge = touch '{}' && cat\n",
+            marker.display()
+        ),
+    );
+    let output = Command::new(std::env::current_exe().unwrap())
+        .arg("nested_filters_are_never_launched_and_only_selected_inputs_block")
+        .env("SIV_SNAPSHOT_ATTRIBUTE_TEST", repo.project())
+        .env("HOME", repo.0.join("home"))
+        .output()
+        .unwrap();
+    assert!(!marker.exists(), "a configured filter ran during checkout");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
 use serde_json::{Value, json};
 use siv_ir::{
     fact::FactRecord,
