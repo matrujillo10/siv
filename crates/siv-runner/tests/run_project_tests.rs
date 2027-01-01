@@ -1343,11 +1343,11 @@ fn manually_changed_locations_and_damaged_raw_facts_cannot_hit_a_valid_receipt()
     assert_eq!(cold, assert_reuse(&opts, 4, true));
     let db = rusqlite::Connection::open(siv_store::FactStore::default_db_path(&root)).unwrap();
     for sql in [
-        "UPDATE raw_entities SET line=line+1",
-        "UPDATE raw_relations SET source_file=source_file||'.moved'",
+        "UPDATE raw_entities SET line=line+1 WHERE fact_type='topology.Deployment'",
+        "UPDATE raw_relations SET source_file=source_file||'.moved' WHERE extractor_id='topology-json-extractor'",
     ] {
         assert!(db.execute(sql, []).unwrap() > 0);
-        assert_reuse(&opts, 0, false);
+        assert_reuse(&opts, 3, false);
         assert_reuse(&opts, 4, true);
     }
     assert!(
@@ -1382,4 +1382,60 @@ fn changing_only_a_rule_parameter_requires_its_own_evaluation() {
     assert_eq!(changed, assert_reuse(&opts, 4, true));
     opts.no_cache = true;
     assert_eq!(changed, assert_reuse(&opts, 0, false));
+}
+
+#[test]
+fn a_subset_and_a_chained_relation_invalidate_only_their_consumers() {
+    let root = golden_set_copy("reuse_chain");
+    let mm = root.join("../packages/timeout-chain/metamodel.siv");
+    fs::write(&mm, fs::read_to_string(&mm).unwrap().replace(
+        "relation Gateway.fronts(Worker)",
+        "subset Scheduled of Worker\n  relation Gateway.calls(Worker)\n  relation Gateway.routes(Worker)\n  relation Gateway.fronts(Worker)"
+    )).unwrap();
+    let binder = root.join("services/billing/siv.binder.siv");
+    fs::write(&binder, fs::read_to_string(&binder).unwrap()
+        .replace("as ServiceBoundary.Worker","as ServiceBoundary.Scheduled")
+        .replace("as ServiceBoundary.Gateway.fronts",
+            "as ServiceBoundary.Gateway.calls\n  bind relation ServiceBoundary.Gateway.routes as ServiceBoundary.Gateway.fronts\n  bind relation ServiceBoundary.Gateway.calls as ServiceBoundary.Gateway.routes")
+    ).unwrap();
+
+    let mut opts = RunOptions::new(&root);
+    let cold = assert_reuse(&opts, 0, false);
+    assert_eq!(cold, assert_reuse(&opts, 4, true));
+    let worker = root.join("topology/worker.json");
+    let original = fs::read_to_string(&worker).unwrap();
+    // Changing an input byte but no facts is an extraction miss and an SQL hit.
+    fs::write(&worker, format!("{original}\n")).unwrap();
+    assert_eq!(cold, assert_reuse(&opts, 4, true));
+    fs::write(&worker, original.replace("1000", "6000")).unwrap();
+    let failed = assert_reuse(&opts, 3, false);
+    assert_eq!(failed.exit_code, ExitCode::Fail);
+    assert!(
+        failed
+            .verdicts
+            .iter()
+            .any(|v| v.rule == "timeout_chain.ordered" && v.status == VerdictStatus::Fail)
+    );
+    let gateway = root.join("topology/gateway.json");
+    let original = fs::read_to_string(&gateway).unwrap();
+    let mut offline: serde_json::Value = serde_json::from_str(&original).unwrap();
+    offline.as_object_mut().unwrap().remove("fronts").unwrap();
+    fs::write(&gateway, serde_json::to_vec(&offline).unwrap()).unwrap();
+    let without = assert_reuse(&opts, 3, false);
+    assert_eq!(without.exit_code, ExitCode::Pass);
+    opts.no_cache = true;
+    assert_eq!(without, assert_reuse(&opts, 0, false));
+    opts.no_cache = false;
+    fs::write(&gateway, &original).unwrap();
+    assert_eq!(failed, assert_reuse(&opts, 3, false));
+    opts.no_cache = true;
+    assert_eq!(failed, assert_reuse(&opts, 0, false));
+
+    // A different consumer's invalid graph must still abort the whole run.
+    opts.no_cache = false;
+    fs::remove_file(worker).unwrap();
+    assert_eq!(
+        run_project_profiled(&opts).unwrap_err().exit_code,
+        ExitCode::Error
+    );
 }

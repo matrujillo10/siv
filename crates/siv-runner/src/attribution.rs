@@ -10,7 +10,7 @@ use siv_ir::ast::QualIdent;
 use siv_lang::TypeEnv;
 use siv_pkg::{BoundSource, LoadedProject};
 use siv_solver::MergedModel;
-use siv_store::FactStore;
+use siv_store::{ExtractorSchema, FactStore, store::FactDigests};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Entities and relations stored per extractor id (`package.name`).
@@ -77,6 +77,15 @@ struct Supply {
     relations: BTreeSet<String>,
 }
 
+/// The same reachability check serves both static coverage (all declarations)
+/// and incremental invalidation (a single emitted type or relation).
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    All,
+    Entity(&'a str),
+    Relation(&'a str),
+}
+
 impl Supply {
     fn add_type(&mut self, env: &TypeEnv, name: &str) {
         let mut next = Some(name);
@@ -95,11 +104,32 @@ impl Supply {
         alias: &str,
         manual: bool,
     ) -> Self {
+        Self::selected(project, model, schema, alias, manual, Source::All)
+    }
+
+    fn selected(
+        project: &LoadedProject,
+        model: &MergedModel,
+        schema: &TypeEnv,
+        alias: &str,
+        manual: bool,
+        source: Source<'_>,
+    ) -> Self {
         let env = &model.env;
         let mut out = Self::default();
         let owned = |src: &BoundSource| src.alias == alias && src.manual == manual;
+        let includes_type = |ty: &str| match source {
+            Source::All => true,
+            Source::Entity(raw) => raw == ty,
+            Source::Relation(_) => false,
+        };
+        let includes_relation = |name: &str| match source {
+            Source::All => true,
+            Source::Relation(raw) => raw == name,
+            Source::Entity(_) => false,
+        };
         for ty in schema.entity_fields.keys() {
-            if env.entity_fields.contains_key(ty) {
+            if includes_type(ty) && env.entity_fields.contains_key(ty) {
                 out.add_type(env, ty);
             }
         }
@@ -108,7 +138,7 @@ impl Supply {
                 .binding_sources
                 .entities
                 .get(&class.source_type)
-                .is_some_and(owned)
+                .is_some_and(|src| owned(src) && includes_type(&src.name))
             {
                 for ty in &class.targets {
                     out.add_type(env, ty);
@@ -117,7 +147,9 @@ impl Supply {
         }
 
         for rel in schema.metamodels.values().flat_map(|mm| &mm.relations) {
-            if env.resolve_relation_by_qual(&qual(&rel.canonical)).is_ok() {
+            if includes_relation(&rel.canonical)
+                && env.resolve_relation_by_qual(&qual(&rel.canonical)).is_ok()
+            {
                 out.relations.insert(rel.canonical.clone());
             }
         }
@@ -126,7 +158,7 @@ impl Supply {
                 .binding_sources
                 .relations
                 .get(&binding.source_relation)
-                .is_some_and(owned)
+                .is_some_and(|src| owned(src) && includes_relation(&src.name))
             {
                 for target in &binding.targets {
                     // Targets were checked when loading the binder.
@@ -229,4 +261,73 @@ pub fn fed_metamodels(
         }
     }
     out
+}
+
+/// Select raw groups by the vocabulary they can supply, including empty-to-
+/// populated changes. Include the producer, group kind and original name in
+/// each key. A raw relation can be written either in full or abbreviated.
+#[derive(serde::Serialize)]
+pub(crate) struct Group<'a> {
+    producer: &'a str,
+    relation: bool,
+    name: &'a str,
+    digest: &'a str,
+    #[serde(skip)]
+    supply: Supply,
+}
+
+impl<'a> Group<'a> {
+    pub(crate) fn touches(&self, scope: &InputScope) -> bool {
+        !scope.types().is_disjoint(&self.supply.types)
+            || !scope.relations().is_disjoint(&self.supply.relations)
+    }
+
+    pub(crate) fn collect(
+        project: &LoadedProject,
+        model: &MergedModel,
+        facts: &'a FactDigests,
+    ) -> Option<Vec<Self>> {
+        let mut producers = BTreeMap::new();
+        let automatic = project
+            .extractors
+            .iter()
+            .filter(|(alias, _)| project.runtime.extractors.contains_key(*alias))
+            .map(|(alias, p)| (&p.manifest.package.name, (alias, &p.schema, false)));
+        let manual = project
+            .ingest_schemas
+            .iter()
+            .map(|(id, schema)| (id, (id, schema, true)));
+        for (id, producer) in automatic.chain(manual) {
+            // A legacy manual scope can share a package name. Grouped
+            // digests cannot distinguish those rows, so use all facts.
+            if producers.insert(id.as_str(), producer).is_some() {
+                return None;
+            }
+        }
+        let mut groups = Vec::new();
+        for (relation, all) in [(false, &facts.entities), (true, &facts.relations)] {
+            for (producer, names) in all {
+                let &(alias, env, manual) = producers.get(producer.as_str())?;
+                let schema = relation.then(|| ExtractorSchema::new(env.clone()));
+                for (name, digest) in names {
+                    let source = if let Some(schema) = &schema {
+                        Source::Relation(schema.canonical_relation(name)?)
+                    } else {
+                        if !env.entity_fields.contains_key(name) {
+                            return None;
+                        }
+                        Source::Entity(name)
+                    };
+                    groups.push(Self {
+                        producer,
+                        relation,
+                        name,
+                        digest,
+                        supply: Supply::selected(project, model, env, alias, manual, source),
+                    });
+                }
+            }
+        }
+        Some(groups)
+    }
 }

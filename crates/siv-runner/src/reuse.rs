@@ -6,6 +6,7 @@ use crate::aggregator::InvariantMeta;
 use crate::certification::{FormalRuleSemantics, metamodel_schema_digest};
 use crate::declarative::DeclarativeEvaluation;
 use crate::projector::ProjectionResult;
+use crate::{InputScope, attribution::Group};
 use serde::{Deserialize, Serialize};
 use siv_ir::verdict::{L2Tier, Regime, VerdictStatus};
 use siv_lang::TypeEnv;
@@ -15,7 +16,7 @@ use siv_store::{FactStore, sha256_hex};
 use std::collections::BTreeMap;
 
 // Bump on changes to schema validation, projection, SQL or evidence semantics.
-const FORMAT: &str = "raw-verification-v1";
+const FORMAT: &str = "raw-verification-v2";
 
 #[derive(Serialize, Deserialize)]
 struct SavedRule {
@@ -136,10 +137,10 @@ impl Reuse {
             .iter()
             .map(|(id, env)| (id, schema(env)))
             .collect();
-        let projection_key = digest(&(
+        let model_key = digest(&(
             FORMAT,
             env!("CARGO_PKG_VERSION"),
-            &facts,
+            &facts.manual,
             automatic,
             manual,
             schema(&project.type_env),
@@ -148,6 +149,8 @@ impl Reuse {
             &model.bound_classes,
             &model.bound_relations,
         ))?;
+        let projection_key = digest(&(&model_key, &facts))?;
+        let groups = Group::collect(project, model, &facts);
         let mut keys = BTreeMap::new();
         for rule in &model.rules {
             // Typed exceptions participate in the SQL coverage and match
@@ -167,8 +170,19 @@ impl Reuse {
                     )
                 })
                 .collect();
+            // Keep a global receipt for schema and graph validity. After any
+            // fact change, projection must succeed before a single rule hit.
+            // A typed exception can read beyond the rule's own input scope.
+            let inputs = match &groups {
+                Some(groups) if guards.is_empty() => {
+                    let scope = InputScope::for_rule(rule, &model.env);
+                    let selected: Vec<_> = groups.iter().filter(|g| g.touches(&scope)).collect();
+                    digest(&(&model_key, selected))?
+                }
+                _ => projection_key.clone(),
+            };
             let key = digest(&(
-                &projection_key,
+                inputs,
                 &rule.name,
                 &rule.params,
                 FormalRuleSemantics::from(rule),
