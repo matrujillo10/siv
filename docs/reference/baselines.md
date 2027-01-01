@@ -18,7 +18,7 @@ A rule author can restrict how much existing debt a baseline may cover. Consider
 allow baseline when f.complexity <= baseline.f.complexity
 ```
 
-Only one required `Int` field on a top-level subject can be compared, and the field on each side must match. For a function with complexity 15, `siv baseline freeze` records `"frozen": {"f.complexity": 15}` on its entry. Changes to a measurement never change a finding’s identity.
+Only one required `Int` field on a top-level subject can be compared, and the field on each side must match. For a function with complexity 15, `siv baseline freeze` records `"frozen": {"0.complexity": 15}` on its entry. The number is the zero-based position in the top-level `for` tuple. Renaming `f` keeps the grant intact. Moving the measurement to another tuple member requires a new grant. Diagnostics show the current name, for example `item.complexity`. Changes to a measurement never change a finding’s identity.
 
 | Complexity now | Result for that same function |
 | --- | --- |

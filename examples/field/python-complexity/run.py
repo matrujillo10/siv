@@ -57,7 +57,7 @@ def exercise(project, starlette):
     siv("baseline", "freeze", "--rule", "code.limit")
     frozen = baseline.read_bytes()
     entry, = json.loads(frozen)["entries"]
-    if entry["tuple"] != [subject] or entry["frozen"] != {"f.complexity": 15}:
+    if entry["tuple"] != [subject] or entry["frozen"] != {"0.complexity": 15}:
         raise AssertionError(entry)
     base = commit("Record the ceiling at 15")
 

@@ -10,8 +10,8 @@ use crate::certification::{FormalRuleSemantics, metamodel_schema_digest};
 use crate::declarative::{DeclarativeEvaluation, Witnesses, witness_formula, witness_order};
 use crate::projector::ProjectionResult;
 use crate::{InputScope, attribution::Group};
-use serde::{Deserialize, Serialize};
-use siv_ir::verdict::{BackendVerdict, L2Tier, Regime, VerdictStatus};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use siv_ir::verdict::{BackendVerdict, L2Tier, QuantifierEvidence, Regime, VerdictStatus};
 use siv_lang::TypeEnv;
 use siv_pkg::LoadedProject;
 use siv_solver::{MergedModel, MergedRule};
@@ -19,7 +19,7 @@ use siv_store::{FactStore, sha256_hex};
 use std::collections::{BTreeMap, BTreeSet};
 
 // Bump on changes to schema validation, projection, SQL or evidence semantics.
-const FORMAT: &str = "raw-verification-v5";
+const FORMAT: &str = "raw-verification-v6";
 
 #[derive(Serialize, Deserialize)]
 struct SavedRule {
@@ -66,6 +66,57 @@ impl SavedRule {
                 .iter()
                 .flatten()
                 .all(|idx| rule.exception_indices.contains(idx))
+    }
+}
+
+/// Optional, bounded to one generation like the ordinary record. Match the
+/// full raw decision and ordered findings, even after a plain run refreshes
+/// just some rules. A stale or damaged explanation cannot replace a verdict.
+#[derive(Serialize, Deserialize)]
+struct SavedWitnesses {
+    raw_digest: String,
+    status: Witnesses,
+    findings: Vec<(Vec<QuantifierEvidence>, Option<String>)>,
+}
+
+impl SavedWitnesses {
+    fn take(saved: &mut SavedRule) -> Option<Self> {
+        let evidence = &mut saved.evidence;
+        if matches!(evidence.witnesses, Witnesses::Missing) {
+            return None;
+        }
+        let status = std::mem::replace(&mut evidence.witnesses, Witnesses::Missing);
+        let findings = evidence
+            .raw
+            .findings
+            .iter_mut()
+            .map(|f| {
+                (
+                    std::mem::take(&mut f.evidence.quantifiers),
+                    f.evidence.incomplete.take(),
+                )
+            })
+            .collect();
+        Some(Self {
+            raw_digest: digest(saved)?,
+            status,
+            findings,
+        })
+    }
+
+    fn attach(self, saved: &mut SavedRule) {
+        if self.findings.len() != saved.evidence.raw.findings.len()
+            || digest(saved).as_ref() != Some(&self.raw_digest)
+        {
+            return;
+        }
+        saved.evidence.witnesses = self.status;
+        for (finding, (quantifiers, incomplete)) in
+            saved.evidence.raw.findings.iter_mut().zip(self.findings)
+        {
+            finding.evidence.quantifiers = quantifiers;
+            finding.evidence.incomplete = incomplete;
+        }
     }
 }
 
@@ -123,19 +174,27 @@ fn versions(store: &FactStore) -> Option<Vec<i64>> {
     Some(result)
 }
 
-fn read(store: &FactStore) -> Option<Record> {
+fn read<T: DeserializeOwned>(store: &FactStore, query: &str) -> Option<T> {
     let (digest, bytes): (String, Vec<u8>) = store
         .connection()
-        .query_row(
-            "SELECT digest, payload FROM main.verification WHERE slot=1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+        .query_row(query, [], |r| Ok((r.get(0)?, r.get(1)?)))
         .ok()?;
     if sha256_hex(&bytes) != digest {
         return None;
     }
     serde_json::from_slice(&bytes).ok()
+}
+
+fn write(store: &FactStore, query: &str, value: &impl Serialize) {
+    let Ok(bytes) = serde_json::to_vec(value) else {
+        return;
+    };
+    if let Err(e) = store
+        .connection()
+        .execute(query, rusqlite::params![sha256_hex(&bytes), bytes])
+    {
+        eprintln!("warning: could not cache verification evidence: {e}");
+    }
 }
 
 fn without_witnesses(evidence: &mut DeclarativeEvaluation) {
@@ -237,7 +296,24 @@ impl Reuse {
             ))?;
             keys.insert(rule.name.clone(), key);
         }
-        let mut record = read(store).unwrap_or_default();
+        let mut record = read::<Record>(
+            store,
+            "SELECT digest, payload FROM main.verification WHERE slot=1",
+        )
+        .unwrap_or_default();
+        if explain.is_some()
+            && !record.rules.is_empty()
+            && let Some(extra) = read::<BTreeMap<String, SavedWitnesses>>(
+                store,
+                "SELECT digest, payload FROM main.verification_witnesses WHERE slot=1",
+            )
+        {
+            for (name, witnesses) in extra {
+                if let Some(saved) = record.rules.get_mut(&name) {
+                    witnesses.attach(saved);
+                }
+            }
+        }
         if versions(store)? != before {
             return None;
         }
@@ -322,14 +398,26 @@ impl Reuse {
         {
             return;
         }
-        let Ok(bytes) = serde_json::to_vec(&self.record) else {
-            return;
-        };
-        if let Err(e) = store.connection().execute(
-            "INSERT OR REPLACE INTO main.verification(slot,digest,payload) VALUES (1,?1,?2)",
-            rusqlite::params![sha256_hex(&bytes), bytes],
-        ) {
-            eprintln!("warning: could not cache verification evidence: {e}");
+        // An ordinary run neither reads nor rewrites the optional payload.
+        // The two rows are independently checked, so an interrupted save can
+        // at worst leave an explanation that misses its raw decision digest.
+        if self.explain {
+            let extra: BTreeMap<_, _> = self
+                .record
+                .rules
+                .iter_mut()
+                .filter_map(|(name, saved)| SavedWitnesses::take(saved).map(|w| (name, w)))
+                .collect();
+            write(
+                store,
+                "INSERT OR REPLACE INTO main.verification_witnesses(slot,digest,payload) VALUES (1,?1,?2)",
+                &extra,
+            );
         }
+        write(
+            store,
+            "INSERT OR REPLACE INTO main.verification(slot,digest,payload) VALUES (1,?1,?2)",
+            &self.record,
+        );
     }
 }
