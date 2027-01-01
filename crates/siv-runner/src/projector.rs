@@ -502,10 +502,14 @@ pub(crate) fn project_binder(
         sources.push(index);
         let plan = &plans[index];
         if plan.is_empty() {
-            unbound
-                .entry(&rel.name)
-                .and_modify(|e| e.0 += 1)
-                .or_insert((1, &rel.source_file, rel.line));
+            // Raw row order can change when a scope is extracted again. A
+            // fresh projection must pick the same example as a cached one.
+            let (count, file, line) =
+                unbound
+                    .entry(&rel.name)
+                    .or_insert((0, &rel.source_file, rel.line));
+            *count += 1;
+            (*file, *line) = (*file, *line).min((rel.source_file.as_str(), rel.line));
         }
         if rel.to_ids.is_empty() {
             errors.add(

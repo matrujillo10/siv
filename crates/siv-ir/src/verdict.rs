@@ -469,7 +469,7 @@ pub struct UnboundRelation {
     pub relation: String,
     /// Number of relation facts dropped under this name.
     pub facts: usize,
-    /// Location of the first dropped fact (project-relative `source_file`, `line`).
+    /// Lowest dropped location by project-relative `source_file`, then numeric `line`.
     pub source_file: String,
     pub line: usize,
     /// Other spelling(s) of this relation that a binding or metamodel declares, comma separated.

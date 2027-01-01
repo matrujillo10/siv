@@ -338,7 +338,9 @@ impl Reuse {
             &model.bound_classes,
             &model.bound_relations,
         ))?;
-        let projection_key = digest(&(&model_key, &facts))?;
+        // Older projections sampled unbound relations in database row order.
+        // Rebuild that report once, retaining independent declarative results.
+        let projection_key = digest(&("projection-v2", &model_key, &facts))?;
         let groups = Group::collect(project, model, &facts);
         let mut keys = BTreeMap::new();
         for rule in &model.rules {
