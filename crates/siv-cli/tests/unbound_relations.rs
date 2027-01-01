@@ -179,3 +179,119 @@ fn an_unrelated_unused_relation_is_counted_in_json_but_not_warned_about() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+// Each file owns its own facts. The edge from a.txt points to the entity in b.txt,
+// so validating references within one extractor output would reject a valid graph.
+fn cross_file_project(tag: &str) -> PathBuf {
+    let root = project(tag, "toy.W.has_c");
+    fs::write(
+        root.join("ex/siv.extractor.toml"),
+        r#"[package]
+name = "toy"
+version = "0.1.0"
+license = "Apache-2.0"
+
+[extractor]
+dependencies = []
+schema = "schema.siv"
+cache_scope = "per_file"
+file_patterns = ["**/*.txt"]
+command = ["python3", "emit.py"]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("ex/emit.py"),
+        r#"import json, sys
+print(json.dumps({"kind":"header","schema_version":1}))
+for target in json.load(sys.stdin)["targets"]:
+    with open(target["path"]) as facts:
+        sys.stdout.write(facts.read())
+"#,
+    )
+    .unwrap();
+    fs::write(root.join("data/a.txt"), r#"{"kind":"entity","id":"w1","type":"toy.W","attrs":{"name":"w"},"source_file":"data/a.txt","line":1}
+{"kind":"relation","name":"toy.W.has_c","from":"w1","to":["c1"],"source_file":"data/a.txt","line":2}
+"#).unwrap();
+    fs::write(root.join("data/b.txt"), r#"{"kind":"entity","id":"c1","type":"toy.C","attrs":{"name":"c"},"source_file":"data/b.txt","line":1}
+"#).unwrap();
+    fs::write(root.join("siv/ruleset.siv"), "ruleset rs { use m.no_cc }\n").unwrap();
+    fs::write(root.join("pkg/demo/rules/r.md"), "A W must have no C.\n").unwrap();
+    fs::write(
+        root.join("pkg/demo/rules/r.siv"),
+        r#"rule m.no_cc on M {
+  summary "a W must have no C"
+  docs "./r.md"
+  invariant { for w: W, c: C forbid w.has_cc(c) }
+}
+"#,
+    )
+    .unwrap();
+    root
+}
+
+fn strict_run(root: &Path) -> Output {
+    Command::new(siv_bin())
+        .arg("--project")
+        .arg(root)
+        .args([
+            "--format",
+            "json",
+            "run",
+            "--static",
+            "--strict-coverage",
+            "--profile",
+        ])
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_forbidden_edge_resolves_across_per_file_outputs() {
+    let root = cross_file_project("cross_file");
+    let check = |cache_hits| {
+        let out = strict_run(&root);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let doc = json(&out);
+        assert_eq!(
+            doc["profile"]["extractors"][0]["cache_hits"], cache_hits,
+            "{doc}"
+        );
+        assert_eq!(doc["verdicts"][0]["rule"], "m.no_cc");
+        assert_eq!(doc["verdicts"][0]["status"], "FAIL");
+        let findings = doc["verdicts"][0]["findings"].as_array().unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0]["tuple"], serde_json::json!(["w1", "c1"]));
+    };
+    check(0);
+    check(2);
+
+    // The target now comes from cache while the source and edge are re-extracted.
+    let a = root.join("data/a.txt");
+    let changed = fs::read_to_string(&a)
+        .unwrap()
+        .replace(r#""name":"w""#, r#""name":"edited""#);
+    fs::write(a, changed).unwrap();
+    check(1);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+#[ignore = "Enable when validation checks that every relation read by an active rule has a producer"]
+fn omitting_the_only_binding_of_a_required_relation_is_an_error() {
+    let root = cross_file_project("missing_binding");
+    assert_eq!(strict_run(&root).status.code(), Some(1));
+    fs::write(
+        root.join("siv/binder.siv"),
+        "binder b { bind w: toy.W as M.W bind c: toy.C as M.C }\n",
+    )
+    .unwrap();
+    let out = strict_run(&root);
+    let _ = fs::remove_dir_all(root);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("M.W.has_cc")
+            || String::from_utf8_lossy(&out.stderr).contains("M.W.has_cc"),
+        "{out:?}"
+    );
+}
