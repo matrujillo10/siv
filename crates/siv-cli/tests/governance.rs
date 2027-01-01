@@ -1086,3 +1086,24 @@ fn candidate_violation_takes_precedence_over_incomplete_comparison() {
     assert_eq!(run["validation"]["exit_code"], 1);
     assert_eq!(run["exit_code"], 1);
 }
+
+#[test]
+fn governed_candidate_abort_preserves_the_real_extraction_error() {
+    let r = extracted_project("candidate-crash");
+    r.commit();
+    r.file("helper.py", "raise RuntimeError('candidate failed')\n");
+    let plain = r.cli(&["run"], 3);
+    let run = r.cli(&["run", "--govern", "--against", "HEAD"], 3);
+    assert_eq!(run["schema_version"], 1);
+    assert_eq!(run["validation_exit_code"], 3);
+    assert_eq!(run["exit_code"], 3);
+    let candidate = &run["validation"];
+    assert_eq!(candidate["status"], "aborted");
+    assert_eq!(candidate["schema_version"], 3);
+    assert_eq!(candidate["phase"], "extraction");
+    assert_eq!(candidate["diagnostics"][0]["extractor"], "facts");
+    assert!(candidate.get("verdicts").is_none());
+    for key in ["exit_code", "phase", "status", "schema_version"] {
+        assert_eq!(candidate[key], plain[key]);
+    }
+}

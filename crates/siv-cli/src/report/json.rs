@@ -44,6 +44,6 @@ pub fn aborted(
         "phase": phase,
         "exit_code": code,
         "message": message,
-        "errors": [{"extractor": extractor, "message": message}],
+        "diagnostics": [{"extractor": extractor, "message": message}],
     })
 }

@@ -2404,8 +2404,8 @@ fn cli_no_io_in_tx_example_options_are_applied_and_invalidate_the_cache() {
     assert!(message.contains("unknown option(s) io_call"), "{report}");
     assert_eq!(report["status"], "aborted");
     assert_eq!(report["phase"], "extraction");
-    assert_eq!(report["errors"][0]["extractor"], "python-transactions");
-    assert_eq!(report["errors"][0]["message"], message);
+    assert_eq!(report["diagnostics"][0]["extractor"], "python-transactions");
+    assert_eq!(report["diagnostics"][0]["message"], message);
     assert!(report.get("verdicts").is_none());
 
     let _ = std::fs::remove_dir_all(&tmp);
@@ -2648,7 +2648,7 @@ fn baseline_freeze_then_run_reports_baselined_and_a_new_violation_fails() {
     // No baseline yet: two violations block the run.
     let (code, report, _) = fx.run(&["--static"]);
     assert_eq!(code, Some(1), "{report}");
-    assert_eq!(report["schema_version"], 2);
+    assert_eq!(report["schema_version"], 3);
     assert_eq!(report["status"], "completed");
     assert_eq!(report["build"]["version"], env!("CARGO_PKG_VERSION"));
     let fps: Vec<String> = verdict_of(&report, "base.min")["findings"]
@@ -3742,11 +3742,11 @@ fn run_abort_and_version_identify_the_same_build() {
     let (code, report, _) = run_json(&root);
     assert_eq!(code, Some(3));
     assert_eq!(report["exit_code"], 3);
-    assert_eq!(report["schema_version"], 2);
+    assert_eq!(report["schema_version"], 3);
     assert_eq!(report["status"], "aborted");
     assert_eq!(report["phase"], "project_loading");
     assert!(report.get("verdicts").is_none());
-    assert_eq!(report["errors"][0]["message"], report["message"]);
+    assert_eq!(report["diagnostics"][0]["message"], report["message"]);
     let out = Command::new(siv_bin()).arg("--version").output().unwrap();
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();

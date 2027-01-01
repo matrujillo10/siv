@@ -31,12 +31,12 @@ Use the [baseline commands](baselines.md) to track known violations separately f
 
 ### Reading a JSON run
 
-Check `status` before reading the version 2 report. Both outcomes include `schema_version`, `exit_code` and `build.version`. A source checkout also supplies `build.revision` when Git can resolve HEAD at build time. Use `siv --version` to inspect the binary.
+Run JSON now uses schema version 3. Check `status` before reading the report. Both outcomes include `schema_version`, `exit_code` and `build.version`. A source checkout also supplies `build.revision` when Git can resolve HEAD at build time. Use `siv --version` to inspect the binary.
 
 - `completed` means SIV produced a report. Check `exit_code` and `verdicts` for violations, missing evidence and technical errors.
-- `aborted` means the pipeline stopped before producing a report. Read `phase` and `errors[]`. Each entry includes a message and the extractor alias when available. The top-level `message` remains available. There are no verdicts.
+- `aborted` means the pipeline stopped before producing a report. Read `phase` and `diagnostics[]`. Each entry includes a message and the extractor alias when available. The top-level `message` remains available. There are no verdicts.
 
-For `run --govern`, the outer `status` remains the governance decision. The candidate run is under `validation`. An error that prevents governance itself from producing a report returns a top-level abort. Saved governance evaluation files keep their own schema.
+For `run --govern`, the outer `status` remains the governance decision. The candidate run is under `validation`. If governance fails before it can produce an evaluation, the outer status is `ERROR` and the run abort is under `validation`. A missing comparison revision produces `INCONCLUSIVE` and exit 2. A candidate extractor crash preserves the extractor alias, phase and exit 3. Saved governance evaluation files keep their own schema.
 
 ## 3. Semantic exit codes
 

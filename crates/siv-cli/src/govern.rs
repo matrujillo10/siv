@@ -175,14 +175,15 @@ pub fn cmd(project: &Path, fmt: CliFormat, args: Govern) -> Result<ExitCode> {
 pub fn combined(project: &Path, fmt: CliFormat, args: EvaluateArgs, allow_stale: bool) -> ExitCode {
     match local(project, fmt, args, Invocation::Run { allow_stale }) {
         Err(error) if matches!(fmt, CliFormat::Json) => {
+            let message = format!("{error:#}");
             println!(
                 "{}",
-                super::report::json::aborted(
-                    ExitCode::Error,
-                    "governance",
-                    None,
-                    &format!("{error:#}")
-                )
+                json!({
+                    "status": "ERROR",
+                    "error": message,
+                    "exit_code": ExitCode::Error,
+                    "validation": super::report::json::aborted(ExitCode::Error, "governance", None, &message),
+                })
             );
             ExitCode::Error
         }
@@ -239,14 +240,20 @@ fn local(
     let mut exit = ExitCode::Pass;
     if matches!(invocation, Invocation::Run { .. }) {
         let validation = result
-            .validation
-            .as_ref()
-            .map_or(ExitCode::NoEvidence, |r| r.exit_code);
+            .report
+            .validation_exit_code
+            .unwrap_or(ExitCode::NoEvidence);
         exit = combined_exit(validation, code);
         data["exit_code"] = json!(exit);
         if matches!(fmt, CliFormat::Json) {
             data["validation"] = match &result.validation {
-                Some(report) => json!(super::report::json::completed(report)),
+                Some(Ok(report)) => json!(super::report::json::completed(report)),
+                Some(Err(err)) => super::report::json::aborted(
+                    err.exit_code,
+                    err.phase,
+                    err.extractor.as_deref(),
+                    &err.message,
+                ),
                 None => super::report::json::aborted(
                     validation,
                     "governance",
@@ -254,7 +261,7 @@ fn local(
                     &result.report.diagnostics.join("\n"),
                 ),
             };
-        } else if let Some(report) = &result.validation {
+        } else if let Some(Ok(report)) = &result.validation {
             print!("{}", super::report::human::render(report));
         }
     }

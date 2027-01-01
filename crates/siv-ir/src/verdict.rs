@@ -7,7 +7,10 @@ use std::fmt;
 /// `2`: adds the `BASELINED` verdict status (ADR-013), `Finding.tuple` / `Finding.fingerprint`
 /// and the baseline counts/lists. A consumer that only knows `1` would not recognise the new
 /// status value, so the bump is deliberate.
-pub const REPORT_SCHEMA_VERSION: u32 = 2;
+///
+/// `3`: the CLI tags completed and aborted runs. Only completed runs carry a
+/// GuaranteeReport. Abort diagnostics are separate from the numeric error count.
+pub const REPORT_SCHEMA_VERSION: u32 = 3;
 
 fn default_report_schema_version() -> u32 {
     REPORT_SCHEMA_VERSION
