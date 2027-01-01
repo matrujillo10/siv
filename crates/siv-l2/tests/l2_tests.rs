@@ -1689,34 +1689,6 @@ fn tier1_declarative_failure_does_not_mask_an_opaque_crash_or_grant_credit() {
 }
 
 #[test]
-fn executable_backend_without_comparisons_is_uncertified() {
-    if !require_z3() {
-        return;
-    }
-    let tmp = std::env::temp_dir().join(format!("siv_l2_empty_{}", std::process::id()));
-    write_two_rule_package(&tmp, ALWAYS_PASS_PY);
-    std::fs::remove_dir_all(tmp.join("l2")).unwrap();
-    let report = certify_ruleset_package(
-        &tmp,
-        &SolverConfig {
-            scope: 2,
-            ..Default::default()
-        },
-        0,
-    )
-    .unwrap();
-    let backend = report
-        .backends
-        .iter()
-        .find(|b| b.backend_id == "v-checker")
-        .unwrap();
-    assert_eq!(backend.tier, L2Tier::Uncertified);
-    assert!(!backend.certified && !report.certified);
-    assert!(backend.artifact_key.is_none());
-    std::fs::remove_dir_all(tmp).unwrap();
-}
-
-#[test]
 fn prohibition_certifies_absence_and_detects_matching_subjects_in_sql_and_smt() {
     if !require_z3() {
         return;
@@ -1748,5 +1720,33 @@ fn prohibition_certifies_absence_and_detects_matching_subjects_in_sql_and_smt() 
         assert_eq!(row.positive_worlds_exercising_guard, 0);
         assert!(row.negative_worlds_tested > 0, "{row:#?}");
     }
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn executable_backend_without_comparisons_is_uncertified() {
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_l2_empty_{}", std::process::id()));
+    write_two_rule_package(&tmp, ALWAYS_PASS_PY);
+    std::fs::remove_dir_all(tmp.join("l2")).unwrap();
+    let report = certify_ruleset_package(
+        &tmp,
+        &SolverConfig {
+            scope: 2,
+            ..Default::default()
+        },
+        0,
+    )
+    .unwrap();
+    let backend = report
+        .backends
+        .iter()
+        .find(|b| b.backend_id == "v-checker")
+        .unwrap();
+    assert_eq!(backend.tier, L2Tier::Uncertified);
+    assert!(!backend.certified && !report.certified);
+    assert!(backend.artifact_key.is_none());
     std::fs::remove_dir_all(tmp).unwrap();
 }
