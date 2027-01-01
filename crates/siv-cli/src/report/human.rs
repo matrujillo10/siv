@@ -476,10 +476,15 @@ fn format_file_line(source_file: &str, line: usize) -> String {
 
 /// `file:line` of a finding, `file` alone when the line is unknown (0), or the entity id.
 fn finding_location(f: &Finding) -> String {
-    if f.source_file.is_empty() {
+    let label = if f.source_file.is_empty() {
         f.entity_id.clone()
     } else {
         format_file_line(&f.source_file, f.line)
+    };
+    if f.previous_location() {
+        format!("[previous] {label}")
+    } else {
+        label
     }
 }
 
