@@ -92,10 +92,13 @@ fn paired_scenarios_run_all_rules_and_replay_both_snapshots() {
 
 #[test]
 fn certification_cross_checks_synthetic_previous_worlds_in_sql() {
+    assert_cross_checks(&Suite::new("certify", CASES));
+}
+
+fn assert_cross_checks(suite: &Suite) {
     if std::env::var("SIV_SKIP_Z3").as_deref() == Ok("1") {
         return;
     }
-    let suite = Suite::new("certify", CASES);
     let config = SolverConfig {
         scope: 2,
         ..SolverConfig::default()
@@ -374,4 +377,56 @@ fn optional_field_presence_is_independent_between_snapshots() {
             .to_string();
         assert!(err.contains(expected), "{err}");
     }
+}
+
+#[test]
+fn certify_totals_over_each_snapshot_separately_from_modified_pair_growth() {
+    let suite = Suite::new(
+        "totals",
+        r#"
+    scenario merged on Code expect { code.growth: fail, code.total: pass, code.population: pass } {
+      previous { Function a { complexity: 5 } Function b { complexity: 7 } }
+      current { Function c { complexity: 10 } }
+      pair c with a modified true
+    }
+    scenario split on Code expect { code.growth: pass, code.total: pass, code.population: fail } {
+      previous { Function a { complexity: 7 } }
+      current { Function b { complexity: 5 } Function c { complexity: 2 } }
+      pair b with a modified true
+    }
+    scenario first on Code expect { code.growth: pass, code.total: fail, code.population: fail } {
+      previous {}
+      current { Function a { complexity: 1 } }
+    }
+    scenario different_measurement on Code expect { code.growth: pass, code.total: fail, code.population: pass } {
+      previous { Function a { complexity: 7 } }
+      current { Function a { complexity: 8 } }
+      pair a with a modified false
+    }
+    scenario stable on Code expect pass {
+      previous { Function a { complexity: 7 } }
+      current { Function a { complexity: 7 } }
+      pair a with a modified true
+    }
+    "#,
+    );
+    // Aggregates include additions and deletions. Only the paired rule
+    // consults the extractor's modification flag.
+    fs::write(suite.0.join("rules/history.siv"), r#"
+    temporal rule code.total on Code {
+      summary "Keep total complexity from growing" docs "d.md"
+      invariant { assert sum(f.complexity for f: Function) <= sum(previous.f.complexity for f: previous.Function) }
+    }
+    temporal rule code.population on Code {
+      summary "Keep the function count from growing" docs "d.md"
+      invariant { assert count(f: Function) <= count(f: previous.Function) }
+    }
+    temporal prohibition rule code.growth on Code {
+      summary "Block increases in edited functions" docs "d.md"
+      invariant { for f: Function when exists(previous.f) and modified(f) and f.complexity > previous.f.complexity }
+    }
+    "#).unwrap();
+    let report = test_ruleset_package(&suite.0, None).unwrap();
+    assert!(report.passed, "{report:#?}");
+    assert_cross_checks(&suite);
 }

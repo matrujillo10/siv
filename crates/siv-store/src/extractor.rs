@@ -372,21 +372,23 @@ fn prepare(
                 let listed = scope_files_matching(&effective_abs, project_root_ref, &matcher)
                     .map_err(|e| attach_extractor_id(e, extractor_id))?;
                 record_selection(listed.len())?;
-                // Also reject indirect overlap through in-project symlinks inside one target
-                // pointing into another configured `per_target` target.
-                for (file_path, _) in &listed {
-                    let resolved = file_path.canonicalize().ok();
-                    let canon_file = resolved.unwrap_or_else(|| file_path.clone());
-                    if let Some(prev_target) = dir_file_owners.get(&canon_file)
-                        && prev_target != target
-                    {
-                        return Err(StoreError::OverlappingTargets {
-                            extractor: extractor_id.clone(),
-                            target_a: prev_target.clone(),
-                            target_b: target.to_owned(),
-                        });
+                // Containment and symlink checks already ran in the walk. Only
+                // distinct targets can overlap through an in-project alias.
+                if runtime_cfg.targets.len() > 1 {
+                    for (file_path, _) in &listed {
+                        let resolved = file_path.canonicalize().ok();
+                        let canon_file = resolved.unwrap_or_else(|| file_path.clone());
+                        if let Some(prev_target) = dir_file_owners.get(&canon_file)
+                            && prev_target != target
+                        {
+                            return Err(StoreError::OverlappingTargets {
+                                extractor: extractor_id.clone(),
+                                target_a: prev_target.clone(),
+                                target_b: target.to_owned(),
+                            });
+                        }
+                        dir_file_owners.insert(canon_file, target.to_owned());
                     }
-                    dir_file_owners.insert(canon_file, target.to_owned());
                 }
                 let start = Instant::now();
                 let raw_hash = hash_scope_files(&listed)?;

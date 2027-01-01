@@ -62,6 +62,71 @@ pub fn extractor_facts(store: &FactStore) -> Result<ExtractorFacts> {
     Ok(out)
 }
 
+/// Reports need the number of physical rows per package. Grouping only on
+/// extractor_id lets SQLite use existing covering indexes on a cache-only
+/// store. Unqualified table names include any attached manual inputs.
+pub(crate) fn report_counts(store: &FactStore) -> Result<BTreeMap<String, (usize, usize)>> {
+    let mut stmt = store.connection().prepare(
+        "SELECT extractor_id, COUNT(*), 0 FROM raw_entities GROUP BY extractor_id
+         UNION ALL
+         SELECT extractor_id, 0, COUNT(*) FROM raw_relations GROUP BY extractor_id",
+    )?;
+    let mut counts = BTreeMap::new();
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let (entities, relations) = counts.entry(row.get::<_, String>(0)?).or_insert((0, 0));
+        *entities += row.get::<_, i64>(1)?.max(0) as usize;
+        *relations += row.get::<_, i64>(2)?.max(0) as usize;
+    }
+    Ok(counts)
+}
+
+#[test]
+fn totals_match_detailed_inventory_across_scopes_and_attached_inputs() {
+    let store = FactStore::open_in_memory().unwrap();
+    assert!(report_counts(&store).unwrap().is_empty());
+    let conn = store.connection();
+    conn.execute_batch(
+        r#"INSERT INTO raw_entities VALUES
+          ('one','a','n','N','{}','a',1), ('one','b','m','M','{}','b',1),
+          ('two','a','p','P','{}','a',1);
+         INSERT INTO raw_relations VALUES
+          ('one','a','links','n','["m","n"]','a',2),
+          ('one','a','links','n','["m","n"]','a',2),
+          ('three','a','uses','p','["m"]','a',2);"#,
+    )
+    .unwrap();
+    for manual in [false, true] {
+        if manual {
+            // Mirror the project's union views without creating an on-disk cache.
+            conn.execute_batch(
+                r#"ATTACH ':memory:' AS inputs;
+                 CREATE TABLE inputs.raw_entities AS SELECT * FROM main.raw_entities WHERE 0;
+                 CREATE TABLE inputs.raw_relations AS SELECT * FROM main.raw_relations WHERE 0;
+                 INSERT INTO inputs.raw_entities VALUES ('one','c','q','Q','{}','c',1);
+                 INSERT INTO inputs.raw_relations VALUES ('one','c','uses','q','["m"]','c',2);
+                 CREATE TEMP VIEW raw_entities AS SELECT * FROM main.raw_entities UNION ALL SELECT * FROM inputs.raw_entities;
+                 CREATE TEMP VIEW raw_relations AS SELECT * FROM main.raw_relations UNION ALL SELECT * FROM inputs.raw_relations;"#,
+            ).unwrap();
+        }
+        let inventory = extractor_facts(&store).unwrap();
+        let counts = report_counts(&store).unwrap();
+        assert_eq!(counts.len(), 3);
+        for (package, (entities, relations)) in &counts {
+            assert_eq!(
+                *entities,
+                inventory.entity_counts.get(package).copied().unwrap_or(0)
+            );
+            assert_eq!(
+                *relations,
+                inventory.relation_counts.get(package).copied().unwrap_or(0)
+            );
+        }
+        let expected = if manual { 3 } else { 2 };
+        assert_eq!(counts["one"], (expected, expected));
+    }
+}
+
 fn qual(name: &str) -> QualIdent {
     QualIdent::new(
         name.split('.').map(String::from).collect(),

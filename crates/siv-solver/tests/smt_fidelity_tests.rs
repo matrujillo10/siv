@@ -866,3 +866,32 @@ fn exists_type_and_parameter_scale_preserve_smt_and_consistency() {
         );
     }
 }
+
+#[test]
+fn a_temporal_prohibition_cannot_depend_on_a_modified_unpaired_entity() {
+    if !require_z3() {
+        return;
+    }
+    for (domain, change) in [("A", "added(a)"), ("previous.A", "deleted(a)")] {
+        for guard in [change.to_owned(), format!("{change} and modified(a)")] {
+            let src = format!(
+                "metamodel M {{ entity A {{ n: Int }} }}\ntemporal prohibition {}",
+                rule("m.ban", "M", &format!("for a: {domain} when {guard}")),
+            );
+            let report = analyze_model(&l0_model(&src), VerificationLevel::L0, &cfg(2)).unwrap();
+            if guard == change {
+                assert!(!report.has_failures(false), "{report:#?}");
+            } else {
+                assert!(
+                    report
+                        .findings
+                        .iter()
+                        .any(|f| f.kind == FindingKind::DeadAntecedent
+                            && f.severity == FindingSeverity::Fail
+                            && f.subject == "m.ban"),
+                    "{report:#?}"
+                );
+            }
+        }
+    }
+}

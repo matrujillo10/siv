@@ -1,5 +1,5 @@
 [temporal]
-against = "HEAD"
+against = "origin/main"
 
 [extractors.python-api]
 targets = ["src"]

@@ -359,7 +359,10 @@ test "$(pwd -P)" = "$(cd "$(dirname "$0")/.." && pwd -P)"
         write(
             project,
             "package/backends/alternate/backend.toml",
-            &native.replace("native", "alternate"),
+            &format!(
+                "{}cacheable = true\n",
+                native.replace("native", "alternate")
+            ),
         );
         write(project, "package/backends/alternate/check.sh", emits);
     }
@@ -372,6 +375,13 @@ echo '{"kind":"done","status":"pass"}'
     );
     let base = pair.evaluate(&pair.base);
     let candidate = pair.evaluate(&pair.candidate);
+    // Opt-in on the alternate backend never enables replay for a separate
+    // verifier/system pair with its own cwd, scratch directory and toolchain.
+    let repeated = pair.evaluate(&pair.candidate);
+    assert!(!repeated.report.projection_skipped);
+    let backends = &repeated.report.verdicts[0].backends;
+    assert_eq!(backends.len(), 2);
+    assert!(backends.iter().all(|backend| !backend.cache_hit));
     assert_eq!(candidate.report.exit_code, ExitCode::Fail);
     let comparison = compare_evaluations(&base, &candidate).unwrap();
     assert_eq!(comparison.backends.len(), 2);

@@ -973,6 +973,49 @@ fn payload_v1_per_file_carries_options_and_single_file_lists() {
     let _ = std::fs::remove_dir_all(ext.parent().unwrap());
 }
 
+#[cfg(unix)]
+#[test]
+fn single_target_preserves_logical_aliases_and_deduplicates_patterns() {
+    use siv_ir::manifest::CacheScope;
+    use siv_store::{prepare_cli_extractor, run_cli_extractor};
+    use std::{fs, os::unix::fs::symlink};
+
+    let (ext, project, mut manifest) = host_fixture(
+        "single-target-aliases",
+        r#"import json, os, sys
+target, = json.load(sys.stdin)["targets"]
+assert sorted(map(os.path.basename, target["files"])) == ["a.sql", "alias.sql", "linked.sql"]
+print(json.dumps({"kind":"header","schema_version":1}))
+"#,
+    );
+    manifest.extractor.cache_scope = CacheScope::PerTarget;
+    manifest.extractor.file_patterns.push("**/*.sql".into());
+    let db = project.join("db");
+    let shared = project.join("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::write(shared.join("source.sql"), "1").unwrap();
+    symlink(db.join("a.sql"), db.join("alias.sql")).unwrap();
+    symlink(shared.join("source.sql"), db.join("linked.sql")).unwrap();
+    symlink(ext.join("extract.py"), db.join("outside.sql")).unwrap();
+
+    let mut rt = host_rt(20_000);
+    let mut store = FactStore::open_in_memory().unwrap();
+    let mut run = || run_cli_extractor(&ext, &manifest, &rt, &project, &mut store, false).unwrap();
+    let first = run();
+    assert_eq!(first.targets[0].matched_files, 3);
+    assert_eq!(run().cache_hits, 1);
+    fs::write(shared.join("source.sql"), "2").unwrap();
+    assert_eq!(run().scopes_extracted, 1);
+
+    // The very same alias links two independently configured scopes.
+    rt.targets.push("shared".into());
+    assert!(matches!(
+        prepare_cli_extractor(&ext, &manifest, &rt, &project, false),
+        Err(StoreError::OverlappingTargets { .. })
+    ));
+    fs::remove_dir_all(ext.parent().unwrap()).unwrap();
+}
+
 #[test]
 fn payload_v1_directory_files_are_exactly_the_hashed_scope_files() {
     use siv_ir::manifest::CacheScope;
