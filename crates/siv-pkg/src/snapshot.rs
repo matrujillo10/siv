@@ -163,12 +163,15 @@ fn check_tree(repo: &Path, path: &Path, visited: &mut BTreeSet<PathBuf>) -> Resu
     let mut children = Vec::new();
     for entry in fs::read_dir(&actual).map_err(io)? {
         let entry = entry.map_err(io)?;
-        if entry.file_name() != ".git"
-            && entry.file_name() != ".siv"
-            && !entry.file_type().map_err(io)?.is_file()
+        let kind = entry.file_type().map_err(io)?;
+        // Only real metadata directories are exempt. A link must be
+        // resolved against its snapshot regardless of its spelling.
+        if kind.is_file()
+            || (kind.is_dir() && (entry.file_name() == ".git" || entry.file_name() == ".siv"))
         {
-            children.push(entry.path());
+            continue;
         }
+        children.push(entry.path());
     }
     children.sort();
     for child in children {
