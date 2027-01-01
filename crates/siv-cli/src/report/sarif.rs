@@ -227,23 +227,29 @@ fn rule_descriptor(v: &InvariantVerdict) -> ReportingDescriptor {
     let config = ReportingConfiguration::builder()
         .level(json!("error"))
         .build();
-    let props = bag(vec![
+    let mut props = vec![
         ("docs", json!(v.docs)),
         ("opaque", json!(v.opaque)),
         ("l2Tier", json!(v.l2_tier.map(|t| t.as_str()))),
-    ]);
+    ];
+    if let Some(package) = &v.docs_package {
+        props.push(("docsPackage", json!(package)));
+    }
     let mut d = ReportingDescriptor::builder()
         .id(v.rule.clone())
         .name(v.rule.clone())
         .short_description(text(summary))
         .default_configuration(config)
-        .properties(props)
+        .properties(bag(props))
         .build();
     if !v.docs.is_empty() {
         if is_http_url(&v.docs) {
             d.help_uri = Some(v.docs.clone());
         }
-        d.help = Some(text(format!("Documentation: {}", v.docs)));
+        d.help = Some(text(match &v.docs_package {
+            Some(package) => format!("Documentation (ruleset {package}): {}", v.docs),
+            None => format!("Documentation: {}", v.docs),
+        }));
     }
     d
 }

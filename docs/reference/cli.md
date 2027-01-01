@@ -139,8 +139,10 @@ a rule in `policy/` with `docs "./docs/fix.md"` points to `policy/docs/fix.md`.
 The JSON report preserves the reference as written. For relative files, the
 human report names the ruleset and JSON adds `docs_package`. Look up that
 key under `[rulesets]` in `siv/deps.toml` to find the package. The key stays
-valid when a dependency comes from the cache or a staged checkout. Neither
-command treats a URI, absolute path or network path as a package file.
+valid when a dependency comes from the cache or a staged checkout. SARIF
+includes the same key in the rule's `properties.docsPackage` and help text.
+Only HTTP(S) links with a host qualify for `helpUri`. The certifier and runner
+both exclude URIs, absolute paths and network paths from package lookup.
 
 **Upgrading a custom backend.** Run `siv certify` on the ruleset again
 after upgrading to the new command fingerprints. All formal backends

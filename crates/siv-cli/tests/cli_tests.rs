@@ -1364,10 +1364,29 @@ access = { path = "../../right" }
         .unwrap();
     let text = String::from_utf8_lossy(&human.stdout);
     assert_eq!(human.status.code(), Some(1), "{text}");
+    let sarif = Command::new(siv_bin())
+        .arg("--project")
+        .arg(&proj)
+        .args(["--format", "sarif", "run", "--static"])
+        .output()
+        .unwrap();
+    assert_eq!(sarif.status.code(), Some(1));
+    let log: serde_json::Value = serde_json::from_slice(&sarif.stdout).unwrap();
+    let descriptors = log["runs"][0]["tool"]["driver"]["rules"]
+        .as_array()
+        .unwrap();
     for (rule, key) in [("fees.floor", "billing"), ("api.limit", "access")] {
         let v = verdict_of(&json, rule);
         assert_eq!(v["docs"], "docs/fix.md#minimum");
         assert_eq!(v["docs_package"], key);
+        let d = descriptors.iter().find(|d| d["id"] == rule).unwrap();
+        assert_eq!(d["properties"]["docs"], v["docs"]);
+        assert_eq!(d["properties"]["docsPackage"], key);
+        assert_eq!(
+            d["help"]["text"],
+            format!("Documentation (ruleset {key}): docs/fix.md#minimum")
+        );
+        assert!(d.get("helpUri").is_none());
         assert!(
             text.contains(&format!(
                 "(docs relative to ruleset {key}: docs/fix.md#minimum)"
