@@ -203,6 +203,7 @@ async function check() {
     "../docs/extract-sql-reference.html#fails-closed-exit-1-error-fileline-message-on-stderr-nothing-on-stdout",
     "../docs/extract-k8s-reference.html#fail-closed",
     "../docs/extract-scip-reference.html#fail-closed",
+    "../docs/cli-reference.html#extraction-failures",
     "../docs/cli-reference.html#verdicts-and-coverage",
   ]);
   for (const query of ["no", "evidence", "fail closed"]) {
