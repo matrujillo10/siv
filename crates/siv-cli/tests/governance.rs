@@ -654,6 +654,62 @@ fn newly_accepted_debt_is_governed_even_when_the_rule_does_not_change() {
 }
 
 #[test]
+fn changing_the_kind_of_baseline_grant_requires_policy_review_on_the_same_identity() {
+    let r = extracted_project("measurement-transition");
+    r.file(
+        "siv/governance.siv",
+        r#"governance p { ruleset "security" { baselines deny } }"#,
+    );
+    r.file(
+        "pkg/metamodel.siv",
+        "metamodel M { entity T { name: String n: Int m: Int } }",
+    );
+    r.file(
+        "extractor/schema.siv",
+        "metamodel raw { entity Thing { name: String n: Int m: Int } }",
+    );
+    r.file("data/rows.jsonl",r#"{"kind":"entity","type":"raw.Thing","id":"same","attrs":{"name":"bad","n":15,"m":9},"source_file":"data/rows.jsonl","line":1}"#);
+    r.cli(&["baseline", "freeze", "--rule", "app.first"], 0);
+    let baseline = r.0.join("siv/baselines/app.first.json");
+    let rule = fs::read_to_string(r.0.join("pkg/first.siv")).unwrap();
+    let initial: Value = serde_json::from_slice(&fs::read(&baseline).unwrap()).unwrap();
+    let fingerprint = initial["entries"][0]["fingerprint"].clone();
+    r.commit();
+    for condition in [" when t.n <= baseline.t.n", " when t.m <= baseline.t.m", ""] {
+        r.file(
+            "pkg/first.siv",
+            &rule.replace("allow baseline", &format!("allow baseline{condition}")),
+        );
+        // Author changes and explicit re-freeze are submitted together.
+        fs::remove_file(&baseline).unwrap();
+        r.cli(&["baseline", "freeze", "--rule", "app.first"], 0);
+        let check = r.cli(&["baseline", "check", "--against", "HEAD"], 1);
+        let change = &check["grown"][0];
+        assert_eq!(change["added"], json!([]));
+        assert_eq!(change["reconfigured"][0]["fingerprint"], fingerprint);
+        let review = r.evaluate();
+        assert_eq!(review["status"], "DENIED", "{review}");
+        let request = review["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["operation"] == "baselines")
+            .unwrap();
+        assert_eq!(request["evidence"]["accepted"]["count"], 1);
+        r.commit();
+        let after = r.evaluate();
+        assert!(
+            after["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|q| q["operation"] != "baselines"),
+            "{after}"
+        );
+    }
+}
+
+#[test]
 fn governed_legacy_baseline_can_be_removed_but_reauthorization_is_reviewed() {
     let r = extracted_project("legacy-debt");
     r.file(

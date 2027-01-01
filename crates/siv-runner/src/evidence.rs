@@ -160,13 +160,14 @@ impl RunEvidence {
             CREATE TABLE comparison_baselines (
                 rule TEXT NOT NULL,
                 identity BLOB NOT NULL,
+                measured_field TEXT,
                 PRIMARY KEY (rule, identity)
             ) WITHOUT ROWID;",
         )?;
         let tx = conn.unchecked_transaction()?;
         {
             let mut insert =
-                tx.prepare("INSERT INTO comparison_baselines(rule, identity) VALUES (?1, ?2)")?;
+                tx.prepare("INSERT INTO comparison_baselines(rule, identity, measured_field) VALUES (?1, ?2, ?3)")?;
             for (rule, file) in &baselines.files {
                 for entry in &file.entries {
                     let identity =
@@ -175,7 +176,11 @@ impl RunEvidence {
                                 "invalid baseline fingerprint for rule '{rule}'"
                             ))
                         })?;
-                    insert.execute(params![rule, identity.as_slice()])?;
+                    insert.execute(params![
+                        rule,
+                        identity.as_slice(),
+                        crate::baseline::frozen_field(entry)
+                    ])?;
                 }
             }
         }
@@ -383,12 +388,19 @@ fn compare_stored(
             read_count,
         )
     };
+    // Compare the field on the grant only. Violation identity and the
+    // approval evidence sample keep the canonical rule/tuple fingerprint.
+    let same_grant = if backend.is_none() {
+        "AND b.measured_field IS a.measured_field"
+    } else {
+        ""
+    };
     let delta = |source, target| {
         store.summarize(
             &format!(
                 "SELECT a.identity FROM {source}.{table} a WHERE a.rule = ?1 {filter}
                  AND NOT EXISTS (SELECT 1 FROM {target}.{table} b WHERE b.identity = a.identity
-                 AND b.rule = ?1 {filter})"
+                 AND b.rule = ?1 {filter} {same_grant})"
             ),
             rusqlite::params_from_iter(args.iter()),
             SAMPLE_LIMIT,
