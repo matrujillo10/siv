@@ -1007,11 +1007,11 @@ fn fresh_text_ids_decode_distinct_unicode_witnesses_and_check_their_bits() {
     assert_eq!(prelude.matches("(declare-const text_").count(), 4 * 6);
     let unrestricted = enc.strings.n_literals() as i64 + 6;
     assert!(
-        enc.decode_string("name", unrestricted, &Default::default())
+        enc.decode_string("M.X", "name", unrestricted, &Default::default())
             .is_err()
     );
     assert!(
-        enc.decode_string("alias", unrestricted, &Default::default())
+        enc.decode_string("M.X", "alias", unrestricted, &Default::default())
             .is_ok()
     );
     let worlds = synthesize_models(&model, 1, false, &cfg(6)).unwrap();
@@ -1022,7 +1022,7 @@ fn fresh_text_ids_decode_distinct_unicode_witnesses_and_check_their_bits() {
             .parse::<i64>()
             .unwrap();
         assert_eq!(values[&attr_sym("M.X", "alias", slot)], id.to_string());
-        let name = enc.decode_string("name", id, values).unwrap();
+        let name = enc.decode_string("M.X", "name", id, values).unwrap();
         assert!(
             name.starts_with("a🚀")
                 && name.ends_with("🚀a")
@@ -1030,7 +1030,10 @@ fn fresh_text_ids_decode_distinct_unicode_witnesses_and_check_their_bits() {
                 && !name.contains("🚀🚀")
         );
         assert!(names.insert(name));
-        assert!(enc.decode_string("name", id, &Default::default()).is_err());
+        assert!(
+            enc.decode_string("M.X", "name", id, &Default::default())
+                .is_err()
+        );
     }
 }
 
@@ -1058,7 +1061,7 @@ fn untested_fields_can_alias_distinct_fresh_text_ids_beyond_the_slot_count() {
     let values = &worlds[0].assignments;
     let decode = |field| {
         let id = values[&attr_sym("M.X", field, 0)].parse().unwrap();
-        enc.decode_string(field, id, values).unwrap()
+        enc.decode_string("M.X", field, id, values).unwrap()
     };
     let [a, b, c, d, e] = ["a", "b", "c", "d", "e"].map(decode);
     assert_eq!(a, b);
@@ -1087,7 +1090,7 @@ fn two_observable_signatures_on_one_fresh_id_produce_two_worlds() {
     assert_eq!(worlds.len(), 2, "{worlds:?}");
     let values: Vec<_> = worlds
         .iter()
-        .map(|w| enc.decode_string("name", 1, &w.assignments).unwrap())
+        .map(|w| enc.decode_string("M.X", "name", 1, &w.assignments).unwrap())
         .collect();
     assert_ne!(values[0].contains('z'), values[1].contains('z'));
     // Neither witness becomes a positive prefix/suffix by a missing gap.
@@ -1106,7 +1109,141 @@ fn two_observable_signatures_on_one_fresh_id_produce_two_worlds() {
         .parse()
         .unwrap();
     let value = enc
-        .decode_string("name", id, &world[0].assignments)
+        .decode_string("M.X", "name", id, &world[0].assignments)
         .unwrap();
     assert!(value.contains("ab") && !value.starts_with('a') && !value.ends_with('b'));
+}
+
+#[test]
+fn text_signatures_follow_one_root_while_bound_targets_still_share_values() {
+    if !require_z3() {
+        return;
+    }
+    for (other, blocked) in [("xyz", false), ("abc", true)] {
+        let src = format!(
+            "metamodel M {{ entity A {{ name: String }} subset Active of A entity B {{ name: String }} entity Spare {{ name: String }} }}\n{}{}",
+            rule(
+                "m.a",
+                "M",
+                r#"for a: Active assert starts_with(a.name, "xy") and a.name != "xy""#
+            ),
+            rule(
+                "m.b",
+                "M",
+                &format!("for b: B assert b.name == \"{other}\"")
+            ),
+        );
+        let model = l1_model(&src, &[("both", "raw.Item", &["M.Active", "M.B"])]);
+        let mut enc = SmtEncoder::new(&model, 2);
+        // B shares the value through the binding. Spare only shares the field name.
+        // Neither type needs additional signatures.
+        assert_eq!(
+            enc.emit_prelude()
+                .unwrap()
+                .matches("(declare-const text_")
+                .count(),
+            2
+        );
+        let unrestricted = enc.strings.n_literals() as i64 + 2;
+        assert!(
+            enc.decode_string("M.A", "name", unrestricted, &Default::default())
+                .is_err()
+        );
+        assert!(
+            enc.decode_string("M.B", "name", unrestricted, &Default::default())
+                .is_ok()
+        );
+        let rep = analyze_model(&model, VerificationLevel::L1, &cfg(2)).unwrap();
+        assert_eq!(rep.has_failures(false), blocked, "{rep:#?}");
+        if blocked {
+            assert!(
+                rep.findings
+                    .iter()
+                    .any(|f| f.kind == FindingKind::DeadBoundClass
+                        && f.subject == "app.both"
+                        && f.unsat_core
+                            .iter()
+                            .any(|c| c == "binder_shared_attrs:app.both")),
+                "{rep:#?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn temporal_subset_aliases_decode_shared_text_ids_across_snapshots() {
+    if !require_z3() {
+        return;
+    }
+    let src = format!(
+        "metamodel M {{ entity X {{ name: String alias: String }} subset Public of X entity Spare {{ name: String }} }}\ntemporal {}{}{}",
+        rule(
+            "m.old",
+            "M",
+            r#"for x: previous.Public when exists(x) assert starts_with(previous.x.name, "🚀") and previous.x.name != "🚀" and previous.x.name == x.alias"#
+        ),
+        rule(
+            "m.now",
+            "M",
+            r#"for x: Public assert ends_with(x.name, ".txt") and x.name != ".txt""#
+        ),
+        rule("m.size", "M", "assert count(x: Public) == 1"),
+    );
+    let model = l0_model(&src);
+    let mut enc = SmtEncoder::new(&model, 1);
+    // Two patterns on one root field, one slot on each side.
+    assert_eq!(
+        enc.emit_prelude()
+            .unwrap()
+            .matches("(declare-const text_")
+            .count(),
+        4
+    );
+    let worlds = synthesize_models(&model, 1, false, &cfg(1)).unwrap();
+    let values = &worlds[0].assignments;
+    let decode = |ty, field| {
+        let id = values[&attr_sym(ty, field, 0)].parse().unwrap();
+        enc.decode_string("M.X", field, id, values).unwrap()
+    };
+    let previous = siv_ir::ir::previous_type("M.X");
+    let old = decode(&previous, "name");
+    assert!(old.starts_with('🚀') && old != "🚀");
+    assert_eq!(old, decode("M.X", "alias"));
+    let now = decode("M.X", "name");
+    assert!(now.ends_with(".txt") && now != ".txt");
+}
+
+#[test]
+fn aggregate_text_filters_shadow_the_outer_variable_only_inside_the_filter() {
+    if !require_z3() {
+        return;
+    }
+    // The inner and outer names both need a fresh ID, despite using the
+    // same spelling for the variable and attribute.
+    let src = format!(
+        "metamodel M {{ entity A {{ name: String }} entity B {{ name: String }} }}\n{}",
+        rule(
+            "m.names",
+            "M",
+            r#"for x: A assert
+            count(x: B where starts_with(x.name, "b") and x.name != "b") > 0
+            and starts_with(x.name, "a") and x.name != "a""#
+        ),
+    );
+    let model = l0_model(&src);
+    let mut enc = SmtEncoder::new(&model, 1);
+    assert_eq!(
+        enc.emit_prelude()
+            .unwrap()
+            .matches("(declare-const text_")
+            .count(),
+        4
+    );
+    let worlds = synthesize_models(&model, 1, false, &cfg(1)).unwrap();
+    let values = &worlds[0].assignments;
+    for (ty, prefix) in [("M.A", "a"), ("M.B", "b")] {
+        let id = values[&attr_sym(ty, "name", 0)].parse().unwrap();
+        let name = enc.decode_string(ty, "name", id, values).unwrap();
+        assert!(name.starts_with(prefix) && name != prefix);
+    }
 }

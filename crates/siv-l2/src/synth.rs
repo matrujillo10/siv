@@ -153,6 +153,7 @@ fn decode_snapshot(
                             ))
                         })?;
                         serde_json::Value::String(enc.decode_string(
+                            root_canon,
                             fname,
                             code,
                             &synth.assignments,
