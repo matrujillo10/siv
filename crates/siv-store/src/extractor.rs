@@ -663,10 +663,10 @@ pub fn execute_prepared_extractor(
         by_scope.insert(k.clone(), Vec::new());
     }
     let project_root_str = project_root.to_string_lossy().replace('\\', "/");
+    if let Some(schema) = &schema {
+        schema.check_batch(extractor_id, &records)?;
+    }
     for rec in records {
-        if let Some(schema) = &schema {
-            schema.check_record(extractor_id, &rec)?;
-        }
         let sf_raw = match &rec {
             FactRecord::Header { .. } => continue,
             FactRecord::Entity { source_file, .. } => source_file.as_str(),

@@ -79,9 +79,7 @@ fn write_ingest<R: BufRead>(
 ) -> Result<IngestStats> {
     let (records, hash) = parse_jsonl(reader)?;
     if let Some(schema) = schema {
-        for record in &records {
-            schema.check_record(extractor_id, record)?;
-        }
+        schema.check_batch(extractor_id, &records)?;
     }
     let (entities, relations) =
         store.replace_scope_facts(extractor_id, "manual", scope_key, &hash, &records)?;

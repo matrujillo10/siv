@@ -2597,6 +2597,11 @@ fn write_demo_alias_project(tmp: &std::path::Path) -> PathBuf {
 
     // Minimal zero-dependency Python extractor reading payload v1 `targets[].files`.
     std::fs::write(
+        ext.join("schema.siv"),
+        "metamodel raw { entity Item { v: Int } }",
+    )
+    .unwrap();
+    std::fs::write(
         ext.join("siv.extractor.toml"),
         "[package]\nname = \"demo-ext\"\nversion = \"0.1.0\"\n\n[extractor]\ndependencies = []\ncache_scope = \"per_file\"\nfile_patterns = [\"**/*.txt\"]\ncommand = [\"python3\", \"extract.py\"]\n",
     )

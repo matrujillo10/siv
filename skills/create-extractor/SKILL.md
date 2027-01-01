@@ -74,6 +74,8 @@ All three locations use the **exact same self-contained package format**:
 
 ## Step 3: Design `schema.siv` First (Schema-First)
 
+Every producer requires a schema. A missing required field fails the run even when a binder filter would omit the entity. Use a canonical `Metamodel.Receiver.relation` name to avoid ambiguity. For manual JSONL, declare `siv/ingest/<id>.siv` before calling `siv ingest --extractor <id>`.
+
 Before writing extraction code, define the extractor's output contract in `schema.siv` using standard `.siv` `metamodel` syntax:
 
 ```siv

@@ -12,7 +12,7 @@ Run SIV at the project root or use `siv --project <path>` before a subcommand. U
 | `siv run --profile` | Include timings, scope reuse and fact counts in the Guarantee Report. |
 | `siv run --strict-coverage` | Make zero or unknown coverage and dangling relation endpoints block a successful run. |
 | `siv run --no-cache` | Extract facts again. An external index still needs to be regenerated after source changes. |
-| `siv ingest <file-or-dash> [--extractor <id>] [--scope <key>]` | Replace one manual scope from Fact IR JSONL. |
+| `siv ingest <file-or-dash> [--extractor <id>] [--scope <key>]` | Validate Fact IR JSONL against `siv/ingest/<id>.siv` and replace one manual scope. |
 | `siv facts --stats` | Inspect combined automatic and manual facts. |
 | `siv cache clear [--extractor <name>]` | Clear automatic facts. Manual input survives. |
 | `siv binder --resolved` | Inspect the effective binder. |
@@ -121,6 +121,18 @@ Changes to `TZ`, `LANG`, `LANGUAGE`, `LC_*`, `SIV_*`, `pass_env` or variables fo
 Use `siv run --no-cache` to force re-extraction. Rule evaluation and binding still run even on a complete extraction cache hit.
 
 ## Manual inputs and cache lifetime
+
+Declare each manual producer in `siv/ingest/<id>.siv` before its first import. The default ID is `manual`. Use one or more metamodel declarations per file. For example, in a disposable project directory, create a producer named `inventory` and import one service.
+
+```sh
+mkdir -p siv/ingest
+echo 'metamodel inventory { entity Service { name: String } }' > siv/ingest/inventory.siv
+echo '{"kind":"entity","type":"inventory.Service","id":"svc","attrs":{"name":"billing"},"source_file":"services.json","line":1}' > inventory.jsonl
+siv ingest inventory.jsonl --extractor inventory --scope services
+siv facts --stats
+```
+
+SIV rejects malformed rows before replacing the previous scope. During a run, it checks stored facts again against their producer schema before applying binder filters. Keep the schema alongside the project even if you have an existing ingest database. To exercise cache lifetime in a configured project, run the following commands.
 
 ```sh
 siv ingest inventory.jsonl --extractor inventory --scope services

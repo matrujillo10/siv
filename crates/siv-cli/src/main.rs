@@ -159,7 +159,7 @@ enum Command {
         check: bool,
     },
 
-    /// Store manual JSONL in .siv/data/ingest.db. Re-ingesting the same scope replaces its facts.
+    /// Validate JSONL against siv/ingest/<extractor>.siv and replace one scope in .siv/data/ingest.db.
     Ingest {
         /// Path to JSONL file or '-' for stdin
         source: String,
