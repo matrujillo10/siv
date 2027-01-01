@@ -106,32 +106,29 @@ impl<'a> SmtEncoder<'a> {
     pub fn new(model: &'a MergedModel, scope: usize) -> Self {
         let mut strings = Vec::new();
         let mut text = text::TextDomain::default();
+        let mut vars = Vec::new();
         for r in &model.rules {
-            collect_formula_text(&r.formula, &mut strings, &mut text);
+            collect_formula_text(&r.formula, &mut strings, &mut text, &mut vars);
             if let Some(w) = &r.when_guard {
-                collect_formula_text(w, &mut strings, &mut text);
+                vars.extend(r.for_vars.iter().map(|(v, ty)| (v.as_str(), ty.as_str())));
+                collect_formula_text(w, &mut strings, &mut text, &mut vars);
+                vars.clear();
             }
         }
         // At most this many distinct fresh values can occur in text-tested
         // fields. Reserve the first IDs for them by renaming fresh values.
         // Untested fields can still equal any of these or use the full pool.
         let sides = if model.has_temporal_rules() { 2 } else { 1 };
-        let mut fields_per_slot = 0;
-        for (name, field) in model
+        text.resolve_roots(model, scope, sides);
+        let fields_per_slot = model
             .env
             .metamodels
             .values()
             .flat_map(|m| m.entities.values())
-            .flat_map(|e| &e.fields)
-        {
-            if field.ty == Ty::Prim(PrimType::String) {
-                fields_per_slot += sides;
-                if text.fields.contains(name) {
-                    text.slots += sides;
-                }
-            }
-        }
-        text.slots = text.slots.saturating_mul(scope);
+            .flat_map(|e| e.fields.values())
+            .filter(|f| f.ty == Ty::Prim(PrimType::String))
+            .count()
+            .saturating_mul(sides);
         let strings = StringPool::from_literals(strings).with_string_field_count(fields_per_slot);
 
         Self {
@@ -261,7 +258,7 @@ impl<'a> SmtEncoder<'a> {
                                     out.push_str(&format!("(declare-const {sym} Bool)\n"));
                                 }
                                 Ty::Prim(PrimType::String) => {
-                                    let string_domain = self.string_domain(fname);
+                                    let string_domain = self.string_domain(&ent.canonical, fname);
                                     out.push_str(&format!("(declare-const {sym} Int)\n"));
                                     out.push_str(&format!(
                                         "(assert (and (>= {sym} 0) (< {sym} {string_domain})))\n"

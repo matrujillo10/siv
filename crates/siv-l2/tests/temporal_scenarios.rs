@@ -470,18 +470,18 @@ fn text_matches_in_previous_aggregate_filters_cross_check_the_sql_oracle() {
         "text",
         r#"
     scenario kept on Code expect pass {
-      previous { Function a { label: "old🚀" } }
-      current { Function b { label: "api.🚀" } }
+      previous { Active a { label: "old🚀" } }
+      current { Active b { label: "api.🚀" } }
     }
     scenario lost on Code expect { code.labels: fail } {
-      previous { Function a { label: "old🚀" } }
-      current { Function b { label: "private.🚀" } }
+      previous { Active a { label: "old🚀" } }
+      current { Active b { label: "private.🚀" } }
     }
     "#,
     );
     fs::write(
         suite.0.join("metamodel.siv"),
-        "metamodel Code { entity Function { label: String } }",
+        "metamodel Code { entity Function { label: String } subset Active of Function entity Spare { label: String } }",
     )
     .unwrap();
     fs::write(
@@ -490,8 +490,8 @@ fn text_matches_in_previous_aggregate_filters_cross_check_the_sql_oracle() {
     temporal rule code.labels on Code {
       summary "Preserve API coverage" docs "d.md"
       invariant {
-        assert count(f: Function where starts_with(f.label, "api.") and contains(f.label, "🚀"))
-            >= count(g: previous.Function where ends_with(previous.g.label, "🚀"))
+        assert count(f: Active where starts_with(f.label, "api.") and contains(f.label, "🚀"))
+            >= count(g: previous.Active where ends_with(previous.g.label, "🚀"))
       }
     }
     "#,

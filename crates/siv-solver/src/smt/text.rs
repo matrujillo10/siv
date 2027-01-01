@@ -7,16 +7,16 @@
 //! prefix, every true substring and the longest suffix, separating even empty
 //! endpoints with a scalar absent from the literals. No match crosses a gap.
 
-use super::{SmtEncoder, StringPool, smt_or};
+use super::{MergedModel, SmtEncoder, StringPool, smt_or};
 use crate::{Result, SolverError};
-use siv_ir::ir::{CoreCmpOp, CoreLit, CoreTerm};
+use siv_ir::ir::{CoreCmpOp, CoreLit, CoreTerm, previous_base};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(crate) struct TextDomain {
     pub patterns: BTreeSet<(CoreCmpOp, String)>,
-    pub fields: BTreeSet<String>,
-    pub slots: usize,
+    fields: BTreeMap<String, BTreeSet<String>>,
+    slots: usize,
 }
 
 fn bit(id: i64, pattern: usize) -> String {
@@ -24,14 +24,44 @@ fn bit(id: i64, pattern: usize) -> String {
 }
 
 impl TextDomain {
-    pub fn collect(&mut self, op: CoreCmpOp, left: &CoreTerm, right: &CoreTerm) {
+    pub fn collect(
+        &mut self,
+        op: CoreCmpOp,
+        left: &CoreTerm,
+        right: &CoreTerm,
+        vars: &[(&str, &str)],
+    ) {
         if op.is_text()
             && let CoreTerm::Literal(CoreLit::String(needle)) = right
-            && let CoreTerm::Attr { field, .. } | CoreTerm::PreviousAttr { field, .. } = left
+            && let CoreTerm::Attr { var, field } | CoreTerm::PreviousAttr { var, field } = left
+            && let Some((_, ty)) = vars.iter().rev().find(|(v, _)| *v == var)
         {
-            self.fields.insert(field.clone());
+            self.fields
+                .entry((*ty).to_owned())
+                .or_default()
+                .insert(field.clone());
             self.patterns.insert((op, needle.clone()));
         }
+    }
+
+    /// Different subsets of a root read one attribute. Unrelated types with
+    /// the same field name still use the unrestricted pool, including aliases.
+    pub(super) fn resolve_roots(&mut self, model: &MergedModel, scope: usize, sides: usize) {
+        for (ty, fields) in std::mem::take(&mut self.fields) {
+            let base = previous_base(&ty).unwrap_or(&ty);
+            let root = model.env.root_entity.get(base).map_or(base, String::as_str);
+            self.fields
+                .entry(root.to_owned())
+                .or_default()
+                .extend(fields);
+        }
+        self.slots = self
+            .fields
+            .values()
+            .map(BTreeSet::len)
+            .sum::<usize>()
+            .saturating_mul(scope)
+            .saturating_mul(sides);
     }
 
     pub(super) fn test(
@@ -141,8 +171,13 @@ impl StringPool {
 }
 
 impl SmtEncoder<'_> {
-    pub(super) fn string_domain(&self, field: &str) -> i64 {
-        if self.text.fields.contains(field) {
+    pub(super) fn string_domain(&self, root: &str, field: &str) -> i64 {
+        if self
+            .text
+            .fields
+            .get(root)
+            .is_some_and(|fs| fs.contains(field))
+        {
             self.text.fresh(&self.strings).end
         } else {
             self.strings.domain_size(self.scope)
@@ -158,17 +193,18 @@ impl SmtEncoder<'_> {
             .collect()
     }
 
-    /// Decode one witnessed string. A missing or impossible truth vector is
-    /// an encoding error, never grounds for substituting an arbitrary string.
+    /// Decode a witnessed attribute using the canonical root entity name
+    /// (the same on either snapshot). Missing or impossible bits are errors.
     pub fn decode_string(
         &self,
+        root: &str,
         field: &str,
         code: i64,
         assignments: &BTreeMap<String, String>,
     ) -> Result<String> {
-        if !(0..self.string_domain(field)).contains(&code) {
+        if !(0..self.string_domain(root, field)).contains(&code) {
             return Err(SolverError::Encoding(format!(
-                "string ID {code} outside the domain of field {field}"
+                "string ID {code} outside the domain of field {root}.{field}"
             )));
         }
         let fresh = self.text.fresh(&self.strings);

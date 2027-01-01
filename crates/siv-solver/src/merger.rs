@@ -595,13 +595,14 @@ fn literal_to_json(lit: &Literal) -> serde_json::Value {
 
 /// Helper used by `smt.rs` to find every string literal referenced inside a `CoreFormula`.
 pub fn collect_formula_strings(f: &CoreFormula, out: &mut Vec<String>) {
-    collect_formula_text(f, out, &mut Default::default());
+    collect_formula_text(f, out, &mut Default::default(), &mut Vec::new());
 }
 
-pub(crate) fn collect_formula_text(
-    f: &CoreFormula,
+pub(crate) fn collect_formula_text<'a>(
+    f: &'a CoreFormula,
     out: &mut Vec<String>,
     text: &mut crate::smt::text::TextDomain,
+    vars: &mut Vec<(&'a str, &'a str)>,
 ) {
     match f {
         CoreFormula::BoolLit(_)
@@ -610,51 +611,56 @@ pub(crate) fn collect_formula_text(
         | CoreFormula::Temporal { .. }
         | CoreFormula::HasPrevious { .. }
         | CoreFormula::Has { .. } => {}
-        CoreFormula::Not(a) => collect_formula_text(a, out, text),
+        CoreFormula::Not(a) => collect_formula_text(a, out, text, vars),
         CoreFormula::And(v) | CoreFormula::Or(v) => {
             for x in v {
-                collect_formula_text(x, out, text);
+                collect_formula_text(x, out, text, vars);
             }
         }
         CoreFormula::Implies(a, b) => {
-            collect_formula_text(a, out, text);
-            collect_formula_text(b, out, text);
+            collect_formula_text(a, out, text, vars);
+            collect_formula_text(b, out, text, vars);
         }
-        CoreFormula::Forall { body, .. } | CoreFormula::Exists { body, .. } => {
-            collect_formula_text(body, out, text);
+        CoreFormula::Forall { var, ty, body } | CoreFormula::Exists { var, ty, body } => {
+            vars.push((var, ty));
+            collect_formula_text(body, out, text, vars);
+            vars.pop();
         }
         CoreFormula::Cmp { op, left, right } => {
-            text.collect(*op, left, right);
-            collect_term_strings(left, out, text);
-            collect_term_strings(right, out, text);
+            text.collect(*op, left, right, vars);
+            collect_term_strings(left, out, text, vars);
+            collect_term_strings(right, out, text, vars);
         }
     }
 }
 
-fn collect_term_strings(
-    t: &CoreTerm,
+fn collect_term_strings<'a>(
+    t: &'a CoreTerm,
     out: &mut Vec<String>,
     text: &mut crate::smt::text::TextDomain,
+    vars: &mut Vec<(&'a str, &'a str)>,
 ) {
     match t {
         CoreTerm::Literal(CoreLit::String(s)) if !out.contains(s) => {
             out.push(s.clone());
         }
         CoreTerm::Arith { left, right, .. } => {
-            collect_term_strings(left, out, text);
-            collect_term_strings(right, out, text);
+            collect_term_strings(left, out, text, vars);
+            collect_term_strings(right, out, text, vars);
         }
-        CoreTerm::Scale { term, .. } => collect_term_strings(term, out, text),
-        CoreTerm::Count {
-            filter: Some(f), ..
+        CoreTerm::Scale { term, .. } => collect_term_strings(term, out, text, vars),
+        CoreTerm::Count { var, ty, filter }
+        | CoreTerm::Aggregate {
+            var, ty, filter, ..
         } => {
-            collect_formula_text(f, out, text);
-        }
-        CoreTerm::Aggregate { value, filter, .. } => {
-            collect_term_strings(value, out, text);
-            if let Some(f) = filter {
-                collect_formula_text(f, out, text);
+            vars.push((var, ty));
+            if let CoreTerm::Aggregate { value, .. } = t {
+                collect_term_strings(value, out, text, vars);
             }
+            if let Some(f) = filter {
+                collect_formula_text(f, out, text, vars);
+            }
+            vars.pop();
         }
         _ => {}
     }
