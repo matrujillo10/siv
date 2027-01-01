@@ -12,7 +12,11 @@ SIV stores per-rule JSON files under `siv/baselines/`. Review baseline changes a
 
 ## 3. Precedence against `exceptions`
 
-Active exceptions apply before baseline matching. If an exception removes the only violation matching an entry, that entry becomes stale.
+SIV evaluates the rule first. A matching exception takes precedence over a baseline. The violation appears in `exempted_findings`, and an existing entry stays in the baseline without counting towards `baselined_findings`.
+
+Suppose a baseline records A. Then a predicate covers A and a new violation B. Both `prune` and `freeze --allow-grow` keep A and leave B out. Removing the exception restores A’s baseline coverage and makes B block the run. Fixing A removes its raw violation, so a conclusive run can mark A stale even while the predicate still covers B.
+
+See [exception usage](cli.md#exception-usage) for per-declaration counts and overlap.
 
 ## 4. Enforced ratchet semantics & CLI
 

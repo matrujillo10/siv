@@ -4,24 +4,32 @@ use crate::error::Result;
 use crate::evidence::{EvidenceBackend, RunEvidence};
 use rusqlite::Connection;
 use siv_ir::ast::ExceptionsDecl;
-use siv_ir::verdict::{BackendVerdict, ExemptedFinding, StaleException, VerdictStatus};
+use siv_ir::verdict::{
+    BackendVerdict, ExceptionKind, ExceptionUsage, ExemptedFinding, StaleException, VerdictStatus,
+};
 use siv_solver::MergedModel;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 type ExceptionNames = BTreeSet<String>;
 
-enum ExceptionKind {
-    Scope,
-    Fingerprint,
+struct Declaration {
+    kind: ExceptionKind,
+    line: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct ExceptionSummary {
+    pub usage: Vec<ExceptionUsage>,
+    pub undetermined_rules: Vec<String>,
+    pub stale: Vec<StaleException>,
 }
 
 /// Tracks raw matches before effective failures pass to the baseline ratchet.
 #[derive(Default)]
 pub(crate) struct Exceptions {
-    declared: BTreeMap<String, BTreeMap<String, ExceptionKind>>,
+    declared: BTreeMap<String, BTreeMap<String, Declaration>>,
     nonempty_domains: BTreeSet<String>,
     by_fingerprint: BTreeMap<String, BTreeMap<String, ExceptionNames>>,
-    matched: BTreeMap<String, ExceptionNames>,
     pub(crate) exempted: Vec<ExemptedFinding>,
 }
 
@@ -33,17 +41,25 @@ impl Exceptions {
                 .declared
                 .entry(exception.rule_name.clone())
                 .or_default()
-                .insert(exception.id.clone(), ExceptionKind::Scope);
+                .insert(
+                    exception.id.clone(),
+                    Declaration {
+                        kind: ExceptionKind::Predicate,
+                        line: exception.line,
+                    },
+                );
         }
         if let Some(exceptions) = exceptions {
             for item in &exceptions.items {
                 if let (Some(id), Some(fingerprint)) = (&item.name, &item.fingerprint) {
                     let rule = item.rule.as_dotted();
-                    tracker
-                        .declared
-                        .entry(rule.clone())
-                        .or_default()
-                        .insert(id.clone(), ExceptionKind::Fingerprint);
+                    tracker.declared.entry(rule.clone()).or_default().insert(
+                        id.clone(),
+                        Declaration {
+                            kind: ExceptionKind::Fingerprint,
+                            line: item.span.line,
+                        },
+                    );
                     tracker
                         .by_fingerprint
                         .entry(rule)
@@ -154,7 +170,6 @@ impl Exceptions {
         if verdict.status != VerdictStatus::Fail || matched.iter().all(|names| names.is_empty()) {
             return Ok(verdict);
         }
-        let applied = self.matched.entry(verdict.rule.clone()).or_default();
         for (finding, exceptions) in std::mem::take(&mut verdict.findings)
             .into_iter()
             .zip(matched)
@@ -162,7 +177,6 @@ impl Exceptions {
             if exceptions.is_empty() {
                 verdict.findings.push(finding);
             } else {
-                applied.extend(exceptions.iter().cloned());
                 self.exempted.push(ExemptedFinding {
                     backend_id: verdict.backend_id.clone(),
                     finding,
@@ -176,39 +190,54 @@ impl Exceptions {
         Ok(verdict)
     }
 
-    pub(crate) fn undetermined(&self, conclusive_rules: &BTreeSet<String>) -> Vec<String> {
-        self.declared
-            .iter()
-            .filter(|(rule, names)| {
-                !conclusive_rules.contains(*rule)
-                    && self
-                        .matched
-                        .get(*rule)
-                        .is_none_or(|matched| names.keys().any(|name| !matched.contains(name)))
-            })
-            .map(|(rule, _)| rule.clone())
-            .collect()
-    }
-
-    pub(crate) fn stale(&self, conclusive_rules: &BTreeSet<String>) -> Vec<StaleException> {
-        self.declared
-            .iter()
-            .filter(|(rule, _)| conclusive_rules.contains(*rule))
-            .flat_map(|(rule, names)| {
-                let matched = self.matched.get(rule);
-                let nonempty = self.nonempty_domains.contains(rule);
-                names
-                    .iter()
-                    .filter(move |(name, kind)| {
-                        (nonempty || matches!(kind, ExceptionKind::Fingerprint))
-                            && matched.is_none_or(|matched| !matched.contains(*name))
-                    })
-                    .map(|(name, _)| StaleException {
+    pub(crate) fn summarize(&self, conclusive_rules: &BTreeSet<String>) -> ExceptionSummary {
+        // Keep backend evidence intact. Borrow the identities so overlapping declarations
+        // do not copy a fingerprint per match.
+        let mut observed: HashMap<(&str, &str), HashSet<&str>> = HashMap::new();
+        for exemption in &self.exempted {
+            let finding = &exemption.finding;
+            for name in &exemption.exceptions {
+                observed
+                    .entry((&finding.rule, name))
+                    .or_default()
+                    .insert(&finding.fingerprint);
+            }
+        }
+        let mut summary = ExceptionSummary::default();
+        for (rule, declarations) in &self.declared {
+            let conclusive = conclusive_rules.contains(rule);
+            let nonempty = self.nonempty_domains.contains(rule);
+            let mut undetermined = false;
+            for (name, declaration) in declarations {
+                let matched_violations = observed
+                    .get(&(rule.as_str(), name.as_str()))
+                    .map_or(0, HashSet::len);
+                summary.usage.push(ExceptionUsage {
+                    rule: rule.clone(),
+                    name: name.clone(),
+                    kind: declaration.kind,
+                    source_file: "siv/exceptions.siv".into(),
+                    line: declaration.line,
+                    matched_violations,
+                    conclusive,
+                });
+                if matched_violations > 0 {
+                    continue;
+                }
+                if !conclusive {
+                    undetermined = true;
+                } else if nonempty || declaration.kind == ExceptionKind::Fingerprint {
+                    summary.stale.push(StaleException {
                         rule: rule.clone(),
                         name: name.clone(),
-                    })
-            })
-            .collect()
+                    });
+                }
+            }
+            if undetermined {
+                summary.undetermined_rules.push(rule.clone());
+            }
+        }
+        summary
     }
 }
 

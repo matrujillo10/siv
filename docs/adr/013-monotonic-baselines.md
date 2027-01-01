@@ -54,7 +54,8 @@ Baselines are committed to the repository under `siv/baselines/<rule_name>.json`
 ### 3. Precedence Against `exceptions`
 
 Typed `exceptions` (in `siv/exceptions.siv`) are evaluated **before** baseline matching:
-- An entity exempted by an active `except` rule is **not** a violation and is never recorded in or matched against a baseline.
+- An exempted finding still witnesses its original baseline entry. Both `freeze` and `prune` retain that entry until a conclusive evaluation shows the underlying violation has disappeared. Removing the exception restores the recorded coverage.
+- Exempted findings cannot create new entries, even with `freeze --allow-grow`.
 - Baselines apply strictly to unexempted `FAIL` violations.
 
 ### 4. Enforced Ratchet Semantics & CLI

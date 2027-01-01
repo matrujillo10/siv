@@ -3073,32 +3073,140 @@ fn baseline_fingerprints_the_full_tuple_of_a_multi_variable_rule() {
 }
 
 #[test]
-fn baseline_exception_removes_the_entity_from_consideration() {
+fn active_exceptions_preserve_old_debt_without_freezing_new_matches() {
     let fx = BaselineFx::new("exception", "use base.min(floor: 10)");
-    fx.ingest(&[("item:a", 1, 0, "a.sql", 1), ("item:b", 2, 0, "b.sql", 1)]);
+    let debt = [("item:a", 1, 0, "a.sql", 1), ("item:b", 2, 1, "b.sql", 1)];
+    fx.ingest(&debt);
     assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
-
-    // An active `except` exempts item:a: it is no violation, so its entry no longer occurs.
+    let path = fx.baseline_path("base.min");
+    let before = std::fs::read(&path).unwrap();
+    let exceptions = fx.proj.join("siv/exceptions.siv");
     std::fs::write(
-        fx.proj.join("siv/exceptions.siv"),
-        "exceptions consumer {\n  except base.min for items when v == 1 because \"Legacy\"\n}\n",
+        &exceptions,
+        r#"exceptions consumer {
+  except base.min for items when g == 0 because "Legacy group"
+}"#,
     )
     .unwrap();
+    // The predicate now also covers a new violation that must never enter the file.
+    fx.ingest(&[debt[0], debt[1], ("item:c", 3, 0, "c.sql", 1)]);
     let (code, report, _) = fx.run(&["--static"]);
-    assert_eq!(code, Some(1), "{report}");
+    assert_eq!(code, Some(0), "{report}");
     let v = verdict_of(&report, "base.min");
     assert_eq!(len_of(v, "baselined_findings"), 1);
     assert_eq!(v["baselined_findings"][0]["entity_id"], "item:b");
-    assert_eq!(len_of(v, "stale_baseline_entries"), 1);
-    assert_eq!(v["stale_baseline_entries"][0]["tuple"][0], "item:a");
-    // ... and freezing against the exception drops it instead of recording it.
-    let (code, stdout, _) = fx.cmd(&["baseline", "freeze"]);
-    assert_eq!(code, Some(0), "{stdout}");
-    assert!(stdout.contains("updated (+0 -1, 1 kept)"), "{stdout}");
-    let entries = fx.baseline("base.min")["entries"].clone();
-    assert_eq!(entries.as_array().unwrap().len(), 1);
-    assert_eq!(entries[0]["tuple"][0], "item:b");
-    assert_eq!(fx.run(&["--static"]).0, Some(0));
+    assert_eq!(len_of(v, "stale_baseline_entries"), 0);
+    assert_eq!(report["exempted_violations"], 2);
+    assert_eq!(report["exception_usage"][0]["matched_violations"], 2);
+    for args in [
+        &["baseline", "prune"][..],
+        &["baseline", "freeze"],
+        &["baseline", "freeze", "--allow-grow"],
+    ] {
+        assert_eq!(fx.cmd(args).0, Some(0));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+    std::fs::remove_file(exceptions).unwrap();
+    let (code, report, _) = fx.run(&[]);
+    assert_eq!(code, Some(1), "{report}");
+    let v = verdict_of(&report, "base.min");
+    assert_eq!(len_of(v, "baselined_findings"), 2);
+    assert_eq!(len_of(v, "findings"), 1);
+    assert_eq!(v["findings"][0]["entity_id"], "item:c");
+}
+
+#[test]
+fn exception_where_resolves_the_binding_and_when_narrows_its_subjects() {
+    let fx = BaselineFx::new("exception_scope", "use base.min(floor: 10)");
+    std::fs::write(
+        fx.proj.join("siv/binder.siv"),
+        "binder consumer { bind raw.Item where g == 0 as M.Item }",
+    )
+    .unwrap();
+    let path = fx.proj.join("siv/exceptions.siv");
+    let declaration = r#"exceptions consumer {
+  except base.min for raw.Item where g == 0 when v == 1 because "Legacy"
+}"#;
+    std::fs::write(&path, declaration).unwrap();
+    fx.ingest(&[
+        ("legacy", 1, 0, "a.sql", 1),
+        ("new", 2, 0, "a.sql", 2),
+        ("outside", 1, 1, "a.sql", 3),
+    ]);
+    let (code, report, _) = fx.run(&[]);
+    assert_eq!(code, Some(1), "{report}");
+    assert_eq!(report["exception_usage"][0]["line"], 2);
+    assert_eq!(report["exempted_violations"], 1);
+    assert_eq!(
+        report["exempted_findings"][0]["finding"]["entity_id"],
+        "legacy"
+    );
+    let verdict = verdict_of(&report, "base.min");
+    assert_eq!(len_of(verdict, "findings"), 1);
+    assert_eq!(verdict["findings"][0]["entity_id"], "new");
+
+    std::fs::write(path, declaration.replace("g == 0", "g == 1")).unwrap();
+    let (code, report, _) = fx.run(&[]);
+    assert_eq!(code, Some(3), "{report}");
+    assert_eq!(report["status"], "aborted");
+}
+
+#[test]
+fn overlapping_exceptions_report_coverage_by_identity_and_origin() {
+    let fx = BaselineFx::new("usage", "use base.min(floor: 10)");
+    let fp = siv_runner::fingerprint("base.min", &["a"]);
+    std::fs::write(
+        fx.proj.join("siv/exceptions.siv"),
+        format!(
+            r#"exceptions consumer {{
+  except by_id on base.min fingerprint "{fp}" because "Specific item"
+  except by_group on base.min for items when g == 0 because "Whole group"
+}}"#
+        ),
+    )
+    .unwrap();
+    fx.ingest(&[("a", 1, 0, "a.sql", 1)]);
+    let (code, report, _) = fx.run(&[]);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(report["exempted_violations"], 1);
+    assert_eq!(
+        report["exempted_findings"][0]["exceptions"],
+        serde_json::json!(["by_group", "by_id"])
+    );
+    assert_eq!(fx.cmd(&["baseline", "freeze", "--allow-grow"]).0, Some(0));
+    assert!(!fx.baseline_path("base.min").exists());
+
+    // Changed measurement and location preserve the identity. New group members match the predicate.
+    fx.ingest(&[("a", 7, 0, "moved.sql", 12), ("b", 4, 0, "b.sql", 1)]);
+    let (code, report, _) = fx.run(&[]);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(report["exempted_violations"], 2);
+    assert_eq!(
+        report["exception_usage"],
+        serde_json::json!([
+            {"name":"by_group", "rule":"base.min", "kind":"predicate", "source_file":"siv/exceptions.siv", "line":3, "matched_violations":2, "conclusive":true},
+            {"name":"by_id", "rule":"base.min", "kind":"fingerprint", "source_file":"siv/exceptions.siv", "line":2, "matched_violations":1, "conclusive":true}
+        ])
+    );
+    let (code, human, _) = fx.cmd(&["run"]);
+    assert_eq!(code, Some(0));
+    assert!(human.contains("2 distinct exempted violations"), "{human}");
+    assert!(
+        human.contains("by_group on base.min (predicate, siv/exceptions.siv:3): 2 matched"),
+        "{human}"
+    );
+    assert!(
+        human.contains("by_id on base.min (fingerprint, siv/exceptions.siv:2): 1 matched"),
+        "{human}"
+    );
+
+    // The exact exception still matches, but the predicate is now unused.
+    fx.ingest(&[("a", 9, 1, "moved.sql", 12)]);
+    let (code, report, _) = fx.run(&[]);
+    assert_eq!(code, Some(1), "{report}");
+    assert_eq!(report["exempted_violations"], 1);
+    assert_eq!(report["exception_usage"][0]["matched_violations"], 0);
+    assert_eq!(report["stale_exceptions"][0]["name"], "by_group");
 }
 
 #[test]
@@ -3164,6 +3272,8 @@ fn baseline_invalid_or_unknown_schema_files_are_exit_3_and_inconclusive_rules_ar
         "an ERROR rule is not judged for staleness"
     );
     assert_eq!(len_of(&report, "stale_exceptions"), 0);
+    assert_eq!(report["exception_usage"][0]["conclusive"], false);
+    assert_eq!(report["exception_usage"][0]["matched_violations"], 0);
     assert_eq!(
         report["undetermined_exception_rules"],
         serde_json::json!(["base.min"])

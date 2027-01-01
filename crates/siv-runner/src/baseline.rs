@@ -13,7 +13,8 @@
 use crate::declarative::GLOBAL_ENTITY_ID;
 use serde::{Deserialize, Serialize};
 use siv_ir::verdict::{
-    BackendVerdict, BaselineEntry, Finding, GuaranteeReport, InvariantVerdict, VerdictStatus,
+    BackendVerdict, BaselineEntry, ExemptedFinding, Finding, GuaranteeReport, InvariantVerdict,
+    VerdictStatus,
 };
 use siv_store::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -534,6 +535,13 @@ fn dedupe_by_fingerprint(findings: Vec<Finding>) -> Vec<Finding> {
     out
 }
 
+pub(crate) fn exempted_fingerprints(exemptions: &[ExemptedFinding]) -> HashSet<&str> {
+    exemptions
+        .iter()
+        .map(|exemption| exemption.finding.fingerprint.as_str())
+        .collect()
+}
+
 /// Matches the findings of every consolidated verdict against its baseline file (ADR-013).
 ///
 /// * Findings of one rule are de-duplicated by fingerprint (several Back-ends may report the same
@@ -550,6 +558,23 @@ pub fn apply_baselines(
     backend_verdicts: &[BackendVerdict],
     state: &mut BaselineState,
     allow_stale: bool,
+) {
+    apply_baselines_with_exemptions(
+        verdicts,
+        backend_verdicts,
+        state,
+        allow_stale,
+        &HashSet::new(),
+    );
+}
+
+/// An exempted violation still witnesses existing debt. It never creates new debt.
+pub(crate) fn apply_baselines_with_exemptions(
+    verdicts: &mut [InvariantVerdict],
+    backend_verdicts: &[BackendVerdict],
+    state: &mut BaselineState,
+    allow_stale: bool,
+    exempted: &HashSet<&str>,
 ) {
     // Evidence only applies to this run, even if the caller reuses a loaded state.
     state.conclusive.clear();
@@ -615,7 +640,10 @@ pub fn apply_baselines(
             v.stale_baseline_entries = file
                 .entries
                 .iter()
-                .filter(|e| !current.contains(file.canonical_fingerprint(e).as_str()))
+                .filter(|e| {
+                    let fp = file.canonical_fingerprint(e);
+                    !current.contains(fp.as_str()) && !exempted.contains(fp.as_str())
+                })
                 .cloned()
                 .collect();
             if !allow_stale
@@ -759,6 +787,7 @@ pub fn plan_baseline(
     let mut plan = BaselinePlan::default();
     let mut refused = Vec::new();
     let mut growth = Vec::new();
+    let exempted = exempted_fingerprints(&report.exempted_findings);
     for rule in selected {
         let existing = state.files.get(&rule);
         if !state.active_rules.contains(&rule) {
@@ -798,7 +827,9 @@ pub fn plan_baseline(
         if let Some(old) = existing {
             for e in &old.entries {
                 let canonical_fp = old.canonical_fingerprint(e);
-                if kept_fps.contains(canonical_fp.as_str()) {
+                if kept_fps.contains(canonical_fp.as_str())
+                    || exempted.contains(canonical_fp.as_str())
+                {
                     let mut upgraded = e.clone();
                     upgraded.fingerprint = canonical_fp;
                     kept.push(upgraded);

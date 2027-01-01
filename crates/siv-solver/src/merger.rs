@@ -130,6 +130,8 @@ pub struct BoundRelation {
 #[derive(Debug, Clone)]
 pub struct AppliedException {
     pub id: String,
+    /// Declaration line in the project's exceptions.siv, including anonymous declarations.
+    pub line: usize,
     pub rule_name: String,
     pub bound_class_id: String,
     /// The variable name in the target rule to which this exception binds.
@@ -511,6 +513,7 @@ pub fn merge_l1_project(
 
             let exc_idx = applied_exceptions.len();
             applied_exceptions.push(AppliedException {
+                line: item.span.line,
                 id: item
                     .name
                     .clone()

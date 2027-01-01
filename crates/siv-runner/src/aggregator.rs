@@ -286,6 +286,8 @@ pub fn build_guarantee_report(
         unbound_relations: Vec::new(),
         baseline_warnings: Vec::new(),
         exempted_findings: Vec::new(),
+        exempted_violations: 0,
+        exception_usage: Vec::new(),
         stale_exceptions: Vec::new(),
         undetermined_exception_rules: Vec::new(),
         data_quality_unattributed: Vec::new(),

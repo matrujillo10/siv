@@ -38,12 +38,22 @@ Run JSON now uses schema version 3. Check `status` before reading the report. Bo
 
 For `run --govern`, the outer `status` remains the governance decision. The candidate run is under `validation`. If governance fails before it can produce an evaluation, the outer status is `ERROR` and the run abort is under `validation`. A missing comparison revision produces `INCONCLUSIVE` and exit 2. A candidate extractor crash preserves the extractor alias, phase and exit 3. An aborted candidate has no verdict, so the governance field `validation_exit_code` stays null. The live run reports the error under `validation.exit_code` and in its combined exit code. Saved governance evaluation files keep their own schema and authorization policy.
 
+### Exception usage
+
+SIV checks each exception against raw violations. Suppose a predicate covers A and B, and a fingerprint also covers A. The predicate matches two violations, the fingerprint matches one and the total is two. A second backend reporting the same fingerprint leaves the counts unchanged.
+
+- `exception_usage[]` identifies each declaration by `rule`, `name`, `kind`, `source_file` and `line`. Read `matched_violations` as a partial count when `conclusive` is false. An unmatched exception on an inconclusive rule cannot establish staleness.
+- `exempted_violations` counts distinct fingerprints. `exempted_findings[]` preserves individual backend findings and lists every matching exception.
+- `stale_exceptions[]` blocks the run. A predicate needs a nonempty raw domain for SIV to call it stale. A fingerprint can be checked even on an empty domain.
+
+For a predicate, `where` identifies an existing filtered binding. Its expression must match the binding filter exactly. Use the binding label instead to avoid repeating that expression. A `when` guard further restricts the bound subject and can cover future violations. Use a [fingerprint](baselines.md) to accept only a specific rule and ordered tuple of IDs. A new measurement or line number for that same tuple keeps the fingerprint.
+
 ## 3. Semantic exit codes
 
 | Exit | Meaning | Next step |
 |---|---|---|
 | 0 | No blocking failure | Check coverage and any baselined findings. |
-| 1 | Violation, stale baseline or consistency conflict | Inspect the reported rule and affected entities. |
+| 1 | Violation, stale exception, stale baseline or consistency conflict | Inspect the reported rule and affected entities. |
 | 2 | Missing evidence, unclassified entities under a blocking policy or invalid command usage | Read the diagnostic and check inputs and arguments. |
 | 3 | Technical error | Inspect syntax, extractor failures, timeouts and solver availability. |
 

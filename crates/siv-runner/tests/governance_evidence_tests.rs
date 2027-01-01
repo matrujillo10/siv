@@ -244,7 +244,7 @@ fn comparison_uses_the_same_system_and_keeps_complete_ordered_tuple_differences(
 }
 
 #[test]
-fn named_exceptions_keep_raw_matches_visible_and_can_make_baselines_stale() {
+fn named_exceptions_keep_raw_matches_visible_and_preserve_baselines() {
     let pair = ProjectPair::new("exceptions");
     pair.facts(&[("legacy", "legacy"), ("good", "good")]);
     let violation = fingerprint("sample.check", &["legacy"]);
@@ -283,7 +283,8 @@ exceptions sample {{
     let ordinary = run_project(&RunOptions::new(&pair.candidate)).unwrap();
     assert_eq!(ordinary.exit_code, ExitCode::Fail);
     assert_eq!(ordinary.stale_exceptions[0].name, "stale");
-    assert_eq!(ordinary.stale_baseline_entries, 1);
+    assert_eq!(ordinary.stale_baseline_entries, 0);
+    assert_eq!(ordinary.exempted_violations, 1);
     let exemptions = &ordinary.exempted_findings;
     assert_eq!(exemptions.len(), 1);
     assert_eq!(exemptions[0].exceptions, ["exact", "scope_a", "scope_b"]);
@@ -316,6 +317,7 @@ exceptions sample {{
         .map(|exception| exception.name.as_str())
         .collect();
     assert_eq!(stale, ["exact"]);
+    assert_eq!(empty_domain.report.stale_baseline_entries, 1);
 }
 
 #[test]
@@ -359,16 +361,22 @@ test "$(pwd -P)" = "$(cd "$(dirname "$0")/.." && pwd -P)"
 
     write(
         &pair.candidate,
-        "package/rule.siv",
-        r#"opaque rule sample.check on M { summary "s" reason "r" docs "d" }"#,
-    );
-    write(
-        &pair.candidate,
         "siv/exceptions.siv",
         &format!(
             "exceptions sample {{ except exact on sample.check fingerprint \"{}\" because \"Tracked\" }}",
             fingerprint("sample.check", &["legacy"])
         ),
+    );
+    // A backend and the engine observing the same tuple count as one match.
+    rule(&pair.candidate, "for t: T assert false");
+    let both = pair.evaluate(&pair.candidate);
+    assert_eq!(both.report.exempted_findings.len(), 2);
+    assert_eq!(both.report.exempted_violations, 1);
+    assert_eq!(both.report.exception_usage[0].matched_violations, 1);
+    write(
+        &pair.candidate,
+        "package/rule.siv",
+        r#"opaque rule sample.check on M { summary "s" reason "r" docs "d" }"#,
     );
     let opaque = pair.evaluate(&pair.candidate);
     assert_eq!(opaque.report.exit_code, ExitCode::Pass);
