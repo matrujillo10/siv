@@ -15,7 +15,7 @@ use siv_ir::manifest::{BackendExecution, BackendManifest};
 use siv_ir::verdict::L2Tier;
 use siv_lang::TypeEnv;
 use siv_pkg::loader::ScenarioSuite;
-use siv_process::SubprocessError;
+use siv_process::{SubprocessError, VerifierPart};
 use siv_solver::merger::MergedRule;
 use siv_store::fingerprint::CommandFile;
 use siv_store::{StoreError, fingerprint_package_dir, sha256_hex};
@@ -338,10 +338,12 @@ fn backend_fingerprint(
         let file = if i == 0 {
             let program = env.resolve_verifier_program(dir, name)?;
             CommandFile::resolved(dir, i, name, &program)?
-        } else if let Some(file) = CommandFile::resolve(env.verification_root, dir, i, name)? {
-            file
         } else {
-            continue;
+            let part = VerifierPart::FormalArg(dir).resolve(env.verification_root, name);
+            let Some(file) = CommandFile::from_arg(dir, i, name, part)? else {
+                continue;
+            };
+            file
         };
         inputs.push(file.fingerprint()?);
     }

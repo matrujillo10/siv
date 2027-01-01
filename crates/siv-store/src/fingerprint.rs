@@ -19,15 +19,14 @@ pub struct CommandFile<'a> {
 }
 
 impl<'a> CommandFile<'a> {
-    pub fn resolve(
-        root: &Path,
+    /// Use the launcher's resolved argument so both lookup and argv follow
+    /// the same policy even if formal and extractor lookup diverge.
+    pub fn from_arg(
         package: &Path,
         position: usize,
         name: &'a str,
+        part: siv_process::ResolvedPart,
     ) -> Result<Option<Self>> {
-        // Extractors and formal backends both select package files first,
-        // then cwd files. Only their rendering of cwd files in argv differs.
-        let part = siv_process::VerifierPart::ExtractorArg(package).resolve(root, name);
         let Some(file) = part.input.filter(|p| p.is_file()) else {
             return Ok(None);
         };
@@ -233,7 +232,8 @@ mod tests {
         fs::create_dir_all(root.join("siv")).unwrap();
         let relative = root.join("siv/../package");
         let key = |p: &Path| {
-            CommandFile::resolve(&root, p, 1, "script")
+            let part = siv_process::VerifierPart::ExtractorArg(p).resolve(&root, "script");
+            CommandFile::from_arg(p, 1, "script", part)
                 .unwrap()
                 .unwrap()
                 .fingerprint()

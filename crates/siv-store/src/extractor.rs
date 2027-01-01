@@ -1134,8 +1134,9 @@ fn compute_extractor_fingerprint(
         let mut args = Sha256::new();
         args.update(b"command-files/v2\0");
         for (i, name) in command.iter().enumerate().skip(1) {
+            let part = VerifierPart::ExtractorArg(extractor_dir).resolve(project_root, name);
             if let Some(file) =
-                crate::fingerprint::CommandFile::resolve(project_root, extractor_dir, i, name)?
+                crate::fingerprint::CommandFile::from_arg(extractor_dir, i, name, part)?
             {
                 args.update(file.fingerprint()?);
             }
