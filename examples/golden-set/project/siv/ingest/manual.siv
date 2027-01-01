@@ -1,0 +1,18 @@
+// Optional manual inputs referenced by the example project binder.
+metamodel storage {
+  entity BucketObject {
+    prefix: String
+    path: String
+    status: String
+  }
+}
+
+metamodel python {
+  entity HttpClientCall { name: String }
+}
+
+metamodel StorageAsset {
+  entity PurgeJob { name: String }
+  entity StoredFile { path: String status: String }
+  relation PurgeJob.purges(StoredFile)
+}

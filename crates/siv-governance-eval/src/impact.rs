@@ -101,16 +101,26 @@ pub fn gate_changes(a: &LoadedProject, b: &LoadedProject) -> Value {
         UnclassifiedPolicy::Warn => 1,
         UnclassifiedPolicy::Allow => 0,
     };
+    // Resolution covers every gate, including pins on a preset's unqualified
+    // selector. Compare the same producer identity that projection uses. A
+    // spelling change alone does not relax a gate.
     for gate in &a.resolved_binder.unclassified_policies {
-        let next = b
-            .resolved_binder
-            .unclassified_policies
-            .iter()
-            .find(|g| g.source_type == gate.source_type);
+        let source = &a.binding_sources.entities[&gate.source_type];
+        let next = b.resolved_binder.unclassified_policies.iter().find(|g| {
+            let candidate = &b.binding_sources.entities[&g.source_type];
+            candidate.extractor_id == source.extractor_id
+                && candidate.manual == source.manual
+                && candidate.name == source.name
+        });
         if next.is_none_or(|g| rank(&g.policy) < rank(&gate.policy)) {
             out.insert(
                 format!("unclassified:{}", gate.source_type),
-                json!([gate.policy, next.map(|g| g.policy)]),
+                json!({
+                    "source": source,
+                    "before": gate.policy,
+                    "after": next.map(|g| g.policy),
+                    "candidate_selector_source": b.binding_sources.entities.get(&gate.source_type),
+                }),
             );
         }
     }
@@ -310,7 +320,20 @@ pub fn graph(
             edges.insert(format!("fixture:{alias}:{id}"), hash(&entries));
         }
         let schema = siv_store::ExtractorSchema::new(e.schema.clone());
-        let types: BTreeSet<String> = schema.names().map(str::to_owned).collect();
+        let mut types: BTreeSet<String> = schema.names().map(str::to_owned).collect();
+        // The dependency graph below retains each selector as written (including
+        // any producer prefix). Link those spellings to the selected producer
+        // even when it emitted no facts in this snapshot.
+        for (selector, source) in p
+            .binding_sources
+            .entities
+            .iter()
+            .chain(&p.binding_sources.relations)
+        {
+            if !source.manual && source.alias == *alias {
+                types.insert(selector.clone());
+            }
+        }
         extractor_inputs.insert(alias, (types, edges));
     }
     let mut suites = BTreeMap::new();
@@ -498,6 +521,11 @@ pub fn graph(
                     hash(&(source, &target)),
                 );
                 pending.insert(source.clone());
+            }
+        }
+        for selector in &sources {
+            if let Some(alias) = p.runtime.binding_sources.get(selector) {
+                edges.insert(format!("binding:producer:{selector}"), hash(alias));
             }
         }
         for ty in scope.types() {

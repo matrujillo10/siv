@@ -177,6 +177,11 @@ fn explicit_schema_preserves_non_filename_ids_and_rejects_ambiguous_paths() {
     p.write("siv/schemas/jobs.siv", SCHEMA);
     assert!(p.cli(&ingest, 3).to_string().contains("runtime.toml"));
     p.write("siv/runtime.toml", config);
+    let resolved = p.cli(&["binder", "--resolved"], 0);
+    let producer = &resolved["binding_sources"]["entities"]["source.Job"];
+    assert_eq!(producer["alias"], "ci/coverage");
+    assert_eq!(producer["manual"], true);
+    assert_eq!(producer["name"], "source.Job");
     p.cli(&ingest, 0);
     p.cli(&["run"], 1);
     p.write("siv/runtime.toml", "");
@@ -191,4 +196,32 @@ fn explicit_schema_preserves_non_filename_ids_and_rejects_ambiguous_paths() {
     p.write("siv/runtime.toml", &config.replace("ci/coverage", "jobs"));
     p.write("siv/ingest/jobs.siv", SCHEMA);
     assert!(p.cli(&ingest, 3).to_string().contains("already declared"));
+}
+
+#[test]
+fn manual_reference_types_do_not_supply_or_emit_the_referenced_entity() {
+    let p = Project::new("manual-reference");
+    p.write(
+        "siv/runtime.toml",
+        "[ingest.edges]\nschema='siv/schemas/edges.siv'\nreference_types=['source.Job']\n",
+    );
+    p.write(
+        "siv/schemas/edges.siv",
+        "metamodel source { entity Job {} entity Team {} relation Team.owns(Job) }",
+    );
+    p.write("siv/ingest/manual.siv", SCHEMA);
+    p.cli(&["ingest", "data/jobs.jsonl"], 0);
+    p.write(
+        "data/edges.jsonl",
+        r#"{"kind":"entity","type":"source.Job","id":"other","source_file":"x","line":1}"#,
+    );
+    let ingest = ["ingest", "data/edges.jsonl", "--extractor", "edges"];
+    p.cli(&ingest, 3);
+    p.write(
+        "data/edges.jsonl",
+        r#"{"kind":"entity","type":"source.Team","id":"t","source_file":"x","line":1}
+{"kind":"relation","name":"Team.owns","from":"t","to":"good","source_file":"x","line":2}"#,
+    );
+    p.cli(&ingest, 0);
+    p.cli(&["run"], 1);
 }

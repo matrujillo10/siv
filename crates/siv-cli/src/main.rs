@@ -461,13 +461,33 @@ fn cmd_binder_resolved(project_root: &Path, format: OutputFormat) -> ExitCode {
         Ok(project) => {
             match format {
                 OutputFormat::Json => {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&project.resolved_binder).unwrap()
-                    );
+                    #[derive(serde::Serialize)]
+                    struct Resolved<'a> {
+                        #[serde(flatten)]
+                        binder: &'a ResolvedBinder,
+                        binding_sources: &'a siv_pkg::BindingSources,
+                    }
+                    let report = Resolved {
+                        binder: &project.resolved_binder,
+                        binding_sources: &project.binding_sources,
+                    };
+                    println!("{}", serde_json::to_string_pretty(&report).unwrap());
                 }
                 OutputFormat::Human => {
                     print_resolved_binder(&project.resolved_binder);
+                    let sources = &project.binding_sources;
+                    for (kind, map) in [
+                        ("entity", &sources.entities),
+                        ("relation", &sources.relations),
+                    ] {
+                        for (selector, source) in map {
+                            let origin = if source.manual { "ingest" } else { "extractor" };
+                            println!(
+                                "  {kind} {selector} uses {origin} {:?} ({})",
+                                source.alias, source.name
+                            );
+                        }
+                    }
                 }
             }
             ExitCode::Pass
@@ -594,6 +614,9 @@ fn load_merged_model(
             project.exceptions.as_ref(),
         )
         .map_err(|e| (ExitCode::Error, e.to_string()))?;
+
+        siv_runner::attribution::check_supply(&project, &merged)
+            .map_err(|err| (ExitCode::Error, err))?;
 
         let cfg = SolverConfig {
             binary: project.runtime.solver.binary,

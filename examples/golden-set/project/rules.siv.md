@@ -31,6 +31,8 @@ These rules are mechanically enforced by `siv`. Follow them before committing ch
 - `topology.Deployment` where `tier == "worker"` → `ServiceBoundary.Worker`
 - `topology.Service` where `tier == "gateway"` → `ServiceBoundary.Gateway`
 - `topology.Ingress` → `ServiceBoundary.Ingress`
+- `sql.Table` where `schema == "public" and name in ["global_currencies", "country_codes"]` → `DataModel.Table`
+- `StorageAsset.PurgeJob` → `DataModel.Operation`
 - `storage.BucketObject` where `prefix == "invoices/"` → `DataModel.DataRecord`, `StorageAsset.StoredFile`
 
 - Relation `sql.Table.columns` implies `DataModel.Table.has`

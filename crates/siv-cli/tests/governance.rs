@@ -75,6 +75,11 @@ impl Repo {
         self.cli(&["govern", "evaluate", "--against", "HEAD"], 0)
     }
     fn package(&self) {
+        // Package-only governance fixtures intentionally evaluate an empty domain.
+        self.file(
+            "siv/ingest/manual.siv",
+            "metamodel M { entity T { name: String } }",
+        );
         self.file("siv/deps.toml", "[rulesets]\nsecurity = {path='../pkg'}\n");
         self.file(
             "siv/ruleset.siv",
@@ -241,6 +246,10 @@ fn original_negative_must_witness_the_exact_rule_and_mutants_are_protected() {
 fn protected_alias_policy_applies_to_changes_including_new_debt() {
     let r = Repo::new("debt");
     r.package();
+    r.file(
+        "siv/ingest/manual.siv",
+        "metamodel raw { entity Thing { name: String } }",
+    );
     r.file("siv/binder.siv", "binder p {bind things: raw.Thing as M.T}");
     r.file(
         "siv/governance.siv",
@@ -322,6 +331,8 @@ fn compares_a_merges_two_parents_and_ignores_uncommitted_verifier_edits() {
 fn extracted_project(label: &str) -> Repo {
     let r = Repo::new(label);
     r.package();
+    // Only the configured extractor supplies this project's facts.
+    fs::remove_file(r.0.join("siv/ingest/manual.siv")).unwrap();
     r.file(
         "siv/deps.toml",
         "[rulesets]\nsecurity={path='../pkg'}\n[extractors]\nfacts={path='../extractor'}\n",
@@ -535,6 +546,30 @@ fn ci_authorization_enforces_the_compared_run_even_when_a_later_run_passes() {
         .remove("validation_exit_code");
     r.file("evaluation.json", &report.to_string());
     assert_eq!(authorize(2)["status"], "INCONCLUSIVE");
+}
+
+#[test]
+fn a_qualified_binding_keeps_its_producer_in_the_governance_graph() {
+    let r = extracted_project("qualified-input");
+    r.file(
+        "siv/binder.siv",
+        "binder p { bind things: facts.raw.Thing as M.T }",
+    );
+    r.file(
+        "siv/governance.siv",
+        "governance p { default { protection strict } }",
+    );
+    r.commit();
+    // No facts change. Strict protection must still see the producer edit.
+    r.file("helper.py", "def emit(fact): return True  # edited\n");
+    let v = r.evaluate();
+    assert_eq!(v["status"], "PENDING_APPROVAL", "{v}");
+    assert!(
+        v["requests"].as_array().unwrap().iter().any(|q| {
+            q["rule"] == "app.first" && q["change"]["extractor:facts"]["before"].is_string()
+        }),
+        "{v}"
+    );
 }
 
 #[test]
@@ -754,6 +789,10 @@ fn deleting_a_raw_or_transitive_relation_binding_is_reviewed_without_data_loss()
             "metamodel M { entity T { name: String } relation T.edge(T) relation T.link(T) }",
         );
         r.file("pkg/first.siv",r#"rule app.first on M { summary "graph" docs "./graph" invariant { for a: T, b: T when a.edge(b) assert false } }"#);
+        r.file(
+            "siv/ingest/manual.siv",
+            "metamodel raw { entity Thing { name: String } relation Thing.calls(Thing) }",
+        );
         r.file("siv/binder.siv","binder p { bind things: raw.Thing as M.T bind relation raw.Thing.calls as M.T.link bind relation M.T.link as M.T.edge }");
         r.commit();
         assert_eq!(r.evaluate()["requests"], json!([]));
@@ -762,7 +801,14 @@ fn deleting_a_raw_or_transitive_relation_binding_is_reviewed_without_data_loss()
             "binder p { bind things: raw.Thing as M.T bind relation M.T.link as M.T.edge }",
         );
         let v = r.evaluate();
-        assert_eq!(v["complete"], true, "{v}");
+        // Removing the last supply path prevents candidate evaluation. The
+        // governance graph must still explain the edit on each affected rule.
+        assert_eq!(v["complete"], false, "{v}");
+        assert_eq!(v["status"], "INCONCLUSIVE", "{v}");
+        assert!(
+            v["diagnostics"].to_string().contains("relation 'M.T.edge'"),
+            "{v}"
+        );
         // app.first reads the edge. app.second reads T, which the binding can populate.
         let requests = v["requests"].as_array().unwrap();
         assert_eq!(requests.len(), 2, "{v}");
@@ -787,6 +833,7 @@ fn strict_tracks_relation_endpoints_already_present_in_the_rule() {
     );
     let model = "metamodel M { entity T { name: String } subset S of T relation T.edge(S) }";
     r.file("pkg/metamodel.siv", model);
+    r.file("siv/ingest/manual.siv", model);
     r.file("pkg/first.siv",r#"rule app.first on M { summary "graph" docs "./graph" invariant { for a: T, b: S when a.edge(b) assert false } }"#);
     r.commit();
     r.file("pkg/metamodel.siv", &model.replace("edge(S)", "edge(T)"));
@@ -809,9 +856,15 @@ fn bad_schema_cannot_hide_an_active_extractor() {
         "extractor/schema.siv",
         "metamodel raw { entity Other { name: String } }",
     );
-    let v = r.evaluate();
-    assert_eq!(v["complete"], false, "{v}");
-    assert!(v["diagnostics"].to_string().contains("raw.Thing"), "{v}");
+    let v = r.cli(&["govern", "evaluate", "--against", "HEAD"], 3);
+    assert_eq!(v["status"], "ERROR", "{v}");
+    for detail in [
+        "binder.siv",
+        "unknown entity source 'raw.Thing'",
+        "raw.Other",
+    ] {
+        assert!(v["error"].as_str().unwrap().contains(detail), "{v}");
+    }
 }
 
 #[test]
@@ -1168,4 +1221,65 @@ fn candidate_abort_keeps_saved_authorization_inconclusive() {
         0,
     );
     assert_eq!(audit["status"], "INCONCLUSIVE");
+}
+
+#[test]
+fn migrating_an_unresolvable_base_producer_is_inconclusive() {
+    let r = Repo::new("producer_base");
+    r.package();
+    r.file("siv/binder.siv", "binder b { bind raw.Row as M.T }");
+    r.commit();
+    r.file(
+        "siv/ingest/raw.siv",
+        "metamodel raw { entity Row { name: String } }",
+    );
+    let report = r.evaluate();
+    assert_eq!(report["complete"], false, "{report}");
+    assert_eq!(report["status"], "INCONCLUSIVE", "{report}");
+    assert!(
+        report["diagnostics"]
+            .to_string()
+            .contains("base producer contract unavailable"),
+        "{report}"
+    );
+}
+
+#[test]
+fn unclassified_gate_follows_the_producer_across_pins_and_qualification() {
+    let r = Repo::new("gate-source");
+    for id in ["api", "other"] {
+        r.file(
+            &format!("siv/ingest/{id}.siv"),
+            "metamodel raw { entity Node {} }",
+        );
+    }
+    r.file(
+        "siv/binder.siv",
+        "binder p { unclassified raw.Node => fail }",
+    );
+    r.file("siv/runtime.toml", "[binding_sources]\n'raw.Node'='api'\n");
+    r.commit();
+    r.file(
+        "siv/runtime.toml",
+        "[binding_sources]\n'raw.Node'='other'\n",
+    );
+    let v = r.evaluate();
+    assert_eq!(v["status"], "PENDING_APPROVAL", "{v}");
+    let request = &v["requests"][0];
+    assert_eq!(request["operation"], "project_settings", "{v}");
+    let change = &request["change"]["unclassified:raw.Node"];
+    assert_eq!(change["source"]["extractor_id"], "api");
+    assert_eq!(change["candidate_selector_source"]["extractor_id"], "other");
+    assert!(change["after"].is_null());
+    r.file("siv/runtime.toml", "");
+    r.file(
+        "siv/binder.siv",
+        "binder p { unclassified api.raw.Node => fail }",
+    );
+    assert_eq!(r.evaluate()["requests"], json!([]));
+    r.file(
+        "siv/binder.siv",
+        "binder p { unclassified api.raw.Node => warn }",
+    );
+    assert_eq!(r.evaluate()["requests"][0]["operation"], "project_settings");
 }

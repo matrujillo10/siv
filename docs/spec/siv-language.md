@@ -186,6 +186,33 @@ exceptions acme_billing {
 }
 ```
 
+#### Producer names in a project binder
+
+During project loading, `siv verify` and `siv run` resolve each raw source against the producer schemas. This includes `unclassified` policies and fields read in `where` and `exclude where`. A missing source or field is an error even when the producer emits no facts. Schemas remain separate, so a field declared by another producer cannot satisfy a filter.
+
+A unique name like `raw.Node` works without a prefix. If several schemas declare it, prefix its canonical name with the extractor alias from `siv/runtime.toml` or the manual producer name from `siv/ingest/<name>.siv`. Quote an alias that contains punctuation. Each binding selects facts from that producer only.
+
+```text
+binder app {
+  bind services: api.raw.Node where enabled == true as M.Node
+  bind resources: "other-api".raw.Node as M.Resource
+  bind relation api.raw.Node.calls as M.Node.calls
+  unclassified api.raw.Node => fail
+}
+```
+
+For a preset or imported binder that uses a canonical source such as `raw.Node`, the consuming project can select the producer without editing package files. Put the following in `siv/runtime.toml`.
+
+```toml
+[binding_sources]
+"raw.Node" = "api"
+"raw.Node.calls" = "api"
+```
+
+Each entry applies to all occurrences of the exact unqualified raw selector, including its unclassified policy. A qualified selector keeps its explicit producer. Unknown, unused or conflicting selections are errors. Pin entity and relation sources independently.
+
+An unqualified source matching a declared model relation still means an implication between model relations. To select a raw relation with the same name, write the producer prefix. When an exception refers to a binding with a quoted producer, use the binding label, for example `for resources`.
+
 ### L2 Test Scenario (`scenario` — stack-agnostic, human-auditable)
 ```text
 scenario invalid_timeout_chain on ServiceBoundary expect fail {

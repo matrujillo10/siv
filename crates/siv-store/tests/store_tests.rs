@@ -306,6 +306,7 @@ fn extractor_code_change_busts_cache_and_timeout_and_per_file_attribution_enforc
         extractor: ExtractorConfig {
             dependencies: vec![],
             schema: None,
+            reference_types: vec![],
             cache_scope: CacheScope::PerFile,
             file_patterns: vec!["**/*.sql".into()],
             command: vec!["python3".into(), "src/extract.py".into()],
@@ -583,6 +584,7 @@ for t in req["targets"]:
         extractor: ExtractorConfig {
             dependencies: vec![],
             schema: None,
+            reference_types: vec![],
             cache_scope: CacheScope::PerFile,
             file_patterns: vec!["**/*.sql".into()],
             command: vec!["python3".into(), "extract.py".into()],
@@ -644,6 +646,7 @@ fn host_manifest(tag: &str) -> siv_ir::manifest::ExtractorManifest {
         extractor: ExtractorConfig {
             dependencies: vec![],
             schema: None,
+            reference_types: vec![],
             cache_scope: CacheScope::PerFile,
             file_patterns: vec!["**/*.sql".into()],
             command: vec!["python3".into(), "extract.py".into()],

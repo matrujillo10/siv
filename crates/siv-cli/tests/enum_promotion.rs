@@ -1,4 +1,4 @@
-//! `siv run` end to end on an entity typed only by `bind relation`: the declarative Back-end and an
+//! `siv run` end to end on an entity typed by an explicit entity binding: the declarative Back-end and an
 //! external formal Back-end (a real subprocess) see enum attributes in one spelling, and a value
 //! that an enum type and a `String` type read differently is an `ERROR`, never a green run.
 
@@ -85,25 +85,34 @@ fn run(tag: &str, binder: &str, a: &str, b: &str) -> (Option<i32>, Value) {
 }
 
 #[test]
-fn enum_spellings_of_promoted_entities_cannot_turn_a_run_green() {
-    let owns = "bind relation raw.Root.owns as M.Root.owns";
+fn enum_spellings_of_bound_entities_cannot_turn_a_run_green() {
+    let owns = "bind items: raw.Item as M.Item\n  bind relation raw.Root.owns as M.Root.owns";
     let bound = "bind items: raw.Item as M.Item";
-    let owns_and_logs = format!("{owns}\n  bind relation raw.Root.logs as M.Root.logs");
+    let owns_and_logs = format!(
+        "{owns}\n  bind recs: raw.Item where true as M.Rec\n  bind relation raw.Root.logs as M.Root.logs"
+    );
 
     // (tag, binder, a, b, exit code, status of the rule and of each of its two Back-ends)
     for (tag, binder, a, b, exit, status) in [
         ("bound", bound, "Status.Pending", "Pending", 1, "FAIL"),
-        ("promoted", owns, "Status.Pending", "Pending", 1, "FAIL"),
+        ("bound_edge", owns, "Status.Pending", "Pending", 1, "FAIL"),
         (
-            "promoted_full",
+            "bound_edge_full",
             owns,
             "M.Status.Pending",
             "Pending",
             1,
             "FAIL",
         ),
-        ("promoted_same", owns, "Pending", "Pending", 1, "FAIL"),
-        ("promoted_other", owns, "Status.Pending", "Done", 0, "PASS"),
+        ("bound_edge_same", owns, "Pending", "Pending", 1, "FAIL"),
+        (
+            "bound_edge_other",
+            owns,
+            "Status.Pending",
+            "Done",
+            0,
+            "PASS",
+        ),
         (
             "views_agree",
             owns_and_logs.as_str(),

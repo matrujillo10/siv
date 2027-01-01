@@ -31,6 +31,15 @@ impl ExtractorSchema {
         Self { env, relations }
     }
 
+    /// Resolve a validated spelling in this producer's schema. Ambiguity is
+    /// diagnosed by `check_relation` before the host projects the edge.
+    pub fn canonical_relation(&self, name: &str) -> Option<&str> {
+        self.relations
+            .get(name)?
+            .as_ref()
+            .map(|r| r.canonical.as_str())
+    }
+
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.env
             .entity_fields

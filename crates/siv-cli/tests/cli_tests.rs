@@ -99,7 +99,7 @@ fn cli_binder_resolved_human_and_json() {
     assert_eq!(json_out.status.code(), Some(0));
     let parsed: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
     assert_eq!(parsed["name"], "acme_billing");
-    assert_eq!(parsed["bindings"].as_array().unwrap().len(), 6);
+    assert_eq!(parsed["bindings"].as_array().unwrap().len(), 8);
 }
 
 #[test]
@@ -246,7 +246,15 @@ fn cli_ingest_run_and_emit_rules_check_workflow() {
     std::fs::create_dir_all(proj_dir.join("siv/ingest")).unwrap();
     std::fs::write(
         proj_dir.join("siv/ingest/manual.siv"),
-        include_str!("../../../stdlib/sql/schema.siv"),
+        concat!(
+            include_str!("../../../stdlib/sql/schema.siv"),
+            "\n",
+            include_str!("../../../examples/golden-set/project/siv/ingest/manual.siv"),
+            "\n",
+            include_str!(
+                "../../../examples/golden-set/extractors/topology-json-extractor/schema.siv"
+            ),
+        ),
     )
     .unwrap();
     // 1. Ingest compliant Fact IR JSONL
@@ -461,7 +469,9 @@ fn cli_full_v0_golden_set_end_to_end_without_manual_jsonl() {
         root.display(),
     );
     std::fs::write(proj.join("siv/deps.toml"), deps_toml).unwrap();
+    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
     for rel in [
+        "siv/ingest/manual.siv",
         "siv/runtime.toml",
         "siv/ruleset.siv",
         "siv/binder.siv",
@@ -640,14 +650,20 @@ fn cli_rejects_runtime_typo_and_missing_extractor_and_supports_stats_clear_and_s
 
     // 2. Extractor in deps.toml omitted from runtime.toml MUST fail with exit 3
     std::fs::write(proj.join("siv/runtime.toml"), "").unwrap();
-    let missing_rt = Command::new(siv_bin())
-        .args(["--project", proj.to_str().unwrap(), "run", "--static"])
-        .output()
-        .unwrap();
-    assert_eq!(missing_rt.status.code(), Some(3));
-    assert!(
-        String::from_utf8_lossy(&missing_rt.stderr).contains("no [extractors.siv-extract-sql]")
-    );
+    for args in [&["run", "--static"][..], &["verify"]] {
+        let missing_rt = Command::new(siv_bin())
+            .arg("--project")
+            .arg(&proj)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(missing_rt.status.code(), Some(3), "{missing_rt:?}");
+        let stderr = String::from_utf8_lossy(&missing_rt.stderr);
+        assert!(
+            stderr.contains("no [extractors.siv-extract-sql] entry in siv/runtime.toml"),
+            "{stderr}"
+        );
+    }
 
     // 3. Remove extractor from deps.toml so 0 entities exist:
     //    - default `siv run` -> PASS annotated with `0 entities`
@@ -657,6 +673,12 @@ fn cli_rejects_runtime_typo_and_missing_extractor_and_supports_stats_clear_and_s
         gs_root.display()
     );
     std::fs::write(proj.join("siv/deps.toml"), deps_no_ext).unwrap();
+    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
+    std::fs::write(
+        proj.join("siv/ingest/sql.siv"),
+        include_str!("../../../stdlib/sql/schema.siv"),
+    )
+    .unwrap();
     let run_zero = Command::new(siv_bin())
         .args(["--project", proj.to_str().unwrap(), "run", "--static"])
         .output()
@@ -885,7 +907,9 @@ fn cli_invalid_source_contract_aborts_even_for_inactive_target_model() {
         "ruleset acme_billing {\n  use multi_tenant.require_column(column_name: \"org_id\")\n  use multi_tenant.no_physical_delete\n  use retention.purge_expired\n}\n",
     )
     .unwrap();
+    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
     for rel in [
+        "siv/ingest/manual.siv",
         "siv/runtime.toml",
         "siv/binder.siv",
         "siv/exceptions.siv",

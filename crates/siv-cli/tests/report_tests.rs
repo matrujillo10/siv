@@ -593,6 +593,13 @@ fn l1_status_is_not_run_unless_requested_and_computed_with_l1_flag() {
     )
     .unwrap();
 
+    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
+    std::fs::write(
+        proj.join("siv/ingest/manual.siv"),
+        "metamodel raw { entity Item { v: Int } }",
+    )
+    .unwrap();
+
     let plain = run(&proj, Some("json"), &[]);
     assert_eq!(
         plain.status.code(),
