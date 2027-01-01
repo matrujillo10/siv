@@ -725,7 +725,7 @@ impl FactStore {
                                 if *prev_ty != fact_type.as_str() || prev_attrs != &attrs_json {
                                     return Err(StoreError::DuplicateEntityInScope {
                                         extractor: extractor_id.to_string(),
-                                        id: id.clone(),
+                                        id: id.as_str().into(),
                                         scope: (*scope_key).to_string(),
                                         first_loc: prev_loc.as_str().into(),
                                         second_loc: loc.into(),
@@ -821,7 +821,7 @@ impl FactStore {
                             id,
                             scope_a,
                             scope_b,
-                            detail: format!("{loc_a} vs {loc_b}, {diff}"),
+                            detail: format!("{loc_a} vs {loc_b}, {diff}").into(),
                         });
                     }
                 }
@@ -911,7 +911,8 @@ impl FactStore {
                                 (&prev.fact_type, &previous_attrs),
                                 (&ent.fact_type, &attrs_str)
                             )
-                        ),
+                        )
+                        .into(),
                     });
                 }
                 continue;

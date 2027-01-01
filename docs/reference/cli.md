@@ -62,7 +62,7 @@ targets = ["db", { path = "pending", optional = true }]
 
 Both paths must exist and stay inside the project. In this example, `db` must have matching files. The human report and JSON `extractors[].targets[]` show the configured `path`, `optional` flag and `matched_files` count. These counts precede cache lookup and deduplication. Two overlapping per-file targets can count the same file. A fully cached run still reports every match.
 
-Rules evaluate the resulting model. The JSON field `verdicts[].coverage_kind` explains the existing `entities_evaluated` field.
+Rules evaluate the resulting model. In JSON, each verdict and each entry in its `backends` list carries a `coverage_kind` describing its own `entities_evaluated` field.
 
 | Kind | Meaning |
 |---|---|

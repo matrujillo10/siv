@@ -343,7 +343,7 @@ fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict) 
     }
     if show_backends(v) {
         for b in &v.backends {
-            let _ = writeln!(out, "    backend {}", backend_line(b, v.coverage_kind));
+            let _ = writeln!(out, "    backend {}", backend_line(b));
         }
         if v.opaque {
             let _ = writeln!(
@@ -435,15 +435,8 @@ fn show_backends(v: &InvariantVerdict) -> bool {
                 .any(|b| b.l2_tier != L2Tier::DeclarativeExact))
 }
 
-fn backend_line(b: &BackendSummary, kind: CoverageKind) -> String {
-    let cov = coverage_label(
-        if b.l2_tier == L2Tier::DeclarativeExact {
-            kind
-        } else {
-            CoverageKind::Unknown
-        },
-        b.entities_evaluated,
-    );
+fn backend_line(b: &BackendSummary) -> String {
+    let cov = coverage_label(b.coverage_kind, b.entities_evaluated);
     let regime = serde_json::to_value(b.regime)
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
@@ -716,6 +709,7 @@ mod tests {
                 l2_tier: L2Tier::DeclarativeExact,
                 status: VerdictStatus::Pass,
                 entities_evaluated: Some(1),
+                coverage_kind: CoverageKind::Entities,
                 blind_spots: Vec::new(),
             },
             BackendSummary {
@@ -724,6 +718,7 @@ mod tests {
                 l2_tier: L2Tier::Uncertified,
                 status: VerdictStatus::Pass,
                 entities_evaluated: None,
+                coverage_kind: CoverageKind::Unknown,
                 blind_spots: vec!["dynamic ORM queries".into()],
             },
         ];

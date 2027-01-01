@@ -105,7 +105,7 @@ pub enum StoreError {
         id: String,
         scope_a: String,
         scope_b: String,
-        detail: String,
+        detail: Box<str>,
     },
 
     #[error(
@@ -113,7 +113,7 @@ pub enum StoreError {
     )]
     DuplicateEntityInScope {
         extractor: String,
-        id: String,
+        id: Box<str>,
         scope: String,
         first_loc: Box<str>,
         second_loc: Box<str>,

@@ -1541,6 +1541,7 @@ fn rule_counts_describe_the_domain_independently_of_file_selection() {
                 > 0
         );
         assert_eq!(doc["verdicts"][0]["coverage_kind"], kind);
+        assert_eq!(doc["verdicts"][0]["backends"][0]["coverage_kind"], kind);
         assert_eq!(
             doc["verdicts"][0]["entities_evaluated"],
             serde_json::json!(count)

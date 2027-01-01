@@ -38,7 +38,7 @@ does not resolve (dynamic `importlib`, `__import__`) are not seen.
 ## When it passes vacuously
 
 If `layer` matches no module that imports anything (a typo such as `orderdesk.domian`), the rule evaluates zero
-tuples. `siv run` reports `PASS (0 entities evaluated)` and `siv run --strict-coverage` reports `NO_EVIDENCE`.
+tuples. `siv run` reports `PASS (0 tuples evaluated)` and `siv run --strict-coverage` reports `NO_EVIDENCE`.
 Run CI with `--strict-coverage` so a misspelt layer cannot hide.
 
 ## Exceptions
