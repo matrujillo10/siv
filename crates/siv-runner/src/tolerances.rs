@@ -95,6 +95,12 @@ impl Exceptions {
         tracker
     }
 
+    pub(crate) fn matches_fingerprint(&self, rule: &str, id: &str) -> bool {
+        self.by_fingerprint
+            .get(rule)
+            .is_some_and(|entries| entries.contains_key(id))
+    }
+
     pub(crate) fn declarative(
         &mut self,
         conn: &Connection,
