@@ -1493,6 +1493,32 @@ fn predicate_field_guards_are_local_even_across_aliases_and_nested_calls() {
 }
 
 #[test]
+fn temporal_predicate_names_do_not_change_meaning_with_the_call_site() {
+    for name in ["added", "modified", "deleted"] {
+        let check = |source: &str| typecheck_files(&[parse_file("name.siv", source).unwrap()]);
+        let declarations = format!(
+            "metamodel M {{ entity File {{ {name}: Bool }} }}\npredicate {name}(x: File) = x.{name}\n"
+        );
+        for caller in ["", "rule", "temporal rule"] {
+            let mut source = declarations.clone();
+            if !caller.is_empty() {
+                source.push_str(&format!(
+                    r#"{caller} m.guard on M {{ summary "guard" docs "d" invariant {{ for f: File assert {name}(f) }} }}"#
+                ));
+            }
+            let err = check(&source).unwrap_err().to_string();
+            assert!(
+                err.contains(&format!("'{name}' is a built-in temporal predicate")),
+                "{err}"
+            );
+            assert!(err.contains("Rename"), "{err}");
+            // The matching field stays valid, including inside the renamed predicate.
+            check(&source.replace(&format!("{name}("), &format!("is_{name}("))).unwrap();
+        }
+    }
+}
+
+#[test]
 fn project_exceptions_cannot_exempt_temporal_rules() {
     for target in [
         "for functions",
