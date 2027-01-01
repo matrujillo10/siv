@@ -9,6 +9,8 @@ The built-in evaluator supplies a declarative rule’s verdict. An opaque invari
 
 ## Decision
 
+**Temporal findings.** Under [ADR-015](015-temporal-rules.md), the optional `tuple_snapshots` array identifies the snapshot of each subject in tuple order. Without it all subjects are current. When the first subject is historical, SARIF reports a logical location and stores the previous coordinates in `siv.previousLocation`. Snapshot labels do not change a finding’s fingerprint.
+
 ### 1. Five Per-Back-end Statuses
 
 Every Back-end evaluation produces one of five statuses:
