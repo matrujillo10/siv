@@ -903,6 +903,19 @@ pub fn match_exception_target<'a>(
 }
 
 pub(super) fn check_scenario(env: &TypeEnv, sc: &ScenarioDecl, errors: &mut Vec<LangError>) {
+    if let ScenarioExpect::Rules(expectations) = &sc.expect {
+        for (rule, _) in expectations {
+            if !env.rules.contains_key(&rule.as_dotted()) {
+                errors.push(LangError::Type {
+                    span: rule.span.clone(),
+                    message: format!(
+                        "unknown rule '{rule}' in scenario '{}' expectations",
+                        sc.name
+                    ),
+                });
+            }
+        }
+    }
     let mut active = Vec::new();
     let mut all_known = true;
     for mm in &sc.metamodels {

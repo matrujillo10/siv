@@ -1951,3 +1951,166 @@ fn certification_warns_only_about_missing_local_rule_docs() {
     assert!(report.warnings.is_empty() && report.certified);
     std::fs::remove_dir_all(tmp).unwrap();
 }
+
+#[test]
+fn shared_scenarios_require_the_named_witnesses_and_reject_collateral_failures() {
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_shared_{}", std::process::id()));
+    write_two_rule_package(&tmp, ALWAYS_PASS_PY);
+    std::fs::remove_dir_all(tmp.join("backends")).unwrap();
+    std::fs::remove_dir_all(tmp.join("l2")).unwrap();
+    std::fs::create_dir_all(tmp.join("l2/scenarios")).unwrap();
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    let run = |body: &str| {
+        std::fs::write(tmp.join("l2/scenarios/shared.siv"), body).unwrap();
+        certify_ruleset_package(&tmp, &cfg, 0).unwrap()
+    };
+    let shared = r#"
+        scenario mixed on M expect { m.v_positive: fail, m.w_positive: pass } { Item x { v: -1, w: 1 } }
+        scenario both on M expect { m.w_positive: fail, m.v_positive: fail } { Item x { v: -1, w: -1 } }
+        scenario one on M expect { m.w_positive: fail } { Item x { v: 1, w: -1 } }
+        scenario ok on M expect pass { Item x { v: 1, w: 1 } }
+    "#;
+    let report = run(shared);
+    assert!(report.certified, "{report:#?}");
+    assert_eq!(report.scenarios.len(), 4);
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(
+        json["scenarios"][0]["expected_rules"]["m.v_positive"],
+        serde_json::json!(VerdictStatus::Fail)
+    );
+    let b = report
+        .backends
+        .iter()
+        .find(|b| b.rule == "m.v_positive")
+        .unwrap();
+    assert_eq!((b.scenarios_run, b.scenarios_skipped), (3, 1));
+
+    // The aggregate verdict still matches in every variant. Changing which rule fires,
+    // dropping an expected failure, and an unexpected extra violation must all block.
+    for case in [
+        "scenario wrong on M expect { m.v_positive: fail, m.w_positive: pass } { Item x { v: 1, w: -1 } }",
+        "scenario missed on M expect { m.v_positive: fail, m.w_positive: fail } { Item x { v: 1, w: -1 } }",
+        "scenario extra on M expect { m.v_positive: fail } { Item x { v: -1, w: -1 } }",
+    ] {
+        let report = run(case);
+        let outcome = &report.scenarios[0];
+        assert_eq!(outcome.expected, outcome.actual.to_string());
+        assert!(!outcome.passed && !report.certified, "{report:#?}");
+        let replay = siv_l2::replay_ruleset_scenarios(&tmp, &tmp).unwrap();
+        assert!(!replay.scenarios[0].passed, "{replay:#?}");
+    }
+    let report =
+        run("scenario partial on M expect { m.v_positive: fail } { Item x { v: -1, w: 1 } }");
+    assert!(report.scenarios[0].passed);
+    let missing = report
+        .backends
+        .iter()
+        .find(|b| b.rule == "m.w_positive")
+        .unwrap();
+    assert_eq!((missing.scenarios_run, missing.scenarios_skipped), (0, 1));
+    assert!(!missing.certified && !report.certified);
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn shared_opaque_rules_need_independent_expectations_and_errors_always_block() {
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_shared_opaque_{}", std::process::id()));
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    let checker_a = opaque_field_checker_py("a");
+    let checker_b = opaque_field_checker_py("b");
+    let run = |b: &str, expect: &str| {
+        let scenario =
+            format!("scenario bad on M expect {{ {expect} }} {{ Item x {{ a: -1, b: -1 }} }}");
+        write_multi_opaque_package(
+            &tmp,
+            &checker_a,
+            b,
+            &[
+                ("scenarios", "bad", &scenario),
+                (
+                    "scenarios",
+                    "ok",
+                    "scenario ok on M expect pass { Item x { a: 1, b: 1 } }",
+                ),
+            ],
+        );
+        certify_ruleset_package(&tmp, &cfg, 0).unwrap()
+    };
+    let both = "m.op_a: fail, m.op_b: fail";
+    let valid = run(&checker_b, both);
+    assert!(valid.certified, "{valid:#?}");
+    assert!(valid.backends.iter().all(|b| b.scenarios_run == 2));
+    let missing = run(ALWAYS_PASS_PY, both);
+    assert!(!missing.certified && !missing.scenarios[0].passed);
+    let extra = run(&checker_b, "m.op_a: fail");
+    assert!(!extra.certified && !extra.scenarios[0].passed);
+    let broken = run("raise RuntimeError('broken')", "m.op_a: fail");
+    assert!(!broken.certified);
+    assert_eq!(broken.scenarios[0].actual, VerdictStatus::Error);
+    assert!(broken.backends.iter().all(|b| b.artifact_key.is_none()));
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn shared_suite_requires_an_exercised_pass_only_for_ordinary_subject_rules() {
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_coverage_{}", std::process::id()));
+    write_two_rule_package(&tmp, ALWAYS_PASS_PY);
+    std::fs::remove_dir_all(tmp.join("backends")).unwrap();
+    std::fs::remove_dir_all(tmp.join("l2")).unwrap();
+    std::fs::create_dir_all(tmp.join("l2/scenarios")).unwrap();
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    let path = tmp.join("l2/scenarios/shared.siv");
+    let both = r#"
+      scenario absent on M expect pass {}
+      scenario both on M expect { m.v_positive: fail, m.w_positive: fail } { Item i { v: -2, w: -1 } }
+    "#;
+    std::fs::write(&path, both).unwrap();
+    let report = certify_ruleset_package(&tmp, &cfg, 0).unwrap();
+    assert!(!report.certified);
+    assert_eq!(report.missing_expectations.len(), 2);
+    assert!(
+        report
+            .missing_expectations
+            .iter()
+            .all(|m| m.contains("subject"))
+    );
+    std::fs::write(tmp.join("rules/v.siv"), r#"prohibition rule m.v_positive on M { summary "ban" docs "v.md" invariant { for x: Item when x.v < 0 } }"#).unwrap();
+    std::fs::write(tmp.join("rules/w.siv"), r#"rule m.w_positive on M { summary "count" docs "w.md" invariant { assert count(x: Item where x.w < 0) == 0 } }"#).unwrap();
+    let report = certify_ruleset_package(&tmp, &cfg, 0).unwrap();
+    assert!(report.certified, "{report:#?}");
+    std::fs::write(&path, "scenario empty on M expect pass {}").unwrap();
+    let report = certify_ruleset_package(&tmp, &cfg, 0).unwrap();
+    assert!(!report.certified);
+    assert_eq!(report.missing_expectations.len(), 2);
+    assert!(
+        report
+            .missing_expectations
+            .iter()
+            .all(|m| m.ends_with("needs a FAIL"))
+    );
+    std::fs::write(&path, "scenario ambiguous on M expect fail {}").unwrap();
+    let error = certify_ruleset_package(&tmp, &cfg, 0).unwrap_err();
+    assert!(
+        error.to_string().contains("name the failing rules"),
+        "{error}"
+    );
+    std::fs::remove_dir_all(tmp).unwrap();
+}

@@ -1287,12 +1287,35 @@ fn print_l2_ruleset_report(report: &L2Report, format: OutputFormat) {
             for name in &report.opaque_without_backend {
                 println!("  [NO_EVIDENCE] opaque rule '{name}' has no executable backend");
             }
+            for gap in &report.missing_expectations {
+                println!("  [NO_EVIDENCE] {gap}");
+            }
             for sc in &report.scenarios {
                 let tag = if sc.passed { "PASS" } else { "FAIL" };
                 println!(
                     "  [scenario {tag}] {}/{} (expected={}, actual={})",
                     sc.bucket, sc.name, sc.expected, sc.actual
                 );
+                if !sc.passed && !sc.expected_rules.is_empty() {
+                    for o in &sc.observations {
+                        match sc.expected_rules.get(&o.rule) {
+                            Some(expected) if *expected != o.status => println!(
+                                "    {} / {} expected {expected}, got {}",
+                                o.rule, o.backend_id, o.status
+                            ),
+                            None if o.status != siv_ir::verdict::VerdictStatus::Pass => println!(
+                                "    {} / {} reported an undeclared {}",
+                                o.rule, o.backend_id, o.status
+                            ),
+                            _ => (),
+                        }
+                    }
+                    for rule in sc.expected_rules.keys() {
+                        if !sc.observations.iter().any(|o| &o.rule == rule) {
+                            println!("    {rule} had no observation");
+                        }
+                    }
+                }
             }
             for b in &report.backends {
                 let tag = if b.certified { "PASS" } else { "FAIL" };

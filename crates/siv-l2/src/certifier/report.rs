@@ -42,6 +42,9 @@ pub struct ScenarioOutcome {
     pub name: String,
     pub bucket: String,
     pub expected: String,
+    /// Explicit author expectations. Unlisted failures block without earning test credit.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub expected_rules: std::collections::BTreeMap<String, VerdictStatus>,
     pub actual: VerdictStatus,
     pub passed: bool,
     /// Actual executions, independent of the author's package-wide expectation.
@@ -141,6 +144,9 @@ pub struct L2Report {
     /// Opaque rules with no executable backend cannot earn L2.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub opaque_without_backend: Vec<String>,
+    /// Shared suites require meaningful passing and failing evidence for every rule.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_expectations: Vec<String>,
     pub scenarios: Vec<ScenarioOutcome>,
     pub backends: Vec<BackendL2Summary>,
     pub certified: bool,

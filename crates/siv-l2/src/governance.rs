@@ -5,10 +5,10 @@ use crate::certifier::{
     empty_binder, eval_single_rule_on_facts, run_custom_backend_on_facts,
     run_custom_backend_on_facts_in,
 };
-use crate::scenario::scenario_to_facts;
+use crate::scenario::{expectations, matches_rules, scenario_files, scenario_to_facts};
 use crate::{L2Error, Result};
 use serde::{Deserialize, Serialize};
-use siv_ir::ast::{Declaration, ScenarioDecl, ScenarioExpect};
+use siv_ir::ast::{Declaration, ScenarioDecl};
 use siv_ir::fact::FactRecord;
 use siv_ir::manifest::{BackendExecution, ExtractorRuntimeConfig};
 use siv_ir::verdict::{BackendVerdict, VerdictStatus};
@@ -122,26 +122,10 @@ pub fn replay_ruleset_scenarios_for_active_in(
 
 fn original_scenarios(root: &Path) -> Result<Vec<(String, ScenarioDecl)>> {
     let mut out = Vec::new();
-    for category in ["positive", "negative", "mutants"] {
-        let dir = root.join("l2").join(category);
-        if !dir.is_dir() {
-            continue;
-        }
-        let mut paths: Vec<_> = fs::read_dir(&dir)
-            .map_err(|source| L2Error::Io {
-                path: dir.clone(),
-                source,
-            })?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "siv"))
-            .collect();
-        paths.sort();
-        for path in paths {
-            let file = siv_pkg::loader::read_siv(&path)?;
-            for decl in file.declarations {
-                if let Declaration::Scenario(sc) = decl {
-                    out.push((category.to_string(), sc));
-                }
+    for (category, file) in scenario_files(root)? {
+        for decl in file.declarations {
+            if let Declaration::Scenario(sc) = decl {
+                out.push((category.to_string(), sc));
             }
         }
     }
@@ -223,10 +207,7 @@ fn replay_cases(
                 });
             }
         };
-        let expected = match sc.expect {
-            ScenarioExpect::Pass => VerdictStatus::Pass,
-            ScenarioExpect::Fail => VerdictStatus::Fail,
-        };
+        let (expected, authored) = expectations(sc, category, &env, active_rules);
         let mut evidence = Vec::new();
         let mut rule_expectations = BTreeMap::new();
         for rule in &merged.rules {
@@ -237,7 +218,12 @@ fn replay_cases(
             let bv =
                 eval_single_rule_on_facts(&env, &merged, rule, summary, &facts, &empty_binder())?;
             rule_expectations.insert(rule.name.clone(), bv.status);
-            evidence.push(make_evidence(&bv, Some(bv.status)));
+            let expected = if category != "scenarios" {
+                Some(bv.status)
+            } else {
+                authored.get(&rule.name).copied()
+            };
+            evidence.push(make_evidence(&bv, expected));
         }
         for backend in &verifier.backends {
             if active_rules.is_some_and(|active| !active.contains(&backend.manifest.rule)) {
@@ -276,7 +262,11 @@ fn replay_cases(
             } else {
                 run_custom_backend_on_facts(&env, backend, subject, &params, &facts)?
             };
-            let expected = rule_expectations.get(&backend.manifest.rule).copied();
+            let expected = if category != "scenarios" {
+                rule_expectations.get(&backend.manifest.rule).copied()
+            } else {
+                authored.get(&backend.manifest.rule).copied()
+            };
             evidence.push(make_evidence(&bv, expected));
         }
         evidence.sort_by(|a, b| (&a.rule, &a.backend).cmp(&(&b.rule, &b.backend)));
@@ -293,12 +283,17 @@ fn replay_cases(
         } else {
             VerdictStatus::Pass
         };
+        let passed = actual == expected
+            && matches_rules(
+                &authored,
+                evidence.iter().map(|e| (e.rule.as_str(), e.actual)),
+            );
         scenarios.push(ScenarioReplay {
             identity: sc.name.clone(),
             category: category.clone(),
             expected,
             actual,
-            passed: actual == expected,
+            passed,
             evidence,
         });
     }
@@ -434,7 +429,9 @@ pub fn compare_ruleset_replays_with_active(
                 original_status: Some(oe.actual),
                 candidate_status: ce.map(|e| e.actual),
                 original_failed: oe.actual == VerdictStatus::Fail
-                    && matches!(os.category.as_str(), "negative" | "mutants"),
+                    && (matches!(os.category.as_str(), "negative" | "mutants")
+                        || (os.category == "scenarios"
+                            && oe.expected == Some(VerdictStatus::Fail))),
                 lost_fingerprints: old.difference(&new).cloned().collect(),
                 gained_fingerprints: new.difference(&old).cloned().collect(),
             });

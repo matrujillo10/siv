@@ -1,8 +1,120 @@
-use crate::error::Result;
-use siv_ir::ast::{Literal, ScenarioDecl, ScenarioItem};
+use crate::error::{L2Error, Result};
+use siv_ir::ast::{
+    Declaration, ExpectedStatus, Literal, ScenarioDecl, ScenarioExpect, ScenarioItem, SivFile,
+};
 use siv_ir::fact::FactRecord;
+use siv_ir::verdict::VerdictStatus;
 use siv_lang::TypeEnv;
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+
+/// Share discovery and migration checks between certification and protected replay.
+pub(crate) fn scenario_files(root: &Path) -> Result<Vec<(&'static str, SivFile)>> {
+    let mut files = Vec::new();
+    for bucket in ["positive", "negative", "mutants", "scenarios"] {
+        let dir = root.join("l2").join(bucket);
+        let io = |source| L2Error::Io {
+            path: dir.clone(),
+            source,
+        };
+        if !dir.try_exists().map_err(io)? {
+            continue;
+        }
+        let mut paths = Vec::new();
+        for entry in std::fs::read_dir(&dir).map_err(io)? {
+            let path = entry.map_err(io)?.path();
+            if path.extension().is_some_and(|ext| ext == "siv") {
+                paths.push(path);
+            }
+        }
+        paths.sort();
+        for path in paths {
+            let file = siv_pkg::loader::read_siv(&path)?;
+            for declaration in &file.declarations {
+                let Declaration::Scenario(sc) = declaration else {
+                    continue;
+                };
+                let message = match (&sc.expect, bucket) {
+                    (ScenarioExpect::Fail, "scenarios") => {
+                        "name the failing rules with 'expect { rule.name: fail }' in l2/scenarios/"
+                    }
+                    (ScenarioExpect::Rules(_), "positive" | "negative" | "mutants") => {
+                        "put scenarios with per-rule expectations in l2/scenarios/"
+                    }
+                    _ => continue,
+                };
+                return Err(siv_lang::LangError::Type {
+                    span: sc.span.clone(),
+                    message: message.into(),
+                }
+                .into());
+            }
+            files.push((bucket, file));
+        }
+    }
+    Ok(files)
+}
+
+/// Named expectations constrain each backend independently of the package verdict.
+pub(crate) fn expectations(
+    sc: &ScenarioDecl,
+    category: &str,
+    env: &TypeEnv,
+    active_rules: Option<&std::collections::BTreeSet<String>>,
+) -> (VerdictStatus, BTreeMap<String, VerdictStatus>) {
+    let active = |rule: &str| active_rules.is_none_or(|names| names.contains(rule));
+    let mut rules = BTreeMap::new();
+    let mut package = VerdictStatus::Pass;
+    match &sc.expect {
+        ScenarioExpect::Pass if category == "scenarios" => {
+            rules.extend(
+                env.rules
+                    .keys()
+                    .filter(|name| active(name))
+                    .map(|name| (name.clone(), VerdictStatus::Pass)),
+            );
+        }
+        ScenarioExpect::Pass => (),
+        ScenarioExpect::Fail => package = VerdictStatus::Fail,
+        ScenarioExpect::Rules(items) => {
+            for (name, status) in items {
+                let name = name.as_dotted();
+                if !active(&name) {
+                    continue;
+                }
+                let expected = match status {
+                    ExpectedStatus::Pass => VerdictStatus::Pass,
+                    ExpectedStatus::Fail => {
+                        package = VerdictStatus::Fail;
+                        VerdictStatus::Fail
+                    }
+                };
+                rules.insert(name, expected);
+            }
+        }
+    }
+    (package, rules)
+}
+
+pub(crate) fn matches_rules<'a>(
+    expected: &BTreeMap<String, VerdictStatus>,
+    observed: impl Iterator<Item = (&'a str, VerdictStatus)>,
+) -> bool {
+    if expected.is_empty() {
+        return true;
+    }
+    let mut pending = expected
+        .keys()
+        .map(String::as_str)
+        .collect::<std::collections::BTreeSet<_>>();
+    for (name, status) in observed {
+        pending.remove(name);
+        if status != expected.get(name).copied().unwrap_or(VerdictStatus::Pass) {
+            return false;
+        }
+    }
+    pending.is_empty()
+}
 
 /// Lowers a human-auditable `.siv` `scenario` block directly into `FactRecord`s (ADR-007).
 pub fn scenario_to_facts(env: &TypeEnv, sc: &ScenarioDecl) -> Result<Vec<FactRecord>> {
