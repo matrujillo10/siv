@@ -200,6 +200,8 @@ rule http.retry_policy on HTTP {
 
 Guard optional scalar arguments with `has()`. A positive `when has(r.method)` filter skips requests lacking a method. The `assert has(r.method) and ...` form above fails those requests instead. A guard for a different entity, a negated guard or a guard on another branch of `or` does not establish presence. Coefficients inside predicates may resolve to integer literals or `Int` rule parameters. Passing a field as a coefficient would allow nonlinear arithmetic and is rejected.
 
+A predicate that receives an entity must guard each optional field inside its own body, as in `predicate safe(r: Request) = has(r.method) and read_method(r.method)`. Guarding `r.method` at every call site does not make an unguarded body valid. For two entity parameters `a` and `b`, a guard on `a.method` protects only that parameter, even in a call passing the same request twice. A scalar argument such as `read_method(r.method)` is checked where the caller reads the field.
+
 When migrating `forall c: Container where (has(c.port) implies c.port > 0)`, the inner expression can be written as `not (has(c.port) and c.port <= 0)`. A missing port remains acceptable. The same rewrite works for `not has(c.port) or c.port > 0`. Use `has(c.port) and c.port > 0` if absence itself should fail.
 
 For governed projects, the same verifier must load the base and candidate. First commit the explicit guards under the earlier binary and compare rule identities, evaluated subjects and findings on both present and absent examples. The base must contain those guards before upgrading the verifier. Introduce scalar predicate parameters only after upgrading. This sequence lets both versions accept the intermediate revision.

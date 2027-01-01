@@ -54,8 +54,9 @@ pub(super) struct Scope<'a> {
     /// Variable whose fields may be written bare (`status` for `rec.status`), used by
     /// exception guards.
     implicit_receiver: Option<String>,
-    /// Facts established by a positive conjunction, keyed by binding site.
-    present: BTreeSet<(VarId, String)>,
+    /// Track both the binding ID (shadowing) and the local parameter name.
+    /// Two formal parameters can alias the same argument after inlining.
+    present: BTreeSet<(VarId, String, String)>,
     require_presence: bool,
     pub(super) temporal: bool,
     previous: BTreeSet<VarId>,
@@ -108,7 +109,7 @@ impl<'a> Scope<'a> {
             }
             ExprKind::Has { target, field } => {
                 if let Some(Binding::Var { id, .. }) = self.names.get(target) {
-                    self.present.insert((*id, field.clone()));
+                    self.present.insert((*id, target.clone(), field.clone()));
                 }
             }
             ExprKind::And(a, b) => {
@@ -120,7 +121,11 @@ impl<'a> Scope<'a> {
     }
 
     fn check_presence(&self, id: VarId, target: &str, field: &str, span: &Span) -> Result<()> {
-        if self.require_presence && !self.present.contains(&(id, field.to_owned())) {
+        if self.require_presence
+            && !self
+                .present
+                .contains(&(id, target.to_owned(), field.to_owned()))
+        {
             return Err(LangError::Type {
                 span: span.clone(),
                 message: format!(
@@ -1068,8 +1073,9 @@ impl<'e> Resolver<'e> {
                 ),
             });
         }
+        // Check arguments in the caller, then require the predicate to guard
+        // its own field reads even when all known callers check presence.
         let mut inner = Scope::new(scope.active);
-        inner.present.clone_from(&scope.present);
         for (arg, param) in args.iter().zip(pred.params.iter()) {
             if arg.name.is_some() {
                 return Err(LangError::Type {
