@@ -835,28 +835,26 @@ fn legitimate_single_rule_prohibitions_pass_l0_while_self_contradictory_guard_fa
     if !require_z3() {
         return;
     }
-    // 1. Both unguarded (`for c: LegacyCall forbid true`) and guarded (`for c: Call when c.raw forbid true`)
+    // 1. Both unguarded (`for c: LegacyCall`) and guarded (`for c: Call when c.raw`)
     //    are legitimate single-rule prohibitions and must PASS L0.
     let legit_src = r#"
 metamodel M {
   entity Call { raw: Bool }
   subset LegacyCall of Call
 }
-rule m.no_legacy on M {
+prohibition rule m.no_legacy on M {
   summary "No legacy calls"
   docs "d1.md"
   invariant {
     for c: LegacyCall
-    forbid true
   }
 }
-rule m.no_raw on M {
+prohibition rule m.no_raw on M {
   summary "No raw calls"
   docs "d2.md"
   invariant {
     for c: Call
     when c.raw == true
-    forbid true
   }
 }
 "#;
@@ -1477,15 +1475,15 @@ rule m.contra on M {
         .unwrap_or_else(|| panic!("expected DeadAntecedent on m.contra: {rep:#?}"));
     assert_eq!(finding.unsat_core, vec!["rule:m.contra"]);
 
-    // A separate explicit `forbid true` rule killing another rule's antecedent is also reported.
+    // A separate explicit prohibition rule killing another rule's antecedent is also reported.
     let cross_forbid = r#"
 metamodel M {
   entity Call { raw: Bool  x: Int }
 }
-rule m.no_raw on M {
+prohibition rule m.no_raw on M {
   summary "s"
   docs "d.md"
-  invariant { for c: Call when c.raw == true forbid true }
+  invariant { for c: Call when c.raw == true }
 }
 rule m.check_raw on M {
   summary "s"
@@ -1809,4 +1807,137 @@ opaque rule m.heuristic on M {
             .expect("valid [l2.params] should merge cleanly");
     assert_eq!(merged.rules.len(), 1);
     assert_eq!(merged.rules[0].params["threshold"], serde_json::json!(10));
+}
+
+#[test]
+fn prohibition_uses_domain_for_reachability_and_composition_for_redundancy() {
+    if !require_z3() {
+        return;
+    }
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    let model = |guard: &str, more: &str| {
+        synth_model(&format!(
+            r#"
+        metamodel M {{ entity Call {{ raw: Bool }} }}
+        prohibition rule m.no_raw on M {{ summary "s" docs "d" invariant {{ for c: Call when {guard} }} }}
+        {more}"#
+        ))
+    };
+    let dead = model("c.raw and not c.raw", "");
+    let report = analyze_model(&dead, VerificationLevel::L0, &cfg).unwrap();
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.kind == FindingKind::DeadAntecedent
+                && f.subject == "m.no_raw"
+                && f.severity == FindingSeverity::Fail),
+        "{report:#?}"
+    );
+
+    let redundant = model(
+        "c.raw",
+        r#"rule m.restrict on M { summary "s" docs "d" invariant { for c: Call assert not c.raw } }"#,
+    );
+    let report = analyze_model(&redundant, VerificationLevel::L0, &cfg).unwrap();
+    assert!(!report.has_failures(false), "{report:#?}");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.kind == FindingKind::RedundantRule
+                && f.subject == "m.no_raw"
+                && f.severity == FindingSeverity::Warn),
+        "{report:#?}"
+    );
+
+    let split = model(
+        "c.raw",
+        r#"prohibition rule m.no_safe on M { summary "s" docs "d" invariant { for c: Call when not c.raw } }"#,
+    );
+    let report = analyze_model(&split, VerificationLevel::L0, &cfg).unwrap();
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.kind == FindingKind::VacuousType && f.subject == "M.Call"),
+        "{report:#?}"
+    );
+}
+
+#[test]
+fn total_prohibition_allows_empty_bound_subsets_but_cannot_mask_other_contradictions() {
+    if !require_z3() {
+        return;
+    }
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    let analyze = |more: &str| {
+        let mut model = synth_model(&format!(
+            r#"
+            metamodel M {{ entity Call {{ raw: Bool }} subset Legacy of Call }}
+            prohibition rule m.no_calls on M {{ summary "s" docs "d" invariant {{ for c: Call }} }}
+            {more}"#
+        ));
+        model.bound_classes.push(siv_solver::merger::BoundClass {
+            id: "legacy".into(),
+            source_type: "x.Func".into(),
+            targets: vec!["M.Legacy".into()],
+        });
+        analyze_model(&model, VerificationLevel::L1, &cfg).unwrap()
+    };
+    let pass = analyze("");
+    assert!(!pass.has_failures(true), "{pass:#?}");
+    let impossible = analyze(
+        r#"rule m.contra on M { summary "s" docs "d" invariant { for c: Legacy assert false } }"#,
+    );
+    assert!(
+        impossible
+            .findings
+            .iter()
+            .any(|f| f.kind == FindingKind::DeadBoundClass && f.subject == "legacy"),
+        "{impossible:#?}"
+    );
+    let conflict = analyze(
+        r#"rule m.required on M { summary "s" docs "d" invariant { assert count(c: Call) > 0 } }"#,
+    );
+    assert!(
+        conflict
+            .findings
+            .iter()
+            .any(|f| f.kind == FindingKind::GlobalUnsat),
+        "{conflict:#?}"
+    );
+}
+
+#[test]
+fn guard_may_have_witnesses_outside_a_bound_subtype() {
+    if !require_z3() {
+        return;
+    }
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    let mut model = synth_model(
+        r#"
+        metamodel M { entity Call { raw: Bool n: Int } subset Safe of Call }
+        rule m.safe on M { summary "s" docs "d" invariant { for c: Safe assert not c.raw } }
+        rule m.guarded on M { summary "s" docs "d" invariant { for c: Call when c.raw assert c.n > 0 } }
+    "#,
+    );
+    let l0 = analyze_model(&model, VerificationLevel::L0, &cfg).unwrap();
+    assert!(!l0.has_failures(true), "{l0:#?}");
+    model.bound_classes.push(siv_solver::merger::BoundClass {
+        id: "safe".into(),
+        source_type: "x.Func".into(),
+        targets: vec!["M.Safe".into()],
+    });
+    let l1 = analyze_model(&model, VerificationLevel::L1, &cfg).unwrap();
+    assert!(!l1.has_failures(true), "{l1:#?}");
 }

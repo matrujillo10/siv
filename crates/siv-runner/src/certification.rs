@@ -129,6 +129,10 @@ pub struct CertificationInputs {
 
 #[derive(Serialize)]
 struct FormalRuleSemantics<'a> {
+    // An ordinary rule may lower to the same formula, but it requires
+    // different certification evidence. Preserve existing ordinary digests.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    is_prohibition: bool,
     metamodels: &'a [String],
     for_vars: &'a [(String, String)],
     formula: &'a siv_ir::ir::CoreFormula,
@@ -167,6 +171,7 @@ impl CertificationInputs {
             RuleSubject::Formal(r) => (
                 RuleKind::Formal,
                 sha256_hex(&serde_json::to_vec(&FormalRuleSemantics {
+                    is_prohibition: r.is_prohibition,
                     metamodels: &r.metamodels,
                     for_vars: &r.for_vars,
                     formula: &r.formula,
@@ -557,6 +562,7 @@ mod tests {
             name: "pkg.r".into(),
             metamodels: vec!["M".into()],
             formula,
+            is_prohibition: false,
             for_vars: vec![("i".into(), "M.Item".into())],
             when_guard: None,
             exception_indices: Vec::new(),
@@ -747,6 +753,21 @@ mod tests {
         let base =
             CertificationInputs::compute(&d, &manifest(), RuleSubject::Formal(&r), &env()).unwrap();
         let base_key = base.key();
+
+        let mut prohibition = r.clone();
+        prohibition.is_prohibition = true;
+        assert_ne!(
+            CertificationInputs::compute(
+                &d,
+                &manifest(),
+                RuleSubject::Formal(&prohibition),
+                &env()
+            )
+            .unwrap()
+            .key(),
+            base_key,
+            "a changed prohibition declaration must invalidate"
+        );
 
         // Backend module edit
         fs::write(d.join("m.wasm"), b"module-v2").unwrap();

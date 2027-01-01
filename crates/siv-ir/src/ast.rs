@@ -200,6 +200,8 @@ pub struct ParamDecl {
 pub enum InvariantKind {
     Assert,
     Forbid,
+    /// An explicitly one-sided rule. Every matching tuple violates.
+    Prohibition,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

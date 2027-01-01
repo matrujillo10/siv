@@ -1131,3 +1131,47 @@ rule m.min(threshold: Int = 5, tag: String = "a") on M {
         .expect_err("unknown parameter override key must fail");
     assert!(err.to_string().contains("nonexistent"), "got: {err}");
 }
+
+#[test]
+fn prohibition_is_explicit_and_uses_a_selection_instead_of_an_assertion() {
+    let source = |decl: &str, invariant: &str| {
+        format!(
+            r#"metamodel M {{ entity Call {{ raw: Bool }} }}
+        {decl} m.reject on M {{ summary "Rejected" docs "d.md" invariant {{ {invariant} }} }}"#
+        )
+    };
+    let file = parse_file(
+        "p.siv",
+        &source(
+            "prohibition rule",
+            "for a: Call, b: Call when a.raw and b.raw",
+        ),
+    )
+    .unwrap();
+    typecheck_files(&[file]).unwrap();
+    for (decl, body, message) in [
+        ("rule", "for a: Call forbid true", "prohibition rule"),
+        ("prohibition rule", "", "requires a 'for'"),
+        (
+            "prohibition rule",
+            "for a: Call assert a.raw",
+            "without 'assert' or 'forbid'",
+        ),
+        (
+            "prohibition rule",
+            "for a: Call when a.raw forbid true",
+            "without 'assert' or 'forbid'",
+        ),
+    ] {
+        let err = parse_file("p.siv", &source(decl, body))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(message), "{err}");
+    }
+    let file = parse_file(
+        "p.siv",
+        &source("prohibition rule", "for a: Call when a.unknown"),
+    )
+    .unwrap();
+    assert!(typecheck_files(&[file]).is_err());
+}

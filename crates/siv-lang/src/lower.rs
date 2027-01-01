@@ -27,7 +27,7 @@ pub struct LoweredRule {
     /// The `when` guard, if any.
     pub guard: Option<CoreFormula>,
     pub kind: InvariantKind,
-    /// The invariant body as written (not negated for `forbid`).
+    /// The invariant body before negation. Prohibitions supply an implicit `true`.
     pub body: CoreFormula,
     /// The parameter values the rule was lowered with (defaults and overrides).
     pub params: BTreeMap<String, Literal>,
@@ -37,7 +37,10 @@ impl LoweredRule {
     /// The rule as one closed formula: `forall vars. guard -> (body | not body)`.
     pub fn formula(&self) -> CoreFormula {
         let mut body = self.body.clone();
-        if self.kind == InvariantKind::Forbid {
+        if matches!(
+            self.kind,
+            InvariantKind::Forbid | InvariantKind::Prohibition
+        ) {
             body = CoreFormula::Not(Box::new(body));
         }
         let mut formula = match &self.guard {

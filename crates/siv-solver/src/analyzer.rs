@@ -124,17 +124,23 @@ pub fn analyze_model_with_profile(
         encoded_rules.push((smt_name, rule.name.clone(), smt_expr));
     }
 
-    // Encode all non-vacuity & dead-antecedent probes up front (in case a guard uses `reaches`):
-    // 1. Every distinct quantified entity/subset type appearing in any rule's `for` vars must be
-    //    able to have >= 1 instance (catches unconditional contradictions like `s.n > 5` & `s.n < 3` in L0).
-    // 2. Every rule's `for` tuple (+ optional `when` guard) must be satisfiable (catches multi-var
-    //    unconditional contradictions and dead `when` guards).
-    // 3. Every `BoundClass` intersecting a rule's `when` guard must be satisfiable (cross-package L1).
+    // Only an explicit, unguarded prohibition of a single type authorizes
+    // emptiness of that type, its subsets, and classes bound to them.
+    let total_bans: Vec<_> = model
+        .rules
+        .iter()
+        .filter_map(|rule| match &rule.for_vars[..] {
+            [(_, ty)] if rule.is_prohibition && rule.when_guard.is_none() => Some(ty),
+            _ => None,
+        })
+        .collect();
+    let banned = |ty: &str| total_bans.iter().any(|t| model.env.is_subtype(ty, t));
+
+    // Encode probes before taking the encoder's lazy reachability declarations.
     struct AntecedentProbe {
         subject: String,
         desc: String,
         rule_label: String,
-        is_explicit_prohibition: bool,
         probe_smt: String,
     }
 
@@ -145,7 +151,11 @@ pub fn analyze_model_with_profile(
             quantified_types.insert(vty.clone());
         }
         let rule_label = format!("rule:{}", rule.name);
-        let explicit_prohibition = is_explicit_prohibition(rule);
+        if rule.is_prohibition {
+            // Testing its antecedent with the prohibition active would
+            // reject every prohibition. Probe its negation separately.
+            continue;
+        }
         if let Some(ref guard) = rule.when_guard {
             // Standalone rule antecedent check
             let probe = enc.encode_exists_tuple(&rule.for_vars, None, Some(guard))?;
@@ -153,18 +163,23 @@ pub fn analyze_model_with_profile(
                 subject: rule.name.clone(),
                 desc: format!("rule '{}' when-guard", rule.name),
                 rule_label: rule_label.clone(),
-                is_explicit_prohibition: explicit_prohibition,
                 probe_smt: probe,
             });
 
-            // Cross-package vacuous-truth check: intersect rule's `when` guard with every BoundClass
-            // targeting any `for` variable of this rule (catches `no_physical_delete` vs `purge_expired` on `invoice_pdfs`!)
+            // A guard is existential over its declared domain. A narrower
+            // subset need not witness it. Keep the composition check for
+            // direct fusions of distinct roots (e.g. golden-set invoices).
             for (vname, vty) in &rule.for_vars {
                 for bc in &model.bound_classes {
-                    if bc
-                        .targets
-                        .iter()
-                        .any(|bt| model.env.is_subtype(bt, vty) || model.env.is_subtype(vty, bt))
+                    if bc.targets.contains(vty)
+                        && !bc
+                            .targets
+                            .iter()
+                            .any(|t| banned(t) || (t != vty && model.env.is_subtype(t, vty)))
+                        && bc
+                            .targets
+                            .iter()
+                            .any(|t| root_of(model, t) != root_of(model, vty))
                     {
                         let probe = enc.encode_exists_tuple(
                             &rule.for_vars,
@@ -178,7 +193,6 @@ pub fn analyze_model_with_profile(
                                 bc.id, rule.name
                             ),
                             rule_label: rule_label.clone(),
-                            is_explicit_prohibition: explicit_prohibition,
                             probe_smt: probe,
                         });
                     }
@@ -191,19 +205,32 @@ pub fn analyze_model_with_profile(
                 subject: rule.name.clone(),
                 desc: format!("rule '{}' quantified domain", rule.name),
                 rule_label,
-                is_explicit_prohibition: explicit_prohibition,
                 probe_smt: probe,
             });
         }
     }
 
-    let type_probes: Vec<(String, String)> = quantified_types
-        .into_iter()
-        .map(|ty| {
-            let any_instance: Vec<String> = (0..cfg.scope).map(|i| in_sym(&ty, i)).collect();
-            (ty, smt_or(&any_instance))
-        })
-        .collect();
+    let mut groups = Vec::new();
+    for bc in &model.bound_classes {
+        let any = (0..cfg.scope)
+            .map(|i| bc_sym(&bc.id, i))
+            .collect::<Vec<_>>();
+        groups.push((
+            FindingKind::DeadBoundClass,
+            bc.id.clone(),
+            smt_or(&any),
+            bc.targets.iter().any(|t| banned(t)),
+        ));
+    }
+    for ty in quantified_types {
+        let any = (0..cfg.scope).map(|i| in_sym(&ty, i)).collect::<Vec<_>>();
+        groups.push((
+            FindingKind::VacuousType,
+            ty.clone(),
+            smt_or(&any),
+            banned(&ty),
+        ));
+    }
 
     let mut exception_probes: Vec<(String, String, String)> = Vec::new();
     for exc in &model.exceptions {
@@ -253,6 +280,33 @@ pub fn analyze_model_with_profile(
         }
         result
     };
+
+    // Domain alone must admit a violation of each prohibition. No other
+    // rule (or exception) can mask a contradictory selection here. When
+    // only the other rules prevent a violation, redundancy handles it.
+    for (rule, (_, _, expr)) in model.rules.iter().zip(&encoded_rules) {
+        if !rule.is_prohibition {
+            continue;
+        }
+        let start = enabled.then(Instant::now);
+        z3.push()?;
+        for idx in &rule.exception_indices {
+            z3.send(&format!("(assert (not {}))", exc_toggle_sym(*idx)))?;
+        }
+        z3.send(&format!("(assert (not {expr}))"))?;
+        match check(&mut z3, start, "prohibition_domain", &rule.name)? {
+            SatStatus::Unsat => findings.push(AnalysisFinding {
+                kind: FindingKind::DeadAntecedent,
+                severity: FindingSeverity::Fail,
+                subject: rule.name.clone(),
+                message: format!("Prohibition '{}' cannot match any tuple in its declared domain within scope {}", rule.name, cfg.scope),
+                unsat_core: z3.get_unsat_core()?.into_iter().map(|s| enc.human_label(&s)).collect(),
+            }),
+            SatStatus::Unknown => findings.push(inconclusive_finding(&rule.name, "prohibition domain", cfg)),
+            SatStatus::Sat => {}
+        }
+        z3.pop()?;
+    }
 
     // Base frame with all rules asserted + all exceptions enabled
     let start = enabled.then(Instant::now);
@@ -311,81 +365,6 @@ pub fn analyze_model_with_profile(
         SatStatus::Sat => {}
     }
 
-    // --- Query 3a: Dead Bound Classes (every bound class must be able to have >= 1 instance) ---
-    for bc in &model.bound_classes {
-        let any_instance: Vec<String> = (0..cfg.scope).map(|i| bc_sym(&bc.id, i)).collect();
-        let start = enabled.then(Instant::now);
-        z3.push()?;
-        z3.send(&format!("(assert {})", smt_or(&any_instance)))?;
-        match check(&mut z3, start, "bound_class", &bc.id)? {
-            SatStatus::Unsat => {
-                let core = z3
-                    .get_unsat_core()?
-                    .into_iter()
-                    .map(|s| enc.human_label(&s))
-                    .collect();
-                findings.push(AnalysisFinding {
-                    kind: FindingKind::DeadBoundClass,
-                    severity: FindingSeverity::Fail,
-                    subject: bc.id.clone(),
-                    message: format!(
-                        "Bound class '{}' is impossible within scope {} (vacuous truth): no instance can satisfy all active rules",
-                        bc.id, cfg.scope
-                    ),
-                    unsat_core: core,
-                });
-            }
-            SatStatus::Unknown => {
-                findings.push(inconclusive_finding(
-                    &bc.id,
-                    &format!("bound class '{}' non-vacuity", bc.id),
-                    cfg,
-                ));
-            }
-            SatStatus::Sat => {}
-        }
-        z3.pop()?;
-    }
-
-    // --- Query 3a2: Non-Vacuity of Quantified Types (multi-contributor contradictions only) ---
-    for (ty, probe_smt) in &type_probes {
-        let start = enabled.then(Instant::now);
-        z3.push()?;
-        z3.send(&format!("(assert {probe_smt})"))?;
-        match check(&mut z3, start, "quantified_type", ty)? {
-            SatStatus::Unsat => {
-                let core: Vec<String> = z3
-                    .get_unsat_core()?
-                    .into_iter()
-                    .map(|s| enc.human_label(&s))
-                    .collect();
-                // A single rule forbidding a type (e.g. `for c: LegacyCall forbid true`) is a
-                // legitimate prohibition, not a contradiction; only flag >= 2 contributors.
-                if core_contributor_count(&core) >= 2 {
-                    findings.push(AnalysisFinding {
-                        kind: FindingKind::VacuousType,
-                        severity: FindingSeverity::Fail,
-                        subject: ty.clone(),
-                        message: format!(
-                            "Quantified type '{ty}' is impossible within scope {} (vacuous truth): active rules are only satisfiable when '{ty}' is empty",
-                            cfg.scope
-                        ),
-                        unsat_core: core,
-                    });
-                }
-            }
-            SatStatus::Unknown => {
-                findings.push(inconclusive_finding(
-                    ty,
-                    &format!("quantified type '{ty}' non-vacuity"),
-                    cfg,
-                ));
-            }
-            SatStatus::Sat => {}
-        }
-        z3.pop()?;
-    }
-
     // --- Query 3b: Dead Rule Antecedents (and BoundClass x When-Guard intersections) ---
     for probe in &antecedent_probes {
         let start = enabled.then(Instant::now);
@@ -398,7 +377,6 @@ pub fn analyze_model_with_profile(
                     .into_iter()
                     .map(|s| enc.human_label(&s))
                     .collect();
-                let contributors = core_contributor_count(&core);
                 if core.is_empty() {
                     findings.push(AnalysisFinding {
                         kind: FindingKind::DeadAntecedent,
@@ -410,14 +388,8 @@ pub fn analyze_model_with_profile(
                         ),
                         unsat_core: core,
                     });
-                } else if contributors == 1
-                    && probe.is_explicit_prohibition
-                    && core[0] == probe.rule_label
-                {
-                    // Explicit single-rule prohibitions (e.g. `for c: Call when c.raw == true forbid true`)
-                    // intentionally forbid matching instances (ADR-008).
                 } else {
-                    let message = if contributors == 1 && core[0] == probe.rule_label {
+                    let message = if core.as_slice() == std::slice::from_ref(&probe.rule_label) {
                         format!(
                             "Self-contradictory rule on {}: within scope {}, no instance can satisfy both this condition and the rule's own body",
                             probe.desc, cfg.scope
@@ -488,8 +460,52 @@ pub fn analyze_model_with_profile(
         z3.pop()?;
     }
 
-    // Pop the base frame (with all rules + exceptions enabled) so we can run Redundancy sweep
-    z3.pop()?;
+    // Check each group exactly once. Explicitly banned groups must still
+    // be possible under the domain and ordinary rules. This catches a
+    // broken definition or conflicting ordinary rules hidden by a ban.
+    for allow_empty in [false, true] {
+        if allow_empty {
+            if !groups.iter().any(|g| g.3) {
+                break;
+            }
+            z3.push()?;
+            for (rule, (name, _, expr)) in model.rules.iter().zip(&encoded_rules) {
+                if !rule.is_prohibition {
+                    z3.send(&format!("(assert (! {expr} :named {name}))"))?;
+                }
+            }
+            for idx in 0..model.exceptions.len() {
+                z3.send(&format!("(assert {})", exc_toggle_sym(idx)))?;
+            }
+        }
+        for (kind, subject, expr, waived) in &groups {
+            if *waived != allow_empty {
+                continue;
+            }
+            let (label, query) = if *kind == FindingKind::DeadBoundClass {
+                ("Bound class", "bound_class")
+            } else {
+                ("Quantified type", "quantified_type")
+            };
+            let start = enabled.then(Instant::now);
+            z3.push()?;
+            z3.send(&format!("(assert {expr})"))?;
+            match check(&mut z3, start, query, subject)? {
+                SatStatus::Unsat => findings.push(AnalysisFinding {
+                    kind: *kind,
+                    severity: FindingSeverity::Fail,
+                    subject: subject.clone(),
+                    message: format!("{label} '{subject}' is impossible within scope {} (vacuous truth): no instance can satisfy the constraints", cfg.scope),
+                    unsat_core: z3.get_unsat_core()?.into_iter().map(|s| enc.human_label(&s)).collect(),
+                }),
+                SatStatus::Unknown => findings.push(inconclusive_finding(subject, &format!("{label} '{subject}' non-vacuity"), cfg)),
+                SatStatus::Sat => {}
+            }
+            z3.pop()?;
+        }
+        // First pop the global frame, then (if needed) the ordinary-rule frame.
+        z3.pop()?;
+    }
 
     // --- Query 2: Redundancy Sweep (only if there are >= 2 rules and no FAIL/ERROR findings) ---
     let has_conflicts = findings
@@ -621,43 +637,18 @@ pub fn check_can_exist(
     }
 }
 
-/// Returns `true` when `rule`'s body (after peeling top-level `for` quantifiers and an optional
-/// `when` guard) is literally an explicit prohibition (`forbid true` or `assert false`), as
-/// distinct from an assertion whose body happens to contradict its own `when` guard (e.g.,
-/// `when t.x > 10 assert t.x < 5`).
-fn is_explicit_prohibition(rule: &crate::merger::MergedRule) -> bool {
-    let mut inner = &rule.formula;
-    for _ in 0..rule.for_vars.len() {
-        if let siv_ir::ir::CoreFormula::Forall { body, .. } = inner {
-            inner = body.as_ref();
-        } else {
-            break;
-        }
-    }
-    if rule.when_guard.is_some()
-        && let siv_ir::ir::CoreFormula::Implies(_, rhs) = inner
-    {
-        inner = rhs.as_ref();
-    }
-    matches!(inner, siv_ir::ir::CoreFormula::BoolLit(false))
-        || matches!(
-            inner,
-            siv_ir::ir::CoreFormula::Not(b)
-                if matches!(b.as_ref(), siv_ir::ir::CoreFormula::BoolLit(true))
-        )
+fn root_of<'a>(model: &'a MergedModel, ty: &'a str) -> &'a str {
+    model
+        .env
+        .root_entity
+        .get(ty)
+        .map(String::as_str)
+        .unwrap_or(ty)
 }
 
 /// Returns `true` when L1 bindings allow a single slot to belong to multiple distinct root
 /// entities (either through a multi-root `BoundClass` or a cross-root `BoundRelation`).
 fn has_multi_root_overlap(model: &MergedModel) -> bool {
-    fn root_of<'a>(model: &'a MergedModel, ty: &'a str) -> &'a str {
-        model
-            .env
-            .root_entity
-            .get(ty)
-            .map(String::as_str)
-            .unwrap_or(ty)
-    }
     let bc_overlap = model.bound_classes.iter().any(|bc| {
         let roots: BTreeSet<&str> = bc.targets.iter().map(|t| root_of(model, t)).collect();
         roots.len() > 1
@@ -671,12 +662,6 @@ fn has_multi_root_overlap(model: &MergedModel) -> bool {
                 .any(|(s, t)| root_of(model, s) != root_of(model, t))
     });
     bc_overlap || rel_overlap
-}
-
-/// Number of named assertions (rules, binder axioms, relation bindings, ...) in an unsat core.
-/// Exception toggles are not named, so they never appear in (nor inflate) a core.
-fn core_contributor_count(core: &[String]) -> usize {
-    core.len()
 }
 
 fn inconclusive_finding(subject: &str, desc: &str, cfg: &SolverConfig) -> AnalysisFinding {
@@ -714,10 +699,10 @@ fn evaluation_domain(rule: &crate::merger::MergedRule) -> Vec<(String, String)> 
 /// models satisfying (`negate_rules == false`) or violating (`negate_rules == true`) the merged
 /// model.
 ///
-/// * **Positive worlds are non-vacuous:** besides satisfying every rule, each positive world must
-///   exercise every rule's evaluation domain at least once, i.e. `exists for_vars: when` (or, for
+/// * **Ordinary positive worlds are non-vacuous:** besides satisfying every rule, each positive world must
+///   exercise every ordinary rule's evaluation domain at least once, i.e. `exists for_vars: when` (or, for
 ///   a rule without a `when` guard, at least one tuple of the `for` domain). A world in which the
-///   guard never holds satisfies the rule vacuously and says nothing about a Back-end.
+///   guard never holds satisfies an ordinary rule vacuously. For a prohibition this absence is required.
 /// * **Negative worlds** violate at least one rule, which already implies a violating tuple.
 /// * **Blocking is over the observable projection only:** after each model, the next one must
 ///   differ in the membership of some type slot, in a relation between *live* slots, or in the
@@ -743,6 +728,9 @@ pub fn synthesize_models(
     let mut exercise_exprs = Vec::new();
     if !negate_rules {
         for rule in &model.rules {
+            if rule.is_prohibition {
+                continue;
+            }
             exercise_exprs.push(enc.encode_exists_tuple(
                 &evaluation_domain(rule),
                 None,
@@ -779,7 +767,8 @@ pub fn synthesize_models(
     for idx in 0..model.exceptions.len() {
         z3.send(&format!("(assert {})", exc_toggle_sym(idx)))?;
     }
-    if !non_empty.is_empty() {
+    let absence_allowed = !negate_rules && model.rules.iter().any(|r| r.is_prohibition);
+    if !non_empty.is_empty() && !absence_allowed {
         z3.send(&format!("(assert {})", smt_or(&non_empty)))?;
     }
     for axiom in &prefix_axioms {
