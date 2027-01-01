@@ -100,7 +100,7 @@ impl BindingSources {
             if let Some(first) = selectors.insert(key, binding.defined_in.clone()) {
                 return Err(PkgError::BinderConflict {
                     message: format!(
-                        "conflicting binding for '{}' from producer '{}', combine targets with `as A, B`",
+                        "conflicting binding for '{}' from producer '{}'. Remove the duplicate or combine distinct targets with `as A, B`. Check references to named bindings before combining",
                         source.name, source.alias
                     ),
                     first,
