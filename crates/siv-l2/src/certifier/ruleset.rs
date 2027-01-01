@@ -5,7 +5,7 @@ use super::report::{BackendL2Summary, L2Report, RuleTestReport, ScenarioOutcome}
 use super::tally::Tally;
 use super::worlds::cross_check_declarative_rule;
 use crate::error::Result;
-use crate::scenario::{expectations, matches_rules, scenario_files, scenario_world};
+use crate::scenario::{expectations, matches_rules, scenario_world};
 use siv_ir::ast::{Declaration, ScenarioExpect};
 use siv_ir::fact::FactRecord;
 use siv_ir::manifest::BackendExecution;
@@ -136,7 +136,7 @@ fn run_suite(
     };
     let evidence = certifying
         .then(|| CertificationEvidence::new(&suite, solver_cfg.scope, synth_models_per_polarity));
-    for file in scenario_files(suite)? {
+    for file in suite.parse_current()? {
         for d in &file.declarations {
             if let Declaration::Scenario(sc) = d {
                 scenario_entries.push(sc.clone());

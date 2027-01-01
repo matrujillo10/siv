@@ -2079,6 +2079,24 @@ fn cli_l2_tier_follows_shared_scenarios_scope_and_schema() {
     tier("uncertified");
     std::fs::write(&schema, mm).unwrap();
     tier("empirical");
+    // An older engine could issue matching evidence even when a suite
+    // supplied declarations of its own. Synthesize that historical cache entry.
+    std::fs::write(
+        &example,
+        format!("{source}\npredicate helper(i: Item) = i.v >= 10"),
+    )
+    .unwrap();
+    let suite = siv_pkg::loader::ScenarioSuite::load(&pkg).unwrap();
+    let mut prior: siv_runner::CertificationArtifact = serde_json::from_value(artifact).unwrap();
+    prior.inputs.evidence =
+        siv_runner::CertificationEvidence::new(&suite, 6, siv_runner::L2_MODELS_PER_POLARITY);
+    prior.key = prior.inputs.key();
+    siv_runner::write_artifact(&proj, &prior).unwrap();
+    let warning = tier("uncertified");
+    assert!(warning.contains("only scenario declarations"), "{warning}");
+    std::fs::write(&example, source).unwrap();
+    tier("empirical");
+
     std::fs::write(&example, [0xff]).unwrap();
     assert!(tier("uncertified").contains("cannot read L2 scenario evidence"));
     std::fs::remove_dir_all(tmp).unwrap();
@@ -5594,6 +5612,65 @@ fn contradictory_policies_do_not_authorize_freezing_or_pruning() {
     .unwrap();
     assert_eq!(fx.cmd(&["baseline", "prune"]).0, Some(3));
     assert_eq!(fx.baseline("base.min"), original);
+}
+
+#[test]
+fn active_scenarios_cannot_supply_missing_package_declarations() {
+    use std::fs;
+    let pkg = std::env::temp_dir().join(format!("siv_scenario_boundary_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&pkg);
+    write_opaque_pkg(&pkg);
+    let suite = pkg.join("l2/scenarios");
+    fs::create_dir_all(&suite).unwrap();
+    let schema = fs::read_to_string(pkg.join("metamodel.siv")).unwrap();
+    let rule = r#"rule opq_pkg.min_val on M { summary "floor" docs "x.md"
+                    invariant { for i: Item assert large(i) } }"#;
+    let predicate = "predicate large(i: Item) = i.v >= 10";
+    let cases = "scenario ok on M expect pass { Item a { v: 20 } }
+                 scenario low on M expect { opq_pkg.min_val: fail } { Item b { v: 1 } }";
+    let invoke = |args: &[&str], code| {
+        let out = Command::new(siv_bin())
+            .current_dir(&pkg)
+            .args(["--format", "json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    for (model, helpers, extra) in [
+        ("", predicate, schema.as_str()),
+        (schema.as_str(), "", predicate),
+        (
+            schema.as_str(),
+            predicate,
+            "opaque rule opq_pkg.extra on M { summary \"x\" reason \"r\" docs \"x\" }",
+        ),
+    ] {
+        fs::write(pkg.join("metamodel.siv"), model).unwrap();
+        fs::write(pkg.join("rules/min_val.siv"), format!("{helpers}\n{rule}")).unwrap();
+        fs::write(suite.join("cases.siv"), format!("{cases}\n{extra}")).unwrap();
+        for args in [
+            &["test"][..],
+            &["test", "--rule", "opq_pkg.min_val"],
+            &["certify"],
+        ] {
+            let error = invoke(args, 3);
+            let message = error["message"].as_str().unwrap();
+            assert!(
+                message.contains("cases.siv:3:")
+                    && message.contains("only scenario declarations")
+                    && message.contains("siv.ruleset.toml"),
+                "{error}"
+            );
+        }
+    }
+    fs::write(suite.join("cases.siv"), cases).unwrap();
+    assert_eq!(invoke(&["test"], 0)["passed"], true);
+    if require_z3() {
+        assert_eq!(invoke(&["certify"], 0)["certified"], true);
+    }
+    fs::remove_dir_all(pkg).unwrap();
 }
 
 #[test]

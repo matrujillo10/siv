@@ -5,7 +5,7 @@ use crate::certifier::{
     empty_binder, eval_single_rule_on_facts, run_custom_backend_on_facts,
     run_custom_backend_on_facts_in,
 };
-use crate::scenario::{expectations, matches_rules, scenario_files, scenario_world};
+use crate::scenario::{expectations, matches_rules, scenario_world};
 use crate::{L2Error, Result};
 use serde::{Deserialize, Serialize};
 use siv_ir::ast::{Declaration, ScenarioDecl, ScenarioExpect, SivFile};
@@ -137,7 +137,7 @@ fn original_scenarios(root: &Path) -> Result<Vec<(String, ScenarioDecl)>> {
     let mut out = Vec::new();
     for (category, suite) in siv_pkg::loader::ScenarioSuite::load_original(root)? {
         let files = if category == "scenarios" {
-            scenario_files(suite)?
+            suite.parse_current()?
         } else {
             suite
                 .files

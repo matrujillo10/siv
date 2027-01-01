@@ -1,7 +1,7 @@
 use crate::binder::flatten_binder_in;
 use crate::error::{PkgError, Result};
 use siv_ir::GovernanceDecl;
-use siv_ir::ast::{BinderDecl, Declaration, ExceptionsDecl, RulesetDecl, SivFile};
+use siv_ir::ast::{BinderDecl, Declaration, ExceptionsDecl, RulesetDecl, ScenarioExpect, SivFile};
 use siv_ir::ir::ResolvedBinder;
 use siv_ir::manifest::{
     BackendExecution, BackendManifest, DepSpec, DepsManifest, ExtractorManifest, PackageKind,
@@ -1240,6 +1240,43 @@ impl ScenarioSuite {
             }
         }
         Self::load_dir(l2.join("scenarios"))
+    }
+
+    /// Parse the current authored suite without allowing test data to provide
+    /// declarations missing from the production package. Runtime tier lookup
+    /// must reject the same evidence as certification and protected replay.
+    pub fn parse_current(&self) -> Result<Vec<SivFile>> {
+        let mut files = Vec::with_capacity(self.files.len());
+        for entry in &self.files {
+            let file = entry.parse()?;
+            for declaration in &file.declarations {
+                let span = match declaration {
+                    Declaration::Scenario(sc) => {
+                        if matches!(sc.expect, ScenarioExpect::Fail) {
+                            return Err(siv_lang::LangError::Type {
+                                span: sc.span.clone(),
+                                message: "name the failing rules with 'expect { rule.name: fail }' in l2/scenarios/".into(),
+                            }.into());
+                        }
+                        continue;
+                    }
+                    Declaration::Metamodel(d) => &d.span,
+                    Declaration::Predicate(d) => &d.span,
+                    Declaration::Rule(d) => &d.span,
+                    Declaration::OpaqueRule(d) => &d.span,
+                    Declaration::Ruleset(d) => &d.span,
+                    Declaration::Binder(d) => &d.span,
+                    Declaration::Exceptions(d) => &d.span,
+                    Declaration::Governance(d) => &d.span,
+                };
+                return Err(siv_lang::LangError::Type {
+                    span: span.clone(),
+                    message: "l2/scenarios/ accepts only scenario declarations. Move model and rule definitions into files listed in siv.ruleset.toml".into(),
+                }.into());
+            }
+            files.push(file);
+        }
+        Ok(files)
     }
 
     /// Read protected inputs only. An old base is replayable during a migration, but
