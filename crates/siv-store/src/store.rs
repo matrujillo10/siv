@@ -957,10 +957,11 @@ pub fn hash_scope_files(files: &[(PathBuf, String)]) -> Result<String> {
             path: f.clone(),
             source,
         })?;
+        // Frame both fields: arbitrary file bytes may contain NULs and paths.
+        hasher.update((rel.len() as u64).to_le_bytes());
         hasher.update(rel.as_bytes());
-        hasher.update(b"\0");
+        hasher.update((bytes.len() as u64).to_le_bytes());
         hasher.update(&bytes);
-        hasher.update(b"\0");
     }
     Ok(hex_encode(&hasher.finalize()))
 }

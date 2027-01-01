@@ -70,11 +70,10 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
             .map_or_else(|| "n/a".into(), |n| format!("{:.1}%", 100. * n));
         let _ = writeln!(
             out,
-            "  {}  {}  {} files ({} Git fingerprints)  scopes: {} cached ({}), {} extracted, {} removed",
+            "  {}  {}  {} files  scopes: {} cached ({}), {} extracted, {} removed",
             e.name,
             duration(e.elapsed_ms),
             e.files,
-            e.git_fingerprints,
             e.cache_hits,
             rate,
             e.scopes_extracted,

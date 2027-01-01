@@ -58,7 +58,7 @@ The default output stays unchanged. With `--profile`, the human report lists all
 | `total_ms` | Runner wall time from loading the project through report construction, excluding CLI startup, formatting and printing. |
 | `stages` | Project loading, discovery, hashing, store opening and validation, extraction, model merge, binding, evaluation, reporting and optional L1. Hashing includes extractor fingerprints and resolving physical input paths. |
 | `extractors[]` | Name, elapsed time including discovery and hashing, matched files, cached, extracted and removed scopes, current entity and relation counts, and counts written this run. Totals can include manual scopes sharing the package name. |
-| `extractors[].git_fingerprints` | Matched files whose cache key used a clean Git blob ID. A first run can reuse Git fingerprints while still extracting every file. |
+| `extractors[].git_fingerprints` | Legacy counter, always zero. SIV hashes worktree bytes for every matched file. |
 | `hit_rate` | Hits divided by hits plus extracted scopes, or `null` for no active scopes. A directory can cover many files with one scope. |
 | `rules[]` | Name, elapsed time, reported subject count (possibly unknown), findings after exemptions and baselines, and timings for each backend that ran. Backend times are included in rule time. |
 
@@ -74,9 +74,11 @@ python3 crates/siv-cli/benches/worktree.py --files 5000 --padding 4096 --runs 11
 
 ## Worktree fingerprints
 
-An ordinary `siv run` checks the files on disk, including edits made after `git add`. In Git projects it can reuse the index blob ID for a regular file that Git reports clean. This relies on Git’s worktree change detection. Modified, untracked, conflicted, symlinked and potentially transformed inputs use content hashing. Outside a Git checkout the host hashes the files directly.
+An ordinary `siv run` hashes the files on disk, including edits made after `git add`. Git helps discover tracked files. Staging a file without changing its contents leaves its fingerprint unchanged. Edits to line endings invalidate the cache even when Git normalizes them.
 
-Use `siv run --no-cache` to force byte hashing and re-extraction. Governance also hashes the physical inputs. A switch between Git and byte fingerprints can cause a one-time cache miss. Rule evaluation and binding still run even on a complete extraction cache hit.
+Changes to `TZ`, `LANG`, `LANGUAGE`, `LC_*`, `SIV_*`, `pass_env` or variables forwarded through `SIV_SUBPROCESS_ENV_PASSTHROUGH` invalidate extraction. An empty value differs from an unset variable. The cache stores a digest of these inputs. Upgrading refreshes automatic scopes once and preserves manual facts.
+
+Use `siv run --no-cache` to force re-extraction. Rule evaluation and binding still run even on a complete extraction cache hit.
 
 ## Manual inputs and cache lifetime
 

@@ -720,36 +720,52 @@ fn pass_env_value_changes_invalidate_both_cache_scopes() {
                 false,
             )
             .unwrap();
-            let expected = std::env::var(INPUT).unwrap_or_else(|_| "unset".into());
-            assert_eq!(store.load_all_entities().unwrap()[0].attrs["v"], expected);
+            let facts = store.load_all_entities().unwrap();
+            for name in [INPUT, "TZ", "LANG", "LANGUAGE"] {
+                let expected = std::env::var(name).unwrap_or_else(|_| "unset".into());
+                assert_eq!(facts[0].attrs[name], expected, "{name}, {scope:?}");
+            }
         }
         return;
     }
     let (ext, _, _) = host_fixture(
         "env_values",
         r#"import json, os
-print(json.dumps({"kind":"entity","id":"e","type":"T","attrs":{"v":os.getenv("TEST_SIV_STORE_INPUT","unset")},"source_file":"db/a.sql"}))
+attrs = {k: os.getenv(k, "unset") for k in ["TEST_SIV_STORE_INPUT","TZ","LANG","LANGUAGE"]}
+print(json.dumps({"kind":"entity","id":"e","type":"T","attrs":attrs,"source_file":"db/a.sql"}))
 "#,
     );
     let root = ext.parent().unwrap();
-    for value in [Some("a"), Some("b"), Some(""), None] {
-        let mut cmd = Command::new(std::env::current_exe().unwrap());
-        cmd.args([
-            "--exact",
-            "pass_env_value_changes_invalidate_both_cache_scopes",
-        ])
-        .env(ROOT, root)
-        .env_remove(INPUT);
-        if let Some(value) = value {
-            cmd.env(INPUT, value);
+    // Vary only one input at a time. Locale and zone reach the child even
+    // with no explicit pass_env entry for them.
+    for (name, first, second) in [
+        (INPUT, "a", "b"),
+        ("TZ", "UTC", "Etc/GMT+1"),
+        ("LANG", "C", "POSIX"),
+        ("LANGUAGE", "en", "fr"),
+    ] {
+        for value in [Some(first), Some(second), Some(""), None] {
+            let mut cmd = Command::new(std::env::current_exe().unwrap());
+            cmd.args([
+                "--exact",
+                "pass_env_value_changes_invalidate_both_cache_scopes",
+            ])
+            .env(ROOT, root)
+            .env_remove(INPUT)
+            .env_remove("LANG")
+            .env_remove("LANGUAGE")
+            .env_remove("TZ");
+            if let Some(value) = value {
+                cmd.env(name, value);
+            }
+            let out = cmd.output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
         }
-        let out = cmd.output().unwrap();
-        assert!(
-            out.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
     }
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -4304,7 +4320,7 @@ fn manual_data_cannot_be_rebuilt_as_cache_or_silently_overwritten() {
 }
 
 #[test]
-fn git_fingerprints_skip_ambiguous_paths_and_verifier_runs() {
+fn all_worktree_inputs_use_physical_bytes_even_when_tracked() {
     use siv_store::{
         execute_prepared_extractor, prepare_cli_extractor_for_verifier, run_cli_extractor,
     };
@@ -4360,7 +4376,7 @@ fn git_fingerprints_skip_ambiguous_paths_and_verifier_runs() {
     fs::write(proj.join("db/untracked.sql"), "y").unwrap();
     let stats = run();
     assert_eq!(stats.files, 10 + usize::from(cfg!(unix)));
-    assert_eq!(stats.git_fingerprints, 3);
+    assert_eq!(stats.git_fingerprints, 0);
     let verifier =
         prepare_cli_extractor_for_verifier(&ext, &manifest, &rt, &proj, false, &proj, None)
             .unwrap();
@@ -4371,4 +4387,93 @@ fn git_fingerprints_skip_ambiguous_paths_and_verifier_runs() {
     git(&["config", "core.autocrlf", "input"]);
     assert_eq!(run().git_fingerprints, 0);
     fs::remove_dir_all(proj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn normalized_git_blob_does_not_mask_a_worktree_byte_change() {
+    use siv_ir::manifest::CacheScope;
+    use std::fs;
+    for scope in [CacheScope::PerFile, CacheScope::Directory] {
+        let (ext, proj, mut manifest) = host_fixture(
+            "git_crlf",
+            r#"import json, pathlib
+size = len(pathlib.Path("db/a.sql").read_bytes())
+print(json.dumps({"kind":"entity","id":"e","type":"T","attrs":{"size":size},"source_file":"db/a.sql"}))
+"#,
+        );
+        manifest.extractor.cache_scope = scope;
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&proj)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            out.stdout
+        };
+        git(&["init", "-q"]);
+        git(&["config", "core.autocrlf", "false"]);
+        git(&["config", "core.safecrlf", "false"]);
+        let file = proj.join("db/a.sql");
+        let attrs = proj.join(".gitattributes");
+        let stage = |data: &[u8]| {
+            fs::write(&file, data).unwrap();
+            // Keep Git's index timestamp strictly newer even on coarse filesystems.
+            fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(10))
+                .unwrap();
+            git(&["add", "-f", "--", "db/a.sql"]);
+            git(&["rev-parse", ":db/a.sql"])
+        };
+
+        let mut store = FactStore::open_in_memory().unwrap();
+        let mut run = |force| {
+            let stats = siv_store::run_cli_extractor(
+                &ext,
+                &manifest,
+                &host_rt(20_000),
+                &proj,
+                &mut store,
+                force,
+            )
+            .unwrap();
+            let rows = store.load_all_entities().unwrap();
+            assert_eq!(rows.len(), 1);
+            (stats.cache_hits, rows[0].attrs["size"].as_u64().unwrap())
+        };
+        let oid = stage(b"x\n");
+        assert_eq!(run(false), (0, 2));
+        assert_eq!(run(false), (1, 2));
+
+        // Normalization was enabled only at staging time. Neither preflight
+        // sees a text attribute. The extractor sees the extra byte.
+        fs::write(&attrs, "*.sql text\n").unwrap();
+        assert_eq!(stage(b"x\r\n"), oid);
+        fs::remove_file(&attrs).unwrap();
+        let refreshed = run(false);
+        assert_eq!(refreshed, (0, 3), "{scope:?}");
+        assert_eq!(run(false), (1, 3));
+        fs::write(&attrs, "*.sql text\n").unwrap();
+        assert_eq!(run(false), (1, 3));
+        assert_eq!(run(true), refreshed);
+        fs::remove_dir_all(ext.parent().unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn directory_fingerprints_preserve_binary_file_boundaries() {
+    use std::fs;
+    let (ext, proj, _) = host_fixture("binary_directory", "");
+    let dir = proj.join("db");
+    // Under NUL separation the two inventories have the same serialisation.
+    fs::write(dir.join("a.sql"), b"x\0b.sql\0y").unwrap();
+    let one_file = siv_store::compute_dir_hash_filtered(&dir, &[]).unwrap();
+    fs::write(dir.join("a.sql"), b"x").unwrap();
+    fs::write(dir.join("b.sql"), b"y").unwrap();
+    let two_files = siv_store::compute_dir_hash_filtered(&dir, &[]).unwrap();
+    assert_ne!(one_file, two_files);
+    fs::remove_dir_all(ext.parent().unwrap()).unwrap();
 }
