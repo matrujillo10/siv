@@ -569,30 +569,11 @@ fn check_binder_cmp_compat(
             .values()
             .any(|mm| mm.enums.contains_key(name))
     }
-    fn is_compound_bool_formula(e: &Expr) -> bool {
-        matches!(
-            e.kind,
-            ExprKind::Or(..)
-                | ExprKind::And(..)
-                | ExprKind::Not(_)
-                | ExprKind::Has { .. }
-                | ExprKind::CmpChain { .. }
-        )
-    }
     fn field_name<'a>(env: &TypeEnv, e: &'a Expr) -> Option<&'a str> {
         match &e.kind {
             ExprKind::Var(name) => Some(name.as_str()),
             ExprKind::FieldAccess { target, field } if !is_known_enum(env, target) => {
                 Some(field.as_str())
-            }
-            _ => None,
-        }
-    }
-    fn field_display(env: &TypeEnv, e: &Expr) -> Option<(String, String)> {
-        match &e.kind {
-            ExprKind::Var(name) => Some((name.clone(), format!("x.{name}"))),
-            ExprKind::FieldAccess { target, field } if !is_known_enum(env, target) => {
-                Some((format!("{target}.{field}"), format!("{target}.{field}")))
             }
             _ => None,
         }
@@ -616,30 +597,20 @@ fn check_binder_cmp_compat(
         .chain(target_canons.iter().map(String::as_str))
         .collect();
 
-    if matches!(op, CmpOp::Eq | CmpOp::Ne) {
-        let opt_bool_side = if is_compound_bool_formula(rhs) {
-            Some(lhs)
-        } else if is_compound_bool_formula(lhs) {
-            Some(rhs)
-        } else {
-            None
-        };
-        if let Some(attr_expr) = opt_bool_side
-            && let Some(fname) = field_name(env, attr_expr)
-            && candidate_types.iter().any(|ct| {
-                env.field_info(ct, fname)
-                    .is_some_and(|fi| fi.optional && fi.ty == Ty::Prim(PrimType::Bool))
-            })
-            && let Some((display, has_arg)) = field_display(env, attr_expr)
-        {
-            errors.push(LangError::Type {
-                span: lhs.span.merge(&rhs.span),
-                message: format!(
-                    "cannot compare optional Bool field '{display}' directly with a boolean expression; guard with 'has({has_arg})' or compare against a Bool literal or parameter"
-                ),
-            });
-            return;
-        }
+    if let Some(attr) = super::filter_formula_peer(op, lhs, rhs)
+        && let Some(name) = field_name(env, attr)
+        && candidate_types.iter().any(|ct| {
+            env.field_info(ct, name)
+                .is_some_and(|fi| fi.optional && fi.ty == Ty::Prim(PrimType::Bool))
+        })
+    {
+        errors.push(LangError::Type {
+            span: lhs.span.merge(&rhs.span),
+            message: format!(
+                "cannot compare optional Bool field '{name}' directly with a boolean expression. Compare the field to true or false explicitly"
+            ),
+        });
+        return;
     }
 
     let check_field_vs_enum =

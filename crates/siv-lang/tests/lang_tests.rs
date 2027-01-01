@@ -1007,6 +1007,7 @@ metamodel M {
   entity E {
     opt_b?: Bool
     req_b: Bool
+    name: String
     n: Int
   }
 }
@@ -1036,7 +1037,13 @@ predicate pred_false(e: E) = not true
     }
 
     // Binder filter targeting M.E must also reject comparing optional Bool field with compound formula.
-    for filter in ["opt_b == (not true)", "has(x.opt_b) == opt_b"] {
+    for filter in [
+        "opt_b == (not true)",
+        "has(x.opt_b) == opt_b",
+        r#"opt_b == contains(name, "x")"#,
+        r#"starts_with(name, "x") != opt_b"#,
+        r#"opt_b != ends_with(name, "x")"#,
+    ] {
         let src = format!("{base}\nbinder b {{\n  bind sel: src.Raw where {filter} as M.E\n}}\n");
         let f = parse_file("opt_bool_filter_bad.siv", &src).unwrap();
         let err = typecheck_files(std::slice::from_ref(&f))
@@ -1047,6 +1054,15 @@ predicate pred_false(e: E) = not true
             "`{filter}`: unexpected error: {err}"
         );
     }
+
+    let valid = format!(
+        r#"{base}
+binder b {{
+  bind sel: src.Raw where req_b == contains(name, "x") as M.E
+}}"#
+    );
+    let f = parse_file("required_bool_filter.siv", &valid).unwrap();
+    typecheck_files(&[f]).expect("a required Bool still accepts a text comparison");
 
     let accepted_bodies = [
         "has(x.opt_b) and x.opt_b == false",

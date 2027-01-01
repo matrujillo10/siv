@@ -47,6 +47,32 @@ pub fn text_filter(expr: &Expr) -> Option<(CoreCmpOp, &str, &str)> {
     Some((op, field, pattern))
 }
 
+/// For equality with a compound Boolean filter, return the other operand.
+/// The projector coerces missing operands on these links, so both schema
+/// checks must reject comparisons to a directly read optional Boolean.
+pub fn filter_formula_peer<'a>(op: CmpOp, lhs: &'a Expr, rhs: &'a Expr) -> Option<&'a Expr> {
+    let formula = |expr: &Expr| {
+        matches!(
+            expr.kind,
+            ExprKind::Or(..)
+                | ExprKind::And(..)
+                | ExprKind::Not(_)
+                | ExprKind::Has { .. }
+                | ExprKind::Call { .. }
+                | ExprKind::CmpChain { .. }
+        )
+    };
+    if !matches!(op, CmpOp::Eq | CmpOp::Ne) {
+        None
+    } else if formula(rhs) {
+        Some(lhs)
+    } else if formula(lhs) {
+        Some(rhs)
+    } else {
+        None
+    }
+}
+
 /// Every problem that keeps `expr` from being a valid binder / exception filter, in source order.
 pub fn filter_shape_errors(expr: &Expr) -> Vec<LangError> {
     let mut errors = Vec::new();

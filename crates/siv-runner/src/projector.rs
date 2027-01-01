@@ -1056,19 +1056,6 @@ pub fn validate_attr_filter(expr: &Expr) -> Result<()> {
     }
 }
 
-/// Whether `expr` is a boolean formula (as opposed to an attribute, a literal or arithmetic).
-fn is_bool_formula(expr: &Expr) -> bool {
-    matches!(
-        expr.kind,
-        ExprKind::Or(..)
-            | ExprKind::And(..)
-            | ExprKind::Not(_)
-            | ExprKind::Has { .. }
-            | ExprKind::Call { .. }
-            | ExprKind::CmpChain { .. }
-    )
-}
-
 /// Evaluates an expression already accepted by [`validate_attr_filter`].
 fn eval_filter(
     env: &TypeEnv,
@@ -1115,8 +1102,7 @@ fn eval_filter(
                 let left = last;
                 last_expr = rhs;
                 last = eval(rhs);
-                let bool_link = matches!(op, CmpOp::Eq | CmpOp::Ne)
-                    && (is_bool_formula(prev_expr) || is_bool_formula(rhs));
+                let bool_link = siv_lang::filter_formula_peer(*op, prev_expr, rhs).is_some();
                 // Missing operands settle ordinary comparisons even when
                 // the other side is still undecided.
                 if !bool_link && (matches!(left, Some(None)) || matches!(last, Some(None))) {

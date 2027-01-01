@@ -344,6 +344,20 @@ fn check_fields(
                     expect(prev, lhs, PrimType::Int)?;
                 }
                 expect(rhs, ty, lhs)?;
+                // The producer may have optional fields absent from every
+                // projected type. Check the raw attribute before filtering.
+                if lhs == PrimType::Bool
+                    && let Some(attr) = siv_lang::filter_formula_peer(*op, prev, rhs)
+                    && let ExprKind::Var(field) | ExprKind::FieldAccess { field, .. } = &attr.kind
+                    && schema
+                        .field_info(&source.name, field)
+                        .is_some_and(|info| info.optional)
+                {
+                    return Err(invalid(&attr.span, format!(
+                        "cannot compare optional Bool field '{field}' from producer '{}' directly with a boolean expression. Compare the field to true or false explicitly",
+                        source.alias
+                    )).into());
+                }
                 prev = rhs;
                 lhs = ty;
             }

@@ -226,6 +226,8 @@ For example, `when starts_with(c.name, "siv-extract-")` selects crates by their 
 
 The pattern must reduce to a literal after rule parameters are resolved and predicates are inlined. Comparing two runtime fields with `contains(a.path, b.name)` is a type error. In raw binder filters use a field and a literal, as in `bind py.Class where ends_with(name, "Middleware") as Web.Wrapper`. A missing field makes the text test false. The producer must declare a `String` field. Enum labels have their own type.
 
+In a raw binder filter, compare an optional Boolean field to a literal before combining it with a text test. For example, `enabled == true and contains(name, "api")` selects enabled entries with a matching name. Comparing `enabled == contains(name, "api")` directly is rejected because a missing flag could otherwise match a false text test.
+
 The solver checks these predicates in the same bounded analysis as string equality. It constructs concrete strings satisfying the selected prefix, suffix and substring tests for certification.
 
 ### Graphs (`acyclic`, `reaches`), Predicates, Aggregates & Opaque Rules
