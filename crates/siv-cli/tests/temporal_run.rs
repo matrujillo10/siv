@@ -397,3 +397,31 @@ fn invalid_previous_facts_fail_before_evaluation_even_when_candidate_is_valid() 
     );
     assert!(err.get("verdicts").is_none());
 }
+
+#[test]
+fn repeated_shared_nodes_produce_one_temporal_correspondence() {
+    let r = Repo::new("shared-node");
+    r.write(
+        "siv/runtime.toml",
+        &RUNTIME.replace("['src']", "['src','lib']"),
+    );
+    r.write(
+        "audit/extract.py",
+        &EXTRACT.replace("\"source_file\":path", "\"source_file\":\"\""),
+    );
+    r.write("lib/module.fn", "original 15 original\n");
+    r.git(&["add", "."]);
+    r.git(&["commit", "-qm", "two scopes share an identity"]);
+    for path in ["src/app.fn", "lib/module.fn"] {
+        r.write(path, "renamed 13 original\n");
+    }
+    let report = r.run(&["--against", "HEAD"], 0);
+    assert_eq!(verdict(&report, "code.preserve")["status"], "PASS");
+    r.write("lib/module.fn", "renamed 13\n");
+    let err = r.run(&["--against", "HEAD"], 3);
+    assert_eq!(err["phase"], "extraction");
+    assert!(
+        err["message"].as_str().unwrap().contains("across targets"),
+        "{err}"
+    );
+}
