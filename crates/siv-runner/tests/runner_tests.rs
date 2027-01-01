@@ -335,6 +335,44 @@ fn aggregator_records_per_backend_tiers_and_the_opaque_flag() {
 }
 
 #[test]
+fn coverage_counts_only_explicit_subjects_before_a_universal_assertion() {
+    let src = r#"
+metamodel M {
+  entity Job { cost: Int }
+  entity Limit { cap: Int }
+}
+rule job.limited on M {
+  summary "Respect all limits" docs "limits.md"
+  invariant { for j: Job assert forall l: Limit where j.cost <= l.cap }
+}
+"#;
+    let file = siv_lang::parse_file("job.siv", src).unwrap();
+    let env = siv_lang::typecheck_files(std::slice::from_ref(&file)).unwrap();
+    let merged = merge_l0_package(&env, &[file]).unwrap();
+    for limits in [0, 1, 3] {
+        let mut jsonl = String::from(
+            r#"{"kind":"entity","id":"j","type":"M.Job","attrs":{"cost":12},"source_file":"job.json","line":1}"#,
+        );
+        for i in 0..limits {
+            jsonl.push('\n');
+            jsonl.push_str(&format!(
+                r#"{{"kind":"entity","id":"l{i}","type":"M.Limit","attrs":{{"cap":10}},"source_file":"limits.json","line":1}}"#
+            ));
+        }
+        let mut store = FactStore::open_in_memory().unwrap();
+        ingest_jsonl(&mut store, Cursor::new(jsonl), "test", "f").unwrap();
+        project_binder_to_sqlite(&mut store, &env, &empty_binder()).unwrap();
+        let v = eval_declarative_rule(store.connection(), &merged, &merged.rules[0], "s").unwrap();
+        assert_eq!(v.entities_evaluated, Some(1), "{limits} limits");
+        assert_eq!(v.coverage_kind, CoverageKind::Entities);
+        assert_eq!(v.findings.len(), usize::from(limits > 0));
+        if limits > 0 {
+            assert_eq!(v.findings[0].tuple, ["j"]);
+        }
+    }
+}
+
+#[test]
 fn coverage_counts_tuple_domain_and_when_guard_not_type_union() {
     let src = r#"
 metamodel Sys {

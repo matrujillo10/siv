@@ -760,6 +760,12 @@ impl<'a> SqlCtx<'a> {
         let mut inner = &rule.formula;
         let mut vars = Vec::new();
         while let CoreFormula::Forall { var, ty, body } = inner {
+            // The IR also uses Forall for an assertion inside the rule.
+            // Only explicit subjects form the finding and coverage tuple.
+            // Keep leading quantified coverage for rules without a `for`.
+            if !rule.for_vars.is_empty() && vars.len() == rule.for_vars.len() {
+                break;
+            }
             vars.push((var.clone(), ty.clone()));
             inner = body.as_ref();
         }
