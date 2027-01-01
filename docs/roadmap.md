@@ -2,7 +2,7 @@
 
 This roadmap describes the source tree. Published binaries have their own versioned guides. The [CLI migration table](reference/cli.md) lists command changes since 0.1.1.
 
-## Using this checkout
+## Working from source
 
 - **Confidence in a verdict.** Every producer declares a schema. SIV validates facts before filtering, checks required targets and resolves typed endpoints after combining producers. Entity bindings determine membership. Relationship bindings check it. A valid model may have zero subjects for a rule.
 - **Evidence.** Use `siv test` for a package or selected rule, `siv test --integration` for the consumer’s bindings and `siv certify` for the complete package. A package cannot earn credit from an unattributed failure. [Authoring guides](../skills/discover-rules/SKILL.md) include executable examples.

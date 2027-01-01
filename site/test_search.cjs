@@ -270,6 +270,7 @@ async function check() {
   for (const [term, level] of [["intrinsic", "l0"], ["binder", "l1"], ["fixture", "l2"]]) {
     assert.ok((await search("python " + term)).includes("../docs/architecture.html#" + level), term);
   }
+  assert.ok((await search("using source builds")).includes("../docs/roadmap.html#using-source-builds"));
   const solver = await search("smt");
   assert.ok(solver.length && !solver.includes(page));
   assert.ok((await search("simulation")).includes("../docs/overview.html#simulation"));
