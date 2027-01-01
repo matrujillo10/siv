@@ -277,7 +277,7 @@ fn a_forbidden_edge_resolves_across_per_file_outputs() {
 }
 
 #[test]
-#[ignore = "Enable when validation checks that every relation read by an active rule has a producer"]
+#[ignore = "ADR-010 planned producer validation requires schemas for extracted and ingested facts"]
 fn omitting_the_only_binding_of_a_required_relation_is_an_error() {
     let root = cross_file_project("missing_binding");
     assert_eq!(strict_run(&root).status.code(), Some(1));
