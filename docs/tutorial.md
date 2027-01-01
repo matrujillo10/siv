@@ -149,10 +149,10 @@ This check says nothing about retries or recovery if the upload fails after comm
 
 ## 4. Check the evidence
 
-Repeat extraction from scratch and inspect the updated counts.
+Repeat extraction from scratch and save the new facts so you can inspect the updated counts. Use `--no-cache` for a one-off verification that leaves the stored counts unchanged.
 
 ```bash
-./target/debug/siv --project "$project" run --no-cache
+./target/debug/siv --project "$project" run --invalidate-cache
 ./target/debug/siv --project "$project" facts --stats
 ```
 
@@ -290,7 +290,7 @@ PYTHON
 Repeat the check with a fresh extraction.
 
 ```bash
-./target/debug/siv --project "$stock" run --no-cache
+./target/debug/siv --project "$stock" run --invalidate-cache
 ./target/debug/siv --project "$stock" facts --stats
 ```
 

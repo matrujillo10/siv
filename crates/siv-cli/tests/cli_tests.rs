@@ -701,7 +701,7 @@ fn cli_checks_extractor_configuration_reports_empty_domains_and_preserves_ingest
         ])
         .output()
         .unwrap();
-    assert!(!run_strict_cov.status.success());
+    assert_eq!(run_strict_cov.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&run_strict_cov.stderr).contains("--strict-coverage"));
 
     std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
@@ -980,15 +980,16 @@ fn cli_rejects_flags_removed_from_v1_surface() {
 }
 
 #[test]
-fn cli_help_does_not_advertise_v2_flags() {
-    for sub in ["run", "verify", "test-l2"] {
+fn cli_help_omits_retired_and_deferred_flags() {
+    for sub in ["run", "verify", "test-l2", "govern", "govern evaluate"] {
         let out = Command::new(siv_bin())
-            .args([sub, "--help"])
+            .args(sub.split_whitespace())
+            .arg("--help")
             .output()
             .expect("failed to execute siv");
         assert_eq!(out.status.code(), Some(0));
         let help = String::from_utf8(out.stdout).unwrap();
-        for removed in ["--dynamic", "--diff", "--formal"] {
+        for removed in ["--dynamic", "--diff", "--formal", "--strict-coverage"] {
             assert!(
                 !help.contains(removed),
                 "`siv {sub} --help` must not list {removed}:\n{help}"
@@ -2229,7 +2230,9 @@ fn check_checkout(project: &std::path::Path, call: &str, callback: &str, io: [&s
     use siv_store::FactStore;
     let check = |code: i32, status: &str, pairs: u64| {
         let mut cmd = Command::new(siv_bin());
-        cmd.arg("--project").arg(project).arg("run");
+        cmd.arg("--project")
+            .arg(project)
+            .args(["run", "--invalidate-cache"]);
         let out = cmd.args(["--format", "json"]).output().unwrap();
         assert_eq!(out.status.code(), Some(code), "{out:?}");
         let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -2294,7 +2297,9 @@ fn cli_no_io_in_tx_inventory_sync_fails_then_passes_with_coverage() {
     let project = tmp.join("inventory-sync");
     let check = |code: i32, status: &str, pairs: u64| {
         let mut cmd = Command::new(siv_bin());
-        cmd.arg("--project").arg(&project).arg("run");
+        cmd.arg("--project")
+            .arg(&project)
+            .args(["run", "--invalidate-cache"]);
         let out = cmd.args(["--format", "json"]).output().unwrap();
         assert_eq!(out.status.code(), Some(code), "{out:?}");
         let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
