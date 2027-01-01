@@ -195,6 +195,33 @@ fn can_exist_respects_explicit_pairs_flags_and_union_scope() {
     }"#).unwrap();
     let env = siv_lang::typecheck_files(std::slice::from_ref(&model_file)).unwrap();
     let model = siv_solver::merge_l0_package(&env, &[model_file]).unwrap();
+    // A standalone existential query must explicitly identify additions.
+    // Leaving the whole previous context implicit would let Z3 invent a pair.
+    let ask = |body: &str| {
+        let src = format!("scenario query on Code expect fail {{ {body} }}");
+        let file = siv_lang::parse_file("case.siv", &src).unwrap();
+        let siv_ir::ast::Declaration::Scenario(sc) = &file.declarations[0] else {
+            unreachable!()
+        };
+        siv_solver::check_can_exist(
+            &model,
+            sc,
+            &SolverConfig {
+                scope: 1,
+                ..Default::default()
+            },
+        )
+    };
+    let missing = ask(r#"Function now { label: "new" }"#).unwrap_err();
+    assert!(
+        missing.to_string().contains("Supply both previous"),
+        "{missing}"
+    );
+    assert!(
+        ask(r#"previous {} current { Function now { label: "new" } }"#)
+            .unwrap()
+            .can_exist
+    );
     let check = |pair: &str, scope| {
         let src = format!(
             r#"scenario rename on Code expect pass {{

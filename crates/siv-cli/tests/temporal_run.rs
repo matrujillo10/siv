@@ -219,6 +219,48 @@ fn missing_context_and_malformed_pair_abort_without_verdict() {
 }
 
 #[test]
+fn paired_raw_identity_can_change_subset_but_cannot_cross_projected_roots() {
+    let r = Repo::new("root-identity");
+    r.write("src/app.fn", "renamed 11 original\n");
+    // The producer knows both inputs as raw.Function. The candidate binder is
+    // applied independently, so its where clauses can change model membership.
+    r.write("checks/model.siv",
+        "metamodel Code { entity Function {complexity: Int} subset Simple of Function subset Complex of Function }");
+    r.write(
+        "siv/binder.siv",
+        "binder app {
+        bind raw.Function as Code.Function
+        bind simple: raw.Function where complexity == 11 as Code.Simple
+        bind complex: raw.Function where complexity == 15 as Code.Complex
+    }",
+    );
+    let valid = r.run(&[], 0);
+    assert_eq!(verdict(&valid, "code.preserve")["status"], "PASS");
+
+    r.write(
+        "checks/model.siv",
+        "metamodel Code { entity Function {complexity: Int} entity Other {complexity: Int} }",
+    );
+    r.write(
+        "siv/binder.siv",
+        "binder app {
+        bind simple: raw.Function where complexity == 11 as Code.Function
+        bind complex: raw.Function where complexity == 15 as Code.Other
+    }",
+    );
+    let err = r.run(&[], 3);
+    assert_eq!(err["phase"], "binding", "{err}");
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap()
+            .contains("different base types"),
+        "{err}"
+    );
+    assert!(err.get("verdicts").is_none());
+}
+
+#[test]
 fn deletion_and_reused_id_do_not_confer_membership_on_the_current_side() {
     let r = Repo::new("deletion");
     r.git(&["rm", "-q", "src/app.fn"]);
