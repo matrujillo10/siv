@@ -2800,7 +2800,7 @@ for target in payload["targets"]:
     ];
     for targets in overlapping_cases {
         let mut bad_rt = rt.clone();
-        bad_rt.targets = targets.iter().map(|s| (*s).to_string()).collect();
+        bad_rt.targets = targets.iter().map(|s| (*s).into()).collect();
         for no_cache in [false, true] {
             let err = run_cli_extractor(&ext, &manifest, &bad_rt, &proj, &mut store, no_cache)
                 .expect_err(&format!("must reject overlap {targets:?}"));
@@ -3064,7 +3064,7 @@ for target in payload["targets"]:
             equiv_targets.push("B".to_string());
         }
         for equiv in equiv_targets {
-            rt.targets = vec![equiv.clone()];
+            rt.targets = vec![equiv.clone().into()];
             for no_cache in [false, true] {
                 let s = run_cli_extractor(&ext, &manifest, &rt, &proj, &mut store, no_cache)
                     .unwrap_or_else(|e| {
@@ -3143,7 +3143,7 @@ for target in payload["targets"]:
         alias_targets.push("DB/INTERNAL".to_string());
     }
     for t in &alias_targets {
-        rt.targets = vec![t.clone()];
+        rt.targets = vec![t.clone().into()];
         let _ = run_cli_extractor(&ext, &manifest, &rt, &proj, &mut store, true).unwrap();
         let ents = store.load_all_entities().unwrap();
         let rels = store.load_all_relations().unwrap();
@@ -3153,7 +3153,7 @@ for target in payload["targets"]:
     }
 
     // 2. Equivalent duplicate `per_file` targets deduplicate cleanly (1 entity, 1 relation — never 2).
-    rt.targets = alias_targets;
+    rt.targets = alias_targets.into_iter().map(Into::into).collect();
     let _ = run_cli_extractor(&ext, &manifest, &rt, &proj, &mut store, true).unwrap();
     assert_eq!(store.load_all_entities().unwrap().len(), 1);
     assert_eq!(store.load_all_relations().unwrap().len(), 1);
@@ -4488,4 +4488,90 @@ fn directory_fingerprints_preserve_binary_file_boundaries() {
     let two_files = siv_store::compute_dir_hash_filtered(&dir, &[]).unwrap();
     assert_ne!(one_file, two_files);
     fs::remove_dir_all(ext.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn selection_precedes_cache_lookup_and_last_file_removal_requires_opt_in() {
+    use siv_ir::manifest::{CacheScope, ExtractorTarget};
+    use siv_store::{StoreError, run_cli_extractor};
+    use std::fs;
+
+    for kind in [CacheScope::PerFile, CacheScope::Directory] {
+        let (ext, project, mut manifest) = host_fixture(
+            "required_target",
+            r#"import json, os, sys
+for target in json.load(sys.stdin)["targets"]:
+    for path in target["files"]:
+        name = os.path.relpath(path).replace(os.sep, "/")
+        print(json.dumps({"kind":"entity","id":name,"type":"T","attrs":{},"source_file":name}))
+"#,
+        );
+        manifest.extractor.cache_scope = kind;
+        fs::create_dir(project.join("new")).unwrap();
+        fs::write(project.join("new/other.txt"), "ignored").unwrap();
+        let last = project.join("new/b.sql");
+        fs::write(&last, "x").unwrap();
+        let mut rt = host_rt(20_000);
+        rt.targets.push("new".into());
+        let mut store = FactStore::open_in_memory().unwrap();
+        let run = |rt: &_, store: &mut FactStore, force| {
+            run_cli_extractor(&ext, &manifest, rt, &project, store, force)
+        };
+        let cold = run(&rt, &mut store, false).unwrap();
+        let hot = run(&rt, &mut store, false).unwrap();
+        assert_eq!(hot.cache_hits, 2);
+        assert_eq!(hot.scopes_extracted, 0);
+        assert_eq!(hot.targets, cold.targets);
+        assert_eq!(hot.targets.len(), 2);
+        assert!(hot.targets.iter().all(|t| t.matched_files == 1));
+
+        fs::remove_file(last).unwrap();
+        for force in [false, true] {
+            let err = run(&rt, &mut store, force).unwrap_err();
+            assert!(
+                matches!(&err, StoreError::EmptyTarget { target, .. } if target == "new"),
+                "{err}"
+            );
+            assert!(err.to_string().contains("**/*.sql"));
+            assert_eq!(store.load_all_entities().unwrap().len(), 2);
+        }
+
+        rt.targets[1] = ExtractorTarget::optional("new");
+        let refreshed = run(&rt, &mut store, false).unwrap();
+        assert_eq!(refreshed.targets[1].matched_files, 0);
+        assert!(refreshed.targets[1].optional);
+        let hot = run(&rt, &mut store, false).unwrap();
+        assert_eq!(hot.targets, refreshed.targets);
+        assert_eq!(hot.scopes_extracted, 0);
+        let entities = store.load_all_entities().unwrap();
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0].id, "db/a.sql");
+        rt.targets[1] = ExtractorTarget::optional("absent");
+        assert!(matches!(
+            run(&rt, &mut store, false),
+            Err(StoreError::TargetInaccessible { .. })
+        ));
+        fs::remove_dir_all(ext.parent().unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn per_file_counts_are_per_target_before_scope_deduplication() {
+    let (ext, proj, manifest) = host_fixture("duplicate_selection", "");
+    let mut rt = host_rt(20_000);
+    rt.targets.push("db/a.sql".into());
+    let stats = siv_store::run_cli_extractor(
+        &ext,
+        &manifest,
+        &rt,
+        &proj,
+        &mut FactStore::open_in_memory().unwrap(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(stats.files, 1);
+    assert_eq!(stats.scopes_extracted, 1);
+    assert_eq!(stats.targets.len(), 2);
+    assert!(stats.targets.iter().all(|t| t.matched_files == 1));
+    std::fs::remove_dir_all(ext.parent().unwrap()).unwrap();
 }

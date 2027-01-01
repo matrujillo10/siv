@@ -4,8 +4,8 @@
 //! quality and opaque rules. Only facts computed by this run are printed; what was not computed says so.
 
 use siv_ir::verdict::{
-    BackendSummary, ExitCode, Finding, GuaranteeReport, InvariantVerdict, L1State, L2Tier,
-    VerdictStatus,
+    BackendSummary, CoverageKind, ExitCode, Finding, GuaranteeReport, InvariantVerdict, L1State,
+    L2Tier, VerdictStatus,
 };
 use std::fmt::Write;
 
@@ -114,7 +114,7 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
     for rule in rules.into_iter().take(10) {
         let subjects = rule
             .subjects
-            .map_or_else(|| "unknown".into(), |n| n.to_string());
+            .map_or_else(|| "n/a".into(), |n| n.to_string());
         let _ = writeln!(
             out,
             "  {}  {}  subjects={} findings={}",
@@ -238,6 +238,20 @@ fn header(out: &mut String, report: &GuaranteeReport) {
                 e.relations,
                 e.blind_spots.len()
             );
+            for target in &e.targets {
+                let kind = if target.optional {
+                    "optional"
+                } else {
+                    "required"
+                };
+                let _ = writeln!(
+                    out,
+                    "      target {} ({kind}): {} matched file{}",
+                    target.path,
+                    target.matched_files,
+                    if target.matched_files == 1 { "" } else { "s" }
+                );
+            }
         }
     }
 }
@@ -273,9 +287,36 @@ fn exceptions_section(out: &mut String, report: &GuaranteeReport) {
     }
 }
 
+fn coverage_label(kind: CoverageKind, count: Option<usize>) -> String {
+    let Some(n) = count else {
+        return if kind == CoverageKind::Global {
+            "global rule, subject count not applicable".to_string()
+        } else {
+            "coverage unknown".to_string()
+        };
+    };
+    let unit = match (kind, n) {
+        (CoverageKind::Tuples, 1) => "tuple",
+        (CoverageKind::Tuples, _) => "tuples",
+        (CoverageKind::Witnesses, 1) => "witness",
+        (CoverageKind::Witnesses, _) => "witnesses",
+        (CoverageKind::WitnessTuples, 1) => "witness tuple",
+        (CoverageKind::WitnessTuples, _) => "witness tuples",
+        (_, 1) => "entity",
+        _ => "entities",
+    };
+    format!("{n} {unit}")
+}
+
 fn status_label(v: &InvariantVerdict) -> String {
     match (v.status, v.entities_evaluated) {
-        (VerdictStatus::Pass, Some(0)) => "PASS (0 entities evaluated)".to_string(),
+        (VerdictStatus::Pass, Some(0)) => format!(
+            "PASS ({} evaluated)",
+            coverage_label(v.coverage_kind, Some(0))
+        ),
+        (VerdictStatus::Pass, None) if v.coverage_kind == CoverageKind::Global => {
+            "PASS".to_string()
+        }
         (VerdictStatus::Pass, None) => "PASS (coverage unknown)".to_string(),
         (status, _) => status.to_string(),
     }
@@ -286,10 +327,7 @@ fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict) 
         .l2_tier
         .map(|t| t.to_string())
         .unwrap_or_else(|| "none".to_string());
-    let coverage = match v.entities_evaluated {
-        Some(n) => format!("{n} entities"),
-        None => "coverage unknown".to_string(),
-    };
+    let coverage = coverage_label(v.coverage_kind, v.entities_evaluated);
     let opaque = if v.opaque { " [opaque]" } else { "" };
     let _ = writeln!(
         out,
@@ -305,7 +343,7 @@ fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict) 
     }
     if show_backends(v) {
         for b in &v.backends {
-            let _ = writeln!(out, "    backend {}", backend_line(b));
+            let _ = writeln!(out, "    backend {}", backend_line(b, v.coverage_kind));
         }
         if v.opaque {
             let _ = writeln!(
@@ -397,11 +435,15 @@ fn show_backends(v: &InvariantVerdict) -> bool {
                 .any(|b| b.l2_tier != L2Tier::DeclarativeExact))
 }
 
-fn backend_line(b: &BackendSummary) -> String {
-    let cov = match b.entities_evaluated {
-        Some(n) => format!("{n} entities"),
-        None => "coverage unknown".to_string(),
-    };
+fn backend_line(b: &BackendSummary, kind: CoverageKind) -> String {
+    let cov = coverage_label(
+        if b.l2_tier == L2Tier::DeclarativeExact {
+            kind
+        } else {
+            CoverageKind::Unknown
+        },
+        b.entities_evaluated,
+    );
     let regime = serde_json::to_value(b.regime)
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
@@ -576,6 +618,7 @@ mod tests {
             blind_spots: Vec::new(),
             disagreements: Vec::new(),
             entities_evaluated: entities,
+            coverage_kind: CoverageKind::Unknown,
             opaque: false,
             backends: Vec::new(),
             extractors: Vec::new(),
@@ -686,6 +729,7 @@ mod tests {
         ];
         let mut r = report(vec![v]);
         r.extractors = vec![ExtractorReport {
+            targets: Vec::new(),
             name: "e".into(),
             package: "e".into(),
             version: "1.0.0".into(),

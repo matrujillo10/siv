@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use siv_ir::ast::{AggKind, ArithOp, PrimType};
 use siv_ir::ir::{CoreCmpOp, CoreFormula, CoreLit, CoreTerm};
 use siv_ir::verdict::{
-    BackendVerdict, ErrorDetail, ErrorKind, Finding, L2Tier, Regime, VerdictStatus,
+    BackendVerdict, CoverageKind, ErrorDetail, ErrorKind, Finding, L2Tier, Regime, VerdictStatus,
 };
 use siv_lang::typecheck::Ty;
 use siv_solver::merger::{MergedModel, MergedRule};
@@ -207,6 +207,7 @@ pub fn eval_declarative_rule(
 /// The unfiltered declarative findings, and the matching scope exceptions for each finding.
 pub(crate) struct DeclarativeEvaluation {
     pub raw: BackendVerdict,
+    pub coverage_kind: CoverageKind,
     pub matched: Vec<Vec<usize>>,
     pub raw_domain_nonempty: bool,
     pub enumerable_domain: bool,
@@ -223,7 +224,7 @@ pub(crate) fn eval_declarative_evidence(
     let mut ctx = SqlCtx::new(model, "", "");
 
     let sql = ctx.build_violation_query(rule)?;
-    let coverage = ctx.build_coverage_query(rule)?;
+    let (coverage_kind, coverage) = ctx.build_coverage_query(rule)?;
     let raw_domain_check = if rule.exception_indices.is_empty() {
         None
     } else {
@@ -258,6 +259,7 @@ pub(crate) fn eval_declarative_evidence(
             return match overflow_detail(&e) {
                 Some(detail) => Ok(DeclarativeEvaluation {
                     raw: overflow_verdict(rule, &detail),
+                    coverage_kind: CoverageKind::Unknown,
                     matched: Vec::new(),
                     raw_domain_nonempty: false,
                     enumerable_domain: !rule.for_vars.is_empty(),
@@ -278,6 +280,7 @@ pub(crate) fn eval_declarative_evidence(
     };
 
     Ok(DeclarativeEvaluation {
+        coverage_kind,
         raw: BackendVerdict {
             backend_id: format!("declarative:{}", rule.name),
             rule: rule.name.clone(),
@@ -682,7 +685,10 @@ impl<'a> SqlCtx<'a> {
 
     /// Ordinary coverage retains the existing counts, including existential witnesses and
     /// subtraction of typed scopes. Comparison coverage uses the ordered raw identity instead.
-    fn build_coverage_query(&mut self, rule: &MergedRule) -> Result<Option<String>> {
+    fn build_coverage_query(
+        &mut self,
+        rule: &MergedRule,
+    ) -> Result<(CoverageKind, Option<String>)> {
         let mut inner = &rule.formula;
         let mut vars = Vec::new();
         while let CoreFormula::Forall { var, ty, body } = inner {
@@ -696,14 +702,19 @@ impl<'a> SqlCtx<'a> {
                 inner = body.as_ref();
             }
             if vars.is_empty() {
-                return Ok(None);
+                return Ok((CoverageKind::Global, None));
             }
             let (mut domain, cols, types) = self.domains_of(&vars);
             let predicate = self.lower_formula(inner, &cols, &types)?;
             domain
                 .conditions
                 .push(format!("COALESCE(({predicate}), 0) != 0"));
-            return Ok(Some(domain.select("COUNT(*)", None)));
+            let kind = if vars.len() == 1 {
+                CoverageKind::Witnesses
+            } else {
+                CoverageKind::WitnessTuples
+            };
+            return Ok((kind, Some(domain.select("COUNT(*)", None))));
         }
 
         let (mut domain, cols, types) = self.domains_of(&vars);
@@ -713,7 +724,12 @@ impl<'a> SqlCtx<'a> {
                 .map(|cond| format!("NOT ({cond})")),
         );
         self.add_when_guard(rule, &mut domain, &cols, &types)?;
-        Ok(Some(domain.select("COUNT(*)", None)))
+        let kind = if vars.len() == 1 {
+            CoverageKind::Entities
+        } else {
+            CoverageKind::Tuples
+        };
+        Ok((kind, Some(domain.select("COUNT(*)", None))))
     }
 
     fn build_violation_query(&mut self, rule: &MergedRule) -> Result<String> {

@@ -260,7 +260,7 @@ pub(super) fn run_determinism_check(
     }
 
     let rt = ExtractorRuntimeConfig {
-        targets: vec![".".to_string()],
+        targets: vec![siv_ir::manifest::ExtractorTarget::optional(".")],
         trusted: true,
         options: options.clone(),
         ..Default::default()
