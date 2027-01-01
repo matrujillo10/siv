@@ -119,12 +119,8 @@ def check(work):
         require("backend.toml" in error["message"] and "opaque rule" in error["message"], error)
     print("executable manifest rejected on a declarative rule")
     # Use the same scenarios on a separate opaque variant, entirely inside the copy.
-    (PACKAGE / "rules/ordered.siv").write_text("""opaque rule timeout_chain.ordered on ServiceBoundary {
-  summary "External timeout ordering"
-  reason "WASI protocol example"
-  docs "./docs/ordered.md"
-}
-""")
+    shutil.copyfile(ROOT / "skills/create-rule/assets/opaque-timeout.siv",
+                    PACKAGE / "rules/ordered.siv")
     run("uncertified", "PASS")
     print("active checker starts uncertified")
     certify(True)

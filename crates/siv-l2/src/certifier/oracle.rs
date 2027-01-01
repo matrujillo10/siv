@@ -123,33 +123,30 @@ pub(crate) fn eval_single_rule_on_facts(
 }
 
 pub(crate) fn run_custom_backend_on_facts(
-    env: &TypeEnv,
     lb: &LoadedBackend,
     subject: RuleSubject<'_>,
-    params: &BTreeMap<String, serde_json::Value>,
     facts: &[FactRecord],
 ) -> Result<BackendVerdict> {
-    run_custom_backend_on_facts_in(env, lb, subject, params, facts, &empty_binder(), None)
+    run_custom_backend_on_facts_in(lb, subject, facts, &empty_binder(), None)
 }
 
 pub(crate) fn run_custom_backend_on_facts_in(
-    env: &TypeEnv,
     lb: &LoadedBackend,
     subject: RuleSubject<'_>,
-    params: &BTreeMap<String, serde_json::Value>,
     facts: &[FactRecord],
     binder: &ResolvedBinder,
     formal_environment: Option<&siv_runner::formal::FormalEnvironment<'_>>,
 ) -> Result<BackendVerdict> {
+    subject.validate_backend(&lb.manifest)?;
     let mut store = FactStore::open_in_memory()?;
     store.replace_scope_facts("l2", "0", "world", "h", facts)?;
-    let proj = project_binder_to_sqlite(&mut store, env, binder)?;
+    let proj = project_binder_to_sqlite(&mut store, subject.env(), binder)?;
     if !proj.data_quality_errors.is_empty() {
         return Err(
             siv_runner::RunnerError::DataQuality(proj.format_data_quality_summary()).into(),
         );
     }
-    let input = build_least_privilege_input(store.connection(), subject, env, params.clone())?;
+    let input = build_least_privilege_input(store.connection(), subject)?;
 
     let verdict = match &lb.manifest.execution {
         BackendExecution::Programmatic { .. } => {
@@ -165,19 +162,7 @@ pub(crate) fn run_custom_backend_on_facts_in(
                 environment,
             )
         }
-        BackendExecution::Declarative => BackendVerdict {
-            backend_id: lb.manifest.id.clone(),
-            rule: lb.manifest.rule.clone(),
-            regime: lb.manifest.regime,
-            l2_tier: L2Tier::DeclarativeExact,
-            status: VerdictStatus::Pass,
-            blocking_no_evidence: false,
-            findings: Vec::new(),
-            error: None,
-            blind_spots: Vec::new(),
-            entities_evaluated: Some(input.entities.len()),
-            coverage_kind: siv_ir::verdict::CoverageKind::Entities,
-        },
+        BackendExecution::Declarative => unreachable!("validated opaque backends are executable"),
     };
     Ok(verdict)
 }
@@ -195,6 +180,57 @@ pub(crate) fn empty_binder() -> ResolvedBinder {
 mod tests {
     use super::*;
     use siv_ir::verdict::{ErrorDetail, ErrorKind, Regime};
+
+    #[test]
+    fn opaque_oracle_rejects_declarative_execution_and_wrong_rule() {
+        let file = siv_lang::parse_file(
+            "opaque.siv",
+            r#"metamodel M { entity Item {} }
+               opaque rule pkg.one on M { summary "s" reason "r" docs "d" }
+               opaque rule pkg.two on M { summary "s" reason "r" docs "d" }"#,
+        )
+        .unwrap();
+        let env = siv_lang::typecheck_files(&[file]).unwrap();
+        let subject = RuleSubject::opaque(&env, "pkg.one").unwrap();
+        for (rule, execution) in [
+            ("pkg.one", BackendExecution::Declarative),
+            (
+                "pkg.two",
+                BackendExecution::Formal {
+                    command: vec!["never-execute".into()],
+                },
+            ),
+        ] {
+            let backend = LoadedBackend {
+                dir: Default::default(),
+                manifest: siv_ir::manifest::BackendManifest {
+                    cacheable: false,
+                    id: "check".into(),
+                    rule: rule.into(),
+                    execution,
+                    regime: Regime::ExactStatic,
+                    blind_spots: Vec::new(),
+                    timeout_ms: 1000,
+                    memory_limit_mb: None,
+                },
+            };
+            let err = run_custom_backend_on_facts(&backend, subject, &[]).unwrap_err();
+            match err {
+                crate::L2Error::Certification(siv_runner::CertificationError::NotExecutable(
+                    id,
+                )) if rule == "pkg.one" => assert_eq!(id, "check"),
+                crate::L2Error::Certification(siv_runner::CertificationError::WrongTarget {
+                    expected,
+                    actual,
+                    ..
+                }) if rule == "pkg.two" => {
+                    assert_eq!(expected, "pkg.one");
+                    assert_eq!(actual, "pkg.two");
+                }
+                other => panic!("unexpected rejection for {rule}: {other:?}"),
+            }
+        }
+    }
 
     #[test]
     fn reject_undecided_oracle_preserves_error_kind_and_message() {

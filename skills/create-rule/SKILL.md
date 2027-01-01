@@ -68,8 +68,14 @@ parameters, relations, subsets and graph predicates.
   and can mask an empty domain when reviewing coverage and governance.
   Keep repository paths and concrete layer names configurable where they
   vary. If the language cannot express the requirement, explain the gap.
-  For an agreed external check, include its backend manifest, implementation
-  and tests. Leave the rule unverified until that backend works.
+- **External checks** — For an agreed external check, declare a separate
+  [`opaque rule`](assets/opaque-timeout.siv) with `summary`, `reason` and
+  `docs`. Omit the invariant and parameters. Point a `programmatic` (WASM)
+  or `formal` (command) backend in the same package at that rule. Remove
+  legacy `error_direction`. Assert both passing and failing outcomes for
+  the rule. Each backend must match both to earn `empirical`. The
+  [timeout example](../../examples/golden-set/packages/timeout-chain/backends/wasm-timeout-checker/README.md)
+  exercises the opaque variant in a temporary copy.
 - **Population and scaling** — Use `assert exists(Test)` for a required
   population. Use `exists t: Test where ...` when the witness must satisfy
   a condition. For a configurable ratio, put the `Int` parameter on the

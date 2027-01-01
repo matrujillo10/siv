@@ -8,7 +8,6 @@ use crate::formal::{FormalEnvironment, formal_spec};
 use siv_ir::backend::BACKEND_SCHEMA_VERSION;
 use siv_ir::manifest::{BackendExecution, BackendManifest};
 use siv_ir::verdict::{BackendVerdict, L2Tier, VerdictStatus};
-use siv_lang::TypeEnv;
 use siv_pkg::{LoadedBackend, LoadedProject};
 use siv_process::resolve_program;
 use siv_store::{dependency_fingerprint, hash_file_streaming};
@@ -110,7 +109,6 @@ impl Reuse {
         backend: &LoadedBackend,
         evidence: &CertificationEvidence,
         subject: RuleSubject<'_>,
-        env: &TypeEnv,
     ) -> Option<OpaqueKey> {
         let manifest = &backend.manifest;
         if !manifest.cacheable || manifest.rule != subject.name() {
@@ -123,7 +121,6 @@ impl Reuse {
             &backend.dir,
             manifest,
             subject,
-            env,
             Some(&verifier),
         )
         .ok()?;
@@ -133,7 +130,7 @@ impl Reuse {
             return None;
         }
         // BackendInput is a sorted projection of these facts, schema, bindings,
-        // metamodels and resolved parameters (currently empty for opaque rules).
+        // and declared metamodels.
         // Include files the narrower certification fingerprint may ignore.
         let digest = digest(&(
             &self.record.projection_key,

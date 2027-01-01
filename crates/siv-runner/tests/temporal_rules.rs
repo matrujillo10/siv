@@ -401,21 +401,18 @@ fn temporal_links_compare_every_projected_root_but_allow_subset_changes() {
 
 #[test]
 fn single_snapshot_backend_input_cannot_stand_in_for_a_temporal_rule() {
-    use siv_runner::{RuleSubject, RunnerError, build_least_privilege_input};
-    let model = compile("temporal ", "old:assert not deleted(f)").unwrap();
-    let current = projected(&model, "now", 8, 1);
-    let build = |rule| {
-        build_least_privilege_input(current.connection(), rule, &model.env, Default::default())
-    };
-    assert!(matches!(
-        build(RuleSubject::Formal(&model.rules[0])),
-        Err(RunnerError::TemporalBackendInput(rule)) if rule == "code.ratchet"
-    ));
-    // A separate opaque rule may still use this metamodel's current facts.
-    let input = build(RuleSubject::Opaque {
-        name: "code.other",
-        metamodels: &["Code".into()],
-    })
+    use siv_runner::{RuleSubject, build_least_privilege_input};
+    let model = compile(
+        r#"opaque rule code.other on Code { summary "s" reason "r" docs "d" }
+        temporal "#,
+        "old:assert not deleted(f)",
+    )
     .unwrap();
+    assert!(RuleSubject::opaque(&model.env, "code.ratchet").is_err());
+    // A separate opaque rule may still use this metamodel's current facts.
+    let current = projected(&model, "now", 8, 1);
+    let subject = RuleSubject::opaque(&model.env, "code.other").unwrap();
+    let input = build_least_privilege_input(current.connection(), subject).unwrap();
+    assert_eq!(input.rule, "code.other");
     assert_eq!(input.entities.len(), 1);
 }
