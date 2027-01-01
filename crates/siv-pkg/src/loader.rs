@@ -1159,12 +1159,10 @@ fn check_siv(file: SivFile) -> Result<SivFile> {
 /// Capture bytes once so later edits cannot be credited as tested.
 #[derive(Default)]
 pub struct ScenarioSuite {
-    pub per_rule: bool,
     pub files: Vec<ScenarioSource>,
 }
 
 pub struct ScenarioSource {
-    pub bucket: &'static str,
     pub path: PathBuf,
     pub source: String,
 }
@@ -1178,16 +1176,23 @@ impl ScenarioSource {
 impl ScenarioSuite {
     pub fn load(root: &Path) -> Result<Self> {
         let mut suite = Self::default();
-        for bucket in ["positive", "negative", "mutants", "scenarios"] {
-            let dir = root.join("l2").join(bucket);
-            let io = |source| PkgError::Io {
-                path: dir.clone(),
+        let l2 = root.join("l2");
+        // Never silently drop authored cases when a package is partially migrated.
+        for old in ["positive", "negative", "mutants"] {
+            let path = l2.join(old);
+            if path.try_exists().map_err(|source| PkgError::Io {
+                path: path.clone(),
                 source,
-            };
-            if !dir.try_exists().map_err(io)? {
-                continue;
+            })? {
+                return Err(PkgError::LegacyScenarioDirectory(path));
             }
-            suite.per_rule |= bucket == "scenarios";
+        }
+        let dir = l2.join("scenarios");
+        let io = |source| PkgError::Io {
+            path: dir.clone(),
+            source,
+        };
+        if dir.try_exists().map_err(io)? {
             let mut paths = Vec::new();
             for entry in fs::read_dir(&dir).map_err(io)? {
                 let path = entry.map_err(io)?.path();
@@ -1201,11 +1206,7 @@ impl ScenarioSuite {
                     path: path.clone(),
                     source,
                 })?;
-                suite.files.push(ScenarioSource {
-                    bucket,
-                    path,
-                    source,
-                });
+                suite.files.push(ScenarioSource { path, source });
             }
         }
         Ok(suite)

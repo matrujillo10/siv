@@ -131,10 +131,10 @@ pub fn replay_ruleset_scenarios_for_active_in(
 
 fn original_scenarios(root: &Path) -> Result<Vec<(String, ScenarioDecl)>> {
     let mut out = Vec::new();
-    for (category, file) in scenario_files(siv_pkg::loader::ScenarioSuite::load(root)?)? {
+    for file in scenario_files(siv_pkg::loader::ScenarioSuite::load(root)?)? {
         for decl in file.declarations {
             if let Declaration::Scenario(sc) = decl {
-                out.push((category.to_string(), sc));
+                out.push(("scenarios".into(), sc));
             }
         }
     }
@@ -223,9 +223,8 @@ fn replay_cases(
                 });
             }
         };
-        let (expected, authored) = expectations(sc, category, &env, active_rules);
+        let (expected, authored) = expectations(sc, &env, active_rules);
         let mut evidence = Vec::new();
-        let mut rule_expectations = BTreeMap::new();
         for rule in &merged.rules {
             if active_rules.is_some_and(|active| !active.contains(&rule.name)) {
                 continue;
@@ -233,12 +232,7 @@ fn replay_cases(
             let summary = summaries.get(&rule.name).map(String::as_str).unwrap_or("");
             let bv =
                 eval_single_rule_on_facts(&env, &merged, rule, summary, &facts, &empty_binder())?;
-            rule_expectations.insert(rule.name.clone(), bv.status);
-            let expected = if category != "scenarios" {
-                Some(bv.status)
-            } else {
-                authored.get(&rule.name).copied()
-            };
+            let expected = authored.get(&rule.name).copied();
             evidence.push(make_evidence(&bv, expected));
         }
         for backend in &verifier.backends {
@@ -278,11 +272,7 @@ fn replay_cases(
             } else {
                 run_custom_backend_on_facts(&env, backend, subject, &params, &facts)?
             };
-            let expected = if category != "scenarios" {
-                rule_expectations.get(&backend.manifest.rule).copied()
-            } else {
-                authored.get(&backend.manifest.rule).copied()
-            };
+            let expected = authored.get(&backend.manifest.rule).copied();
             evidence.push(make_evidence(&bv, expected));
         }
         evidence.sort_by(|a, b| (&a.rule, &a.backend).cmp(&(&b.rule, &b.backend)));

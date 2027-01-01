@@ -234,8 +234,9 @@ fn can_exist_blocks_inverted_timeouts_and_allows_valid_chain() {
         ..Default::default()
     };
 
-    let bad_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/golden-set/packages/timeout-chain/l2/negative/inverted_timeouts.siv");
+    let bad_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+        "../../examples/golden-set/packages/timeout-chain/l2/scenarios/inverted_timeouts.siv",
+    );
     let bad_src = std::fs::read_to_string(&bad_path).unwrap();
     let bad_file = parse_file("inverted.siv", &bad_src).unwrap();
     let Declaration::Scenario(bad_sc) = &bad_file.declarations[0] else {

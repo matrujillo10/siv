@@ -1,0 +1,10 @@
+scenario record_retained on DataModel expect pass {
+  Operation archive { name: "archive" }
+  DataRecord record { delete_policy: DeletePolicy.Soft }
+}
+
+scenario physical_delete on DataModel expect { multi_tenant.no_physical_delete: fail } {
+  Operation archive { name: "archive" }
+  DataRecord record { delete_policy: DeletePolicy.Soft }
+  archive.deletes(record)
+}

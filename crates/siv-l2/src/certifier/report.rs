@@ -40,6 +40,7 @@ pub struct DiscrepancySample {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScenarioOutcome {
     pub name: String,
+    /// Retained in the report for existing readers. New suites always use `scenarios`.
     pub bucket: String,
     pub expected: String,
     /// Explicit author expectations. Unlisted failures block without earning test credit.
@@ -47,7 +48,7 @@ pub struct ScenarioOutcome {
     pub expected_rules: std::collections::BTreeMap<String, VerdictStatus>,
     pub actual: VerdictStatus,
     pub passed: bool,
-    /// Actual executions, independent of the author's package-wide expectation.
+    /// Actual executions, independent of the author’s expectations.
     #[serde(default)]
     pub observations: Vec<ScenarioObservation>,
 }

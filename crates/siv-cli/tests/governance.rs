@@ -93,8 +93,8 @@ impl Repo {
         self.rule("first", "!=", "bad");
         self.rule("second", "!=", "forbidden");
         self.file(
-            "pkg/l2/negative/bad.siv",
-            r#"scenario bad on M expect fail { T t { name: "bad" } }"#,
+            "pkg/l2/scenarios/bad.siv",
+            r#"scenario bad on M expect { app.first: fail } { T t { name: "bad" } }"#,
         );
     }
     fn rule(&self, rule: &str, op: &str, value: &str) {
@@ -134,8 +134,8 @@ fn prohibition_migration_reads_the_intermediate_ordinary_assertion() {
             "[package]\nname='other-name'\nversion='1.0.0'\n[ruleset]\nrules=['first.siv']\n",
         );
         r.file(
-            "pkg/l2/negative/bad.siv",
-            "scenario bad on M expect fail { T t { bad: true } }",
+            "pkg/l2/scenarios/bad.siv",
+            "scenario bad on M expect { app.first: fail } { T t { bad: true } }",
         );
         let rule = |prefix: &str, body: &str| {
             format!(
@@ -242,8 +242,8 @@ fn original_negative_must_witness_the_exact_rule_and_mutants_are_protected() {
     let r = Repo::new("negative");
     r.package();
     r.file(
-        "pkg/l2/mutants/mutant.siv",
-        r#"scenario mutant on M expect fail { T x { name: "bad" } }"#,
+        "pkg/l2/scenarios/mutant.siv",
+        r#"scenario mutant on M expect { app.first: fail } { T x { name: "bad" } }"#,
     );
     r.commit();
     r.rule("first", "!=", "bad");
@@ -263,7 +263,7 @@ fn original_negative_must_witness_the_exact_rule_and_mutants_are_protected() {
     assert_eq!(cases["negative_evidence"], true, "{v}");
     assert_eq!(cases["losses"].as_object().unwrap().len(), 2);
     r.rule("first", "!=", "bad");
-    fs::remove_file(r.0.join("pkg/l2/mutants/mutant.siv")).unwrap();
+    fs::remove_file(r.0.join("pkg/l2/scenarios/mutant.siv")).unwrap();
     let v = r.evaluate();
     assert!(
         v["affected"][0]["reasons"]
@@ -931,7 +931,7 @@ fn only_the_rule_witnessed_by_the_deleted_scenario_needs_review() {
     let r = Repo::new("scenario-attribution");
     r.package();
     r.commit();
-    fs::remove_file(r.0.join("pkg/l2/negative/bad.siv")).unwrap();
+    fs::remove_file(r.0.join("pkg/l2/scenarios/bad.siv")).unwrap();
     let v = r.evaluate();
     assert_eq!(v["complete"], true, "{v}");
     assert_eq!(v["requests"].as_array().unwrap().len(), 1, "{v}");
@@ -1464,7 +1464,7 @@ fn report_a_rule_edit_without_observed_loss_and_keep_the_approval_decision() {
 fn shared_scenario_witness_is_protected_and_only_the_failing_rule_gets_credit() {
     let r = Repo::new("shared-scenario");
     r.package();
-    fs::remove_file(r.0.join("pkg/l2/negative/bad.siv")).unwrap();
+    fs::remove_file(r.0.join("pkg/l2/scenarios/bad.siv")).unwrap();
     let path = "pkg/l2/scenarios/mixed.siv";
     r.file(path, r#"scenario mixed on M expect { app.first: fail, app.second: pass } { T t { name: "bad" } }"#);
     r.commit();

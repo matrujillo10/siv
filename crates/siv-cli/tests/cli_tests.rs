@@ -186,8 +186,9 @@ fn cli_check_l1_l0_and_can_exist() {
     assert!(stdout_l0.contains("[L0 (Intrinsic) PASS]"));
 
     // 3. --can-exist on inverted_timeouts.siv -> exit 1 with blocking core
-    let bad_sc = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/golden-set/packages/timeout-chain/l2/negative/inverted_timeouts.siv");
+    let bad_sc = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+        "../../examples/golden-set/packages/timeout-chain/l2/scenarios/inverted_timeouts.siv",
+    );
     let out_ce = Command::new(siv_bin())
         .args([
             "--project",
@@ -371,8 +372,8 @@ fn cli_certify_timeout_chain_in_configured_mode() {
     );
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(stdout.contains("[L2 CERTIFIED] ruleset='timeout-chain'"));
-    assert!(stdout.contains("positive/valid_timeouts (expected=PASS, actual=PASS)"));
-    assert!(stdout.contains("negative/inverted_timeouts (expected=FAIL, actual=FAIL)"));
+    assert!(stdout.contains("scenarios/valid_timeouts (expected=PASS, actual=PASS)"));
+    assert!(stdout.contains("scenarios/inverted_timeouts (expected=FAIL, actual=FAIL)"));
     assert!(stdout.contains("FP=0, FN=0, ERR=0"));
     if pkg
         .join("backends/wasm-timeout-checker/backend.toml")
@@ -1442,8 +1443,7 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
     let backend_dir = pkg.join("backends/min-checker");
     let proj = tmp.join("project");
     std::fs::create_dir_all(pkg.join("rules")).unwrap();
-    std::fs::create_dir_all(pkg.join("l2/positive")).unwrap();
-    std::fs::create_dir_all(pkg.join("l2/negative")).unwrap();
+    std::fs::create_dir_all(pkg.join("l2/scenarios")).unwrap();
     std::fs::create_dir_all(&backend_dir).unwrap();
     std::fs::write(
         pkg.join("siv.ruleset.toml"),
@@ -1461,13 +1461,13 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
     )
     .unwrap();
     std::fs::write(
-        pkg.join("l2/positive/ok.siv"),
+        pkg.join("l2/scenarios/ok.siv"),
         "scenario ok on M expect pass {\n  Item a { v: 20 }\n}\n",
     )
     .unwrap();
     std::fs::write(
-        pkg.join("l2/negative/low.siv"),
-        "scenario low on M expect fail {\n  Item a { v: 1 }\n}\n",
+        pkg.join("l2/scenarios/low.siv"),
+        "scenario low on M expect { tier_pkg.min_val: fail } {\n  Item a { v: 1 }\n}\n",
     )
     .unwrap();
     std::fs::write(
@@ -1710,12 +1710,17 @@ fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios()
     assert!(artifact_files(&proj).is_empty());
 
     ingest_item(&proj, &tmp, 20);
-    let negative = pkg.join("l2/negative");
-    std::fs::create_dir_all(&negative).unwrap();
-    let scenario = negative.join("low.siv");
+    let suite = pkg.join("l2/scenarios");
+    std::fs::create_dir_all(&suite).unwrap();
+    std::fs::write(
+        suite.join("ok.siv"),
+        "scenario ok on M expect pass { Item a { v: 20 } }",
+    )
+    .unwrap();
+    let scenario = suite.join("low.siv");
     std::fs::write(
         &scenario,
-        "scenario low on M expect fail { Item a { v: 1 } }",
+        "scenario low on M expect { opq_pkg.min_val: fail } { Item a { v: 1 } }",
     )
     .unwrap();
     let (code, out) = certify(&proj, &pkg);
@@ -1742,7 +1747,7 @@ fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios()
     // A real PASS cannot satisfy an expected failure.
     std::fs::write(
         &scenario,
-        "scenario low on M expect fail { Item a { v: 20 } }",
+        "scenario low on M expect { opq_pkg.min_val: fail } { Item a { v: 20 } }",
     )
     .unwrap();
     assert_uncertified();
@@ -1767,9 +1772,14 @@ fn cli_opaque_rule_backend_is_uncertified_until_certify_writes_empirical_artifac
     let backend_dir = pkg.join("backends/min-checker");
     let proj = tmp.join("project");
     write_opaque_pkg(&pkg);
-    std::fs::create_dir_all(pkg.join("l2/positive")).unwrap();
+    std::fs::create_dir_all(pkg.join("l2/scenarios")).unwrap();
     std::fs::write(
-        pkg.join("l2/positive/ok.siv"),
+        pkg.join("l2/scenarios/low.siv"),
+        "scenario low on M expect { opq_pkg.min_val: fail } { Item a { v: 1 } }",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("l2/scenarios/ok.siv"),
         "scenario ok on M expect pass {\n  Item a { v: 20 }\n}\n",
     )
     .unwrap();
@@ -4266,22 +4276,27 @@ fn cli_package_test_selects_named_expectations_and_never_needs_z3() {
             .unwrap()
             .contains("no applicable")
     );
-    std::fs::remove_dir_all(suite).unwrap();
-    std::fs::create_dir_all(pkg.join("l2/negative")).unwrap();
-    std::fs::write(
-        pkg.join("l2/negative/shared.siv"),
-        "scenario small on M expect fail { Item a { v: 1 } }",
-    )
-    .unwrap();
-    assert_eq!(invoke(&["test"], 0)["passed"], true);
-    let legacy = invoke(&["test", "--rule", "opq_pkg.min_val"], 1);
-    assert!(
-        legacy["warnings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|w| w.as_str().unwrap().contains("skipped"))
-    );
+    // No retired directory can silently coexist with passing shared scenarios.
+    for old in ["positive", "negative", "mutants"] {
+        let dir = pkg.join("l2").join(old);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("old.siv"), "scenario old on M expect fail {}").unwrap();
+        for args in [
+            &["test"][..],
+            &["test", "--rule", "opq_pkg.max_val"],
+            &["certify"],
+        ] {
+            let error = invoke(args, 3);
+            let message = error["message"].as_str().unwrap();
+            assert!(
+                message.contains(old)
+                    && message.contains("l2/scenarios/")
+                    && message.contains("expect {"),
+                "{error}"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     std::fs::remove_dir_all(tmp).unwrap();
 }
 

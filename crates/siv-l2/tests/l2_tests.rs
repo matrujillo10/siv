@@ -127,7 +127,7 @@ fn certifies_golden_set_multi_tenant_declarative_exact() {
     let report = certify_ruleset_package(&pkg_path("multi-tenant"), &cfg, 4)
         .expect("L2 certification should succeed");
     assert!(report.certified, "report: {report:#?}");
-    assert_eq!(report.scenarios.len(), 2);
+    assert_eq!(report.scenarios.len(), 4);
     assert!(
         report
             .backends
@@ -881,8 +881,7 @@ fn write_two_rule_package(dir: &Path, v_backend_src: &str) {
     let _ = std::fs::remove_dir_all(dir);
     let backend_dir = dir.join("backends/v-checker");
     std::fs::create_dir_all(dir.join("rules")).unwrap();
-    std::fs::create_dir_all(dir.join("l2/positive")).unwrap();
-    std::fs::create_dir_all(dir.join("l2/negative")).unwrap();
+    std::fs::create_dir_all(dir.join("l2/scenarios")).unwrap();
     std::fs::create_dir_all(&backend_dir).unwrap();
     std::fs::write(
         dir.join("siv.ruleset.toml"),
@@ -904,19 +903,19 @@ fn write_two_rule_package(dir: &Path, v_backend_src: &str) {
         .unwrap();
     }
     std::fs::write(
-        dir.join("l2/positive/ok.siv"),
+        dir.join("l2/scenarios/ok.siv"),
         "scenario ok on M expect pass {\n  Item a { v: 1, w: 1 }\n}\n",
     )
     .unwrap();
     // Violates only `w_positive`: the package expectation is FAIL, the v-rule's is PASS
     std::fs::write(
-        dir.join("l2/negative/only_w_bad.siv"),
-        "scenario only_w_bad on M expect fail {\n  Item a { v: 1, w: -1 }\n}\n",
+        dir.join("l2/scenarios/only_w_bad.siv"),
+        "scenario only_w_bad on M expect { m.v_positive: pass, m.w_positive: fail } {\n  Item a { v: 1, w: -1 }\n}\n",
     )
     .unwrap();
     std::fs::write(
-        dir.join("l2/negative/only_v_bad.siv"),
-        "scenario only_v_bad on M expect fail {\n  Item a { v: -1, w: 1 }\n}\n",
+        dir.join("l2/scenarios/only_v_bad.siv"),
+        "scenario only_v_bad on M expect { m.v_positive: fail, m.w_positive: pass } {\n  Item a { v: -1, w: 1 }\n}\n",
     )
     .unwrap();
     std::fs::write(
@@ -1373,7 +1372,7 @@ fn write_multi_opaque_package(
     dir: &Path,
     backend_a_py: &str,
     backend_b_py: &str,
-    scenarios: &[(&str, &str, &str)],
+    scenarios: &[(&str, &str)],
 ) {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir.join("rules")).unwrap();
@@ -1396,8 +1395,8 @@ fn write_multi_opaque_package(
         )
         .unwrap();
     }
-    for (bucket, name, body) in scenarios {
-        let bucket_dir = dir.join("l2").join(bucket);
+    for (name, body) in scenarios {
+        let bucket_dir = dir.join("l2/scenarios");
         std::fs::create_dir_all(&bucket_dir).unwrap();
         std::fs::write(bucket_dir.join(format!("{name}.siv")), body).unwrap();
     }
@@ -1433,7 +1432,7 @@ print(json.dumps({{"kind": "done", "status": "fail" if failed else "pass"}}))
 }
 
 #[test]
-fn multi_opaque_package_with_expect_fail_scenarios_certifies_without_deadlock() {
+fn multi_opaque_package_requires_independent_passing_and_failing_scenarios() {
     if !require_z3() {
         return;
     }
@@ -1452,19 +1451,16 @@ fn multi_opaque_package_with_expect_fail_scenarios_certifies_without_deadlock() 
         &check_b,
         &[
             (
-                "positive",
                 "ok",
                 "scenario ok on M expect pass {\n  Item x { a: 1, b: 1 }\n}\n",
             ),
             (
-                "negative",
                 "bad_a",
-                "scenario bad_a on M expect fail {\n  Item x { a: -1, b: 1 }\n}\n",
+                "scenario bad_a on M expect { m.op_a: fail } {\n  Item x { a: -1, b: 1 }\n}\n",
             ),
             (
-                "negative",
                 "bad_b",
-                "scenario bad_b on M expect fail {\n  Item x { a: 1, b: -1 }\n}\n",
+                "scenario bad_b on M expect { m.op_b: fail } {\n  Item x { a: 1, b: -1 }\n}\n",
             ),
         ],
     );
@@ -1486,9 +1482,8 @@ fn multi_opaque_package_with_expect_fail_scenarios_certifies_without_deadlock() 
         ALWAYS_PASS_PY,
         ALWAYS_PASS_PY,
         &[(
-            "negative",
             "bad_a",
-            "scenario bad_a on M expect fail {\n  Item x { a: -1, b: 1 }\n}\n",
+            "scenario bad_a on M expect { m.op_a: fail } {\n  Item x { a: -1, b: 1 }\n}\n",
         )],
     );
     let report = certify_ruleset_package(&tmp_uncaught, &cfg, 0).unwrap();
@@ -1497,18 +1492,23 @@ fn multi_opaque_package_with_expect_fail_scenarios_certifies_without_deadlock() 
     assert!(!report.scenarios[0].passed);
     let _ = std::fs::remove_dir_all(&tmp_uncaught);
 
-    // 3. Only `op_a` has evidence (`bad_a` only, no `ok`, no `bad_b`) -> `op_b` lacks evidence.
+    // 3. Only `op_a` has evidence. Unlisted passes cannot certify `op_b`.
     let tmp_partial =
         std::env::temp_dir().join(format!("siv_l2_multi_op_partial_{}", std::process::id()));
     write_multi_opaque_package(
         &tmp_partial,
         &check_a,
         ALWAYS_PASS_PY,
-        &[(
-            "negative",
-            "bad_a",
-            "scenario bad_a on M expect fail {\n  Item x { a: -1, b: 1 }\n}\n",
-        )],
+        &[
+            (
+                "ok_a",
+                "scenario ok_a on M expect { m.op_a: pass } { Item x { a: 1, b: 1 } }",
+            ),
+            (
+                "bad_a",
+                "scenario bad_a on M expect { m.op_a: fail } {\n  Item x { a: -1, b: 1 }\n}\n",
+            ),
+        ],
     );
     let report = certify_ruleset_package(&tmp_partial, &cfg, 0).unwrap();
     assert!(!report.certified, "{report:#?}");
@@ -1620,6 +1620,7 @@ fn tier1_expected_failure_cannot_hide_overflow_in_any_rule_order() {
         scope: 2,
         ..Default::default()
     };
+    std::fs::remove_file(tmp.join("l2/scenarios/only_w_bad.siv")).unwrap();
     let predicates = ["i.v > 0", "i.w > 0", "i.w + 1 > 0"];
     for order in [
         [0, 1, 2],
@@ -1637,11 +1638,12 @@ fn tier1_expected_failure_cannot_hide_overflow_in_any_rule_order() {
         }
         std::fs::write(tmp.join("rules/v.siv"), rules).unwrap();
         std::fs::write(tmp.join("rules/w.siv"), "").unwrap();
-        let path = tmp.join("l2/negative/only_v_bad.siv");
+        let path = tmp.join("l2/scenarios/only_v_bad.siv");
+        let v_rule = order.iter().position(|&index| index == 0).unwrap();
         let write_case = |w: i64| {
             std::fs::write(
                 &path,
-                format!("scenario boundary on M expect fail {{ Item x {{ v: -1, w: {w} }} }}"),
+                format!("scenario boundary on M expect {{ m.r{v_rule}: fail }} {{ Item x {{ v: -1, w: {w} }} }}"),
             )
             .unwrap()
         };
@@ -1678,9 +1680,8 @@ fn tier1_declarative_failure_does_not_mask_an_opaque_crash_or_grant_credit() {
         "raise RuntimeError('broken')",
         ALWAYS_PASS_PY,
         &[(
-            "negative",
             "bad",
-            "scenario bad on M expect fail { Item x { a: -1, b: 1 } }",
+            "scenario bad on M expect { m.b: fail } { Item x { a: -1, b: 1 } }",
         )],
     );
     std::fs::remove_dir_all(tmp.join("backends/op_b")).unwrap();
@@ -1713,7 +1714,9 @@ fn tier1_declarative_failure_does_not_mask_an_opaque_crash_or_grant_credit() {
         .iter()
         .find(|b| b.backend_id == "checker-a")
         .unwrap();
-    assert_eq!(backend.scenarios_skipped, 1);
+    // An unlisted opaque failure cannot hide behind the named declarative one.
+    assert_eq!(backend.scenarios_failed, 1);
+    assert!(!report.scenarios[0].passed);
     assert!(!backend.certified);
     std::fs::remove_dir_all(tmp).unwrap();
 }
@@ -1731,6 +1734,10 @@ fn prohibition_certifies_absence_and_detects_matching_subjects_in_sql_and_smt() 
         scope: 2,
         ..Default::default()
     };
+    for (file, v, w) in [("only_v_bad", -1, 1), ("only_w_bad", 1, -1)] {
+        std::fs::write(tmp.join(format!("l2/scenarios/{file}.siv")),
+            format!("scenario {file} on M expect {{ m.invalid: fail }} {{ Item a {{ v: {v}, w: {w} }} }}")).unwrap();
+    }
     for (guard, passing) in [
         ("", ""),
         ("when i.v < 0 or i.w < 0", "Item a { v: 1, w: 1 }"),
@@ -1738,7 +1745,7 @@ fn prohibition_certifies_absence_and_detects_matching_subjects_in_sql_and_smt() 
         std::fs::write(tmp.join("rules/v.siv"),format!(
             r#"prohibition rule m.invalid on M {{ summary "invalid" docs "d" invariant {{ for i: Item {guard} }} }}"#)).unwrap();
         std::fs::write(
-            tmp.join("l2/positive/ok.siv"),
+            tmp.join("l2/scenarios/ok.siv"),
             format!("scenario ok on M expect pass {{ {passing} }}"),
         )
         .unwrap();
@@ -2038,9 +2045,8 @@ fn shared_opaque_rules_need_independent_expectations_and_errors_always_block() {
             &checker_a,
             b,
             &[
-                ("scenarios", "bad", &scenario),
+                ("bad", &scenario),
                 (
-                    "scenarios",
                     "ok",
                     "scenario ok on M expect pass { Item x { a: 1, b: 1 } }",
                 ),
@@ -2077,6 +2083,27 @@ fn shared_suite_requires_an_exercised_pass_only_for_ordinary_subject_rules() {
         scope: 2,
         ..Default::default()
     };
+    // Generated worlds cannot substitute for an absent or empty author suite.
+    for empty_directory in [true, false] {
+        if !empty_directory {
+            std::fs::remove_dir_all(tmp.join("l2")).unwrap();
+        }
+        let report = certify_ruleset_package(&tmp, &cfg, 1).unwrap();
+        assert!(!report.certified);
+        assert!(
+            report
+                .backends
+                .iter()
+                .all(|b| !b.certified && b.positive_worlds_tested > 0)
+        );
+        assert!(
+            report
+                .missing_expectations
+                .iter()
+                .any(|m| m.contains("no applicable"))
+        );
+    }
+    std::fs::create_dir_all(tmp.join("l2/scenarios")).unwrap();
     let path = tmp.join("l2/scenarios/shared.siv");
     let both = r#"
       scenario absent on M expect pass {}

@@ -73,9 +73,11 @@ coverage and determinism checks with either command.
 - `test` does not run Z3 or issue, revoke or refresh certificates. Its JSON
   uses `passed`. A ruleset test with no applicable scenarios fails.
 - `--rule` typechecks the whole package, executes only the selected rule
-  and runs shared cases that name it or say `expect pass`. A legacy
-  package-wide `expect fail` in a multi-rule package cannot identify a
-  failing rule. A focused run skips those cases with a warning.
+  and runs shared cases that name it or say `expect pass`.
+- Write ruleset cases in `l2/scenarios/*.siv`. Name every expected failure,
+  e.g. `expect { arch.controller_imports: fail }`. Move all cases out of
+  retired directories and remove those directories before testing or
+  certifying. See the [scenario syntax](../spec/siv-language.md).
 - `certify` accepts no rule selector. Its JSON uses `certified`.
   The consumer selected by `--project` supplies solver scope and per-query
   timeout, and stores custom backend artifacts under `.siv/cache/l2/`.
