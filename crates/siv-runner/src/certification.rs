@@ -534,6 +534,14 @@ pub(crate) fn resolve_backend_tier_in(
             )));
         }
     };
+    resolve_artifact(project_root, manifest, inputs)
+}
+
+pub(crate) fn resolve_artifact(
+    project_root: &Path,
+    manifest: &BackendManifest,
+    inputs: CertificationInputs,
+) -> TierResolution {
     let key = inputs.key();
     let path = artifact_path(project_root, &key);
     let raw = match fs::read_to_string(&path) {
@@ -611,6 +619,7 @@ mod tests {
 
     fn manifest() -> BackendManifest {
         BackendManifest {
+            cacheable: false,
             id: "b1".into(),
             rule: "pkg.r".into(),
             execution: BackendExecution::Programmatic {

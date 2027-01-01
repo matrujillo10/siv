@@ -50,7 +50,7 @@ pub struct ExtractorProfile {
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RuleProfile {
     pub rule: String,
-    /// Reused raw declarative evidence. Policies are still applied for this run.
+    /// Reused raw evidence for every backend of this rule. Policies are still applied for this run.
     #[serde(default)]
     pub cache_hit: bool,
     pub elapsed_ms: f64,

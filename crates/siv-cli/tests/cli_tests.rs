@@ -1384,7 +1384,7 @@ fn cli_opaque_backend_tier_follows_real_l2_artifact() {
     .unwrap();
     std::fs::write(
         backend_dir.join("backend.toml"),
-        backend_toml("min-checker", "tier_pkg.min_val"),
+        backend_toml("min-checker", "tier_pkg.min_val") + "cacheable = true\n",
     )
     .unwrap();
     std::fs::write(backend_dir.join("check.py"), MIN_CHECKER_PY).unwrap();
@@ -1411,6 +1411,8 @@ fn cli_opaque_backend_tier_follows_real_l2_artifact() {
         String::from_utf8_lossy(&human.stdout)
     );
 
+    assert_eq!(run_json(&proj).1["projection_skipped"], true);
+
     // 2. `siv certify` against the project writes `<project>/.siv/cache/l2/<sha256>.json`.
     let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(0), "{out}");
@@ -1436,6 +1438,8 @@ fn cli_opaque_backend_tier_follows_real_l2_artifact() {
         "empirical"
     );
 
+    assert_eq!(report["projection_skipped"], false);
+    assert_eq!(run_json(&proj).1["projection_skipped"], true);
     // 4. Editing the backend invalidates the certification.
     std::fs::write(
         backend_dir.join("check.py"),
@@ -1472,6 +1476,9 @@ fn cli_opaque_backend_tier_follows_real_l2_artifact() {
         stderr.contains("invalid L2 certification artifact"),
         "{stderr}"
     );
+
+    assert_eq!(report["projection_skipped"], false);
+    assert_eq!(run_json(&proj).1["projection_skipped"], false);
 
     // A new optional field in the metamodel invalidates the certificate.
     let (code, out) = certify(&proj, &pkg);
@@ -1537,6 +1544,168 @@ fn write_opaque_pkg(pkg: &std::path::Path) {
     )
     .unwrap();
     std::fs::write(pkg.join("rules/min_val.siv"), OPAQUE_RULES).unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn opaque_cache_rechecks_command_files_environment_and_current_authorization() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_opaque_cache_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    let proj = tmp.join("consumer");
+    let backend = pkg.join("backends/min-checker");
+    write_opaque_pkg(&pkg);
+    fs::create_dir_all(&backend).unwrap();
+    write_project(&proj, &pkg, "opq-pkg", "use opq_pkg.min_val");
+    ingest_item(&proj, &tmp, 10);
+    // Both the explicit executable and its file argument live outside the package.
+    let wrapper = tmp.join("checker");
+    let script = tmp.join("external.py");
+    fs::write(&wrapper, "#!/bin/sh\nexec python3 \"$@\"\n").unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(&script, MIN_CHECKER_PY).unwrap();
+    let manifest = backend.join("backend.toml");
+    let base = backend_toml("min-checker", "opq_pkg.min_val")
+        .replace("python3", wrapper.to_str().unwrap())
+        .replace("check.py", script.to_str().unwrap());
+    fs::write(&manifest, &base).unwrap();
+    let probe = |value: &str, args: &[&str], code, hit, memory: &str| {
+        let result = Command::new(siv_bin())
+            .args([
+                "--project",
+                proj.to_str().unwrap(),
+                "--format",
+                "json",
+                "run",
+                "--static",
+                "--profile",
+            ])
+            .args(args)
+            .env("SIV_SUBPROCESS_ENV_PASSTHROUGH", "FLOOR_OVERRIDE")
+            .env("SIV_SUBPROCESS_MEMORY_LIMIT_MB", memory)
+            .env("FLOOR_OVERRIDE", value)
+            .output()
+            .unwrap();
+        let out = String::from_utf8(result.stdout).unwrap();
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        assert_eq!(result.status.code(), Some(code), "{out}\n{stderr}");
+        let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let v = verdict_of(&report, "opq_pkg.min_val");
+        assert_eq!(v["backends"][0]["cache_hit"], hit, "{report}");
+        assert_eq!(report["projection_skipped"], hit, "{report}");
+        assert_eq!(report["profile"]["rules"][0]["cache_hit"], hit, "{report}");
+        assert!(!out.contains(value) && !stderr.contains(value));
+        let db = fs::read(proj.join(".siv/cache/facts.db")).unwrap();
+        assert!(!db.windows(value.len()).any(|s| s == value.as_bytes()));
+    };
+    let check = |v: &str, args: &[&str], code, hit| probe(v, args, code, hit, "2048");
+    let a = "override_for_first_probe";
+    let b = "override_for_second_probe";
+    check(a, &[], 0, false);
+    check(a, &[], 0, false);
+    fs::write(&manifest, format!("{base}cacheable = true\n")).unwrap();
+    check(a, &[], 0, false);
+    check(a, &[], 0, true);
+    check(a, &["--no-cache"], 0, false);
+    check(a, &[], 0, true);
+    probe(a, &[], 0, false, "1024");
+    probe(a, &[], 0, true, "1024");
+    check(a, &[], 0, false);
+    check(a, &[], 0, true);
+    // Changing the script can turn the reused pass into an actual failure.
+    fs::write(
+        &script,
+        MIN_CHECKER_PY.replace(
+            "floor = data[\"params\"].get(\"floor\", 10)",
+            "import os\nfloor = 11 if 'first' in os.environ['FLOOR_OVERRIDE'] else 10",
+        ),
+    )
+    .unwrap();
+    check(a, &[], 1, false);
+    check(a, &[], 1, true);
+    check(b, &[], 0, false);
+    check(b, &[], 0, true);
+    // An ignored build subdirectory can still carry an execution dependency.
+    fs::create_dir_all(backend.join("target")).unwrap();
+    fs::write(backend.join("target/input.txt"), "new settings").unwrap();
+    check(b, &[], 0, false);
+    check(b, &[], 0, true);
+    fs::write(&wrapper, "#!/bin/sh\nexit 12\n").unwrap();
+    check(b, &[], 3, false);
+    check(b, &[], 3, false);
+    fs::write(&wrapper, "#!/bin/sh\n# restored\nexec python3 \"$@\"\n").unwrap();
+    check(b, &[], 0, false);
+    check(b, &[], 0, true);
+    fs::write(&manifest, format!("{base}cacheable = false\n")).unwrap();
+    check(b, &[], 0, false);
+    check(b, &[], 0, false);
+    fs::write(&manifest, format!("{base}cacheable = true\n")).unwrap();
+    check(b, &[], 0, true);
+    // A directory argument has no file identity. A live run can still succeed.
+    let ambiguous = base.replace("external.py\"]", "external.py\", \".\"]");
+    fs::write(&manifest, format!("{ambiguous}cacheable = true\n")).unwrap();
+    check(b, &[], 0, false);
+    check(b, &[], 0, false);
+    fs::write(&manifest, format!("{base}cacheable = true\n")).unwrap();
+    check(b, &[], 0, false);
+    check(b, &[], 0, true);
+    fs::write(proj.join("siv/runtime.toml"), "").unwrap();
+    let (code, _, _) = run_json(&proj);
+    assert_eq!(code, Some(3));
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn opaque_cache_binds_wasm_module_to_the_current_projection() {
+    use std::fs;
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_opaque_wasm_cache_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    let proj = tmp.join("consumer");
+    let backend = pkg.join("backends/wasm");
+    write_opaque_pkg(&pkg);
+    fs::create_dir_all(&backend).unwrap();
+    write_project(&proj, &pkg, "opq-pkg", "use opq_pkg.min_val");
+    fs::write(
+        backend.join("backend.toml"),
+        r#"
+id = "wasm"
+rule = "opq_pkg.min_val"
+kind = "programmatic"
+entry = "checker.wat"
+regime = "exact_static"
+cacheable = true
+"#,
+    )
+    .unwrap();
+    let module = backend.join("checker.wat");
+    fs::write(&module, r#"(module
+  (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 64) "\00\04\00\00\1f\00\00\00")
+  (data (i32.const 1024) "{\"kind\":\"done\",\"status\":\"pass\"}\n")
+  (func (export "_start") (drop (call $write (i32.const 1) (i32.const 64) (i32.const 1) (i32.const 96)))))"#).unwrap();
+    for value in [11, 12] {
+        ingest_item(&proj, &tmp, value);
+        for hit in [false, true] {
+            let (code, report, stderr) = run_json(&proj);
+            assert_eq!(code, Some(0), "{report} {stderr}");
+            assert_eq!(report["projection_skipped"], hit, "{report}");
+        }
+    }
+    fs::write(&module, "invalid module").unwrap();
+    let (code, report, _) = run_json(&proj);
+    assert_eq!(code, Some(3), "{report}");
+    assert_eq!(report["projection_skipped"], false);
+    fs::remove_dir_all(tmp).unwrap();
 }
 
 #[test]
@@ -3909,7 +4078,7 @@ fn baseline_custom_backend_findings_are_fingerprinted_by_entity_id_and_deduplica
     .unwrap();
     std::fs::write(
         backend.join("backend.toml"),
-        backend_toml("min-checker", "check.min"),
+        backend_toml("min-checker", "check.min") + "cacheable = true\n",
     )
     .unwrap();
     std::fs::write(backend.join("check.py"), MIN_CHECKER_PY).unwrap();
@@ -3933,6 +4102,21 @@ fn baseline_custom_backend_findings_are_fingerprinted_by_entity_id_and_deduplica
     assert_eq!(v["findings"][0]["entity_id"], "item:1");
     assert_eq!(v["backends"].as_array().unwrap().len(), 2);
 
+    // The same current exception must apply to both live and reused raw evidence.
+    let exceptions = proj.join("siv/exceptions.siv");
+    let fp = v["findings"][0]["fingerprint"].as_str().unwrap();
+    std::fs::write(&exceptions,format!(
+        r#"exceptions consumer {{ except by_id on check.min fingerprint "{fp}" because "Legacy" }}"#
+    )).unwrap();
+    let (code, report, _) = run_json(&proj);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(report["exempted_violations"], 1);
+    let v = verdict_of(&report, "check.min");
+    for b in v["backends"].as_array().unwrap() {
+        assert_eq!(b["cache_hit"], b["backend_id"] == "min-checker", "{v}");
+    }
+    std::fs::remove_file(exceptions).unwrap();
+
     let freeze = Command::new(siv_bin())
         .args(["--project", proj.to_str().unwrap(), "baseline", "freeze"])
         .output()
@@ -3947,6 +4131,10 @@ fn baseline_custom_backend_findings_are_fingerprinted_by_entity_id_and_deduplica
     assert_eq!(code, Some(0), "{report}");
     let v = verdict_of(&report, "check.min");
     assert_eq!(v["status"], "BASELINED");
+    assert_eq!(report["projection_skipped"], false);
+    for b in v["backends"].as_array().unwrap() {
+        assert_eq!(b["cache_hit"], b["backend_id"] == "min-checker", "{v}");
+    }
     assert_eq!(v["baselined_findings"].as_array().unwrap().len(), 1);
 
     // A custom Back-end that starts to crash must not be hidden by the other backend’s baselined FAIL.

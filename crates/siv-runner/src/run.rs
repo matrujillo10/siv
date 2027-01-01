@@ -346,6 +346,8 @@ pub(crate) fn run_loaded_project(
                 .push(ConfiguredBackend {
                     backend: lb,
                     evidence: evidence.clone(),
+                    key: None,
+                    cached: None,
                 });
         }
         for f in &rs.files {
@@ -501,20 +503,37 @@ pub(crate) fn run_loaded_project(
     } else {
         None
     };
-    if reuse.is_some() {
+    // Every uncached opaque backend needs a live projection. Keep hits
+    // even if another backend must execute (for example, a dynamic check).
+    let mut all_cached = true;
+    if let Some(cache) = &mut reuse {
+        for op in &merged.opaque_rules {
+            let Some(backends) = custom_backends.get_mut(op) else {
+                all_cached = false;
+                continue;
+            };
+            let subject = RuleSubject::Opaque {
+                name: op,
+                metamodels: opaque_mms.get(op).map_or(&[], Vec::as_slice),
+            };
+            for b in backends {
+                b.key =
+                    b.evidence.as_ref().ok().and_then(|e| {
+                        cache.opaque_key(project, b.backend, e, subject, &merged.env)
+                    });
+                b.cached = b
+                    .key
+                    .as_ref()
+                    .and_then(|key| cache.get_opaque(key, &b.backend.manifest));
+                all_cached &= b.cached.is_some();
+            }
+        }
         timings.binding.mark("fact_fingerprints");
     }
-    // Custom backends construct their own inputs from the live projection.
-    let saved_projection = if merged.opaque_rules.is_empty()
-        && !merged
-            .rules
-            .iter()
-            .any(|r| custom_backends.contains_key(&r.name))
-    {
-        reuse.as_ref().and_then(|c| c.projection())
-    } else {
-        None
-    };
+    let saved_projection = reuse
+        .as_ref()
+        .filter(|_| all_cached)
+        .and_then(|c| c.projection());
     let proj = if let Some(summary) = saved_projection {
         timings.projection_skipped = true;
         summary
@@ -530,6 +549,11 @@ pub(crate) fn run_loaded_project(
         .map_err(|err| RunProjectError::at("binding", err))?;
         if let Some(cache) = &mut reuse {
             cache.projected(&projection);
+            if !projection.data_quality_errors.is_empty() {
+                for b in custom_backends.values_mut().flatten() {
+                    b.cached = None;
+                }
+            }
         }
         projection
     };
@@ -616,16 +640,17 @@ pub(crate) fn run_loaded_project(
             timer.finish(timings);
             continue;
         }
+        let subject = RuleSubject::Opaque {
+            name: op,
+            metamodels: &mms,
+        };
         let custom = custom_backends.get(op).map_or_else(Vec::new, |lbs| {
             run_custom_backends(
                 opts,
                 subprocess_tmp.as_deref(),
                 &store,
                 lbs,
-                RuleSubject::Opaque {
-                    name: op,
-                    metamodels: &mms,
-                },
+                subject,
                 &merged.env,
                 &BTreeMap::new(),
             )
@@ -637,7 +662,22 @@ pub(crate) fn run_loaded_project(
                 "active opaque rule has no backend".to_string(),
             );
         }
-        for (backend, elapsed) in custom {
+        timer.cache_hit = !custom.is_empty();
+        for (i, (backend, elapsed)) in custom.into_iter().enumerate() {
+            let configured = &custom_backends[op][i];
+            timer.cache_hit &= configured.cached.is_some();
+            // Only publish raw conclusive evidence. Recheck file and runtime
+            // identities after execution, before applying project policy.
+            if configured.cached.is_none()
+                && let (Some(cache), Some(key), Ok(evidence)) =
+                    (&mut reuse, &configured.key, &configured.evidence)
+                && cache
+                    .opaque_key(project, configured.backend, evidence, subject, &merged.env)
+                    .as_ref()
+                    == Some(key)
+            {
+                cache.observe_opaque(key, &configured.backend.manifest, &backend);
+            }
             timer.backends.push(elapsed);
             let backend = exceptions
                 .external(
@@ -760,13 +800,16 @@ pub(crate) fn run_loaded_project(
         proj.unclassified,
     );
     report.projection_skipped = timings.projection_skipped;
-    // Timings follow the same invariant order even without --profile. A
-    // cached declarative verdict does not make its external peers hits.
+    // Keep per-backend provenance even for a partial opaque rule hit.
     for (verdict, timer) in report.verdicts.iter_mut().zip(&timings.rules) {
-        if timer.cache_hit {
-            for backend in &mut verdict.backends {
+        if let Some(configured) = custom_backends.get(&verdict.rule) {
+            for (backend, b) in verdict.backends.iter_mut().zip(configured) {
                 backend.cache_hit =
-                    backend.backend_id.strip_prefix("declarative:") == Some(verdict.rule.as_str());
+                    b.cached.is_some() && b.backend.manifest.id == backend.backend_id;
+            }
+        } else if timer.cache_hit {
+            for backend in &mut verdict.backends {
+                backend.cache_hit = true;
             }
         }
     }
@@ -964,6 +1007,8 @@ fn record_unavailable_backends(
 struct ConfiguredBackend<'a> {
     backend: &'a LoadedBackend,
     evidence: Result<CertificationEvidence, String>,
+    key: Option<crate::reuse::OpaqueKey>,
+    cached: Option<BackendVerdict>,
 }
 
 /// Runs every programmatic/formal custom Back-end attached to one rule.
@@ -986,6 +1031,10 @@ fn run_custom_backends(
     for configured in backends {
         let lb = configured.backend;
         let start = Instant::now();
+        if let Some(hit) = &configured.cached {
+            out.push((hit.clone(), start.elapsed()));
+            continue;
+        }
         let execution = scratch.map(|scratch| FormalEnvironment {
             verification_root: &opts.verification_root,
             system_root: &opts.system_root,
@@ -1142,6 +1191,7 @@ mod tests {
         let lb = LoadedBackend {
             dir: tmp.clone(),
             manifest: BackendManifest {
+                cacheable: false,
                 id: "b".into(),
                 rule: "p.opaque".into(),
                 execution: BackendExecution::Formal {
@@ -1161,6 +1211,8 @@ mod tests {
             &[ConfiguredBackend {
                 backend: &lb,
                 evidence: Err("unavailable".into()),
+                key: None,
+                cached: None,
             }],
             RuleSubject::Opaque {
                 name: "p.opaque",

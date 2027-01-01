@@ -45,6 +45,30 @@ The **Back-end Runner** enforces least-privilege fact projection (passing only B
    - Wraps native verification tools (Lean, Quint, Apalache, Z3) evaluating extracted state machines or structural models from the project.
    - Uses the same JSON/JSONL contract over stdin/stdout with enforced time/memory limits, returning `PASS` or findings with an exact counterexample `trace`.
 
+## Opaque backend reuse
+
+Opaque backends run on every invocation by default. The package author may set
+`cacheable = true` in `backend.toml` for a pure, deterministic checker. This
+asserts that identical projected input, package file contents and invocation
+produce the same answer. A required side effect, time, random choice, network,
+ambient dependency or file metadata invalidates that promise. Leave the field
+absent or set it to `false` in those cases.
+
+The runner rechecks authorization first. The key covers the facts (including
+locations), schema, bindings, rule scope, wire version, resolved parameters,
+manifest, trust settings, backend tree (excluding `.git` and `.siv` metadata),
+certification inputs and current tier. A WASM backend also binds the module.
+A formal backend binds the working directory, resolved executable, argument
+files and a digest of the forwarded environment and memory setting. Environment
+values stay out of the record. The checker must package any helper dependencies
+or pass them as explicit file arguments. Unavailable identity or invalid
+certification artifacts force a fresh run.
+
+Only raw PASS and FAIL evidence is eligible. Exceptions and baselines apply
+again on every run. The report attributes each hit to the backend that supplied
+it. Uncached backends still get a live projection. Governance comparisons,
+certification and `--no-cache` always execute independently.
+
 ## Back-end stdout protocol (`v1`)
 
 Programmatic (WASM) and formal Back-ends read one `BackendInput` JSON document on stdin and write **JSONL** (one JSON object per line) on stdout. Both runners share a single parser, so the rules below are identical for the two kinds. Blank (whitespace-only) lines are ignored everywhere; stderr is diagnostic only and never parsed.

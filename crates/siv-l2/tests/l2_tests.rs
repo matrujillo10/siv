@@ -267,6 +267,7 @@ fn wasm_sandbox_enforces_timeout_and_blocks_filesystem() {
         &tmp.join("hang.wat"),
     );
     let hang_manifest = BackendManifest {
+        cacheable: false,
         id: "hang-test".into(),
         rule: "test.rule".into(),
         execution: BackendExecution::Programmatic {
@@ -312,6 +313,7 @@ fn wasm_sandbox_enforces_timeout_and_blocks_filesystem() {
         &tmp.join("escape.wat"),
     );
     let esc_manifest = BackendManifest {
+        cacheable: false,
         id: "escape-test".into(),
         rule: "test.rule".into(),
         execution: BackendExecution::Programmatic {
@@ -358,6 +360,7 @@ fn wasm_sandbox_enforces_timeout_and_blocks_filesystem() {
         &tmp.join("escape_positive_control.wat"),
     );
     let ctrl_manifest = BackendManifest {
+        cacheable: false,
         id: "escape-positive-control".into(),
         rule: "test.rule".into(),
         execution: BackendExecution::Programmatic {
@@ -388,6 +391,7 @@ fn formal_subprocess_backend_returns_trace_and_enforces_timeout() {
 
     // 1. Counterexample trace propagation
     let m_trace = BackendManifest {
+        cacheable: false,
         id: "mock-quint".into(),
         rule: "proto.no_deadlock".into(),
         execution: BackendExecution::Formal {
@@ -413,6 +417,7 @@ fn formal_subprocess_backend_returns_trace_and_enforces_timeout() {
 
     // 2. Timeout enforcement on hung formal tool
     let m_slow = BackendManifest {
+        cacheable: false,
         id: "slow-formal".into(),
         rule: "proto.no_deadlock".into(),
         execution: BackendExecution::Formal {

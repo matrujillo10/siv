@@ -336,6 +336,10 @@ pub struct BackendManifest {
     pub rule: String,
     #[serde(flatten)]
     pub execution: BackendExecution,
+    /// Opaque backend promises a pure function of the projected input, package
+    /// bytes and explicit invocation. Omitted by default, so the backend always runs.
+    #[serde(default)]
+    pub cacheable: bool,
     pub regime: Regime,
     #[serde(default)]
     pub blind_spots: Vec<String>,
