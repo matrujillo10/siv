@@ -282,15 +282,10 @@ pub(crate) fn run_loaded_project(
 
     for (rule, signature) in &project.type_env.rules {
         if signature.temporal {
-            if baseline_state.files.contains_key(rule)
-                || project
-                    .exceptions
-                    .as_ref()
-                    .is_some_and(|e| e.items.iter().any(|item| item.rule.as_dotted() == *rule))
-            {
+            if baseline_state.files.contains_key(rule) {
                 return Err(RunProjectError::at(
                     "project_loading",
-                    format!("temporal rule '{rule}' cannot use exceptions or baselines"),
+                    format!("temporal rule '{rule}' cannot use baselines"),
                 ));
             }
             baseline_state.temporal_rules.insert(rule.clone());
