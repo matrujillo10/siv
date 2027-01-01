@@ -30,9 +30,9 @@ flowchart TD
     end
 
     subgraph EXT["Extension Ports (Plugins)"]
-        P_L2["Port: Formal L2 Verifiers"]
+        P_L2["Future: Formal L2 Verifiers"]
         P_SOL["Port: L1 Solver"]
-        P_EXT["Port: Extractors & Probes"]
+        P_EXT["Extractors and future probes"]
         P_BE["Port: Rule Back-ends"]
     end
 
@@ -64,7 +64,7 @@ The shared intermediate representation spoken by every component:
 - **Metamodel IR:** typed entities, attributes, relations, and subsets.
 - **Rule Front-end IR:** formally analyzable invariant, parameters, and link to self-contained docs (verification `regime` and `blind_spots` are declared per Back-end in `backend.toml`).
 - **Binder IR:** intensional class and relation mappings (`bind` / `bind relation`), imported presets, explicit named `override`s, and `unclassified` entity policy (kept separate from `ruleset` and `exceptions`).
-- **Fact & Event IR:** normalized atomic static facts (JSONL) and dynamic runtime events + coverage markers (JSONL).
+- **Facts** carry an explicit schema, source information and typed relations. A temporal producer can supply two snapshots and explicit matches. Dynamic runtime events are planned for v2.
 - **Verdict & Guarantee IR:** 5 per-Back-end statuses (`PASS`, `FAIL`, `ERROR` with structured debug context, `NO_EVIDENCE`, `SKIPPED`) plus the consolidated `BASELINED` (all violations recorded in a committed baseline, non-blocking), location, actionable reason, regime, L2 tier, cross-regime disagreements, and opaque/blind-spot summary.
 
 ### Layer 1 — Artifacts & Certification
@@ -76,25 +76,25 @@ The shared intermediate representation spoken by every component:
 ### Layer 2 — Core Engines
 - **Composer & L1 Engine**:
   - *Model Merger:* 4-step deterministic pipeline (strict Binder flattening without implicit precedence, inclusion-based metamodel fusion, parameter/predicate inlining, and resolution of runtime exception scopes).
-  - *L1 Analyzer (via SMT-LIB2 / Z3 Port):* bounded-scope `QF_LIA` solver answering **5 formal questions** without reading project code (eliminating vacuous-truth false greens):
+  - **L1 analysis** checks the composed rule set at a bounded scope in Z3. `siv run` reuses successful consistency results while the logical inputs, solver and scope remain identical. Use `siv check` to include redundancy analysis. These checks answer different questions.
     1. **Global satisfiability:** minimized conflicting core via `:named` unsat cores (`smt.core.minimize`), reported together with the scope it holds within (`FAIL`).
-    2. **Redundancy:** rules already implied by the rest (`WARN`, `FAIL` under `--strict`).
+    2. **Redundancy:** rules already implied by the remaining rules that disallow baselines (`WARN`, `FAIL` under `--strict`).
     3. **Non-vacuity** detects impossible rules, quantified types, bound classes and `when` guards (`FAIL`). Runtime exceptions cannot resolve policy conflicts.
-    4. **Witness & counterexample synthesis:** concrete models for L2 differential testing (cross-checked against the SQL oracle) and Semantic Diff (`v2`).
+    4. **Witness and counterexample synthesis** provides bounded examples for the internal agreement check between SMT and SQL.
     5. **Derived obligations (`siv check --can-exist`):** tests whether a desired architectural scenario is permitted or blocked by the combined rule set.
   - *Semantic Diff Engine (`v2`):* compares two rule-set versions ($R_{old}$ vs. $R_{new}$) via the L1 Solver to classify changes (stronger, weaker, equivalent, incomparable) and show concrete flipping examples.
 - **Evidence Collector**:
   - *Extractor Host & Incremental Fact Store:* embeds **no** language parsers inside `siv` Core; stores manual `siv ingest` facts in `.siv/data/ingest.db` and automatic extractor output in the disposable SQLite cache `.siv/cache/facts.db` with scope-keyed identity `(extractor_id, scope_key, id)` and explicit `per_file` | `per_target` cache granularity.
   - *Dynamic Probe Host (`v2`):* wraps the project's test command with `SIV_EVENTS_OUT` (`[probes.dynamic]` in `siv/runtime.toml`), ingests ephemeral per-run `Event IR` into SQLite, and enforces static-vs-dynamic **coverage obligations** (unexercised entities report `NO_EVIDENCE`, never `PASS`).
 - **Evaluator & Tolerance Engine**:
-  - *Back-end Runner:* pure, deterministic execution with strict least-privilege Binder-projected fact visibility and mandatory `done` protocol closing records for opaque rules. Available implementations by rule kind are (1) `declarative` (native Rust lowering `.siv` → SQLite, L2-exact by construction), (2) `programmatic` (**sandboxed WASM/WASI via `wasmtime`**, zero net/disk, enforced memory budget (`memory_limit_mb`), frozen clocks and fixed randomness, epoch-trap timeouts, integrity-checked compiled-module cache, per-rule least-privilege input), and (3) `formal` (controlled subprocess for Lean/Quint/Apalache/Z3 with counterexample `trace`).
-  - *Tolerance & Baseline Manager (`v1`):* per-rule tolerance regimes (strict, monotonic baselines keyed by stable fingerprints in `siv/baselines/`, typed exceptions).
+  - **Backends** receive the fields and relations in scope for their rule. SIV evaluates declarative invariants in SQLite. Opaque rules can use a programmatic WASM/WASI module or a formal subprocess. Both must close their output with a `done` record. The author remains responsible for a native tool’s assumptions and external inputs.
+  - **Exceptions and baselines** apply to raw findings, including reused results. A rule author must permit baselining. A measured limit can keep accepted debt from growing. A separate temporal rule checks progress relative to a PR base.
   - *Verdict Aggregator:* fail-closed consolidation across the 5 statuses (`FAIL > ERROR` per invariant; `ERROR > FAIL` on process exit code), real L2 certification tiers, and (`v2`) cross-regime disagreement flagging (`static_blind_spot` vs. `possible_static_fp_or_unexercised_branch`).
 - **Governance & Meta-Rules Engine (`v1`; gate telemetry `v2`):**
   - Enforces rules *about* the rules (requiring human sign-off to relax gates/baselines or add binder exclusions; flagging stale exceptions); (`v2`) tracks gate telemetry.
 
 ### Layer 3 — Entry Point & Projections
-- **CLI / Orchestrator**: single Rust binary (`siv init`, `siv doctor`, `siv run [--static|--no-cache|--invalidate-cache|--allow-stale|--profile] [--jobs N]`, `siv facts --stats`, `siv cache clear`, `siv baseline freeze|prune [--jobs N]`, `siv baseline check`, `siv emit-rules [--check]`, `siv ingest`, `siv check [--strict|--scope|--can-exist]`, `siv binder --resolved`, `siv certify`), `--format human|json|sarif`, and 4 semantic exit codes (`0` PASS, `1` FAIL/L0-L1 conflict, `2` blocking `NO_EVIDENCE`/unclassified, `3` technical `ERROR` or `Inconclusive`).
+- **CLI** loads projects, runs checks and reports the outcome. See the [command reference](reference/cli.md) for the supported commands, output formats, exit codes and migration table.
 - **`rules.siv.md` Projector:** compiles active Front-ends + resolved Binder names + active exceptions into agent-ready instructions at the repository root, linked to each check's self-contained docs.
 - **Guarantee Report Generator:** renders human- and machine-readable coverage, L1 status, L2 tier, disagreements, opaque rules, and declared blind spots.
 
@@ -121,12 +121,15 @@ In the Python profile example, the users service imports the sites service and i
 **Extractor evidence.** The `import-query` fixture checks one dependency and one query. In a scratch copy, change the expected query layer from `"db"` to `"service"` and run `siv certify extractor`. The diagnostic names the affected entity and its `layer` attribute even though the entity counts agree.
 
 ### Verification Regimes
+
+This release checks static models, including changes between two static snapshots. Dynamic probes and live analysis are future directions.
+
 | Regime | Guarantee Offered | Typical Domain |
 |---|---|---|
-| **`exact_static`** | Exact over extracted facts (only gap is extractor fidelity) | DB schemas, topologies, IaC, deployment manifests, registries |
+| **`exact_static`** | Exact over the facts and model in scope. The producer owns coverage and fidelity, and the project owns its bindings. | DB schemas, topologies, IaC, deployment manifests, registries |
 | **`soundy_static`** | Mostly sound with explicitly declared unsafe assumptions & blind spots | Static analysis of general-purpose application code |
-| **`dynamic`** | Detects violations in controlled pre-deploy test runs; can block changes; requires coverage obligation | N+1 in tests, transaction atomicity, synthetic load behavior |
-| **`live`** | Evaluates windows of production traffic or deployed state by consuming existing observability | Live N+1 detection, infra drift, promotion gates |
+| **`dynamic`** (planned) | Check observed behavior in test runs with explicit coverage obligations | Query counts in tests, transaction atomicity |
+| **`live`** (planned) | Check deployed state over an observation window | Infrastructure drift, promotion gates |
 
 ---
 
@@ -136,9 +139,9 @@ Formal methods (SMT/SAT solvers, model checkers, proof assistants like Lean) can
 
 | Place | What It Analyzes | Trigger | Output |
 |---|---|---|---|
-| **1. L0 / L1 Solver** | Package **Front-ends** (L0) and composed **Front-ends + Binder** (L1), without project code | Authoring or rule/binder changes (`siv check`) | Consistency, redundancies, derived obligations, synthetic Fact IR worlds (semantic diff in `v2`) |
-| **2. L2 Formal Certifier** | Author's proof that a **Back-end** matches its **Front-end** | Package certification (`siv certify`) | Mechanical proof verification (zero trust in author required) |
-| **3. Formal / Model-Checking Back-end** | State machine or structural model **extracted from the real project** | Check evaluation (`siv run`) | `PASS` or an exact **counterexample trace** showing how the system violates the invariant |
+| **1. L0 / L1 solver** | Package rules (L0) or composed rules and bindings (L1) | `siv check`, `siv certify` and the consistency stage of `siv run` | Bounded consistency and applicable diagnostics |
+| **2. L2 agreement check** | Bounded worlds for a declarative rule | Package certification with `siv certify` | Agreement between Z3 and SQLite on the generated worlds. Opaque rules rely on author scenarios. A proof verifier is a v2 proposal. |
+| **3. Formal backend** | An opaque rule over facts from a specific project | `siv run` | A reported verdict with optional counterexample trace. A technical failure is an error. |
 
 ---
 
@@ -156,7 +159,7 @@ Legend: **`[x]` Built** · **`[~]` Partial** · **`[ ]` Pending**
 - [x] Model Merger + L0/L1 Analyzer (all 5 Z3 queries incl. `--can-exist`, `crates/siv-solver`)
 - [x] SQLite Incremental Fact Store (`per_file` | `per_target`, `file_patterns` filtering) + `siv ingest` / CLI Extractor Host (`crates/siv-store`)
 - [x] Back-end Runner (declarative SQLite with seeded recursive-CTE `reaches`, Tarjan-SCC `acyclic`, and `mm_rels`-driven `exists` + sandboxed WASM/WASI via `wasmtime` + formal subprocess, `crates/siv-runner`; the whole `siv run` pipeline — load, extract, project, evaluate, aggregate — is the library entry point `siv_runner::run_project(&RunOptions) -> Result<GuaranteeReport, RunProjectError>`, and `siv-cli` is a thin printer around it)
-- [x] L2 Certifier (`.siv` scenarios + Z3 differential + extractor `schema.siv` conformance, suite coverage & incremental determinism, `crates/siv-l2`; `certifier/` is split into `report`, `ruleset`, `worlds`, `tally`, `oracle`, `extractor` and `incremental`)
+- [x] L2 Certifier (`.siv` scenarios + Z3 and SQLite agreement + extractor `schema.siv` conformance, suite coverage & incremental determinism, `crates/siv-l2`; `certifier/` is split into `report`, `ruleset`, `worlds`, `tally`, `oracle`, `extractor` and `incremental`)
 - [x] Basic fail-closed Verdict Aggregator (5 statuses + 4 semantic exit codes)
 - [x] CLI (`init`, `doctor`, `binder --resolved`, `check`, `run --static`, `emit-rules`, `ingest`, `test`, `certify`, `--format human|json`)
 - [x] `rules.siv.md` Projector (`siv emit-rules [--check]`)
@@ -164,7 +167,7 @@ Legend: **`[x]` Built** · **`[~]` Partial** · **`[ ]` Pending**
 - [x] Formal Extractor Contract & 6-Rung Toolkit (`siv doctor`, `sdk/python/{siv_extractor,siv_astgrep,siv_scip,siv_sarif}.py`, `skills/{discover-rules,create-rule,create-extractor,apply-rule}/SKILL.md`)
 
 ### `v1` — Core Hardening, Single Semantics & `siv-stdlib`
-*Capability unlocked: zero false-green static & L0/L1/L2 engine, optional fields (`field?: Type`), fast WASM/graph evaluation, first-party `siv-stdlib` (`Code` SCIP, `Data` SQL, `Infra` k8s), monotonic baselines for legacy repos, and SARIF reporting.*
+This phase adds schema validation before filtering, typed relationship endpoints, solver checks, optional fields, first-party extractors and SARIF reporting. A successful run describes the supplied model. It cannot establish whether the extractor recognized every relevant construct.
 
 - [x] CI & Verdict Honesty (L0/L1 non-vacuity, `Inconclusive` on Z3 `unknown`, span-free exceptions, strict manifests, scope-keyed cache, protocol `done` record, real L2 certification cache)
 - [x] Unified Front-end Semantics + Optional Fields (`field?: Type`, `has(x.f)`) + `implies` + SQL ↔ Z3 Cross-Check Oracle & Shared Semantics Matrix

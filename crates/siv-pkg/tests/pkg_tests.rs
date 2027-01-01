@@ -1798,6 +1798,10 @@ fn producer_validation_runs_before_any_fact_exists() {
         ("bind relation raw.Node.edg as M.Item.link", "raw.Node.edg"),
         ("unclassified raw.Missing => fail", "raw.Missing"),
         (
+            "bind raw.Node as M.Item bind raw.Node as M.Item",
+            "Remove the duplicate",
+        ),
+        (
             "bind raw.Node as M.Item bind left.raw.Node as M.Item",
             "as A, B",
         ),
