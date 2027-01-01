@@ -7,7 +7,7 @@ use super::ruleset::CertifyCtx;
 use super::tally::Tally;
 use crate::error::Result;
 use crate::render::{render_facts, render_rule};
-use crate::synth::z3_model_to_facts;
+use crate::synth::{SynthesizedFacts, z3_model_to_facts};
 use siv_ir::fact::FactRecord;
 use siv_ir::verdict::{BackendVerdict, VerdictStatus};
 use siv_solver::merger::{MergedModel, MergedRule};
@@ -28,6 +28,7 @@ pub(super) enum WorldPolarity {
 pub(super) struct World {
     pub(super) source: String,
     pub(super) facts: Vec<FactRecord>,
+    pub(super) binder: siv_ir::ir::ResolvedBinder,
     pub(super) polarity: Option<WorldPolarity>,
 }
 
@@ -97,7 +98,7 @@ pub(super) fn synthesize_worlds(
         (false, WorldPolarity::Positive, "positive"),
         (true, WorldPolarity::Negative, "negative"),
     ] {
-        let mut per_scope: Vec<(usize, Vec<Vec<FactRecord>>)> = Vec::new();
+        let mut per_scope: Vec<(usize, Vec<SynthesizedFacts>)> = Vec::new();
         for scope in MIN_DIFF_SCOPE..=max_scope {
             let cfg = SolverConfig {
                 binary: solver_cfg.binary.clone(),
@@ -119,12 +120,13 @@ pub(super) fn synthesize_worlds(
                 let Some(facts) = list.get(round) else {
                     continue;
                 };
-                if !seen.insert(world_key(facts)) {
+                if !seen.insert(world_key(&facts.records)) {
                     continue;
                 }
                 worlds.push(World {
                     source: format!("z3:{label}@{scope}#{picked}"),
-                    facts: facts.clone(),
+                    facts: facts.records.clone(),
+                    binder: facts.binder.clone(),
                     polarity: Some(polarity),
                 });
                 picked += 1;
@@ -150,8 +152,14 @@ pub(super) fn oracle_checked_world(
     world: &World,
     tally: &mut Tally,
 ) -> Result<Option<BackendVerdict>> {
-    let mut oracle =
-        eval_single_rule_on_facts(ctx.env, single_model, rule, rule_summary, &world.facts)?;
+    let mut oracle = eval_single_rule_on_facts(
+        ctx.env,
+        single_model,
+        rule,
+        rule_summary,
+        &world.facts,
+        &world.binder,
+    )?;
     if oracle.status == VerdictStatus::Error {
         // The runner evaluates `Int` arithmetic exactly over `i64` and answers `ERROR` when an
         // intermediate result leaves that range, while Z3 reasons over mathematical integers:

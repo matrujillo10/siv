@@ -1,18 +1,27 @@
 use siv_ir::ast::PrimType;
 use siv_ir::fact::FactRecord;
+use siv_ir::ir::{ResolvedBinder, ResolvedBinding};
 use siv_lang::typecheck::Ty;
 use siv_solver::SynthesisModel;
 use siv_solver::merger::MergedModel;
 use siv_solver::smt::{SmtEncoder, attr_sym, cartesian_slots, has_sym, in_sym, rel_sym, sanitize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Decodes a Z3 `SynthesisModel` (from blocking-clause enumeration) back into concrete
-/// `FactRecord`s that can be ingested into SQLite and fed to any Back-end (ADR-007).
+/// Replay input for a synthesized world. Use the binder together with the records:
+/// one solver slot may inhabit multiple incomparable subsets of the same root.
+#[derive(Clone, Debug)]
+pub struct SynthesizedFacts {
+    pub records: Vec<FactRecord>,
+    pub binder: ResolvedBinder,
+}
+
+/// Decode a Z3 world for the SQL oracle and external backends (ADR-007).
 pub fn z3_model_to_facts(
     model: &MergedModel,
     scope: usize,
     synth: &SynthesisModel,
-) -> Vec<FactRecord> {
+) -> SynthesizedFacts {
+    let mut memberships = BTreeMap::new();
     let enc = SmtEncoder::new(model, scope);
     let mut records = Vec::new();
     let mut emitted_slots: BTreeMap<(usize, String), BTreeSet<String>> = BTreeMap::new();
@@ -51,9 +60,23 @@ pub fn z3_model_to_facts(
 
     // 2. Emit Entity FactRecords with decoded Int/Bool/String/Enum attributes
     for ((slot, root_canon), types) in &emitted_slots {
-        // Pick the most specific active subset (maximal under `is_subtype`, deepest chain)
-        // rather than the first non-root entry in alphabetical order.
-        let chosen_type = most_specific_type(&model.env, root_canon, types);
+        // Projection adds ancestors. Preserve *every* maximal type, even when
+        // another branch is deeper. A relation can require either branch.
+        let targets: Vec<_> = types
+            .iter()
+            .filter(|ty| {
+                !types
+                    .iter()
+                    .any(|other| other != *ty && model.env.is_subtype(other, ty))
+            })
+            .cloned()
+            .collect();
+        // '+' cannot occur in a canonical type. This deterministic, world-local
+        // source name keeps distinct membership sets distinct in world_key.
+        let chosen_type = targets.join("+");
+        if targets.len() > 1 {
+            memberships.entry(chosen_type.clone()).or_insert(targets);
+        }
 
         let mut attrs = BTreeMap::new();
         if let Some(fields) = model.env.entity_fields.get(root_canon) {
@@ -150,44 +173,24 @@ pub fn z3_model_to_facts(
         }
     }
 
-    records
-}
-
-fn subset_depth(env: &siv_lang::TypeEnv, ty: &str) -> usize {
-    let mut depth = 0;
-    let mut cur = ty;
-    let mut visited = BTreeSet::new();
-    visited.insert(cur);
-    while let Some(parent) = env.subset_parent.get(cur) {
-        if !visited.insert(parent.as_str()) {
-            break;
-        }
-        depth += 1;
-        cur = parent;
-    }
-    depth
-}
-
-fn most_specific_type(
-    env: &siv_lang::TypeEnv,
-    root_canon: &str,
-    types: &BTreeSet<String>,
-) -> String {
-    let maximal: Vec<&String> = types
-        .iter()
-        .filter(|t| {
-            !types
-                .iter()
-                .any(|other| other.as_str() != t.as_str() && env.is_subtype(other, t))
+    let bindings = memberships
+        .into_iter()
+        .map(|(source_type, targets)| ResolvedBinding {
+            qualified_name: None,
+            source_type,
+            targets,
+            filter: None,
+            exclusions: Vec::new(),
+            defined_in: siv_ir::Span::default(),
         })
         .collect();
-    let candidates: Box<dyn Iterator<Item = &String>> = if maximal.is_empty() {
-        Box::new(types.iter())
-    } else {
-        Box::new(maximal.into_iter())
-    };
-    candidates
-        .min_by_key(|t| (std::cmp::Reverse(subset_depth(env, t)), t.as_str()))
-        .cloned()
-        .unwrap_or_else(|| root_canon.to_string())
+    SynthesizedFacts {
+        records,
+        binder: ResolvedBinder {
+            name: "l2_synth".into(),
+            bindings,
+            relation_bindings: Vec::new(),
+            unclassified_policies: Vec::new(),
+        },
+    }
 }

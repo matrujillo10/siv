@@ -81,10 +81,11 @@ pub(crate) fn eval_single_rule_on_facts(
     rule: &MergedRule,
     summary: &str,
     facts: &[FactRecord],
+    binder: &ResolvedBinder,
 ) -> Result<BackendVerdict> {
     let mut store = FactStore::open_in_memory()?;
     store.replace_scope_facts("l2", "0", "diff", "h", facts)?;
-    let proj = project_binder_to_sqlite(&mut store, env, &empty_binder())?;
+    let proj = project_binder_to_sqlite(&mut store, env, binder)?;
     if !proj.data_quality_errors.is_empty() {
         return Err(
             siv_runner::RunnerError::DataQuality(proj.format_data_quality_summary()).into(),
@@ -105,7 +106,7 @@ pub(crate) fn run_custom_backend_on_facts(
     params: &BTreeMap<String, serde_json::Value>,
     facts: &[FactRecord],
 ) -> Result<BackendVerdict> {
-    run_custom_backend_on_facts_in(env, lb, subject, params, facts, None)
+    run_custom_backend_on_facts_in(env, lb, subject, params, facts, &empty_binder(), None)
 }
 
 pub(crate) fn run_custom_backend_on_facts_in(
@@ -114,11 +115,12 @@ pub(crate) fn run_custom_backend_on_facts_in(
     subject: RuleSubject<'_>,
     params: &BTreeMap<String, serde_json::Value>,
     facts: &[FactRecord],
+    binder: &ResolvedBinder,
     formal_environment: Option<&siv_runner::formal::FormalEnvironment<'_>>,
 ) -> Result<BackendVerdict> {
     let mut store = FactStore::open_in_memory()?;
     store.replace_scope_facts("l2", "0", "world", "h", facts)?;
-    let proj = project_binder_to_sqlite(&mut store, env, &empty_binder())?;
+    let proj = project_binder_to_sqlite(&mut store, env, binder)?;
     if !proj.data_quality_errors.is_empty() {
         return Err(
             siv_runner::RunnerError::DataQuality(proj.format_data_quality_summary()).into(),
@@ -162,7 +164,7 @@ pub(crate) fn run_custom_backend_on_facts_in(
     Ok(verdict)
 }
 
-pub(super) fn empty_binder() -> ResolvedBinder {
+pub(crate) fn empty_binder() -> ResolvedBinder {
     ResolvedBinder {
         name: "l2_direct".to_string(),
         bindings: Vec::new(),

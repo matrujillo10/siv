@@ -575,7 +575,7 @@ fn timeout_chain_positive_worlds_exercise_the_guard_and_are_distinct() {
         assert!(models.len() >= 2, "scope {scope}: {} worlds", models.len());
         let mut seen = std::collections::BTreeSet::new();
         for m in &models {
-            let facts = z3_model_to_facts(&model, scope, m);
+            let facts = z3_model_to_facts(&model, scope, m).records;
             let has_ty = |suffix: &str| {
                 facts.iter().any(
                     |f| matches!(f, FactRecord::Entity { fact_type, .. } if fact_type.ends_with(suffix)),
@@ -617,7 +617,7 @@ fn timeout_chain_negative_worlds_violate_the_rule_and_are_distinct() {
     assert_eq!(models.len(), 6);
     let sigs: std::collections::BTreeSet<String> = models
         .iter()
-        .map(|m| world_signature(&z3_model_to_facts(&model, 3, m)))
+        .map(|m| world_signature(&z3_model_to_facts(&model, 3, m).records))
         .collect();
     assert_eq!(sigs.len(), 6, "negative worlds must be observably distinct");
 }
@@ -1499,7 +1499,7 @@ fn multi_opaque_package_with_expect_fail_scenarios_certifies_without_deadlock() 
 }
 
 #[test]
-fn synth_decodes_deepest_child_subset_regardless_of_alphabetical_order() {
+fn synth_preserves_sibling_memberships_and_their_relations_without_duplicating_slots() {
     use siv_lang::parse_file;
     use siv_solver::SynthesisModel;
     use siv_solver::smt::in_sym;
@@ -1512,6 +1512,7 @@ metamodel M {
   subset ASibling of Node
   subset BParent of Node
   subset BChild of BParent
+  relation ASibling.links(BChild)
 }
 "#;
     let file = parse_file("subsets.siv", src).expect("parse subsets");
@@ -1531,7 +1532,7 @@ metamodel M {
     for ty in ["M.Node", "M.AParent", "M.ZChild"] {
         assignments.insert(in_sym(ty, 0), "true".to_string());
     }
-    let facts = z3_model_to_facts(&model, 1, &SynthesisModel { assignments });
+    let facts = z3_model_to_facts(&model, 1, &SynthesisModel { assignments }).records;
     assert_eq!(facts.len(), 1, "{facts:#?}");
     assert!(
         matches!(&facts[0], FactRecord::Entity { fact_type, .. } if fact_type == "M.ZChild"),
@@ -1543,12 +1544,38 @@ metamodel M {
     for ty in ["M.Node", "M.ASibling", "M.BParent", "M.BChild"] {
         assignments.insert(in_sym(ty, 0), "true".to_string());
     }
-    let facts = z3_model_to_facts(&model, 1, &SynthesisModel { assignments });
-    assert_eq!(facts.len(), 1, "{facts:#?}");
-    assert!(
-        matches!(&facts[0], FactRecord::Entity { fact_type, .. } if fact_type == "M.BChild"),
-        "expected deepest subset M.BChild, got {facts:#?}"
+    // A second slot has just the deeper branch. Membership must not leak
+    // across slots, and the edge requires the shallower type on slot zero.
+    for ty in ["M.Node", "M.BParent", "M.BChild"] {
+        assignments.insert(in_sym(ty, 1), "true".to_string());
+    }
+    assignments.insert(
+        siv_solver::smt::rel_sym("M.ASibling.links", &[0, 1]),
+        "true".into(),
     );
+    let decoded = z3_model_to_facts(&model, 2, &SynthesisModel { assignments });
+    assert_eq!(decoded.records.len(), 3);
+    let mut store = siv_store::FactStore::open_in_memory().unwrap();
+    store
+        .replace_scope_facts("l2", "0", "world", "h", &decoded.records)
+        .unwrap();
+    let projection =
+        siv_runner::project_binder_to_sqlite(&mut store, &model.env, &decoded.binder).unwrap();
+    assert!(projection.data_quality_errors.is_empty());
+    let members: Vec<(String, i64)> = store.connection()
+        .prepare("SELECT canonical_type, count(*) FROM mm_members GROUP BY canonical_type ORDER BY canonical_type")
+        .unwrap().query_map([], |row| Ok((row.get(0)?,row.get(1)?))).unwrap().collect::<Result<_,_>>().unwrap();
+    assert_eq!(
+        members,
+        vec![
+            ("M.ASibling".into(), 1),
+            ("M.BChild".into(), 2),
+            ("M.BParent".into(), 2),
+            ("M.Node".into(), 2)
+        ]
+    );
+    let count: i64 = store.connection().query_row("SELECT count(*) FROM mm_rels WHERE canonical_rel = 'M.ASibling.links' AND from_id != to_id", [], |row| row.get(0)).unwrap();
+    assert_eq!(count, 1);
 }
 
 #[test]
