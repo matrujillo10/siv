@@ -1,0 +1,5 @@
+[temporal]
+against = "HEAD"
+
+[extractors.python-branches]
+targets = ["src"]

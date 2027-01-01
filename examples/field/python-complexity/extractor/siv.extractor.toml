@@ -1,0 +1,17 @@
+[package]
+name = "python-branches"
+version = "0.1.0"
+description = "Compare top-level Python function complexity across two revisions"
+license = "Apache-2.0"
+
+[extractor]
+temporal = true
+dependencies = []
+schema = "schema.siv"
+cache_scope = "per_target"
+file_patterns = ["**/*.py"]
+command = ["python3", "-I", "-B", "extract.py"]
+blind_spots = [
+  "Counts selected Python branch points. Excludes methods, nested definitions, match cases and comprehensions as decisions.",
+  "Pairs by module path and function name. Renames appear as a deletion and an addition."
+]

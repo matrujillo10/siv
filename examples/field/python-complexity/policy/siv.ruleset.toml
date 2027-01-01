@@ -1,0 +1,9 @@
+[package]
+name = "branch-budget"
+version = "0.1.0"
+description = "Permit existing complexity without permitting new regressions"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = ["rules.siv"]

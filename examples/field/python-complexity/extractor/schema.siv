@@ -1,0 +1,3 @@
+metamodel Python {
+  entity Function { complexity: Int }
+}

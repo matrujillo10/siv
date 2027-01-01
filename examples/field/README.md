@@ -9,6 +9,7 @@ are examples maintained here. They make no claim that upstream runs SIV.
 | [Express · JavaScript](javascript/README.md) | 31 literal runtime loads checked against 27 production declarations | Load a dependency present only in devDependencies |
 | [Starlette · Python](python/README.md) | 12 middleware wrappers selected across 13 files | Swap the receiver and sender parameters |
 | [Starlette and Flask · temporal Python](python-api/README.md) | Public module signatures across two Git snapshots | Stage a required keyword argument while the local fix is still unstaged |
+| [Python · complexity](python-complexity/README.md) | Starlette’s route compiler scores 15 against a limit of 10 | Raise an accepted score above its recorded ceiling or undo a previous improvement |
 
 ## Try one
 
@@ -29,6 +30,6 @@ after an edit. A successful driver run means SIV also caught the planted fault.
 The JavaScript driver installs the locked parser with npm scripts disabled.
 
 Use the policy that matches your dependency structure. The middleware and Go
-examples read one file at a time. The API example pairs two versions of a
-whole target and checks both the index and working tree. The JavaScript example uses one target
+examples read one file at a time. The API and complexity examples pair two versions of a
+whole target and check both the index and working tree. The JavaScript example uses one target
 because a manifest edit can change the verdict for untouched source files.

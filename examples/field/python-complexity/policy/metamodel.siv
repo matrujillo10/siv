@@ -1,0 +1,3 @@
+metamodel Code {
+  entity Function { complexity: Int }
+}

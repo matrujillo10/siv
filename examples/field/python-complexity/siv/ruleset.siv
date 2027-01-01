@@ -1,0 +1,4 @@
+ruleset budget {
+  use code.limit
+  use code.progress
+}
