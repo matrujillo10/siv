@@ -1,5 +1,6 @@
+pub(crate) mod text;
 use crate::error::{Result, SolverError};
-use crate::merger::{MergedModel, MergedRule, bound_class_shared_fields, collect_formula_strings};
+use crate::merger::{MergedModel, MergedRule, bound_class_shared_fields, collect_formula_text};
 use siv_ir::ast::{AggKind, ArithOp, Literal, PrimType, ScenarioDecl, ScenarioItem};
 use siv_ir::ir::{CoreCmpOp, CoreFormula, CoreTerm};
 use siv_ir::ir::{CoreLit, TemporalCheck, previous_base, previous_type};
@@ -69,6 +70,8 @@ impl StringPool {
     /// Decodes a solver code back into a string. Literal codes return the literal; every other
     /// code returns a synthetic string that is unique per code (distinct codes never decode to the
     /// same string, equal codes always decode to the same string) and never equals a literal.
+    /// When reading a model use [`SmtEncoder::decode_string`] instead, so that
+    /// fresh IDs also satisfy the model's text predicates, including through aliases.
     pub fn decode(&self, code: i64) -> String {
         if let Some((lit, _)) = self.ids.iter().find(|(_, id)| **id == code) {
             return lit.clone();
@@ -87,6 +90,7 @@ pub struct SmtEncoder<'a> {
     pub scope: usize,
     /// String literal pool and non-literal string domain (see [`StringPool`]).
     pub strings: StringPool,
+    text: text::TextDomain,
     /// Map SMT `:named` symbol -> human-readable origin label (for unsat core reporting).
     pub named_labels: BTreeMap<String, String>,
     /// Declared reachability closure tables `(via_rel, avoiding_opt) -> prefix`.
@@ -101,32 +105,40 @@ pub struct SmtEncoder<'a> {
 impl<'a> SmtEncoder<'a> {
     pub fn new(model: &'a MergedModel, scope: usize) -> Self {
         let mut strings = Vec::new();
+        let mut text = text::TextDomain::default();
         for r in &model.rules {
-            collect_formula_strings(&r.formula, &mut strings);
+            collect_formula_text(&r.formula, &mut strings, &mut text);
             if let Some(w) = &r.when_guard {
-                collect_formula_strings(w, &mut strings);
+                collect_formula_text(w, &mut strings, &mut text);
             }
         }
-        let string_field_count = model
+        // At most this many distinct fresh values can occur in text-tested
+        // fields. Reserve the first IDs for them by renaming fresh values.
+        // Untested fields can still equal any of these or use the full pool.
+        let sides = if model.has_temporal_rules() { 2 } else { 1 };
+        let mut fields_per_slot = 0;
+        for (name, field) in model
             .env
             .metamodels
             .values()
-            .flat_map(|mm| mm.entities.values())
-            .flat_map(|ent| ent.fields.values())
-            .filter(|finfo| finfo.ty == Ty::Prim(PrimType::String))
-            .count();
-        let strings = StringPool::from_literals(strings).with_string_field_count(
-            if model.has_temporal_rules() {
-                string_field_count.saturating_mul(2)
-            } else {
-                string_field_count
-            },
-        );
+            .flat_map(|m| m.entities.values())
+            .flat_map(|e| &e.fields)
+        {
+            if field.ty == Ty::Prim(PrimType::String) {
+                fields_per_slot += sides;
+                if text.fields.contains(name) {
+                    text.slots += sides;
+                }
+            }
+        }
+        text.slots = text.slots.saturating_mul(scope);
+        let strings = StringPool::from_literals(strings).with_string_field_count(fields_per_slot);
 
         Self {
             model,
             scope,
             strings,
+            text,
             named_labels: BTreeMap::new(),
             reach_tables: BTreeMap::new(),
             reach_decls: Vec::new(),
@@ -218,7 +230,7 @@ impl<'a> SmtEncoder<'a> {
 
         // 3. Attributes for every root entity (plus presence flags for optional fields).
         //    String attributes range over `[0, domain_size(scope))` (see `StringPool`).
-        let string_domain = self.strings.domain_size(self.scope);
+        self.text.declare(&self.strings, &mut out)?;
         for mm in self.model.env.metamodels.values() {
             for ent in mm.entities.values() {
                 let previous = temporal.then(|| previous_type(&ent.canonical));
@@ -249,6 +261,7 @@ impl<'a> SmtEncoder<'a> {
                                     out.push_str(&format!("(declare-const {sym} Bool)\n"));
                                 }
                                 Ty::Prim(PrimType::String) => {
+                                    let string_domain = self.string_domain(fname);
                                     out.push_str(&format!("(declare-const {sym} Int)\n"));
                                     out.push_str(&format!(
                                         "(assert (and (>= {sym} 0) (< {sym} {string_domain})))\n"
@@ -797,6 +810,9 @@ impl<'a> SmtEncoder<'a> {
                     CoreCmpOp::Le => format!("(<= {sl} {sr})"),
                     CoreCmpOp::Gt => format!("(> {sl} {sr})"),
                     CoreCmpOp::Ge => format!("(>= {sl} {sr})"),
+                    CoreCmpOp::StartsWith | CoreCmpOp::EndsWith | CoreCmpOp::Contains => {
+                        self.text.test(*op, left, right, &sl)?
+                    }
                 };
                 if opt_guards.is_empty() {
                     Ok(expr)

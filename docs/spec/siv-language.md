@@ -217,6 +217,16 @@ When migrating `forall c: Container where (has(c.port) implies c.port > 0)`, the
 
 For governed projects, the same verifier must load the base and candidate. First commit the explicit guards under the earlier binary and compare rule identities, evaluated subjects and findings on both present and absent examples. The base must contain those guards before upgrading the verifier. Introduce scalar predicate parameters only after upgrading. This sequence lets both versions accept the intermediate revision.
 
+### Text predicates
+
+`starts_with(value, pattern)`, `ends_with(value, pattern)` and `contains(value, pattern)` take two positional `String` arguments and return `Bool`. These names are reserved for built-in predicates. Tests are case-sensitive and use the exact sequence of Unicode characters. There is no normalization, wildcard expansion or regular expression syntax. An empty pattern matches every present string, including the empty string.
+
+For example, `when starts_with(c.name, "siv-extract-")` selects crates by their naming convention. For an optional attribute, `when has(r.path) and contains(r.path, "/public/")` skips missing paths. Use `assert has(r.path) and ends_with(r.path, ".json")` to require a path and its suffix.
+
+The pattern must reduce to a literal after rule parameters are resolved and predicates are inlined. Comparing two runtime fields with `contains(a.path, b.name)` is a type error. In raw binder filters use a field and a literal, as in `bind py.Class where ends_with(name, "Middleware") as Web.Wrapper`. A missing field makes the text test false. The producer must declare a `String` field. Enum labels have their own type.
+
+The solver checks these predicates in the same bounded analysis as string equality. See [the string encoding](../adr/003-l0-l1-solver.md) for how it constructs examples.
+
 ### Graphs (`acyclic`, `reaches`), Predicates, Aggregates & Opaque Rules
 ```text
 rule arch.no_import_cycles on CodeGraph {
@@ -381,6 +391,7 @@ When **any active rule in the composition** is temporal, migrate every standalon
 
 Every `.siv` formula lowers deterministically to a minimal decidable core over finite domains:
 - **Types:** `Bool`, `Int`, `String`, `Enum`, `Entity`, `Subset ⊆ Entity` (no `Float`, no regex in L0/L1).
+- **Fixed text tests:** `starts_with`, `ends_with`, `contains` with a literal pattern.
 - **Atoms:** `attr(var, field)`, `rel(name, receiver, args...)`, `reaches(from, to, via_rel, avoiding_subset?)`.
 - **Linear Integer Arithmetic & Aggregates:** `+`, `-`, `const * expr`, `==`, `!=`, `<`, `<=`, `>`, `>=`, and finite `count`, `sum`, `min`, `max` (nonlinear products are rejected). `Int` is a mathematical integer for static analysis and an exact `i64` at run time; see "Integer semantics" in §4.8.
 - **Logic:** `not`, `and`, `or`, `implies`, finite `forall(var: Type, Formula)`, finite `exists(var: Type, Formula)`.
@@ -588,10 +599,11 @@ literal         = STRING | INT | "true" | "false" | qual_ident ;
 16. **Binder and exception `where` filters (`v1`):** the condition of `bind ... where`, `override ... exclude where` and `except ... for <type> where` is matched against the *raw attributes of one extractor entity* by a dedicated evaluator (`siv_runner::eval_attr_filter`), so it is a strict sublanguage of rule formulas. There is no other entity to quantify over and no relation to follow. A filter may contain exactly:
     - the boolean connectives `and`, `or`, `not`, and the literals `true` / `false`;
     - `has(x.f)` (the field is present and not `null`; the variable name `x` is ignored, attributes are the entity's own);
+    - `starts_with(f, "pre")`, `ends_with(f, "post")` and `contains(f, "part")` on a raw String field, bare or qualified, with a literal pattern,
     - comparison chains with `==`, `!=`, `<`, `<=`, `>`, `>=` (`1 < n < 10` means `1 < n and n < 10`), and membership `a in [v1, v2, ...]` with a **non-empty** literal list (the same rule as in rules; `in []` is rejected, and `in [..]` must end its chain);
     - as comparison operands: attribute names (bare `f` or qualified `x.f`), `String` / `Int` / `Bool` literals, enum references (`Status.Active`, `M.Status.Active`), `+` / `-` and integer scaling `k * e` with a literal coefficient over `Int` operands, and any boolean expression above, so `has(x.f) == false` and `(a > 1) == (b > 1)` behave as they do in rules (`==` / `!=` only; a boolean cannot be an operand of ordering, `+`, `-` or scaling). In a raw binder filter, comparing a known optional `Bool` field directly against a compound boolean formula via `==` / `!=` is a type error (compare against a `Bool` literal). For required `Bool` attributes or untyped `eval_attr_filter` calls with a boolean formula on either side of `==` / `!=`, an absent `Bool` attribute counts as `false`.
 
-    Everything else is a **type error** naming the construct: `forall` / `exists`, `count`, `sum` / `min` / `max`, `acyclic`, relation atoms (`x.link(y)`), `reaches`, predicate calls, `implies`, a bare attribute used as a condition (write `f == true`), and a list literal anywhere but the right-hand side of `in`. In raw binder filters, an attribute comparison such as `timeout_ms > 0` evaluates to `false` when the attribute is absent. Declarative rules require an explicit presence guard for optional reads (item 8). The filter evaluator rejects unsupported expressions before evaluation so that `not <unsupported expression>` cannot accidentally match every entity.
+    Everything else is a **type error** naming the construct: `forall` / `exists`, `count`, `sum` / `min` / `max`, `acyclic`, relation atoms (`x.link(y)`), `reaches`, user-defined predicate calls, `implies`, a bare attribute used as a condition (write `f == true`), and a list literal anywhere but the right-hand side of `in`. In raw binder filters, an attribute comparison such as `timeout_ms > 0` evaluates to `false` when the attribute is absent. Declarative rules require an explicit presence guard for optional reads (item 8). The filter evaluator rejects unsupported expressions before evaluation so that `not <unsupported expression>` cannot accidentally match every entity.
 
     *Enum-typed attributes have one canonical spelling.* Facts may spell an enum value `Active`, `Status.Active` or `M.Status.Active`; all denote the same variant, and any other spelling (unknown variant, a qualifier naming another enum) is a data-quality error as for any mistyped attribute. Projection rewrites enum-typed attributes to the bare variant, so `t.e == t.e2` holds for `e = "Active"`, `e2 = "Status.Active"`. It does so in two separate steps, which know different types:
     - *Classification.* While a binding's `where` / `exclude where` filter is evaluated, a field is enum-typed according to the entity's own type and that binding's targets only. Types given by other entity bindings are not visible to the filter, and classification is not repeated once they are known. The rewritten value is used for that filter alone.

@@ -113,7 +113,7 @@ pub(super) fn synthesize_worlds(
                 models
                     .iter()
                     .map(|m| z3_model_to_facts(single_model, scope, m))
-                    .collect(),
+                    .collect::<siv_solver::Result<Vec<_>>>()?,
             ));
         }
         let mut picked = 0usize;

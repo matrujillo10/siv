@@ -17,7 +17,7 @@ use decls::{
     check_predicate_decl, check_rule, check_ruleset, check_scenario, check_unused_predicate,
 };
 pub(crate) use expr::resolve_exception_guard;
-pub use filter::filter_shape_errors;
+pub use filter::{filter_shape_errors, text_filter};
 use names::declare_once;
 use siv_ir::Span;
 use siv_ir::ast::*;

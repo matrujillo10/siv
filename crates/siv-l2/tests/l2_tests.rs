@@ -546,7 +546,7 @@ fn timeout_chain_positive_worlds_exercise_the_guard_and_are_distinct() {
         assert!(models.len() >= 2, "scope {scope}: {} worlds", models.len());
         let mut seen = std::collections::BTreeSet::new();
         for m in &models {
-            let facts = z3_model_to_facts(&model, scope, m).records;
+            let facts = z3_model_to_facts(&model, scope, m).unwrap().records;
             let has_ty = |suffix: &str| {
                 facts.iter().any(
                     |f| matches!(f, FactRecord::Entity { fact_type, .. } if fact_type.ends_with(suffix)),
@@ -588,7 +588,7 @@ fn timeout_chain_negative_worlds_violate_the_rule_and_are_distinct() {
     assert_eq!(models.len(), 6);
     let sigs: std::collections::BTreeSet<String> = models
         .iter()
-        .map(|m| world_signature(&z3_model_to_facts(&model, 3, m).records))
+        .map(|m| world_signature(&z3_model_to_facts(&model, 3, m).unwrap().records))
         .collect();
     assert_eq!(sigs.len(), 6, "negative worlds must be observably distinct");
 }
@@ -1526,7 +1526,9 @@ metamodel M {
     for ty in ["M.Node", "M.AParent", "M.ZChild"] {
         assignments.insert(in_sym(ty, 0), "true".to_string());
     }
-    let facts = z3_model_to_facts(&model, 1, &SynthesisModel { assignments }).records;
+    let facts = z3_model_to_facts(&model, 1, &SynthesisModel { assignments })
+        .unwrap()
+        .records;
     assert_eq!(facts.len(), 1, "{facts:#?}");
     assert!(
         matches!(&facts[0], FactRecord::Entity { fact_type, .. } if fact_type == "M.ZChild"),
@@ -1547,7 +1549,7 @@ metamodel M {
         siv_solver::smt::rel_sym("M.ASibling.links", &[0, 1]),
         "true".into(),
     );
-    let decoded = z3_model_to_facts(&model, 2, &SynthesisModel { assignments });
+    let decoded = z3_model_to_facts(&model, 2, &SynthesisModel { assignments }).unwrap();
     assert_eq!(decoded.records.len(), 3);
     let mut store = siv_store::FactStore::open_in_memory().unwrap();
     store
@@ -2176,4 +2178,32 @@ fn governance_replays_surviving_rules_after_removing_a_named_rule() {
         "{error}"
     );
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn incomplete_synthesized_text_must_not_fall_back_to_a_placeholder() {
+    use siv_solver::SynthesisModel;
+    use siv_solver::smt::{attr_sym, in_sym};
+    let file = siv_lang::parse_file(
+        "value.siv",
+        r#"
+      metamodel M { entity Item { name: String } }
+      rule m.name on M {
+        summary "Required suffix" docs "d.md"
+        invariant { for x: Item assert ends_with(x.name, "_test") }
+      }
+    "#,
+    )
+    .unwrap();
+    let env = siv_lang::typecheck_files(std::slice::from_ref(&file)).unwrap();
+    let model = merge_l0_package(&env, &[file]).unwrap();
+    for raw in [None, Some("invalid"), Some("-1"), Some("1"), Some("2")] {
+        let mut assignments = BTreeMap::from([(in_sym("M.Item", 0), "true".to_string())]);
+        if let Some(code) = raw {
+            assignments.insert(attr_sym("M.Item", "name", 0), code.to_owned());
+        }
+        // 0 is the pinned literal. ID 1 requires a signature, and ID 2 is outside the domain.
+        let err = z3_model_to_facts(&model, 1, &SynthesisModel { assignments }).unwrap_err();
+        assert!(matches!(err, siv_solver::SolverError::Encoding(_)), "{err}");
+    }
 }

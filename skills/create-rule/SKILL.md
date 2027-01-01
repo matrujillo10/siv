@@ -77,6 +77,10 @@ parameters, relations, subsets and graph predicates.
   For an optional attribute, choose `when has(r.method)` to limit the
   population or `assert has(r.method) and read(r.method)` to require the
   field. Include an absent-field case that distinguishes those policies.
+- **Text** — Use `starts_with`, `ends_with` or `contains` for a literal or
+  resolved rule parameter. For example, `when starts_with(c.name, "sdk-")`
+  limits the rule to one family of crates. Test a near miss and a real
+  member. Matching is case-sensitive. Patterns have no wildcards.
 - **Quantifier scope** — Group each compound body, as in
   `exists t: Test where (t.enabled and t.passes)`. To combine the
   result with a separate condition, use

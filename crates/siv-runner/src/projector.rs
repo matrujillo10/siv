@@ -1064,6 +1064,7 @@ fn is_bool_formula(expr: &Expr) -> bool {
             | ExprKind::And(..)
             | ExprKind::Not(_)
             | ExprKind::Has { .. }
+            | ExprKind::Call { .. }
             | ExprKind::CmpChain { .. }
     )
 }
@@ -1088,6 +1089,13 @@ fn eval_filter(
         }
         ExprKind::Not(a) => !eval_filter(env, a, attrs)?,
         ExprKind::Literal(Literal::Bool(b)) => *b,
+        ExprKind::Call { .. } => {
+            let (op, field, pattern) = siv_lang::text_filter(expr).expect("validated text filter");
+            attrs
+                .get(field)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|value| op.matches_text(value, pattern))
+        }
         ExprKind::Has { field, .. } => attrs.get(field).is_some_and(|v| !v.is_null()),
         ExprKind::CmpChain { first, rest } => {
             // A comparison chain is a conjunction of adjacent links.
@@ -1264,6 +1272,7 @@ fn eval_attr_val(
         | ExprKind::And(..)
         | ExprKind::Not(_)
         | ExprKind::Has { .. }
+        | ExprKind::Call { .. }
         | ExprKind::CmpChain { .. } => Some(AttrVal::Bool(eval_filter(env, expr, attrs)?)),
         other => unreachable!(
             "binder filter operand {other:?} passed validation but has no evaluator; \
