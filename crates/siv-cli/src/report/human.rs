@@ -112,9 +112,11 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
         );
     }
     for rule in rules.into_iter().take(10) {
-        let subjects = rule
-            .subjects
-            .map_or_else(|| "n/a".into(), |n| n.to_string());
+        let subjects = match (rule.subjects, rule.coverage_kind) {
+            (Some(n), _) => n.to_string(),
+            (None, CoverageKind::Global) => "n/a".into(),
+            (None, _) => "unknown".into(),
+        };
         let _ = writeln!(
             out,
             "  {}  {}  subjects={} findings={}",
