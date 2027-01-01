@@ -59,7 +59,7 @@ rule multi_tenant.require_column(column_name: String = "tenant_id") on DataModel
 
   invariant {
     for table: TenantScoped
-    assert exists col: Column where table.has(col) and col.name == column_name
+    assert exists col: Column where (table.has(col) and col.name == column_name)
   }
 }
 
@@ -503,7 +503,7 @@ rule r(col: String = "tenant_id") on M {
   docs "d.md"
   invariant {
     for t: Table
-    assert exists col: Column where t.has(col) and col.name == "tenant_id"
+    assert exists col: Column where (t.has(col) and col.name == "tenant_id")
   }
 }
 "#;

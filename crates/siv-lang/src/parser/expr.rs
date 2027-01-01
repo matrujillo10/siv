@@ -62,12 +62,12 @@ impl Parser {
             });
         }
         if self.at_kw("exists") || self.at_kw("forall") {
-            return self.parse_quant_expr();
+            return self.parse_quant_expr(false);
         }
         self.parse_cmp_expr()
     }
 
-    fn parse_quant_expr(&mut self) -> Result<Expr> {
+    fn parse_quant_expr(&mut self, grouped: bool) -> Result<Expr> {
         let start = self.peek().span.clone();
         let kind = if self.eat_kw("exists") {
             // Keep `exists` contextual: an existing predicate named exists
@@ -90,7 +90,21 @@ impl Parser {
             vars.push(self.parse_var_decl()?);
         }
         self.expect_kw("where")?;
-        let body = self.parse_expr()?;
+        // Bare quantifiers require an explicit boundary before a binary connective.
+        // A grouped quantifier already has a closing delimiter for the whole body.
+        let body = if grouped {
+            self.parse_expr()?
+        } else {
+            let body = self.parse_not_expr()?;
+            if let TokenKind::Ident(op) = &self.peek().kind
+                && matches!(op.as_str(), "and" | "or" | "implies")
+            {
+                return Err(self.error_here(format!(
+                    "ambiguous scope of '{kind}' at '{op}'. Write '{kind} x: T where (P {op} Q)' for a compound body or '({kind} x: T where P) {op} Q' to combine the result"
+                )));
+            }
+            body
+        };
         let span = start.merge(&body.span);
         Ok(Expr {
             kind: ExprKind::Quant {
@@ -221,7 +235,15 @@ impl Parser {
 
     fn parse_paren_expr(&mut self) -> Result<Expr> {
         let start = self.advance().span;
-        let inner = self.parse_expr()?;
+        // Only parentheses directly enclosing the quantifier count. Parentheses
+        // in a call, or around a larger expression, do not delimit its scope.
+        let inner = if self.at_kw("forall")
+            || (self.at_kw("exists") && !matches!(self.peek_at(1).kind, TokenKind::LParen))
+        {
+            self.parse_quant_expr(true)?
+        } else {
+            self.parse_expr()?
+        };
         let end = self.expect(&TokenKind::RParen, "')'")?;
         Ok(Expr {
             kind: inner.kind,

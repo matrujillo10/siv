@@ -21,7 +21,7 @@ rule m.forbid_with_when on M {
   invariant {
     for op: Op
     when op.kind == Kind.Write
-    forbid exists r: Row where op.touches(r) and r.id < 0
+    forbid exists r: Row where (op.touches(r) and r.id < 0)
   }
 }
 

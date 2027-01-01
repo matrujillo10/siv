@@ -47,7 +47,7 @@ rule multi_tenant.require_column(column_name: String = "tenant_id") on DataModel
 
   invariant {
     for table: TenantScoped
-    assert exists col: Column where table.has(col) and col.name == column_name
+    assert exists col: Column where (table.has(col) and col.name == column_name)
   }
 }
 
@@ -133,10 +133,23 @@ rule data.physical_delete_requires_archive on DataModel {
 
   invariant {
     assert forall t: Table
-      where t.delete_policy == DeletePolicy.Physical implies t.schema == "archive"
+      where (t.delete_policy == DeletePolicy.Physical implies t.schema == "archive")
   }
 }
 ```
+
+### Quantifier scope
+
+Use parentheses to say which tests belong to a witness. Suppose a rule allows an empty team to have no reviewer.
+
+| Expression | Result when the team is empty and there are no reviewers |
+| --- | --- |
+| `exists r: Reviewer where (r.available or team.empty)` | False. There is no reviewer to witness the condition. |
+| `(exists r: Reviewer where r.available) or team.empty` | True. The team can satisfy the second test independently. |
+
+A bare `exists` or `forall` with a `where` body followed by `and`, `or` or `implies` is a parse error. Group the compound body or the whole quantifier. For example, `(exists r: Reviewer where r.available or team.empty)` also expresses the first reading above. Delimit each nested quantifier independently. Parentheses around a surrounding call or a negation leave the inner scope unresolved. A simple tail quantifier such as `team.empty or exists r: Reviewer where r.available` and the shorthand `exists(Reviewer)` need no extra grouping.
+
+For migration, wrap the entire former `where` body to preserve the previous meaning. Check the rule with both an empty domain and a witness that satisfies just one test. Governed projects can land this grouping change with the previous toolchain before upgrading the verifier that reads both snapshots.
 
 ### Graphs (`acyclic`, `reaches`), Predicates, Aggregates & Opaque Rules
 ```text
@@ -274,7 +287,7 @@ Every `.siv` formula lowers deterministically to a minimal decidable core over f
 | `for x: A forbid Q` | `forall(x: A, not(Q))` |
 | `exists(T)` | `exists(witness: T, true)` with a fresh variable |
 | `P implies Q` | `implies(P, Q)` |
-| `forall x: A where P implies Q` | `forall(x: A, implies(P, Q))` (the `where` clause *is* the body, not a filter) |
+| `forall x: A where (P implies Q)` | `forall(x: A, implies(P, Q))` (the `where` clause *is* the body, not a filter) |
 | `a.rel(b, c)` | `rel("rel", a, b, c)` |
 | `acyclic(rel)` | `forall(x, not(reaches(x, x, via: rel)))` |
 | `predicate p(x: T) = E` | Compile-time inlining at each call, resolved in the *caller's* scope (recursion forbidden; see Semantics rule 14) |
@@ -343,7 +356,10 @@ or_expr         = and_expr { "or" and_expr } ;
 and_expr        = not_expr { "and" not_expr } ;
 not_expr        = "not" not_expr | quant_expr | cmp_expr ;
 quant_expr      = "exists" "(" qual_ident ")"
-                | ( "exists" | "forall" ) var_decl { "," var_decl } "where" expr ;
+                | quant_prefix not_expr ;
+quant_prefix    = ( "exists" | "forall" ) var_decl { "," var_decl } "where" ;
+(* A bare quant_prefix not_expr must not be immediately followed by "and", "or" or "implies".
+   In a direct parenthesized quantifier the body instead extends to the closing parenthesis. *)
 cmp_expr        = arith_expr { cmp_op arith_expr } ;          (* supports chaining: a < b < c *)
 cmp_op          = "==" | "!=" | "<" | "<=" | ">" | ">=" | "in" ;
 arith_expr      = term { ( "+" | "-" ) term } ;
@@ -357,6 +373,7 @@ primary         = acyclic_expr
                 | call_expr
                 | list_literal
                 | literal
+                | "(" quant_prefix expr ")"
                 | "(" expr ")" ;
 
 acyclic_expr    = "acyclic" "(" qual_ident ")" ;
@@ -437,7 +454,7 @@ literal         = STRING | INT | "true" | "false" | qual_ident ;
    - **Presets.** `import preset "<name>[@<req>]"` is unaffected. A preset's binder may import other presets but not local files (`PresetLocalImport`): presets are distributed packages and must not read project files.
    - **Diamond imports.** Each binder *unit* is flattened exactly once: a unit is a whole `.siv` file (all of its `binder` declarations) or a whole preset, identified by canonical path / preset name. A unit reachable through several import paths (`A -> B -> D`, `A -> C -> D`, or the same preset imported twice) contributes its bindings once and does not conflict with itself. A unit that (transitively) imports itself is an `ImportCycle` error showing the project-relative chain.
 10. **Relation arity (`v1`):** Only binary relations (`relation Recv.name(Target)`, arity 1) are accepted; 0-ary and n-ary relations are rejected at type-check time.
-11. **`implies` (`v1`):** `A implies B` is a first-class boolean operator; both operands must be `Bool`. It has the lowest precedence of the boolean operators and is right-associative (`a implies b implies c` is `a implies (b implies c)`; `a or b implies c` is `(a or b) implies c`). It lowers to the core `implies`, so it is evaluated identically by the SMT and SQL back-ends. In `forall x: T where cond implies prop` the `where` clause is the quantifier **body**, not a filter on the domain; write `cond implies prop` to restrict a property to the entities satisfying `cond` (writing `forall x: T where cond and prop` instead asserts `cond` for every entity). `implies` is a contextual keyword, like `and`, `or`, and `not`: the lexer treats it as an identifier and the parser recognizes it between operands.
+11. **`implies` (`v1`):** `A implies B` is a first-class boolean operator; both operands must be `Bool`. It has the lowest precedence of the boolean operators and is right-associative (`a implies b implies c` is `a implies (b implies c)`; `a or b implies c` is `(a or b) implies c`). It lowers to the core `implies`, so it is evaluated identically by the SMT and SQL back-ends. In `forall x: T where (cond implies prop)` the `where` clause is the quantifier **body**, not a filter on the domain; write `cond implies prop` to restrict a property to the entities satisfying `cond` (writing `forall x: T where (cond and prop)` instead asserts `cond` for every entity). `implies` is a contextual keyword, like `and`, `or`, and `not`: the lexer treats it as an identifier and the parser recognizes it between operands.
 12. **Unique declarations (`v1`):** a repeated name is a type error reported at the later declaration, which also names the location of the first. Names are unique per kind: metamodels, predicates, rules (rules and opaque rules share one namespace), rulesets, binders, `exceptions` blocks, and scenarios, across all checked files. Inside a metamodel, enums, entities, and subsets share one type namespace (so `entity T` after `subset T`, or an enum and an entity with the same name, are errors), relations are unique per receiver and name, entity fields are unique per entity, and enum variants are unique per enum. Rule and predicate parameters, a rule's parameters together with its `for` variables, the variables bound by one `exists`/`forall`, `use` items in one ruleset, and the fields set on one scenario instance may not repeat. Re-binding a name in a *nested* quantifier remains legal. Note that the parser itself accepts multiple declarations per `.siv` file (for example, several `rule` declarations in a ruleset file or several `binder` blocks with distinct names in an imported local sub-binder file, see item 11), while the package loader (`siv-pkg`) additionally enforces single-block cardinality on project and preset entry files (`siv/ruleset.siv`, `siv/binder.siv`, `siv/exceptions.siv`, and `preset.siv`) so no entry block can be silently ignored.
 13. **Variables and field types in diagnostics (`v1`):** referring to a name that is neither a variable in scope nor an enum (`m.x` with no `m`) reports `unknown variable 'm'`, with a did-you-mean when an in-scope variable is a close spelling. Entity fields hold `String`, `Int`, `Bool`, or an enum; a field whose type is an entity or subset is rejected with a hint to declare a `relation` instead.
 14. **One name-resolution pass (`v1`):** the typechecker resolves every name once, and lowering only consumes the result; there is no second resolution and no fallback, so a name the typechecker did not resolve is an internal error, never a silently different formula. Resolution produces canonical names: variables are identified by binding site, entity/subset/relation names by their canonical `Metamodel.Name`, and enum literals by `(canonical enum, variant)`. Consequences specified here:

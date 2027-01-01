@@ -89,14 +89,63 @@ fn implies_is_right_associative_and_parentheses_override() {
 }
 
 #[test]
+fn quantifier_scope_errors_point_at_the_connective_and_show_both_readings() {
+    for kind in ["exists", "forall"] {
+        for op in ["and", "or", "implies"] {
+            let src = format!("predicate test() = not {kind} a: T, b: U where a.f(b)\n  {op} true");
+            let LangError::Parse { span, message } = parse_file("q.siv", &src).unwrap_err() else {
+                panic!("expected a parse error for {src}");
+            };
+            assert_eq!((span.line, span.col), (2, 3));
+            assert_has(
+                &message,
+                &[
+                    "ambiguous scope",
+                    &format!("{kind} x: T where (P {op} Q)"),
+                    &format!("({kind} x: T where P) {op} Q"),
+                ],
+            );
+            let inside = body_key(&format!("{kind} x: T where (a {op} b)"));
+            assert_eq!(inside, body_key(&format!("({kind} x: T where a {op} b)")));
+            assert_ne!(inside, body_key(&format!("({kind} x: T where a) {op} b")));
+        }
+    }
+}
+
+#[test]
+fn outer_delimiters_do_not_resolve_the_scope_of_a_nested_quantifier() {
+    for expr in [
+        "(not exists x: T where a and b)",
+        "(a or forall x: T where b implies c)",
+        "(exists x: T where a and exists y: T where b or c)",
+        "forall x: T where (a or b) implies c",
+        "p(exists x: T where a and b)",
+        "count(y: T where exists x: T where a and b) > 0",
+    ] {
+        let src = format!("predicate test() = {expr}");
+        let err = parse_file("q.siv", &src).unwrap_err();
+        assert_has(&err.to_string(), &["ambiguous scope"]);
+    }
+    // The short form and a tail quantifier have unambiguous boundaries.
+    for expr in [
+        "(exists(T) and a)",
+        "a and not exists x: T where b",
+        "exists x: T where (a and exists y: T where (b or c))",
+        "count(y: T where (exists x: T where a) and b) > 0",
+    ] {
+        body_key(expr);
+    }
+}
+
+#[test]
 fn implies_in_quantifier_body_binds_loosest_so_where_is_the_body() {
-    // `forall x: T where cond implies prop`: the whole `cond implies prop` is the body.
+    // `forall x: T where (cond implies prop)`: the whole `cond implies prop` is the body.
     let src = r#"
 metamodel M { entity T { x: Int  y: Int } }
 rule r on M {
   summary "s"
   docs "d"
-  invariant { assert forall t: T where t.x > 0 implies t.y > 0 }
+  invariant { assert forall t: T where (t.x > 0 implies t.y > 0) }
 }
 "#;
     let file = parse_file("q.siv", src).unwrap();
@@ -149,7 +198,7 @@ rule direct on M {
 rule nested on M {
   summary "s"
   docs "d"
-  invariant { assert forall t: T where t.x > 0 implies t.y > 0 }
+  invariant { assert forall t: T where (t.x > 0 implies t.y > 0) }
 }
 rule chained on M {
   summary "s"
@@ -204,7 +253,7 @@ rule chained on M {
 fn predicate_recursion_through_implies_is_still_detected() {
     let src = r#"
 metamodel M { entity N { name: String } relation N.next(N) }
-predicate p(x: N) = exists y: N where x.next(y) implies p(y)
+predicate p(x: N) = exists y: N where (x.next(y) implies p(y))
 "#;
     assert_has(&type_error(src), &["recursive predicate 'p'"]);
 }
@@ -945,7 +994,7 @@ rule data.physical_delete_requires_archive on DataModel {
 
   invariant {
     assert forall t: Table
-      where t.delete_policy == DeletePolicy.Physical implies t.schema == "archive"
+      where (t.delete_policy == DeletePolicy.Physical implies t.schema == "archive")
   }
 }
 "#;

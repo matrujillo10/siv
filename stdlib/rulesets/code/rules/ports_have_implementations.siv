@@ -6,7 +6,7 @@ rule arch.ports_have_implementations(ports: String) on CodeGraph {
     for port: Type
     when port.kind == "interface"
          and exists m: Module, ns: Namespace
-             where m.defines_type(port) and ns.contains(m) and ns.name == ports
+             where (m.defines_type(port) and ns.contains(m) and ns.name == ports)
     assert exists impl: Type where impl.implements(port)
   }
 }

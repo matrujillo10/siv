@@ -130,7 +130,7 @@ rule infra.team_label on Infra {
   docs \"./x.md\"
   invariant {
     for w: Workload
-    assert exists l: Lbl where w.has_label(l) and l.key == \"team\"
+    assert exists l: Lbl where (w.has_label(l) and l.key == \"team\")
   }
 }
 ";

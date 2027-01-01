@@ -52,6 +52,11 @@ parameters, relations, subsets and graph predicates.
   population. Use `exists t: Test where ...` when the witness must satisfy
   a condition. For a configurable ratio, put the `Int` parameter on the
   left of `*`, as in `count(t: Test) <= limit * count(j: Job)`.
+- **Quantifier scope** — Group each compound body, as in
+  `exists t: Test where (t.enabled and t.passes)`. To combine the
+  result with a separate condition, use
+  `(exists t: Test where t.passes) or job.optional`.
+  Test an empty domain and a witness satisfying only one condition.
 - **Prohibition** — If every matching tuple violates policy, declare a
   `prohibition rule`. End the invariant after the selection. For example,
   `invariant { for d: Dependency when not d.same_module }` rejects cross-module

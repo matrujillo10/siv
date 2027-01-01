@@ -1375,7 +1375,7 @@ fn rule_counts_describe_the_domain_independently_of_file_selection() {
         ),
         (
             "rule",
-            r#"assert exists n: CallNode where exists m: CallNode where n.kind == "tx_scope" and m.kind == "external_io""#,
+            r#"assert exists n: CallNode where exists m: CallNode where (n.kind == "tx_scope" and m.kind == "external_io")"#,
             "witness_tuples",
             Some(2),
             "2 witness tuples",

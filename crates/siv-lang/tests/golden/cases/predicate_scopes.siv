@@ -10,7 +10,7 @@ metamodel B {
 }
 
 predicate positive(x: Node) = x.n > 0
-predicate has_next(x: Node) = exists y: Node where x.next(y) and positive(y)
+predicate has_next(x: Node) = exists y: Node where (x.next(y) and positive(y))
 
 rule scopes.on_a on A {
   summary "Predicate resolved under A"

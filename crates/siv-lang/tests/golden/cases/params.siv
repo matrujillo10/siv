@@ -11,8 +11,8 @@ rule m.require_column(column_name: String = "tenant_id", min_cols: Int = 1) on M
   docs "d.md"
   invariant {
     for t: Table
-    assert exists c: Col where t.has(c) and c.name == column_name
-      and count(k: Col where t.has(k)) >= min_cols
+    assert exists c: Col where (t.has(c) and c.name == column_name
+      and count(k: Col where t.has(k)) >= min_cols)
   }
 }
 

@@ -425,11 +425,11 @@ fn printed_adversarial_expressions_reparse_to_the_same_ast() {
         "a or (b implies c)",
         "not (a implies b)",
         "(exists x: T where p implies q) implies r",
-        "exists x: T where p implies q",
-        // quantifiers are greedy: they need parentheses unless they are in tail position
-        "forall x: T where a or b",
+        "exists x: T where (p implies q)",
+        // non-tail quantifiers need parentheses, compound bodies require explicit scope
+        "forall x: T where (a or b)",
         "(forall x: T where a) or b",
-        "a or forall x: T where b or c",
+        "a or forall x: T where (b or c)",
         "(a or forall x: T where b) or c",
         "a and (exists x: T where b) and c",
         "not exists x: T where p(x)",

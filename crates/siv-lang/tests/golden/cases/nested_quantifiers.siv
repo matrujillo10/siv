@@ -14,8 +14,8 @@ rule m.each_group_has_busy_worker on M {
   docs "d.md"
   invariant {
     for g: Group
-    assert exists w: Worker where g.members(w)
-      and forall t: Task where not w.runs(t) or t.prio > 5
+    assert exists w: Worker where (g.members(w)
+      and forall t: Task where (not w.runs(t) or t.prio > 5))
   }
 }
 
@@ -23,7 +23,7 @@ rule m.two_vars on M {
   summary "Multi-variable quantifiers"
   docs "d.md"
   invariant {
-    assert forall a: Worker, b: Worker where a.name != b.name or a.timeout_ms == b.timeout_ms
+    assert forall a: Worker, b: Worker where (a.name != b.name or a.timeout_ms == b.timeout_ms)
   }
 }
 
@@ -42,8 +42,8 @@ rule m.shadowing on M {
   docs "d.md"
   invariant {
     for w: Worker
-    assert exists w: Worker where w.timeout_ms > 0
-      and forall w: Worker where w.timeout_ms >= 0
+    assert exists w: Worker where (w.timeout_ms > 0
+      and forall w: Worker where w.timeout_ms >= 0)
   }
 }
 
@@ -52,8 +52,8 @@ rule m.deep on M {
   docs "d.md"
   invariant {
     for g: Group
-    assert forall w: Worker where not g.members(w)
-      or exists t: Task where w.runs(t)
-        and forall u: Task where not t.after(u) or u.prio <= t.prio
+    assert forall w: Worker where (not g.members(w)
+      or exists t: Task where (w.runs(t)
+        and forall u: Task where (not t.after(u) or u.prio <= t.prio)))
   }
 }

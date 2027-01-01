@@ -16,7 +16,7 @@ rule net.dmz_ports on Net {
   docs "d.md"
   invariant {
     for d: Dmz
-    assert d.port > 1024 and exists h: Host where d.peers(h) and h.port != d.port
+    assert d.port > 1024 and exists h: Host where (d.peers(h) and h.port != d.port)
   }
 }
 
@@ -44,6 +44,6 @@ rule net.subset_quantifier on Net {
   docs "d.md"
   invariant {
     for h: Host
-    assert exists d: Dmz where d.peers(h) or count(e: Edge where e.guards(h)) == 0
+    assert exists d: Dmz where (d.peers(h) or count(e: Edge where e.guards(h)) == 0)
   }
 }

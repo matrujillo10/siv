@@ -1382,7 +1382,7 @@ binder b {{
   bind x: src.X as {targets}
 }}
 exceptions ex {{
-  except m.r for x when a.a_flag == true and a.b_flag == true and has(a.opt_a) and has(a.opt_b) and exists y: A where a.b_flag == true and y.a_flag == false because "mixed targets"
+  except m.r for x when a.a_flag == true and a.b_flag == true and has(a.opt_a) and has(a.opt_b) and exists y: A where (a.b_flag == true and y.a_flag == false) because "mixed targets"
 }}
 "#
         );
