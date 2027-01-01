@@ -6,10 +6,11 @@ pub mod scenario;
 pub mod synth;
 
 pub use certifier::{
-    BackendL2Summary, DiscrepancyKind, DiscrepancySample, ExtractorFixtureSummary,
-    ExtractorL2Report, L2Report, MAX_DIFF_SCOPE, MAX_DISCREPANCY_SAMPLES, MIN_DIFF_SCOPE,
-    ScenarioObservation, ScenarioOutcome, certify_extractor_package, certify_ruleset_package,
-    certify_ruleset_package_with_oracle_tamper,
+    BackendL2Summary, BackendTestSummary, DiscrepancyKind, DiscrepancySample,
+    ExtractorFixtureSummary, ExtractorL2Report, ExtractorTestReport, L2Report, MAX_DIFF_SCOPE,
+    MAX_DISCREPANCY_SAMPLES, MIN_DIFF_SCOPE, RuleTestReport, ScenarioObservation, ScenarioOutcome,
+    certify_extractor_package, certify_ruleset_package, certify_ruleset_package_with_oracle_tamper,
+    test_ruleset_package,
 };
 pub use error::{L2Error, Result};
 pub use governance::{

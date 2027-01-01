@@ -139,8 +139,12 @@ pub(super) fn check_unused_predicate(
         let resolver = Resolver::new(env, used);
         let mut scope = Scope::new(active);
         for p in &pred.params {
-            let canon = env.resolve_entity_or_subset(active, &p.ty)?;
-            scope.bind_var(&p.name, resolver.fresh_var(), canon);
+            if let Some(ty) = super::expr::predicate_scalar(&p.ty) {
+                scope.bind_param(&p.name, ty);
+            } else {
+                let canon = env.resolve_entity_or_subset(active, &p.ty)?;
+                scope.bind_var(&p.name, resolver.fresh_var(), canon);
+            }
         }
         let t = resolver.expr(&scope, &pred.body)?;
         if t.ty != Ty::Prim(PrimType::Bool) {
@@ -245,7 +249,10 @@ pub(super) fn check_rule(
 
     let when = match &rule.invariant.when {
         Some(when_expr) => match resolver.expr(&scope, when_expr) {
-            Ok(t) if t.ty == Ty::Prim(PrimType::Bool) => Some(t.into_formula()),
+            Ok(t) if t.ty == Ty::Prim(PrimType::Bool) => {
+                scope.assume_presence(when_expr);
+                Some(t.into_formula())
+            }
             Ok(t) => {
                 errors.push(LangError::Type {
                     span: when_expr.span.clone(),

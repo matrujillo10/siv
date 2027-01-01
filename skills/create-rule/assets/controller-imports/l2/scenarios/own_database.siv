@@ -1,0 +1,3 @@
+scenario own_database on Layers expect { arch.controller_imports: fail } {
+  Dependency dep { layer: "controller", target: "db", same_module: true }
+}

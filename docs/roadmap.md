@@ -11,7 +11,7 @@ This roadmap tracks planned technical milestones for `siv`. The sections below d
 
 - **CI & Test Hygiene:** GitHub Actions workflow (`cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` with `SIV_REQUIRE_Z3=1`, `.wat` WASM test fixtures requiring no `wasm32-wasip1` target, Python SDK `unittest` + vendorized SDK parity check).
 - **Language Safety:** Stop subset-cycle hangs, prevent rule parameters from capturing bound variables or leaking into inlined predicates, turn silent lowering fallbacks into hard errors, and reject relation arity $\neq 1$ until n-ary relations are supported.
-- **L0/L1 Solver Honesty:** Non-vacuity probes for every rule and quantified entity/subset type, `unknown` reported as `Inconclusive` (exit code `3`), span-free structural exception matching with no silent fallback plus `except <rule> for <binding_name>`, and dead-exception detection replacing noisy unnecessary-exception warnings.
+- **L0/L1 Solver Honesty:** Non-vacuity probes for every rule and quantified entity/subset type, `unknown` reported as `Inconclusive` (exit code `3`), span-free structural exception matching with no silent fallback plus `except <rule> for <binding_name>`, and runtime usage checks for exceptions independent of solver queries.
 - **Strict Projection, Optional Fields (`field?: Type`), & Cache Integrity:**
   - Strict manifest validation (struct-based `DepSpec`, `deny_unknown_fields` on local manifests, error on extractor declared in `deps.toml` without `runtime.toml` config, `entities_evaluated` per invariant, `siv facts --stats`).
   - Vertical `field?: Type` + `has(x.f)` support across parser, typechecker, projector, SQL, and SMT with strict bivalued semantics (data-quality `ERROR` for missing required fields or type mismatches; comparison atoms over absent optional fields evaluate to `false`).
@@ -29,7 +29,9 @@ This roadmap tracks planned technical milestones for `siv`. The sections below d
 - **Pretty-Printer & Golden Tests:** `Display` for `Expr` and `CoreFormula` in `siv-ir` (replacing `<expr>` placeholders in `rules.siv.md`) and `.siv → CoreFormula` golden tests.
 - **Language Completeness:** Add `implies`, statically typecheck composition/exceptions and `--can-exist` scenarios, detect duplicate declarations, and use canonical receiver names in relation keys.
 - **SMT Fidelity & Cross-Check Oracle:** Equate shared-name attributes across bound classes in SMT, type relation endpoints in SMT, expand string pool domain to `[0, n_literals + scope)`, deterministic `BTreeMap` SMT output with injective `sanitize` and minimized unsat cores.
-- **L2 Differential Hardening:** Non-vacuous positive Z3 worlds with observable-projection blocking, **SQL oracle ↔ Z3 world cross-check** in `certifier.rs`, per-rule Tier 1 expectations, real-file mutation incremental determinism, and a **shared semantics test matrix** exercised identically across SMT, SQL, and Rust binder filters.
+- **L2 agreement checks.** Z3 generates distinct bounded models for declarative rules. SIV replays them against SQLite. Extractor suites also exercise incremental determinism with real file mutations. A shared test matrix compares SMT, SQL and Rust binder filters.
+- **Per-rule tests (C03).** Shared scenarios name the rules expected to fail. `siv test` can target a single rule without changing a certificate.
+- **Package certification (C04).** `siv check` analyzes a project's logical model. `siv certify` checks the whole package and issues evidence for opaque implementations only after every check passes. An extra static implementation of a declarative rule would repeat the same calculation on the same facts. The loader rejects that pairing. The historical `differential` tier is retired.
 
 ### 3. Robustness, Isolation & Performance
 **Status:** done. One `siv-process` subprocess runner (extractors, formal Back-ends, `git`, `doctor`) with process-group teardown, env whitelist and `RLIMIT_AS`; WASM memory budgets, deterministic WASI and an on-disk module cache; least-privilege `BackendInput` shared by `siv run` and L2; enforced `trusted = true`; per-query Z3 timeouts with a host watchdog, bounded buffers, `let`-bound `min`/`max` and selective `get-value`; a versioned, application-stamped Fact Store; `siv_runner::run_project`; the split certifier; seeded `reaches`, Tarjan `acyclic` and `mm_rels`-driven `exists`. Measured: golden set warm-cache `siv run` 10 ms median (release); `reaches` / `acyclic` / `exists` at 10k nodes in 193 ms / 7.7 ms / 3.0 ms on a chain.
@@ -49,10 +51,10 @@ This roadmap tracks planned technical milestones for `siv`. The sections below d
 
 ### 5. `siv-stdlib`, Monotonic Baselines & Reporting
 - **`siv-stdlib` (`v1` core surfaces as reproducible Rust companion binaries speaking `Fact IR` JSONL):**
-  - **`Code` (`siv-extract-scip`):** Rust SCIP reader supporting **Python, TypeScript, and Go** (`Module`, `Function`, `Type`, `calls`, `imports`, `implements`). **Done** (`stdlib/scip`, on the `scip` crate; also `uses_type`, `overrides`, `defines_*`, `has_method` and `ExternalModule` import targets): certified by `siv test-l2` on real scip-python 0.6.8, scip-typescript 0.6.2 and scip-go 0.2.10 indexes; see [`stdlib/scip/README.md`](../stdlib/scip/README.md).
+  - **`Code` (`siv-extract-scip`):** Rust SCIP reader supporting **Python, TypeScript, and Go** (`Module`, `Function`, `Type`, `calls`, `imports`, `implements`). **Done** (`stdlib/scip`, on the `scip` crate; also `uses_type`, `overrides`, `defines_*`, `has_method` and `ExternalModule` import targets): certified by `siv certify` on real scip-python 0.6.8, scip-typescript 0.6.2 and scip-go 0.2.10 indexes; see [`stdlib/scip/README.md`](../stdlib/scip/README.md).
   - **`Data` (`siv-extract-sql`):** Rust SQL DDL/migration parser (`sqlparser`) emitting `Table`, `Column`, `Index`, `Policy`, `ForeignKey`. **Done** (`stdlib/sql`): migrations replayed to the final schema per target (Postgres, MySQL, SQLite, generic dialects); see [`stdlib/sql/README.md`](../stdlib/sql/README.md).
   - **`Infra` (`siv-extract-k8s`, `stdlib/k8s`):** Rust Kubernetes manifest parser (`saphyr`, YAML 1.2, pure Rust, per-node line numbers; not `serde_yml`, which is unmaintained and carries RUSTSEC-2025-0068) with canonical `k8s:<ns>/<kind>/<name>` IDs (`k8s:_cluster/<kind>/<name>` for cluster-scoped kinds). `cache_scope = "per_target"`, because selectors and references are resolved across the files of a target. See `stdlib/k8s/README.md`.
-  - Starter rulesets over `siv-stdlib` and `siv doctor` recommending minimal stdlib extractors per detected stack. **Done:** `stdlib/rulesets/{data,infra,code}` (`siv-stdlib-data`: tenant column, RLS, policies, primary keys, indexed foreign keys; `siv-stdlib-infra`: privileged containers, non-root, pinned images, resources, readiness probes, Service selectors; `siv-stdlib-code`: layer isolation, layer calls, import cycles, forbidden external packages, ports with implementations), each with a binder preset under `stdlib/presets/` and a worked example under `stdlib/examples/`; every stdlib extractor emits qualified relation names (`sql.Table.columns`), and raw relations that bind to nothing are reported (`unbound_relations`). CI certifies all of them with `siv test-l2`. `siv doctor` scans the repository and prints install commands and `deps.toml`/`runtime.toml` snippets per surface. The extractor cache key now covers the executable `command[0]` resolves to.
+  - Starter rulesets over `siv-stdlib` and `siv doctor` recommending minimal stdlib extractors per detected stack. **Done:** `stdlib/rulesets/{data,infra,code}` (`siv-stdlib-data`: tenant column, RLS, policies, primary keys, indexed foreign keys; `siv-stdlib-infra`: privileged containers, non-root, pinned images, resources, readiness probes, Service selectors; `siv-stdlib-code`: layer isolation, layer calls, import cycles, forbidden external packages, ports with implementations), each with a binder preset under `stdlib/presets/` and a worked example under `stdlib/examples/`; every stdlib extractor emits qualified relation names (`sql.Table.columns`), and raw relations that bind to nothing are reported (`unbound_relations`). CI certifies all of them with `siv certify`. `siv doctor` scans the repository and prints install commands and `deps.toml`/`runtime.toml` snippets per surface. The extractor cache key now covers the executable `command[0]` resolves to.
 - **Monotonic Baselines:** `siv baseline freeze [--allow-grow]`, `siv baseline prune`, and `siv baseline check --against <git-ref>` keyed by stable violation fingerprints `(rule_name, bound_tuple_ids)` independent of `file:line` and rule parameters (`params_hash` is stored in the baseline file header as audit metadata), with enforced stale-entry pruning in CI. **Done** (`crates/siv-runner/src/baseline.rs`, `siv baseline`, `siv run --allow-stale`).
 - **Full Guarantee Report & `--format sarif`:** SARIF 2.1.0 output and complete Guarantee Report surfacing L1 status, `entities_evaluated`, real L2 tiers, opaque rules, and extractor blind spots. **Done** (`siv run --format sarif`, validated against the official schema; `siv run --l1`).
 
@@ -64,6 +66,13 @@ The consuming project owns the policy in `siv/governance.siv`. Use the [governan
 - Check entity IDs and deterministic fixture replay. Compare observed coverage and violation identities by rule and backend.
 - Protect policy changes, weakening, new exceptions and baseline growth. Exception dates are informational.
 - Keep automatic dependency installation, multi-ecosystem inventories and enforced WASI dependency isolation for later work.
+
+---
+
+## Language changes after the initial v1 milestones
+
+- **Optional reads (breaking).** The proposed advisory `has()` lint for v1.x became a type error. Authors must say whether a missing attribute excludes a subject or violates its rule. The [language reference](spec/siv-language.md#typed-predicate-parameters) describes both guard forms and the upgrade.
+- **Typed predicate arguments.** A predicate can check a value shared across unrelated entity types. For example, one HTTP method policy can apply to both an outgoing request and a retry record. Optional arguments follow the same presence checks as direct reads.
 
 ---
 
@@ -81,15 +90,14 @@ Governance answers a separate question about changes to the verifier. Its explic
 
 - **`siv-stdlib` `Api` surface:** Framework extractors (FastAPI/Flask, Express/NestJS, Gin/`net/http`).
 - **`siv-stdlib` Terraform / HCL extractor:** `hcl-rs` companion binary for `Infra`.
-- **Flow-sensitive `has(x.f)` lint:** Advisory check warning when an optional field is compared without an explicit `has(x.f)` guard.
 
 ---
 
 ## `v2` — Dynamic Verification, Semantic Diff & Ecosystem
 
-- **Dynamic Probes & Cross-Regime Disagreements:** `Event IR` v1 (`header`, `event`, `coverage`, `done`) over `SIV_EVENTS_OUT`, plane adapters (`siv-probe-otel`, `siv-probe-coverage` via `lcov.info`, `siv-probe-http`, `siv-probe-pg`), static-vs-dynamic coverage gating (`NO_EVIDENCE`), and `siv run --dynamic`.
-- **Semantic Diff Engine (`siv verify --diff`):** Compare two rule-set revisions via Z3 to classify changes (stronger, weaker, equivalent, incomparable) with concrete flipping witnesses.
+- **Dynamic probes and cross-regime reports.** Future probes could measure runtime behavior, such as query growth under a test workload. This needs independent coverage and scenarios. A static warning and a runtime observation may legitimately differ. The event protocol, adapters and how to associate observations with rules remain future work. The current loader accepts executable backends only for opaque rules.
+- **Semantic Diff Engine (`siv check --diff`):** Compare two rule-set revisions via Z3 to classify changes (stronger, weaker, equivalent, incomparable) with concrete flipping witnesses.
 - **Gate Telemetry:** Track gate and baseline relaxations over time on top of the `v1` meta-rules.
 - **Package Registry:** Versioned packages (`DepSpec::Version`), cryptographic lockfiles, and reproducible package builds.
-- **Sandboxed WASM/WASI Extractors & Formal L2 Verifier Port (`siv test-l2 --formal`).**
+- **Sandboxed WASM/WASI Extractors & Formal L2 Verifier Port (`siv certify --formal`).**
 - **Remote Fact Store Cache.**

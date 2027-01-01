@@ -344,9 +344,27 @@ test "$(pwd -P)" = "$(cd "$(dirname "$0")/.." && pwd -P)"
         );
         fs::set_permissions(project.join(marker), fs::Permissions::from_mode(0o755)).unwrap();
         formal(project, "sample.check", emits);
+        write(
+            project,
+            "package/rule.siv",
+            r#"opaque rule sample.check on M {summary "check" docs "d" reason "external"}"#,
+        );
+        let native =
+            fs::read_to_string(project.join("package/backends/native/backend.toml")).unwrap();
+        write(
+            project,
+            "package/backends/alternate/backend.toml",
+            &native.replace("native", "alternate"),
+        );
+        write(project, "package/backends/alternate/check.sh", emits);
     }
-    rule(&pair.base, "for t: T assert false");
-    rule(&pair.candidate, "for t: T assert true");
+    write(
+        &pair.candidate,
+        "package/backends/alternate/check.sh",
+        r#"cat >/dev/null
+echo '{"kind":"done","status":"pass"}'
+"#,
+    );
     let base = pair.evaluate(&pair.base);
     let candidate = pair.evaluate(&pair.candidate);
     assert_eq!(candidate.report.exit_code, ExitCode::Fail);
@@ -367,17 +385,17 @@ test "$(pwd -P)" = "$(cd "$(dirname "$0")/.." && pwd -P)"
             fingerprint("sample.check", &["legacy"])
         ),
     );
-    // A backend and the engine observing the same tuple count as one match.
-    rule(&pair.candidate, "for t: T assert false");
+    // Both independent backends observed the same violation.
+    write(
+        &pair.candidate,
+        "package/backends/alternate/check.sh",
+        emits,
+    );
     let both = pair.evaluate(&pair.candidate);
     assert_eq!(both.report.exempted_findings.len(), 2);
     assert_eq!(both.report.exempted_violations, 1);
     assert_eq!(both.report.exception_usage[0].matched_violations, 1);
-    write(
-        &pair.candidate,
-        "package/rule.siv",
-        r#"opaque rule sample.check on M { summary "s" reason "r" docs "d" }"#,
-    );
+    fs::remove_dir_all(pair.candidate.join("package/backends/alternate")).unwrap();
     let opaque = pair.evaluate(&pair.candidate);
     assert_eq!(opaque.report.exit_code, ExitCode::Pass);
     let comparison = compare_evaluations(&base, &opaque).unwrap();

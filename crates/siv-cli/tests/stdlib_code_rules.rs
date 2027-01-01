@@ -97,10 +97,10 @@ fn certify(package: &str, tag: &str) -> String {
     let pkg = tmp.join("pkg");
     copy_dir(&stdlib().join(package), &pkg);
     let out = Command::new(siv_bin())
-        .args(["test-l2", pkg.to_str().unwrap()])
+        .args(["certify", pkg.to_str().unwrap()])
         .env("PATH", path_with(&extractor_dir()))
         .output()
-        .expect("failed to execute siv test-l2");
+        .expect("failed to execute siv certify");
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     assert_eq!(
         out.status.code(),
@@ -142,8 +142,8 @@ fn the_code_ruleset_is_l2_certified_with_positive_and_negative_scenarios() {
             "{rule}: {stdout}"
         );
     }
-    assert!(stdout.contains("[scenario PASS] positive/clean_hexagon"));
-    assert!(stdout.contains("[scenario PASS] negative/import_cycle"));
+    assert!(stdout.contains("[scenario PASS] scenarios/clean_hexagon"));
+    assert!(stdout.contains("[scenario PASS] scenarios/import_cycle"));
 }
 
 /// A project tree laid out like the repository's `stdlib/`, so the example's relative

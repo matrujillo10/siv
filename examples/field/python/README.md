@@ -21,8 +21,8 @@ From the SIV repository root, put `siv`, `python3` (3.12 tested) and `z3`
 python3 examples/field/python/run.py
 ```
 
-The script creates a temporary project and runs `siv verify --strict`,
-`siv test-l2` for both packages, then `siv run --format json --profile`.
+The script creates a temporary project and runs `siv check --strict`,
+`siv certify` for both packages, then `siv run --format json --profile`.
 Expect a certified extractor with four facts and a certified rule with
 four scenarios. The final run deliberately fails on two of three wrappers,
 `SyncMiddleware` and `MissingMiddleware`. The script exits zero only when

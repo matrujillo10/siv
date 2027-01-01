@@ -13,8 +13,8 @@ fn loads_and_resolves_golden_set_project() {
     assert_eq!(project.presets.len(), 1);
     assert_eq!(project.resolved_binder.name, "acme_billing");
 
-    // 2 preset bindings + 3 billing service bindings + catalogs, purge jobs and invoice PDFs.
-    assert_eq!(project.resolved_binder.bindings.len(), 8);
+    // 2 preset bindings + 3 billing service bindings + catalogs, purge jobs, invoice PDFs and their eligible subset.
+    assert_eq!(project.resolved_binder.bindings.len(), 9);
 
     // Override applied strictly to postgres_multi_tenant.default_tables
     let default_tables = project
@@ -1235,7 +1235,7 @@ fn write_ruleset_with_backend(
     std::fs::write(
         dir.join("rules/r.siv"),
         format!(
-            "rule {rule_name} on {mm_name} {{\n  summary \"test\"\n  docs \"./r.md\"\n  invariant {{\n    for e: E\n    assert true\n  }}\n}}\n"
+            "opaque rule {rule_name} on {mm_name} {{ summary \"test\" docs \"./r.md\" reason \"external\" }}\n"
         ),
     )
     .unwrap();

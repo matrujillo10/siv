@@ -32,7 +32,8 @@ metamodel DataModel {
 
   // Typed subsets of an entity (an entity may belong to multiple subsets)
   subset TenantScoped of Table
-  subset DataRecord of Table
+  entity DataRecord { delete_policy?: DeletePolicy }
+  subset PurgeEligible of DataRecord
 
   relation Table.has(Column)
   relation Operation.deletes(DataRecord)
@@ -52,12 +53,13 @@ rule multi_tenant.require_column(column_name: String = "tenant_id") on DataModel
 }
 
 rule multi_tenant.no_physical_delete on DataModel {
-  summary "Data records must never be physically deleted"
+  summary "Only purge-eligible records may be physically deleted"
   docs "./rules/no_physical_delete.md"
 
   invariant {
     for op: Operation,
         rec: DataRecord
+    when not exists allowed: PurgeEligible where allowed == rec
     forbid op.deletes(rec)
   }
 }
@@ -151,6 +153,37 @@ A bare `exists` or `forall` with a `where` body followed by `and`, `or` or `impl
 
 For migration, wrap the entire former `where` body to preserve the previous meaning. Check the rule with both an empty domain and a witness that satisfies just one test. Governed projects can land this grouping change with the previous toolchain before upgrading the verifier that reads both snapshots.
 
+### Typed predicate parameters
+
+A predicate can combine entity parameters with positional `Int`, `String` and `Bool` arguments. Primitive names refer to scalar types. Qualify an entity that shares one of these names, as in `M.String`. Results are always boolean. The typechecker inlines each call before SQL or Z3 runs, retaining the caller's variable bindings and rule parameters.
+
+Illustrative fragment for an HTTP policy whose `method` may be absent.
+
+```text
+predicate read_method(method: String) = method in ["GET", "HEAD"]
+predicate allowed(method: String, retries: Int, enabled: Bool) =
+    enabled and retries <= 3 and read_method(method)
+
+rule http.retry_policy on HTTP {
+  summary "Require a safe method for retries"
+  docs "docs/retries.md"
+
+  invariant {
+    for r: Request
+    when r.retries > 0
+    assert has(r.method) and allowed(r.method, r.retries, r.enabled)
+  }
+}
+```
+
+Guard optional scalar arguments with `has()`. A positive `when has(r.method)` filter skips requests lacking a method. The `assert has(r.method) and ...` form above fails those requests instead. A guard for a different entity, a negated guard or a guard on another branch of `or` does not establish presence. Coefficients inside predicates may resolve to integer literals or `Int` rule parameters. Passing a field as a coefficient would allow nonlinear arithmetic and is rejected.
+
+A predicate that receives an entity must guard each optional field inside its own body, as in `predicate safe(r: Request) = has(r.method) and read_method(r.method)`. Guarding `r.method` at every call site does not make an unguarded body valid. For two entity parameters `a` and `b`, a guard on `a.method` protects only that parameter, even in a call passing the same request twice. A scalar argument such as `read_method(r.method)` is checked where the caller reads the field.
+
+When migrating `forall c: Container where (has(c.port) implies c.port > 0)`, the inner expression can be written as `not (has(c.port) and c.port <= 0)`. A missing port remains acceptable. The same rewrite works for `not has(c.port) or c.port > 0`. Use `has(c.port) and c.port > 0` if absence itself should fail.
+
+For governed projects, the same verifier must load the base and candidate. First commit the explicit guards under the earlier binary and compare rule identities, evaluated subjects and findings on both present and absent examples. The base must contain those guards before upgrading the verifier. Introduce scalar predicate parameters only after upgrading. This sequence lets both versions accept the intermediate revision.
+
 ### Graphs (`acyclic`, `reaches`), Predicates, Aggregates & Opaque Rules
 ```text
 rule arch.no_import_cycles on CodeGraph {
@@ -192,6 +225,11 @@ opaque rule quality.no_copy_paste on CodeGraph {
 }
 ```
 
+An executable `backend.toml` must target an `opaque rule` in its own package.
+A declarative rule runs only on the built-in evaluator. To migrate a former
+second implementation, remove the manifest or declare an independent opaque
+rule with its own expectations.
+
 ### Project Composition (`ruleset`, `binder`, `exceptions`)
 ```text
 ruleset acme_billing {
@@ -211,8 +249,13 @@ binder acme_billing {
     because "Shared read-only reference catalogs"
   }
 
+  bind purge_jobs: StorageAsset.PurgeJob as DataModel.Operation
+
   bind invoice_pdfs: storage.BucketObject where prefix == "invoices/"
     as DataModel.DataRecord, StorageAsset.StoredFile
+
+  bind expired_invoice_pdfs: storage.BucketObject where prefix == "invoices/" and status == "ExpiredRetention"
+    as DataModel.PurgeEligible
 
   bind relation StorageAsset.PurgeJob.purges
     as DataModel.Operation.deletes
@@ -222,16 +265,17 @@ binder acme_billing {
 }
 
 exceptions acme_billing {
-  except multi_tenant.no_physical_delete
-    for storage.BucketObject where prefix == "invoices/"
-    when status == Lifecycle.ExpiredRetention
-    because "Required by retention.purge_expired policy"
+  except legacy_archive on retention.purge_expired for invoice_pdfs
+    when path == "invoices/legacy.pdf"
+    because "Archive migration in progress"
 }
 ```
 
+The retention policy allows physical deletion of expired invoices and requires a purge job for them. The example exception excuses a missing purge for one file at runtime. It leaves the rule unchanged in every solver query. If the archive no longer needs that exception, remove it when runtime reports it as stale.
+
 #### Producer names in a project binder
 
-During project loading, `siv verify` and `siv run` resolve each raw source against the producer schemas. This includes `unclassified` policies and fields read in `where` and `exclude where`. A missing source or field is an error even when the producer emits no facts. Schemas remain separate, so a field declared by another producer cannot satisfy a filter.
+During project loading, `siv check` and `siv run` resolve each raw source against the producer schemas. This includes `unclassified` policies and fields read in `where` and `exclude where`. A missing source or field is an error even when the producer emits no facts. Schemas remain separate, so a field declared by another producer cannot satisfy a filter.
 
 A unique name like `raw.Node` works without a prefix. If several schemas declare it, prefix its canonical name with the extractor alias from `siv/runtime.toml` or the manual producer name from `siv/ingest/<name>.siv`. Quote an alias that contains punctuation. Each binding selects facts from that producer only.
 
@@ -274,7 +318,8 @@ scenario both_bad on M expect { app.v_positive: fail, app.w_positive: fail } {
 - `expect pass` asserts PASS for every rule. A map must contain at least one entry. Duplicate and unknown names are errors.
 - An unlisted PASS earns no credit. Any unlisted failure or technical error blocks certification. Multiple rules can share a failing example.
 - The shared suite must demonstrate both outcomes for every rule. An ordinary rule with a `for` domain needs a passing example that selects at least one subject. A global rule, a `prohibition rule` or an opaque rule can pass without a subject count. An opaque backend must match the author's answers.
-- For migration, legacy `l2/positive/`, `l2/negative/` and `l2/mutants/` scenarios keep their package-wide `expect pass` or `expect fail` syntax. Once `l2/scenarios/` exists, legacy cases still run, but only the shared suite supplies the required per-rule evidence. Move all scenarios for the package in the same change. Run `siv test-l2` again and check `expected_rules`, `observations` and `missing_expectations` in JSON.
+- Move all author cases, including regression mutants, from `l2/positive/`, `l2/negative/` and `l2/mutants/` into `l2/scenarios/`. Delete the old directories. Replace every package-wide `expect fail` with named expectations, even in single-rule packages. Retaining an old directory or an anonymous failure blocks testing and certification. Standalone `siv check --can-exist` inputs may still use `expect fail` because the solver checks whether the facts can coexist.
+- Run `siv test`, then `siv certify` again. Check `expected_rules`, `observations` and `missing_expectations` in JSON. Earlier certificates no longer apply.
 
 ---
 
@@ -448,11 +493,12 @@ literal         = STRING | INT | "true" | "false" | qual_ident ;
 7. **Static validation of composition:** `ruleset`, `binder`, and `exceptions` are type-checked at compile time, in the scope of the rules and bindings they refer to:
    - **`ruleset`:** every `use` names a declared rule (or opaque rule) and appears at most once per ruleset. Arguments must name declared parameters of that rule, may not repeat, and must be literals of the parameter's type; a parameter without a default must be supplied. (Opaque rules take no parameters.)
    - **`binder`:** `bind` targets and `bind relation` targets must resolve to declared entities, subsets, and relations; enum references in `where` / `exclude where` filters must resolve, and a field compared with an enum must have that enum type when the field's type is known. Filters are matched against raw extractor attributes by a dedicated evaluator and are a strict sublanguage of rule formulas; anything outside it is a type error (see item 16).
-   - **`exceptions`:** `except R for ...` must name a declared, non-opaque rule. A named declaration uses `except label on R`. It may instead specify `fingerprint "sha256:…"` with the full 64 hex digits for a declared rule, including an opaque rule. Fingerprints match at runtime by rule and ordered subject IDs. The following scope checks apply to predicates. The `for` target must resolve to a binding in the checked binders: its label (`for pdfs`), its qualified name (`for app.pdfs`), the source type of an unfiltered binding, or the source type together with the binding's exact `where` filter (compared structurally). The binding's targets must match one of the rule's `for` variables. The `where` filter is checked like a binder filter. The `when` guard must be `Bool` and is checked in the scope of the excepted object: bare names (`status`) are fields of the matching `for` variable (qualified `rec.status` also works), enum literals resolve against the binding's metamodels, and rule parameters are not in scope. `implies` is accepted in `when`; it is not accepted in the `where` filter, which is a binder filter in the sense of item 16 (write `not A or B` there). An exception on a rule that a project's `ruleset` does not enable is still checked but has no effect on the model; it stays accepted and `siv verify` reports it as a warning (`InactiveException`, which fails `--strict`) so the dead waiver is visible rather than silently ignored.
+   - **`exceptions`:** `except R for ...` must name a declared, non-opaque rule. A named declaration uses `except label on R`. It may instead specify `fingerprint "sha256:…"` with the full 64 hex digits for a declared rule, including an opaque rule. Fingerprints match at runtime by rule and ordered subject IDs. The following scope checks apply to predicates. The `for` target must resolve to a binding in the checked binders: its label (`for pdfs`), its qualified name (`for app.pdfs`), the source type of an unfiltered binding, or the source type together with the binding's exact `where` filter (compared structurally). The binding's targets must match one of the rule's `for` variables. The `where` filter is checked like a binder filter. The `when` guard must be `Bool` and is checked in the scope of the excepted object: bare names (`status`) are fields of the matching `for` variable (qualified `rec.status` also works), enum literals resolve against the binding's metamodels, and rule parameters are not in scope. `implies` is accepted in `when`; it is not accepted in the `where` filter, which is a binder filter in the sense of item 16 (write `not A or B` there). The same checks apply to exceptions on disabled rules. `siv check` warns about these declarations and fails under `--strict`. The runner marks their usage as inactive. Exceptions never affect the logical model.
 8. **Optional fields & strict bivalued semantics (`v1`):**
    - Fields without `?` are **required**: a missing value or wrong runtime type produces a grouped, bounded data-quality `ERROR` (`ErrorKind::DataQuality`, `backend_id = "projection:<rule>"`) on affected rules (and is rejected in `scenario` declarations at type-check time). In `v1`, attribution is conservative at **metamodel granularity** (a bad entity in metamodel `M` marks active rules declared `on M` as `ERROR`, leaving rules on other metamodels to evaluate normally; bad entities in metamodels with no active rules are surfaced in `GuaranteeReport.data_quality_unattributed` and force exit `3` after emitting the report).
    - Fields with `?` (`timeout_ms?: Int`) may be absent (`has(x.timeout_ms) == false`). `has(x.f)` requires `x` to be a bound entity variable and `f` to be an optional field declared with `?` (calling `has()` on a required field or non-entity variable is a type error).
-   - Every comparison atom referencing an absent optional field evaluates to **`false`** in both SMT and SQL (no 3-valued `NULL` propagation into `not`, `and`, `or`, `implies`, `forall`, or `exists`). Chained comparisons (`0 < x.f < 10`) desugar into conjoined atoms (`0 < x.f and x.f < 10`) where each atom is guarded individually. Consequently, for an optional field `f`, `x.f != v` means `has(x.f) and x.f != v`, which is intentionally distinct from `not (x.f == v)`.
+   - **Explicit presence (breaking change).** Before reading an optional attribute in a rule, predicate or exception guard, use a positive `has(x.f)` in the rule's `when` or to the left of `and` in the same expression. The guard must refer to the same binding. A quantifier reusing the name `x` creates a new binding. Neither `or`, `not`, `implies` nor a comparison like `has(x.f) == true` introduces a guard. This also applies to boolean attributes used as conditions, arithmetic, quantifiers and aggregate filters. Aggregate **values** retain the missing-value semantics of item 17. Raw binder filters follow item 16.
+   - Preserve earlier absent-as-false comparisons when migrating. Replace each atom `x.f != v` with `(has(x.f) and x.f != v)`. Preserve the position of negation. For example, `not (has(x.f) and x.f == v)` remains true for a missing value. For multiple fields use one guard per field. For a chained comparison guard each individual comparison before joining them. For a governed project, land these guards using the previous binary before adopting the stricter typechecker.
    - **Cross-engine conformance matrix.** The same rule semantics is evaluated in three places: SMT (`--can-exist` scenarios, Z3), SQL (declarative evaluation over projected facts) and the Rust evaluator for binder `where` / `override ... exclude where` filters (comparisons, `and`/`or`/`not`, `in`, `has()`, literals). `crates/siv-cli/tests/semantics_matrix.rs` drives one table of cases, written as `.siv` source text and JSON facts, through every engine that can express each case and asserts that they agree with each other and with the expected truth value: absent optional fields, strings with dots/quotes/empty, enums on either side of `==`/`!=`/`in`, `not`/`forbid`/nested quantifiers, aggregates over empty sets, `reaches` with and without `avoiding`, chained comparisons and negative/zero `Int`. `--can-exist` is existential (it asks whether a world *containing* the scenario can exist), so for rules that extra facts could repair (`exists`, positive `reaches`, lower-bound counts) it may say "can exist" where SQL fails the literal fact set; the matrix marks those cases explicitly. `sum`, `min` and `max` over an empty set are `0` in every engine, as item 17 specifies. An engine disagreement that is not yet fixed is pinned in the test file (`Known` entries) until it is; none remains: `D1`, `D2` and `D4` are fixed, and `D3` (integer overflow) is resolved by the integer semantics below, the matrix asserting `ERROR` for the runner engines where Z3 answers the mathematical truth.
    - **Integer semantics (`v1`).** `siv`'s principle is *never a silently wrong verdict*: an outcome that cannot be decided is `ERROR`, never `PASS`/`FAIL`.
      - *Fact values.* The value of an `Int` attribute in a fact is a 64-bit signed integer. A JSON number outside `[-9223372036854775808, 9223372036854775807]`, a non-integer (`1.5`, and the float spellings `2.0` / `1e3` too), or a non-number is the same data-quality `ERROR` as any other mistyped attribute. Integer literals in `.siv` source are `i64` as well (the exact minimum `-9223372036854775808` cannot be written as a literal).
@@ -474,7 +520,7 @@ literal         = STRING | INT | "true" | "false" | qual_ident ;
     - *Predicates are resolved in the caller's scope.* A predicate body is checked and inlined once per call, in the `on` metamodels of the rule that calls it, with the declared parameter types resolved there. The same predicate may therefore be used from rules over different (even homonymous-type) metamodels, and an ambiguity or a type error inside a body is reported at the call that causes it (`... (in predicate 'p' called at <span>)`). A predicate no checked rule calls is accepted if it is valid against all declared metamodels together, or against any single metamodel.
     - *Relation identity.* A relation is keyed by its receiver's canonical name, `{receiver canonical}.{name}` (`DataModel.Table.has_column`), so two metamodels that both declare `Node` and `Node.next` no longer collide. Declaring the same receiver and relation name twice, in the same or in different metamodels, is an error naming the first declaration. When a call `x.r(y)` matches relations declared on both a type and one of its subsets, the declaration on the most specific receiver wins. A bare `via: r` / `acyclic(r)` / `bind relation r` that matches several declarations is ambiguous and must be qualified.
     - *Enum literals* (`Color.Red` or `M.Color.Red`) are canonical in the core: `Metamodel.Enum.Variant`, printed fully qualified. They carry no source span, so the core formula is a pure function of the rule's meaning and the certification key needs no span stripping. Back-ends accept an enum literal on either side of `==` / `!=`.
-    - *Boolean equality.* `==` / `!=` between two `Bool` operands works for formulas as well as required attributes (`has(x.f) == p(x)`, `a.r(b) != c.r(d)`). Comparing an optional `Bool` field (`b?: Bool`) directly with a compound boolean formula (`not ...`, `pred(...)`, `a and b`, `a or b`, `x.n > 0`, `has(...)`, `exists ...`, `forall ...`) via `==` or `!=` is a **type error**: guard with `has(x.b)` or compare against a `Bool` literal (`x.b == false`, `x.b == true`), a `Bool` parameter, or another `Bool` field (those follow strict bivalued semantics where absent evaluates to `false`). Using a bare optional `Bool` field directly as a formula (`when x.b`, `assert x.b`, `not x.b`, `x.b and y.b`) remains allowed (absent evaluates to `false`).
+    - *Boolean equality.* `==` and `!=` between two `Bool` operands work for formulas, required attributes and explicitly guarded optional attributes. For example, `has(x.b) and x.b == p(x)` requires the value to exist and match the predicate.
 15. **Relation bindings and exceptions in the merger (`v1`):** a `bind relation <source> as <targets>` whose source starts with a declared metamodel (`StorageAsset.PurgeJob.purges`) must resolve to a declared relation; an unresolved one is a hard error rather than being skipped. Any other source (`k8s.Service.fronts`) is a raw extractor relation, projected at run time, and implies no L1 constraint. Exception `when` guards are resolved by the same pass as rule bodies (bare field names, quantifiers included), and metamodel names are read from canonical names structurally, never by splitting on `.`.
     *Runtime constraints.* Direct entity types and entity bindings establish membership, including subset ancestors. `bind relation` projects edges only. Source and destination IDs must be nonempty and resolve after assembly. The destination list must be nonempty. Every direct or implied model relation checks its receiver and argument types against those memberships. A filter or override may remove one path to membership while another binding supplies it. Missing membership aborts projection before rule evaluation. A cycle or diamond of relation bindings projects each canonical relation once per input edge.
 
@@ -482,7 +528,7 @@ literal         = STRING | INT | "true" | "false" | qual_ident ;
     - the boolean connectives `and`, `or`, `not`, and the literals `true` / `false`;
     - `has(x.f)` (the field is present and not `null`; the variable name `x` is ignored, attributes are the entity's own);
     - comparison chains with `==`, `!=`, `<`, `<=`, `>`, `>=` (`1 < n < 10` means `1 < n and n < 10`), and membership `a in [v1, v2, ...]` with a **non-empty** literal list (the same rule as in rules; `in []` is rejected, and `in [..]` must end its chain);
-    - as comparison operands: attribute names (bare `f` or qualified `x.f`), `String` / `Int` / `Bool` literals, enum references (`Status.Active`, `M.Status.Active`), `+` / `-` and integer scaling `k * e` with a literal coefficient over `Int` operands, and any boolean expression above, so `has(x.f) == false` and `(a > 1) == (b > 1)` behave as they do in rules (`==` / `!=` only; a boolean cannot be an operand of ordering, `+`, `-` or scaling). As in rules (item 14), comparing a known optional `Bool` field directly against a compound boolean formula via `==` / `!=` is a type error (guard with `has(...)` or compare against a `Bool` literal). For required `Bool` attributes or untyped `eval_attr_filter` calls with a boolean formula on either side of `==` / `!=`, an absent `Bool` attribute counts as `false`.
+    - as comparison operands: attribute names (bare `f` or qualified `x.f`), `String` / `Int` / `Bool` literals, enum references (`Status.Active`, `M.Status.Active`), `+` / `-` and integer scaling `k * e` with a literal coefficient over `Int` operands, and any boolean expression above, so `has(x.f) == false` and `(a > 1) == (b > 1)` behave as they do in rules (`==` / `!=` only; a boolean cannot be an operand of ordering, `+`, `-` or scaling). In a raw binder filter, comparing a known optional `Bool` field directly against a compound boolean formula via `==` / `!=` is a type error (compare against a `Bool` literal). For required `Bool` attributes or untyped `eval_attr_filter` calls with a boolean formula on either side of `==` / `!=`, an absent `Bool` attribute counts as `false`.
 
     Everything else is a **type error** naming the construct: `forall` / `exists`, `count`, `sum` / `min` / `max`, `acyclic`, relation atoms (`x.link(y)`), `reaches`, predicate calls, `implies`, a bare attribute used as a condition (write `f == true`), and a list literal anywhere but the right-hand side of `in`. Comparisons over absent attributes are `false` exactly as in rules (item 8). The evaluator re-checks this on every filter it runs and fails with an error rather than answering `false`, so a construct it cannot run can never make `not <construct>` match every entity.
 

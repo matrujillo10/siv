@@ -20,9 +20,14 @@ Use the bundled examples with a packaged binary. For this guide, build from the 
 1. The package's `siv.ruleset.toml` lists the metamodel and rule files. Declare the dependency in `siv/deps.toml`. Enable the individual rules with `use` in `siv/ruleset.siv`. Check the expected rule names in the run report. A package test can succeed before any consumer enables that rule.
 2. Each producer needs a [schema and runtime configuration](extractor-contract.md). Use `per_target` for analysis across files in one target and `per_file` only for independent files. Declare application environment inputs with `pass_env` in that extractor's `siv/runtime.toml` entry. Inspect `cache_env` with `siv --format json run --profile`. Keep executable lookup and host dependencies stable too.
 3. Inspect `siv --format json binder --resolved`. Qualify ambiguous raw selectors with their producer alias, e.g. `api.raw.Node`. For two classifications of the same selection, use one binding with multiple targets like `as DataModel.DataRecord, StorageAsset.StoredFile`. Use separate named bindings for distinct filters. A `bind relation` has no `where` clause. Bind its endpoints and scope the rule to a subset, or emit a distinct relation when the producer knows which edges qualify.
-4. Run `siv verify --strict` with Z3 to check the logical model. Run `siv run` to evaluate facts. Use `siv run --l1` to include consistency checks and skip the redundancy sweep. An ordinary run does not invoke Z3 for consistency. If Z3 answers `unknown` on a consistency probe, analysis fails. An `unknown` answer on a redundancy probe produces a warning that `verify --strict` treats as a failure. Run `siv test-l2` against the package for fixture-based certification.
+4. Run `siv check --strict` with Z3 to check the logical model. Run `siv run` to evaluate facts. Use `siv run --l1` to include consistency checks and skip the redundancy sweep. An ordinary run does not invoke Z3 for consistency. If Z3 answers `unknown` on a consistency probe, analysis fails. An `unknown` answer on a redundancy probe produces a warning that `check --strict` treats as a failure. Run `siv certify` against the package for fixture-based certification.
 
 ### Choosing an exception selector
+
+The analysis report counts statically checked declarations in `exceptions_checked`, including fingerprints. Exceptions never change the solver verdict. An exception targeting a disabled rule yields `inactive_exception`, a warning that blocks under `--strict`. Ordinary runs mark its `exception_usage` entry with `inactive: true` and continue. Active rules with incomplete evaluation still report undetermined usage.
+
+**Migration.** The solver no longer reports `dead_exception` for impossible guards. Inspect `stale_exceptions` after evaluating relevant subjects and use `undetermined_exception_rules` to identify incomplete evaluations. A permanent policy boundary belongs in the rule or binding. See the [Golden Set example](../tutorial.md#explore-the-golden-set).
+
 
 The Golden Set binds invoice objects with `where prefix == "invoices/"`. In an exception, use the binding label or repeat the source and its exact `where` filter. That filter identifies the bound class. Add `when status == Lifecycle.ExpiredRetention` to restrict the exception to members meeting that condition at evaluation time. Changing the binding filter in the exception alone can make it unresolvable.
 
@@ -43,9 +48,58 @@ For a single known finding, use a named exception with the full fingerprint from
 | `siv cache clear [--extractor <name>]` | Clear automatic facts. Manual input survives. |
 | `siv binder --resolved` | Inspect the effective binder and its raw producers. JSON `binding_sources.entities` and `binding_sources.relations` map each flattened selector to its producer alias, extractor ID, manual flag and canonical name. Use the alias field directly, since aliases can contain punctuation. |
 | `siv emit-rules --check` | Check whether the generated rule documentation is current. |
-| `siv verify --strict` | Check rule consistency with Z3 and treat warnings as blocking. |
-| `siv run --l1` | Check composed consistency. Use `siv verify` for redundancy diagnostics. |
-| `siv test-l2` | Run certification checks for a rule or extractor package. |
+| `siv check --strict` | Check rule consistency with Z3 and treat warnings as blocking. |
+| `siv run --l1` | Check composed consistency. Use `siv check` for redundancy diagnostics. |
+| `siv test [PACKAGE] [--rule NAME]` | Run author examples or extractor fixtures. A fully qualified rule name selects a single rule in a ruleset. |
+| `siv certify [PACKAGE]` | Certify an entire ruleset or extractor package. |
+
+### Test a rule and certify its package
+
+Use a source build from this checkout. Migrate scripts from `siv verify` to
+`siv check` and from `siv test-l2` to `siv certify`. Both old spellings are
+retired. `check` analyzes the rules themselves. Use `run` to evaluate a
+project’s facts and `test` for quick feedback without changing certificates.
+The human summary of `check` now labels the exception count `exceptions_checked=`.
+Use `--format json` for automation.
+From the repository root, run the following commands with Z3 installed.
+
+```bash
+siv test examples/python-layers/policy --rule arch.queries_in_db
+siv test examples/python-layers/policy
+siv certify examples/python-layers/policy
+```
+
+The first command checks two scenarios. One allows SQL in the database
+layer and one rejects SQL in a service. The second also checks the import
+rule, including a third scenario for a cross-module import. The last command
+runs the full suite, package consistency, redundancy and internal SMT/SQL checks.
+An opaque-only ruleset needs author examples and an executable backend.
+It skips the declarative solver. Extractor packages run fixture, schema,
+coverage and determinism checks with either command.
+
+- `test` does not run Z3 or issue, revoke or refresh certificates. Its JSON
+  uses `passed`. A ruleset test with no applicable scenarios fails.
+  Inspect `missing_expectations`, `opaque_without_backend` and `backends`
+  for failure details. Each backend reports scenario counts, technical
+  errors, structured discrepancies and its own `passed` flag. Extractor
+  tests report `fixtures`, `selected_files`, schema and coverage results.
+  Test results never claim a certification tier or an artifact key.
+- `--rule` typechecks the whole package, executes only the selected rule
+  and runs shared cases that name it or say `expect pass`.
+- Write ruleset cases in `l2/scenarios/*.siv`. Name every expected failure,
+  e.g. `expect { arch.controller_imports: fail }`. Move all cases out of
+  `l2/positive/`, `l2/negative/` and `l2/mutants/`. Keep each regression,
+  including mutants. Replace bare `expect fail` with the named failures and
+  remove the retired directories before testing or
+  certifying. See the [scenario syntax](../spec/siv-language.md).
+- `certify` accepts no rule selector. Its JSON uses `certified`.
+  The consumer selected by `--project` supplies solver scope and per-query
+  timeout, and stores opaque backend artifacts under `.siv/cache/l2/`.
+  Previous certificate formats are invalid. Changing an expectation
+  invalidates the previous tier. Re-run certification
+  in each consumer that needs it.
+- The positional path selects the package. If omitted, both commands use
+  the project root. Neither command evaluates the consumer's source files.
 
 Use the [baseline commands](baselines.md) to track known violations separately from new ones.
 
@@ -83,7 +137,7 @@ For a predicate, `where` identifies an existing filtered binding. Its expression
 | 2 | Missing evidence, unclassified entities under a blocking policy or invalid command usage | Read the diagnostic and check inputs and arguments. |
 | 3 | Technical error | Inspect syntax, extractor failures, timeouts and solver availability. |
 
-An inconclusive redundancy check warns by default. In `verify --strict` it is a technical error (exit 3). A proven redundancy alone blocks strict verification with exit 1. An inconclusive consistency check always returns 3.
+An inconclusive redundancy check warns by default. In `check --strict` it is a technical error (exit 3). A proven redundancy alone blocks strict verification with exit 1. An inconclusive consistency check always returns 3.
 
 When combining validation and governance, technical errors take precedence over violations, then missing evidence, then success. The combined `exit_code` can differ from the individual `validation.exit_code`. Closing a report pipe early preserves the computed exit code.
 
@@ -95,7 +149,7 @@ Both the human report and the JSON `diagnostics` array list the failures in alia
 
 ## Verdicts and coverage
 
-**Migration.** Remove `--strict-coverage` from local hooks, CI and governance jobs. Required target selection and endpoint integrity are enforced on every run. If a nonempty population is a project requirement, state it in a rule or check your expected domain in a fixture. Test a known violation to catch an empty filter or extractor regression. The solver’s `verify --strict` and governance’s strict protection level are independent settings.
+**Migration.** Remove `--strict-coverage` from local hooks, CI and governance jobs. Required target selection and endpoint integrity are enforced on every run. If a nonempty population is a project requirement, state it in a rule or check your expected domain in a fixture. Test a known violation to catch an empty filter or extractor regression. The solver’s `check --strict` and governance’s strict protection level are independent settings.
 
 Each configured target must select at least one file. If a required target selects zero, SIV aborts preflight (exit 3) before opening the cache or running extractors. Check the pattern base first. A pattern containing `/` is relative to the project root for `per_file` and the target for `per_target`.
 
@@ -235,6 +289,8 @@ The last two commands preserve the manual inventory. Re-ingesting the same extra
 
 Use a source build that includes `siv govern`. The packaged 0.1.1 CLI predates governance. Before comparing revisions, update the [extractor manifests](extractor-contract.md) on both sides.
 
+**Upgrade order for governed projects.** If an executable `backend.toml` targets a declarative rule, remove the extra manifest or move the distinct check to its own opaque rule first. Remove the retired `error_direction` field. Every backend must satisfy both passing and failing expectations. Review and merge the manifest migration under the previous SIV version, including any required approvals. Upgrade the binary once the protected base also meets the new contract. The new loader rejects retired manifests on either side of the comparison. Re-certify opaque replacements with passing and failing scenarios.
+
 `siv init` creates the project policy in `siv/governance.siv`. In a Git checkout, run `siv govern --against origin/main` to see which changes require approval. Both verifiers inspect the same candidate code. Use `siv run --govern` to include this check in local validation. Ordinary `siv run` skips governance.
 
 For CI, `siv init --ci github` installs two optional workflow templates. Keep approval credentials in the authorization workflow. Add any required validation flags directly to the protected evaluation command. The following example requires L1 consistency. Install Z3 in the evaluation job first.
@@ -283,7 +339,7 @@ siv govern authorize [OPTIONS] <EVALUATION>
   --provider <PROVIDER> --repository <REPOSITORY> --pr <PR> --mode <MODE> --report <REPORT>
 siv binder [OPTIONS]
   --resolved
-siv verify [OPTIONS]
+siv check [OPTIONS]
   --strict --scope <SCOPE> --can-exist <CAN_EXIST>
 siv run [OPTIONS]
   --static --against <AGAINST> --report <REPORT> --reference-path <REFERENCE_PATH> --proposed-path <PROPOSED_PATH> --no-cache --l1 --govern --invalidate-cache --allow-stale --include-baselined --profile
@@ -305,5 +361,7 @@ siv emit-rules [OPTIONS]
   --check
 siv ingest [OPTIONS] <SOURCE>
   --extractor <EXTRACTOR> --scope <SCOPE>
-siv test-l2 [OPTIONS] [PATH]
+siv test [OPTIONS] [PACKAGE]
+  --rule <RULE>
+siv certify [OPTIONS] [PACKAGE]
 ```

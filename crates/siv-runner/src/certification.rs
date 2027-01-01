@@ -1,6 +1,6 @@
 //! Real L2 certification artifacts (ADR-007 / ADR-010).
 //!
-//! `siv test-l2` persists one artifact per certified programmatic/formal Back-end under
+//! `siv certify` persists one artifact per certified programmatic/formal Back-end under
 //! `<project>/.siv/cache/l2/<key>.json`, where `<key>` is the SHA-256 of every input the
 //! certification depends on ([`CertificationInputs`]). `siv run` recomputes the key from the
 //! Back-end package and rule *as they are now*, loads the file with that name, and checks its
@@ -40,11 +40,12 @@ use thiserror::Error;
 /// * `5` / `6`: replay all sibling subset memberships during differential
 ///   certification. Keep the separate Apple Silicon interpreter key.
 /// * `7` / `8`: bind the actual scenario suite, scope and synthesis budget.
+/// * `9` / `10`: require named failures and exercised per-rule evidence in every package.
 pub const CERTIFICATION_FORMAT_VERSION: u32 =
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        8
+        10
     } else {
-        7
+        9
     };
 
 fn lock_digest() -> &'static str {
@@ -81,7 +82,7 @@ pub enum RuleKind {
     Opaque,
 }
 
-/// The rule a Back-end is attached to, as seen by the caller (`siv test-l2` or `siv run`).
+/// The rule a Back-end is attached to, as seen by the caller (`siv certify` or `siv run`).
 #[derive(Debug, Clone, Copy)]
 pub enum RuleSubject<'a> {
     /// Formal rule: bound to its lowered formula, quantifier variables, `when` guard and resolved params.
@@ -115,21 +116,19 @@ pub struct CertificationEvidence {
 
 impl CertificationEvidence {
     pub fn new(suite: &ScenarioSuite, solver_scope: usize, models_per_polarity: usize) -> Self {
-        // Preserve source lines and bucket/filename, which affect facts and replay.
+        // Preserve source lines and filename, which affect facts and replay.
         // Keep checkout paths, mtimes, documentation and generated files out of the key.
         let files: Vec<_> = suite
             .files
             .iter()
             .map(|file| {
                 (
-                    file.bucket,
                     file.path.file_name().unwrap_or_default().as_encoded_bytes(),
                     sha256_hex(file.source.as_bytes()),
                 )
             })
             .collect();
-        let encoded = serde_json::to_vec(&(suite.per_rule, files))
-            .expect("scenario digest inputs always serialize");
+        let encoded = serde_json::to_vec(&files).expect("scenario digest inputs always serialize");
         Self {
             scenario_digest: sha256_hex(&encoded),
             solver_scope,
@@ -375,7 +374,7 @@ pub struct CertificationArtifact {
     pub inputs: CertificationInputs,
 }
 
-/// Tiers that a custom Back-end can earn through `siv test-l2`.
+/// Tiers that a custom Back-end can earn through `siv certify`.
 pub fn is_certifiable_tier(tier: L2Tier) -> bool {
     matches!(
         tier,
@@ -383,7 +382,7 @@ pub fn is_certifiable_tier(tier: L2Tier) -> bool {
     )
 }
 
-/// Tiers that a custom Back-end can earn through `siv test-l2` for a given [`RuleKind`].
+/// Tiers that a custom Back-end can earn through `siv certify` for a given [`RuleKind`].
 /// Opaque rules have no formal oracle, so they may only earn [`L2Tier::Empirical`].
 fn is_tier_valid_for_rule_kind(tier: L2Tier, rule_kind: RuleKind) -> bool {
     match rule_kind {
@@ -543,7 +542,7 @@ pub(crate) fn resolve_backend_tier_in(
     };
     let invalid = |why: &str| {
         TierResolution::uncertified(Some(format!(
-            "ignoring invalid L2 certification artifact '{}' for Back-end '{}': {why} (re-run `siv test-l2`)",
+            "ignoring invalid L2 certification artifact '{}' for Back-end '{}': {why} (re-run `siv certify`)",
             path.display(),
             manifest.id
         )))
@@ -613,7 +612,6 @@ mod tests {
             },
             regime: Regime::ExactStatic,
             blind_spots: Vec::new(),
-            error_direction: None,
             timeout_ms: 1000,
             memory_limit_mb: None,
         }
@@ -648,9 +646,9 @@ mod tests {
         let b = tmp("suite_b");
         let suite = |root: &Path| ScenarioSuite::load(root).unwrap();
         let digest = |root: &Path| CertificationEvidence::new(&suite(root), 3, 4);
-        let read = |root: &Path, file: &str| root.join("l2/positive").join(file);
+        let read = |root: &Path, file: &str| root.join("l2/scenarios").join(file);
         for root in [&a, &b] {
-            fs::create_dir_all(root.join("l2/positive")).unwrap();
+            fs::create_dir_all(root.join("l2/scenarios")).unwrap();
         }
         let source = "scenario ok on M expect pass {}";
         for name in ["a.siv", "b.siv"] {
@@ -665,18 +663,13 @@ mod tests {
         assert_ne!(original, CertificationEvidence::new(&suite(&a), 4, 4));
         assert_ne!(original, CertificationEvidence::new(&suite(&a), 3, 3));
 
-        // An empty opt-in directory changes the package certification requirements.
-        fs::create_dir_all(a.join("l2/scenarios")).unwrap();
-        assert_ne!(original, digest(&a));
-        fs::remove_dir(a.join("l2/scenarios")).unwrap();
         let tested = suite(&a);
         fs::write(read(&a, "a.siv"), "changed after discovery").unwrap();
         assert!(tested.files[0].parse().is_ok());
         assert_eq!(original, CertificationEvidence::new(&tested, 3, 4));
         assert_ne!(original, digest(&a));
 
-        fs::create_dir_all(b.join("l2/mutants")).unwrap();
-        fs::rename(read(&b, "b.siv"), b.join("l2/mutants/b.siv")).unwrap();
+        fs::rename(read(&b, "b.siv"), read(&b, "renamed.siv")).unwrap();
         assert_ne!(original, digest(&b));
     }
 

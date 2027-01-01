@@ -19,9 +19,9 @@ build scripts during extraction.
 
 ```bash
 cargo build --locked -p siv-cli
-./target/debug/siv test-l2 siv/cargo
-./target/debug/siv test-l2 siv/architecture
-./target/debug/siv verify --strict
+./target/debug/siv certify siv/cargo
+./target/debug/siv certify siv/architecture
+./target/debug/siv check --strict
 ./target/debug/siv run
 python3 siv/check.py ./target/debug/siv
 ```
@@ -30,7 +30,7 @@ The last command compares workspace edges with `cargo metadata`. Then it
 adds a forbidden dependency in a temporary copy, introduces a cycle,
 compares cached and fresh verdicts, and restores the passing state.
 The original manifests stay intact. The missing-crate case also has a
-[negative scenario](architecture/l2/negative/missing.siv).
+[negative scenario](architecture/l2/scenarios/missing.siv).
 
 ## Scope
 

@@ -93,8 +93,8 @@ impl Repo {
         self.rule("first", "!=", "bad");
         self.rule("second", "!=", "forbidden");
         self.file(
-            "pkg/l2/negative/bad.siv",
-            r#"scenario bad on M expect fail { T t { name: "bad" } }"#,
+            "pkg/l2/scenarios/bad.siv",
+            r#"scenario bad on M expect { app.first: fail } { T t { name: "bad" } }"#,
         );
     }
     fn rule(&self, rule: &str, op: &str, value: &str) {
@@ -134,8 +134,8 @@ fn prohibition_migration_reads_the_intermediate_ordinary_assertion() {
             "[package]\nname='other-name'\nversion='1.0.0'\n[ruleset]\nrules=['first.siv']\n",
         );
         r.file(
-            "pkg/l2/negative/bad.siv",
-            "scenario bad on M expect fail { T t { bad: true } }",
+            "pkg/l2/scenarios/bad.siv",
+            "scenario bad on M expect { app.first: fail } { T t { bad: true } }",
         );
         let rule = |prefix: &str, body: &str| {
             format!(
@@ -242,8 +242,8 @@ fn original_negative_must_witness_the_exact_rule_and_mutants_are_protected() {
     let r = Repo::new("negative");
     r.package();
     r.file(
-        "pkg/l2/mutants/mutant.siv",
-        r#"scenario mutant on M expect fail { T x { name: "bad" } }"#,
+        "pkg/l2/scenarios/mutant.siv",
+        r#"scenario mutant on M expect { app.first: fail } { T x { name: "bad" } }"#,
     );
     r.commit();
     r.rule("first", "!=", "bad");
@@ -263,7 +263,7 @@ fn original_negative_must_witness_the_exact_rule_and_mutants_are_protected() {
     assert_eq!(cases["negative_evidence"], true, "{v}");
     assert_eq!(cases["losses"].as_object().unwrap().len(), 2);
     r.rule("first", "!=", "bad");
-    fs::remove_file(r.0.join("pkg/l2/mutants/mutant.siv")).unwrap();
+    fs::remove_file(r.0.join("pkg/l2/scenarios/mutant.siv")).unwrap();
     let v = r.evaluate();
     assert!(
         v["affected"][0]["reasons"]
@@ -931,7 +931,7 @@ fn only_the_rule_witnessed_by_the_deleted_scenario_needs_review() {
     let r = Repo::new("scenario-attribution");
     r.package();
     r.commit();
-    fs::remove_file(r.0.join("pkg/l2/negative/bad.siv")).unwrap();
+    fs::remove_file(r.0.join("pkg/l2/scenarios/bad.siv")).unwrap();
     let v = r.evaluate();
     assert_eq!(v["complete"], true, "{v}");
     assert_eq!(v["requests"].as_array().unwrap().len(), 1, "{v}");
@@ -1058,24 +1058,32 @@ fn authorization_persists_validation_errors_without_calling_the_provider() {
 }
 
 #[test]
-fn removing_the_formal_half_of_a_hybrid_rule_is_reviewable() {
-    let r = extracted_project("hybrid-removed");
+fn removing_one_of_two_opaque_backends_is_reviewable() {
+    let r = extracted_project("opaque-backend-removed");
     r.file(
-        "pkg/backends/native/backend.toml",
-        r#"id = "native"
-rule = "app.first"
+        "pkg/second.siv",
+        r#"opaque rule app.second on M { summary "second" reason "external" docs "d" }"#,
+    );
+    for id in ["native", "other"] {
+        r.file(
+            &format!("pkg/backends/{id}/backend.toml"),
+            &format!(
+                r#"id = "{id}"
+rule = "app.second"
 kind = "formal"
 regime = "exact_static"
 command = ["sh", "check.sh"]
 timeout_ms = 3000
-"#,
-    );
-    r.file(
-        "pkg/backends/native/check.sh",
-        r#"cat >/dev/null
+"#
+            ),
+        );
+        r.file(
+            &format!("pkg/backends/{id}/check.sh"),
+            r#"cat >/dev/null
 printf '%s\n' '{"kind":"done","status":"pass"}'
 "#,
-    );
+        );
+    }
     r.commit();
     let control = r.evaluate();
     assert_eq!(control["status"], "PASSED", "{control}");
@@ -1087,22 +1095,6 @@ printf '%s\n' '{"kind":"done","status":"pass"}'
     assert_eq!(exempt["requests"].as_array().unwrap().len(), 1, "{exempt}");
     assert_eq!(exempt["requests"][0]["backend"], "declarative", "{exempt}");
     r.file("siv/exceptions.siv", "exceptions p {}");
-    // A hybrid verdict merges the sources of ordinary findings. Never
-    // attribute a rule-level location to a specific backend.
-    r.file(
-        "helper.py",
-        "def emit(fact): return fact['attrs']['name'] != 'bad'\n",
-    );
-    let lost = r.evaluate();
-    let row = lost["affected"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["rule"] == "app.first" && e["backend"] == "declarative")
-        .unwrap();
-    assert_eq!(row["delta"]["violations"]["lost"]["count"], 1, "{lost}");
-    assert_eq!(row["lost_examples"], json!([]), "{lost}");
-    r.file("helper.py", "def emit(fact): return True\n");
     fs::remove_dir_all(r.0.join("pkg/backends/native")).unwrap();
     let v = r.evaluate();
     assert_eq!(v["status"], "PENDING_APPROVAL", "{v}");
@@ -1464,7 +1456,7 @@ fn report_a_rule_edit_without_observed_loss_and_keep_the_approval_decision() {
 fn shared_scenario_witness_is_protected_and_only_the_failing_rule_gets_credit() {
     let r = Repo::new("shared-scenario");
     r.package();
-    fs::remove_file(r.0.join("pkg/l2/negative/bad.siv")).unwrap();
+    fs::remove_file(r.0.join("pkg/l2/scenarios/bad.siv")).unwrap();
     let path = "pkg/l2/scenarios/mixed.siv";
     r.file(path, r#"scenario mixed on M expect { app.first: fail, app.second: pass } { T t { name: "bad" } }"#);
     r.commit();
@@ -1494,7 +1486,7 @@ fn scenario_cli_identifies_unlisted_failures_even_when_the_package_verdict_match
         T b { name: "forbidden" }
     }"#,
     );
-    let json = r.cli(&["test-l2", "pkg"], 1);
+    let json = r.cli(&["certify", "pkg"], 1);
     assert_eq!(json["certified"], false);
     let sc = json["scenarios"]
         .as_array()
@@ -1505,11 +1497,65 @@ fn scenario_cli_identifies_unlisted_failures_even_when_the_package_verdict_match
     assert_eq!(sc["expected_rules"], json!({"app.first":"FAIL"}));
     assert_eq!(sc["expected"], sc["actual"]);
     assert_eq!(sc["passed"], false);
-    let output = r.command().args(["test-l2", "pkg"]).output().unwrap();
+    let output = r.command().args(["certify", "pkg"]).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(
         text.contains("app.second / declarative:app.second reported an undeclared FAIL"),
         "{text}"
     );
+}
+
+#[test]
+fn migrated_legacy_witness_still_protects_the_original_failing_rule() {
+    let r = Repo::new("legacy-witness");
+    r.package();
+    let current = "pkg/l2/scenarios/bad.siv";
+    let legacy = "pkg/l2/negative/bad.siv";
+    fs::remove_file(r.0.join(current)).unwrap();
+    r.file(
+        legacy,
+        r#"scenario bad on M expect fail { T t { name: "bad" } }"#,
+    );
+    r.file(
+        "pkg/l2/mutants/mutant.siv",
+        r#"scenario mutant on M expect fail { T x { name: "bad" } }"#,
+    );
+    r.file(
+        "pkg/l2/positive/good.siv",
+        r#"scenario good on M expect pass { T t { name: "ok" } }"#,
+    );
+    r.commit();
+
+    // Replay the protected inputs, even when the candidate has removed the witnesses.
+    r.rule("first", "!=", "other");
+    fs::remove_dir_all(r.0.join("pkg/l2")).unwrap();
+    r.file(
+        current,
+        r#"scenario bad on M expect { app.first: fail } { T t { name: "other" } }"#,
+    );
+    let v = r.evaluate();
+    assert_eq!(v["complete"], true, "{v}");
+    let item = v["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["rule"] == "app.first")
+        .unwrap();
+    let cases = &item["evidence"]["l2"]["scenarios"];
+    assert_eq!(cases["negative_evidence"], true, "{v}");
+    assert_eq!(cases["losses"]["negative/bad"]["count"], 1, "{v}");
+    assert_eq!(cases["losses"]["mutants/mutant"]["count"], 1, "{v}");
+
+    // Restore the other protected paths and move just the original negative.
+    r.git(&["restore", "pkg"]);
+    fs::remove_file(r.0.join(legacy)).unwrap();
+    r.file(
+        current,
+        r#"scenario bad on M expect { app.first: fail } { T t { name: "bad" } }"#,
+    );
+    let v = r.evaluate();
+    assert_eq!(v["complete"], true, "{v}");
+    assert_eq!(v["requests"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["requests"][0]["rule"], "app.first", "{v}");
 }

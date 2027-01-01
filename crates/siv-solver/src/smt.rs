@@ -1,7 +1,5 @@
 use crate::error::{Result, SolverError};
-use crate::merger::{
-    AppliedException, MergedModel, MergedRule, bound_class_shared_fields, collect_formula_strings,
-};
+use crate::merger::{MergedModel, MergedRule, bound_class_shared_fields, collect_formula_strings};
 use siv_ir::ast::{AggKind, ArithOp, Literal, PrimType, ScenarioDecl, ScenarioItem};
 use siv_ir::ir::CoreLit;
 use siv_ir::ir::{CoreCmpOp, CoreFormula, CoreTerm};
@@ -109,11 +107,6 @@ impl<'a> SmtEncoder<'a> {
                 collect_formula_strings(w, &mut strings);
             }
         }
-        for e in &model.exceptions {
-            if let Some(w) = &e.when_guard {
-                collect_formula_strings(w, &mut strings);
-            }
-        }
         let string_field_count = model
             .env
             .metamodels
@@ -149,7 +142,7 @@ impl<'a> SmtEncoder<'a> {
     }
 
     /// Emits SMT-LIB2 prelude: logic, declarations for types/subsets/bound-classes/attributes/relations,
-    /// structural axioms, and exception toggle declarations.
+    /// and structural axioms.
     ///
     /// The output is deterministic: every iteration is over ordered collections (or sorted), so the
     /// same model always yields byte-identical text.
@@ -254,12 +247,7 @@ impl<'a> SmtEncoder<'a> {
             }
         }
 
-        // 5. Exception enable toggles
-        for (idx, _exc) in self.model.exceptions.iter().enumerate() {
-            out.push_str(&format!("(declare-const {} Bool)\n", exc_toggle_sym(idx)));
-        }
-
-        // 6. Structural axioms: subset inheritance (sorted: `subset_parent` is a hash map)
+        // 5. Structural axioms: subset inheritance (sorted: `subset_parent` is a hash map)
         let subset_parents: BTreeMap<&String, &String> =
             self.model.env.subset_parent.iter().collect();
         for (sub_canon, parent_canon) in subset_parents {
@@ -295,7 +283,7 @@ impl<'a> SmtEncoder<'a> {
             out.push_str(&format!("(assert {})\n", smt_and(&clauses)));
         }
 
-        // 7. Binder axioms: inclusion-based metamodel fusion (named for unsat core)
+        // 6. Binder axioms: inclusion-based metamodel fusion (named for unsat core)
         for (idx, bc) in self.model.bound_classes.iter().enumerate() {
             let mut clauses = Vec::new();
             for i in 0..self.scope {
@@ -360,7 +348,7 @@ impl<'a> SmtEncoder<'a> {
             }
         }
 
-        // 8. Relation binding implications (named for unsat core)
+        // 7. Relation binding implications (named for unsat core)
         for (idx, br) in self.model.bound_relations.iter().enumerate() {
             let arity = 1 + br.source_params.len();
             let mut clauses = Vec::new();
@@ -404,97 +392,11 @@ impl<'a> SmtEncoder<'a> {
         rels
     }
 
-    /// Encodes a merged rule (including any attached typed exceptions) into an SMT-LIB2 boolean expression.
+    /// Encodes the obligation itself. Runtime exceptions may excuse violations, but must
+    /// never weaken consistency, redundancy, witness or synthesis queries.
     /// Any lazily created reachability helper declarations are returned via `take_pending_decls()`.
     pub fn encode_rule(&mut self, rule: &MergedRule) -> Result<String> {
-        if rule.exception_indices.is_empty() {
-            return self.encode_formula(&rule.formula, &HashMap::new(), &HashMap::new());
-        }
-
-        // Peel top-level `Forall`s corresponding to `rule.for_vars` so exception guards apply inside
-        let mut inner = &rule.formula;
-        let mut peeled = Vec::new();
-        for _ in 0..rule.for_vars.len() {
-            if let CoreFormula::Forall { var, ty, body } = inner {
-                peeled.push((var.clone(), ty.clone()));
-                inner = body.as_ref();
-            } else {
-                break;
-            }
-        }
-
-        let excs: Vec<(usize, AppliedException)> = rule
-            .exception_indices
-            .iter()
-            .map(|&idx| (idx, self.model.exceptions[idx].clone()))
-            .collect();
-
-        self.encode_peeled_foralls(
-            &peeled,
-            0,
-            inner,
-            &excs,
-            &mut HashMap::new(),
-            &mut HashMap::new(),
-        )
-    }
-
-    fn encode_peeled_foralls(
-        &mut self,
-        peeled: &[(String, String)],
-        idx: usize,
-        inner: &CoreFormula,
-        excs: &[(usize, AppliedException)],
-        var_slots: &mut HashMap<String, usize>,
-        var_types: &mut HashMap<String, Vec<String>>,
-    ) -> Result<String> {
-        if idx == peeled.len() {
-            let body_smt = self.encode_formula(inner, var_slots, var_types)?;
-            let mut exc_guards = Vec::new();
-            for (eidx, exc) in excs {
-                if let Some(&slot) = var_slots.get(&exc.target_var) {
-                    let mut conds = vec![exc_toggle_sym(*eidx), bc_sym(&exc.bound_class_id, slot)];
-                    if let Some(ref w) = exc.when_guard {
-                        // Track the primary type plus all target types of the bound class so guards
-                        // mixing fields from multiple targets (even inside nested quantifiers or
-                        // aggregates) resolve each field to the exact root entity that declares it.
-                        let bc = self
-                            .model
-                            .bound_classes
-                            .iter()
-                            .find(|b| b.id == exc.bound_class_id);
-                        let mut exc_vtypes = var_types.clone();
-                        if let Some(bc) = bc {
-                            let candidates = exc_vtypes.entry(exc.target_var.clone()).or_default();
-                            for t in &bc.targets {
-                                if !candidates.iter().any(|existing| existing == t) {
-                                    candidates.push(t.clone());
-                                }
-                            }
-                        }
-                        conds.push(self.encode_formula(w, var_slots, &exc_vtypes)?);
-                    }
-                    exc_guards.push(format!("(not {})", smt_and(&conds)));
-                }
-            }
-            if exc_guards.is_empty() {
-                return Ok(body_smt);
-            }
-            return Ok(format!("(=> {} {body_smt})", smt_and(&exc_guards)));
-        }
-
-        let (vname, vty) = &peeled[idx];
-        let mut clauses = Vec::with_capacity(self.scope);
-        for slot in 0..self.scope {
-            var_slots.insert(vname.clone(), slot);
-            var_types.insert(vname.clone(), vec![vty.clone()]);
-            let sub =
-                self.encode_peeled_foralls(peeled, idx + 1, inner, excs, var_slots, var_types)?;
-            clauses.push(format!("(=> {} {sub})", in_sym(vty, slot)));
-        }
-        var_slots.remove(vname);
-        var_types.remove(vname);
-        Ok(smt_and(&clauses))
+        self.encode_formula(&rule.formula, &HashMap::new(), &HashMap::new())
     }
 
     /// Encodes a non-vacuous existence check: `exists v1: T1, ... . extra_guard(v...)`
@@ -515,41 +417,6 @@ impl<'a> SmtEncoder<'a> {
             0,
             bound_class_override,
             guard,
-            &mut var_slots,
-            &mut var_types,
-        )
-    }
-
-    /// Encodes a dead-exception probe: `exists x in bc_id. exc.when_guard(x)`
-    pub fn encode_exception_probe(
-        &mut self,
-        exc: &crate::merger::AppliedException,
-    ) -> Result<String> {
-        let bc = self
-            .model
-            .bound_classes
-            .iter()
-            .find(|b| b.id == exc.bound_class_id)
-            .ok_or_else(|| {
-                SolverError::Encoding(format!(
-                    "internal error: exception '{}' references unknown bound class '{}'",
-                    exc.id, exc.bound_class_id
-                ))
-            })?;
-        if bc.targets.is_empty() {
-            return Err(SolverError::Encoding(format!(
-                "internal error: bound class '{}' for exception '{}' has no target types",
-                bc.id, exc.id
-            )));
-        }
-        let candidate_vars = [(exc.target_var.clone(), bc.targets.clone())];
-        let mut var_slots = HashMap::new();
-        let mut var_types = HashMap::new();
-        self.encode_exists_rec(
-            &candidate_vars,
-            0,
-            Some((exc.target_var.as_str(), exc.bound_class_id.as_str())),
-            exc.when_guard.as_ref(),
             &mut var_slots,
             &mut var_types,
         )
@@ -1129,10 +996,6 @@ pub fn has_sym(root_entity: &str, field: &str, slot: usize) -> String {
 pub fn rel_sym(canonical_rel: &str, tuple: &[usize]) -> String {
     let suffix: Vec<String> = tuple.iter().map(usize::to_string).collect();
     format!("rel_{}_{}", sanitize(canonical_rel), suffix.join("_"))
-}
-
-pub fn exc_toggle_sym(idx: usize) -> String {
-    format!("__exc_enabled_{idx}")
 }
 
 pub fn smt_and(parts: &[String]) -> String {

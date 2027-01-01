@@ -44,7 +44,7 @@ From the repository root, compare the extracted facts with the three fixtures
 and run the Python unit tests.
 
 ```bash
-./target/debug/siv test-l2 examples/no-io-in-tx/extractors/python-transactions
+./target/debug/siv certify examples/no-io-in-tx/extractors/python-transactions
 python3 -m unittest discover -s examples/no-io-in-tx/extractors/python-transactions/tests
 ```
 
@@ -52,6 +52,6 @@ With Z3 available, check the rule against positive and negative scenarios and
 run the [CLI integration tests](../../crates/siv-cli/tests/cli_tests.rs).
 
 ```bash
-./target/debug/siv test-l2 examples/no-io-in-tx
+./target/debug/siv certify examples/no-io-in-tx
 cargo test --locked -p siv-cli --test cli_tests cli_no_io_in_tx
 ```

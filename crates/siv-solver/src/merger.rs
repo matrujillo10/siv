@@ -12,9 +12,10 @@ pub struct MergedModel {
     pub bound_classes: Vec<BoundClass>,
     pub bound_relations: Vec<BoundRelation>,
     pub exceptions: Vec<AppliedException>,
+    /// All statically checked declarations, including fingerprints and inactive rules.
+    pub exception_count: usize,
     /// Exceptions whose rule exists but is not enabled by the project's `ruleset`. They have no
-    /// effect on the model; the analyzer reports each one as a warning so a stale exception is
-    /// visible instead of silently ignored.
+    /// effect on the model. Report them without evaluating their guards.
     pub inactive_exceptions: Vec<InactiveException>,
     pub opaque_rules: Vec<String>,
 }
@@ -22,6 +23,8 @@ pub struct MergedModel {
 /// An `except` item that targets a rule the project's `ruleset` does not enable.
 #[derive(Debug, Clone)]
 pub struct InactiveException {
+    pub fingerprint: bool,
+    pub line: usize,
     pub id: String,
     pub rule_name: String,
     pub because: String,
@@ -224,6 +227,7 @@ pub fn merge_l0_package_with_params(
         bound_classes: Vec::new(),
         bound_relations: Vec::new(),
         exceptions: Vec::new(),
+        exception_count: 0,
         inactive_exceptions: Vec::new(),
         opaque_rules,
     })
@@ -396,17 +400,23 @@ pub fn merge_l1_project(
     let mut inactive_exceptions = Vec::new();
     if let Some(excs) = exceptions_decl {
         for (eidx, item) in excs.items.iter().enumerate() {
-            // Only the runtime can match fingerprints, including opaque backend findings.
-            if item.fingerprint.is_some() {
+            let rname = item.rule.as_dotted();
+            let rule_pos = rules.iter().position(|r| r.name == rname);
+            // An active fingerprint needs no guard. Inactive fingerprints still need
+            // a diagnostic, including those declared on disabled opaque rules.
+            let fingerprint = item.fingerprint.is_some();
+            if fingerprint && (rule_pos.is_some() || opaque_rules.contains(&rname)) {
                 continue;
             }
-            let rname = item.rule.as_dotted();
-            let Some(rule_pos) = rules.iter().position(|r| r.name == rname) else {
-                if rule_map.contains_key(&rname) {
+            let Some(rule_pos) = rule_pos else {
+                if rule_map.contains_key(&rname) || (fingerprint && opaque_map.contains_key(&rname))
+                {
                     // The rule exists but the `ruleset` does not enable it: the exception has no
                     // effect. It stays accepted (the typechecker already validated it) and is
-                    // surfaced as a warning by the analyzer.
+                    // reported by the authoring check and the runtime usage summary.
                     inactive_exceptions.push(InactiveException {
+                        fingerprint,
+                        line: item.span.line,
                         id: item
                             .name
                             .clone()
@@ -535,6 +545,7 @@ pub fn merge_l1_project(
         bound_classes,
         bound_relations,
         exceptions: applied_exceptions,
+        exception_count: exceptions_decl.map_or(0, |e| e.items.len()),
         inactive_exceptions,
         opaque_rules,
     })

@@ -2,8 +2,7 @@
 //! certification criteria derived from them (ADR-007).
 
 use super::report::{DiscrepancyKind, DiscrepancySample, MAX_DISCREPANCY_SAMPLES};
-use siv_ir::manifest::ErrorDirection;
-use siv_ir::verdict::{BackendVerdict, Regime, VerdictStatus};
+use siv_ir::verdict::{BackendVerdict, VerdictStatus};
 
 /// Running counters of one Back-end's certification.
 #[derive(Default)]
@@ -11,7 +10,6 @@ pub(super) struct Tally {
     pub(super) scenarios_run: usize,
     pub(super) scenarios_failed: usize,
     pub(super) scenarios_skipped: usize,
-    pub(super) diff_tested: usize,
     pub(super) positive_tested: usize,
     pub(super) positive_exercising_guard: usize,
     pub(super) negative_tested: usize,
@@ -76,23 +74,13 @@ impl Tally {
         }
     }
 
-    /// Certification criteria (ADR-007):
-    /// - never with a technical error, a failed scenario, or an SMT/SQL semantics mismatch
-    ///   (the oracle itself is then untrustworthy, whatever the Back-end did);
-    /// - `exact_static`: 0 FP, 0 FN;
-    /// - `soundy_static`: 0 discrepancies in the opposite direction of `error_direction`.
-    pub(super) fn certified(&self, regime: Regime, direction: Option<ErrorDirection>) -> bool {
-        if self.tech_errors > 0 || self.scenarios_failed > 0 || self.mismatches > 0 {
-            return false;
-        }
-        match regime {
-            Regime::SoundyStatic => match direction {
-                Some(ErrorDirection::Fn) => self.fps == 0,
-                Some(ErrorDirection::Fp) => self.fns == 0,
-                None => self.fps == 0 && self.fns == 0,
-            },
-            _ => self.fps == 0 && self.fns == 0,
-        }
+    /// Every attributed scenario must match, regardless of the backend's regime.
+    pub(super) fn certified(&self) -> bool {
+        self.tech_errors == 0
+            && self.scenarios_failed == 0
+            && self.mismatches == 0
+            && self.fps == 0
+            && self.fns == 0
     }
 }
 
@@ -130,7 +118,7 @@ pub(super) fn classify_discrepancy(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use siv_ir::verdict::L2Tier;
+    use siv_ir::verdict::{L2Tier, Regime};
 
     /// A declarative-oracle verdict with the given status and coverage.
     pub(in crate::certifier) fn oracle(
@@ -159,14 +147,25 @@ pub(super) mod tests {
     #[test]
     fn semantics_mismatch_fails_certification_without_blaming_the_backend() {
         let mut t = Tally::default();
-        assert!(t.certified(Regime::ExactStatic, None));
+        assert!(t.certified());
         t.record_semantics_mismatch("z3:positive@2#0".into(), VerdictStatus::Fail, "d".into());
         assert_eq!(t.mismatches, 1);
         assert_eq!((t.fps, t.fns, t.tech_errors), (0, 0, 0));
-        // Not even a lenient `soundy_static` Back-end can certify over a broken oracle
-        assert!(!t.certified(Regime::ExactStatic, None));
-        assert!(!t.certified(Regime::SoundyStatic, Some(ErrorDirection::Fn)));
-        assert!(!t.certified(Regime::SoundyStatic, Some(ErrorDirection::Fp)));
+        assert!(!t.certified());
+    }
+
+    #[test]
+    fn either_direction_of_disagreement_blocks_certification() {
+        for (expected, observed) in [
+            (VerdictStatus::Pass, VerdictStatus::Fail),
+            (VerdictStatus::Fail, VerdictStatus::Pass),
+        ] {
+            let mut t = Tally::default();
+            let mut bv = oracle(observed, None);
+            bv.regime = Regime::SoundyStatic;
+            t.record_backend_discrepancy("scenario:example".into(), expected, &bv);
+            assert!(!t.certified());
+        }
     }
 
     #[test]

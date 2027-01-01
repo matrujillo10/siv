@@ -54,8 +54,8 @@ pub struct RulesetManifest {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RulesetL2Config {
-    /// Map of `<rule_name> -> { <param_name>: <literal> }` used by `siv verify` (L0) and
-    /// `siv test-l2` when certifying a standalone ruleset package whose rules omit defaults.
+    /// Map of `<rule_name> -> { <param_name>: <literal> }` used by `siv check` (L0) and
+    /// `siv certify` when certifying a standalone ruleset package whose rules omit defaults.
     #[serde(default)]
     pub params: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
 }
@@ -339,9 +339,6 @@ pub struct BackendManifest {
     pub regime: Regime,
     #[serde(default)]
     pub blind_spots: Vec<String>,
-    /// For `soundy_static` Back-ends: expected direction of approximation (`fn` or `fp`, ADR-007).
-    #[serde(default)]
-    pub error_direction: Option<ErrorDirection>,
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
     /// Linear-memory budget, in MiB, of a `programmatic` (WASM) Back-end instance. Exceeding it
@@ -364,13 +361,4 @@ pub enum BackendExecution {
         /// Subprocess command.
         command: Vec<String>,
     },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ErrorDirection {
-    /// May miss true violations (false negatives), must have zero false positives.
-    Fn,
-    /// May over-report (false positives), must have zero false negatives.
-    Fp,
 }

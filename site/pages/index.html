@@ -238,9 +238,10 @@ cargo build --locked -p siv-cli
 {{/code}}
         <p>Offline builds require a cached toolchain and dependencies.</p>
         <p>With Python 3.11+, run <code>./target/debug/siv run</code> at the repository root to check SIV’s own Cargo dependency graph for cycles and dependencies from <code>siv-ir</code> into the engines.</p></li>
-      <li><h3>Test the Python extractor</h3>
+      <li><h3>Test the Python extractor and rule</h3>
 {{code:bash}}
-./target/debug/siv test-l2 examples/no-io-in-tx/extractors/python-transactions
+./target/debug/siv test examples/no-io-in-tx/extractors/python-transactions
+./target/debug/siv test examples/no-io-in-tx --rule reliability.no_io_in_tx
 {{/code}}
         <p><a href="repo:examples/no-io-in-tx/extractors/python-transactions/l2/fixtures/large">Checkout fixture</a> · <a href="repo:examples/no-io-in-tx/extractors/python-transactions/l2/fixtures/large/expected.facts.jsonl">Expected facts</a></p></li>
       <li><h3>Check the shop project</h3>

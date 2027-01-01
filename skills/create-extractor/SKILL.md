@@ -270,7 +270,7 @@ if sym:
 
 ---
 
-## Step 6: Build Representative L2 Fixtures & Certify (`siv test-l2`)
+## Step 6: Build Representative L2 Fixtures & Certify (`siv certify`)
 
 Exercise all emitted entity types and relations across the suite. Include
 at least one matching input file. A case for ignored files can select zero.
@@ -283,15 +283,16 @@ For compatibility with hosts that discover only the following names, use these c
 - **`medium/`:** edge cases (e.g., `ALTER`/`DROP`, nested scopes, multiple documents, comments, ignored files that do not match `file_patterns`).
 - **`large/`** — Use multiple files, repeated names in different scopes and deterministic ordering. Exercise relations if the model has them.
 
-If the extractor's behaviour depends on `options`, give a fixture an `options.json` (a JSON object next to `input/`); `siv test-l2` sends it as the payload's `options` for that fixture.
+If the extractor's behaviour depends on `options`, give a fixture an `options.json` (a JSON object next to `input/`); `siv certify` sends it as the payload's `options` for that fixture.
 
 From the consumer root, certify the sample local extractor (adjust the path for your package).
 
 ```bash
-siv test-l2 siv/extractors/sample
+siv test siv/extractors/sample
+siv certify siv/extractors/sample
 ```
 
-`siv test-l2` automatically verifies:
+`siv certify` automatically verifies:
 1. **`[schema conformance] PASS`:** every emitted entity type, attribute name/type, and relation endpoint matches `schema.siv`.
 2. **`[fixture PASS]`** for each discovered fixture against `expected.facts.jsonl`.
 3. **`[incremental determinism] PASS`** checks identity across clean roots,
@@ -324,7 +325,7 @@ siv test-l2 siv/extractors/sample
 3. Bind both endpoint types explicitly. A relationship never adds membership. A missing, excluded or incompatible endpoint stops the run after assembly. If another producer supplies an endpoint type, declare its canonical name in the extractor manifest's `reference_types` list. When several producers emit the same name, qualify the source with the producer alias.
 4. Map its technology types and relations in `siv/binder.siv` (or a reusable Preset), then run:
    ```bash
-   siv verify --strict
+   siv check --strict
    siv run --static
    siv facts --stats   # raw counts only
    ```

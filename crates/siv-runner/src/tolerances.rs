@@ -28,6 +28,7 @@ pub(crate) struct ExceptionSummary {
 #[derive(Default)]
 pub(crate) struct Exceptions {
     declared: BTreeMap<String, BTreeMap<String, Declaration>>,
+    inactive_rules: BTreeSet<String>,
     nonempty_domains: BTreeSet<String>,
     by_fingerprint: BTreeMap<String, BTreeMap<String, ExceptionNames>>,
     pub(crate) exempted: Vec<ExemptedFinding>,
@@ -36,16 +37,34 @@ pub(crate) struct Exceptions {
 impl Exceptions {
     pub(crate) fn new(merged: &MergedModel, exceptions: Option<&ExceptionsDecl>) -> Self {
         let mut tracker = Self::default();
-        for exception in &merged.exceptions {
+        for e in &merged.exceptions {
             tracker
                 .declared
-                .entry(exception.rule_name.clone())
+                .entry(e.rule_name.clone())
                 .or_default()
                 .insert(
-                    exception.id.clone(),
+                    e.id.clone(),
                     Declaration {
                         kind: ExceptionKind::Predicate,
-                        line: exception.line,
+                        line: e.line,
+                    },
+                );
+        }
+        for e in &merged.inactive_exceptions {
+            tracker.inactive_rules.insert(e.rule_name.clone());
+            tracker
+                .declared
+                .entry(e.rule_name.clone())
+                .or_default()
+                .insert(
+                    e.id.clone(),
+                    Declaration {
+                        kind: if e.fingerprint {
+                            ExceptionKind::Fingerprint
+                        } else {
+                            ExceptionKind::Predicate
+                        },
+                        line: e.line,
                     },
                 );
         }
@@ -53,6 +72,9 @@ impl Exceptions {
             for item in &exceptions.items {
                 if let (Some(id), Some(fingerprint)) = (&item.name, &item.fingerprint) {
                     let rule = item.rule.as_dotted();
+                    if tracker.inactive_rules.contains(&rule) {
+                        continue;
+                    }
                     tracker.declared.entry(rule.clone()).or_default().insert(
                         id.clone(),
                         Declaration {
@@ -79,7 +101,7 @@ impl Exceptions {
         evidence: Option<&mut RunEvidence>,
         merged: &MergedModel,
         result: DeclarativeEvaluation,
-    ) -> Result<(BackendVerdict, EntityExemptions)> {
+    ) -> Result<BackendVerdict> {
         if result.raw_domain_nonempty {
             self.nonempty_domains.insert(result.raw.rule.clone());
         }
@@ -93,27 +115,10 @@ impl Exceptions {
                     .collect()
             })
             .collect();
-        let mut entities = EntityExemptions::default();
-        // A custom finding's first entity is insufficient to distinguish its tuple. Reuse the
-        // typed declaration only when every raw declarative violation for that entity is exempt.
-        if typed.iter().any(|names| !names.is_empty()) {
-            for (finding, names) in result.raw.findings.iter().zip(&typed) {
-                let entry = entities
-                    .0
-                    .entry(finding.entity_id.clone())
-                    .or_insert_with(|| Some(ExceptionNames::new()));
-                if names.is_empty() {
-                    *entry = None;
-                } else if let Some(matches) = entry {
-                    matches.extend(names.iter().cloned());
-                }
-            }
-        }
         let backend = EvidenceBackend::Declarative {
             enumerable_domain: result.enumerable_domain,
         };
-        let verdict = self.finish(conn, evidence, result.raw, backend, typed)?;
-        Ok((verdict, entities))
+        self.finish(conn, evidence, result.raw, backend, typed)
     }
 
     pub(crate) fn external(
@@ -121,20 +126,10 @@ impl Exceptions {
         conn: &Connection,
         evidence: Option<&mut RunEvidence>,
         raw: BackendVerdict,
-        entities: &EntityExemptions,
     ) -> Result<BackendVerdict> {
-        let matched = raw
-            .findings
-            .iter()
-            .map(|finding| {
-                entities
-                    .0
-                    .get(&finding.entity_id)
-                    .and_then(Option::as_ref)
-                    .cloned()
-                    .unwrap_or_default()
-            })
-            .collect();
+        // Opaque findings have no declarative subjects. Only fingerprint
+        // exceptions can match them in finish().
+        let matched = vec![ExceptionNames::new(); raw.findings.len()];
         self.finish(conn, evidence, raw, EvidenceBackend::External, matched)
     }
 
@@ -205,6 +200,7 @@ impl Exceptions {
         }
         let mut summary = ExceptionSummary::default();
         for (rule, declarations) in &self.declared {
+            let inactive = self.inactive_rules.contains(rule);
             let conclusive = conclusive_rules.contains(rule);
             let nonempty = self.nonempty_domains.contains(rule);
             let mut undetermined = false;
@@ -219,9 +215,10 @@ impl Exceptions {
                     source_file: "siv/exceptions.siv".into(),
                     line: declaration.line,
                     matched_violations,
+                    inactive,
                     conclusive,
                 });
-                if matched_violations > 0 {
+                if inactive || matched_violations > 0 {
                     continue;
                 }
                 if !conclusive {
@@ -240,6 +237,3 @@ impl Exceptions {
         summary
     }
 }
-
-#[derive(Default)]
-pub(crate) struct EntityExemptions(HashMap<String, Option<ExceptionNames>>);
