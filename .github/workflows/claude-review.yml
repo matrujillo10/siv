@@ -18,12 +18,17 @@ permissions: {}
 
 concurrency:
   # An event that starts no review gets its own group, so it cannot cancel a review in progress.
+  # The condition must match `if` of `prepare`. A test compares them.
   group: >-
     claude-review-${{
-      ((github.event.action == 'labeled' && github.event.label.name != 'claude-review') ||
-       (github.event.action == 'synchronize' &&
-        !contains(github.event.pull_request.labels.*.name, 'claude-review')))
-      && github.run_id || github.event.pull_request.number || inputs.pr }}
+      (github.event_name == 'workflow_dispatch' ||
+       (!github.event.pull_request.draft &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.user.type != 'Bot' &&
+        (github.event.action != 'labeled' || github.event.label.name == 'claude-review') &&
+        (github.event.action != 'synchronize' ||
+         contains(github.event.pull_request.labels.*.name, 'claude-review'))))
+      && (github.event.pull_request.number || inputs.pr) || github.run_id }}
   cancel-in-progress: true
 
 jobs:

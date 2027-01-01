@@ -58,21 +58,36 @@ class ReviewTest(unittest.TestCase):
         self.complete(verify=self.verdict("already_posted"))
         result, missing = review.build_review("results", META)
         self.assertEqual((result["comments"], missing), ([], []))
-        self.assertIn("1 more were already posted", result["body"])
+        self.assertIn("Already posted by an earlier review and still open**\n- `a.rs:2` t", result["body"])
         self.assertNotIn("Not verified", result["body"])
 
-    def test_previous_findings_only_include_this_review(self):
-        bot, person = {"login": "github-actions[bot]"}, {"login": "someone"}
-        finding = "bug\n\n<sub>logic reviewer</sub>"
-        comments = [{"user": bot, "path": "a.rs", "line": None, "original_line": 4, "body": finding},
-                    {"user": person, "path": "b.rs", "line": 1, "original_line": 1, "body": finding}]
-        reviews = [{"user": bot, "body": review.MARKER + "\nintro\n### Findings\nloose"}, {"user": bot, "body": "other"}]
+    def previous(self, comments, reviews):
         with mock.patch.object(review, "run", side_effect=[json.dumps([[], comments]), json.dumps([reviews])]):
-            text = review.previous_findings("o/r", 1)
-        self.assertIn("## a.rs:4", text)
-        self.assertIn("loose", text)
-        for absent in ("b.rs", "intro", "other"):
+            return review.previous_findings("o/r", 1)
+
+    def test_previous_findings_are_the_verified_ones_this_review_posted(self):
+        bot, person = {"login": "github-actions[bot]"}, {"login": "someone"}
+        self.complete(logic={"findings": [
+            {**FINDING, "title": "inline"}, {**FINDING, "title": "loose", "line": 99},
+            {**FINDING, "title": "unchecked", "line": 98}]},
+            verify={"verdicts": self.verdict("confirmed")["verdicts"] + self.verdict("confirmed", name="logic-2")["verdicts"]})
+        posted, _ = review.build_review("results", META)
+        self.assertIn("unchecked", posted["body"])
+        comment = {"path": "a.rs", "line": None, "original_line": 4, "body": posted["comments"][0]["body"]}
+        text = self.previous([{**comment, "user": bot}, {**comment, "user": person, "path": "b.rs"}],
+                             [{"user": bot, "body": posted["body"]}])
+        for present in ("a.rs:4", "inline", "`a.rs:99`", "loose"):
+            self.assertIn(present, text)
+        for absent in ("unchecked", "b.rs", "Automated review"):
             self.assertNotIn(absent, text)
+        fallback = self.previous([], [{"user": bot, "body": review.inline_fallback(posted)["body"]}])
+        self.assertIn("`a.rs:2`", fallback)
+
+    def test_only_events_that_start_a_review_share_its_concurrency_group(self):
+        workflow = " ".join((review.HERE.parent / "workflows/claude-review.yml").read_text().split())
+        group = re.search(r"claude-review-\$\{\{ (.+?) && \(github\.event\.pull_request\.number", workflow).group(1)
+        job = re.search(r"if: >- github\.repository == 'matrujillo10/siv' && (.+?) runs-on:", workflow).group(1)
+        self.assertEqual(group, job)
 
     def test_finding_outside_the_diff_goes_to_the_body(self):
         self.complete(logic={"findings": [{**FINDING, "line": 99}]})

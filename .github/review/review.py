@@ -14,6 +14,9 @@ LEVELS = ["low", "medium", "high"]
 LOW_RISK_LENSES = ["logic", "contracts"]
 ALL_LENSES = ["logic", "contracts", "soundness", "security"]
 MARKER = "<!-- claude-review -->"
+# Around each verified finding, so that later runs can tell it from the rest of what was posted.
+FINDING_START, FINDING_END = "<!-- claude-review-finding -->", "<!-- /claude-review-finding -->"
+FINDING_BLOCK = re.compile(rf"(?:`[^`\n]+`\n\n)?{FINDING_START}.*?{FINDING_END}", re.DOTALL)
 MAX_BODY = 60_000  # GitHub rejects bodies over 65536 characters
 
 DOC_PATH = re.compile(r"(^docs/|\.(md|svg|png|gif|webp)$)")
@@ -109,15 +112,14 @@ def linked_issues(repo, number, text):
 
 
 def previous_findings(repo, number):
-    """What earlier runs of this review posted, newest first."""
+    """The verified findings that earlier runs of this review posted, newest first."""
     def ours(path):
         return [item for item in api_list(f"repos/{repo}/pulls/{number}/{path}")
                 if item["user"] and item["user"]["login"] == "github-actions[bot]"]
     found = [f"## {c['path']}:{c['line'] or c['original_line']}\n\n{c['body']}"
-             for c in ours("comments?per_page=100&sort=created&direction=desc") if "reviewer</sub>" in c["body"]]
+             for c in ours("comments?per_page=100&sort=created&direction=desc") if FINDING_START in c["body"]]
     for posted in reversed(ours("reviews?per_page=100")):
-        if MARKER in posted["body"]:
-            found.append("## In a review body\n\n" + posted["body"].partition("### Findings")[2].strip())
+        found += [f"## In a review body\n\n{block}" for block in FINDING_BLOCK.findall(posted["body"])]
     return "\n\n".join(found)
 
 
@@ -238,11 +240,11 @@ ICONS = {"important": "🔴 Important", "nit": "🟡 Nit", "pre_existing": "🟣
 
 
 def finding_text(finding):
-    text = f"**{ICONS[finding['severity']]} · {clean(finding['title'])}**\n\n{clean(finding['explanation'])}\n\n" \
+    text = f"{FINDING_START}\n**{ICONS[finding['severity']]} · {clean(finding['title'])}**\n\n{clean(finding['explanation'])}\n\n" \
            f"**When it happens:** {clean(finding['scenario'])}"
     if finding.get("reason"):
         text += f"\n\n**Verified:** {clean(finding['reason'])}"
-    return text + f"\n\n<sub>{finding['reviewer']} reviewer</sub>"
+    return text + f"\n\n<sub>{finding['reviewer']} reviewer</sub>\n{FINDING_END}"
 
 
 def build_review(results, meta):
@@ -256,7 +258,7 @@ def build_review(results, meta):
     missing = [name for name in expected if load(results / f"{name}.json") is None]
 
     verdicts = {v["id"]: v for v in (load(results / "verify.json") or {"verdicts": []})["verdicts"]}
-    confirmed, unverified, posted = [], [], 0
+    confirmed, unverified, posted = [], [], []
     for finding in found:
         verdict = verdicts.get(finding["id"])
         if verdict is None:
@@ -264,7 +266,7 @@ def build_review(results, meta):
         elif verdict["verdict"] == "confirmed":
             confirmed.append({**finding, "severity": verdict["severity"], "reason": verdict["reason"]})
         elif verdict["verdict"] == "already_posted":
-            posted += 1
+            posted.append(finding)
     confirmed.sort(key=lambda f: list(ICONS).index(f["severity"]))
 
     comments, loose = [], []
@@ -299,7 +301,8 @@ def build_review(results, meta):
 
     body += ["### Findings", f"{counts}. {len(found)} reported by the reviewers before verification."]
     if posted:
-        body.append(f"{posted} more were already posted by an earlier review and still apply.")
+        body.append("**Already posted by an earlier review and still open**\n" + "\n".join(
+            f"- `{f['file']}:{f['line']}` {clean(f['title'])}" for f in posted))
     for finding in loose:
         body.append(f"`{finding['file']}:{finding['line']}`\n\n{finding_text(finding)}")
     if unverified:
