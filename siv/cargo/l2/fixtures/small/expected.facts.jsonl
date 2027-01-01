@@ -1,0 +1,4 @@
+{"kind":"header","schema_version":1}
+{"kind":"entity","id":"driver","type":"cargo.Member","source_file":"crates/driver/Cargo.toml","line":1,"attrs":{"name":"driver","package":"driver","language":"rust"}}
+{"kind":"entity","id":"siv-ir","type":"cargo.Member","source_file":"crates/siv-ir/Cargo.toml","line":1,"attrs":{"name":"siv-ir","package":"siv-ir","language":"rust"}}
+{"kind":"relation","name":"cargo.Member.depends","from":"driver","to":"siv-ir","source_file":"crates/driver/Cargo.toml","line":1}

@@ -1,0 +1,6 @@
+[rulesets]
+siv-architecture = { path = "architecture" }
+siv-stdlib-code = { path = "../stdlib/rulesets/code" }
+
+[extractors]
+cargo-members = { path = "cargo" }

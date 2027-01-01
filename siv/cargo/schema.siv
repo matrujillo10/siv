@@ -1,0 +1,4 @@
+metamodel cargo {
+  entity Member { name: String language: String package: String }
+  relation Member.depends(Member)
+}

@@ -1,0 +1,5 @@
+binder siv_core {
+  bind members: cargo.Member as Workspace.Crate, CodeGraph.Module
+  bind relation cargo.Member.depends as Workspace.Crate.depends
+  bind relation cargo.Member.depends as CodeGraph.Module.imports
+}

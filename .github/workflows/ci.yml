@@ -88,6 +88,14 @@ jobs:
             echo "::endgroup::"
           done
 
+      - name: Check SIV's own workspace boundaries
+        run: |
+          target/debug/siv test-l2 siv/cargo
+          target/debug/siv test-l2 siv/architecture
+          target/debug/siv verify --strict
+          target/debug/siv run
+          python3 siv/check.py target/debug/siv
+
       - name: Certify the no-io-in-tx example packages (siv test-l2)
         run: |
           export PATH="$PWD/target/debug:$PATH"

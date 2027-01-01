@@ -1,0 +1,5 @@
+[workspace]
+members = ["crates/driver", "crates/siv-ir"]
+
+[workspace.dependencies]
+contract = { package = "siv-ir", path = "crates/siv-ir" }
