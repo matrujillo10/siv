@@ -2971,6 +2971,39 @@ fn ceiling_fixture(tag: &str) -> BaselineFx {
 }
 
 #[test]
+fn frozen_ceiling_measurement_is_a_rule_input_even_when_the_assertion_does_not_change() {
+    let fx = ceiling_fixture("ceiling-cache");
+    let path = fx.tmp.join("pkg/rules/min.siv");
+    let valid = std::fs::read_to_string(&path).unwrap();
+    fx.ingest(&[("x", 15, 7, "x.rs", 5)]);
+    for (condition, field, expected) in [
+        ("", "", 0),
+        (" when i.v <= baseline.i.v", "i.v", 15),
+        (" when i.g <= baseline.i.g", "i.g", 7),
+        ("", "", 0),
+    ] {
+        std::fs::write(&path, valid.replace(" when i.v <= baseline.i.v", condition)).unwrap();
+        for (flags, hit) in [
+            (&[][..], false),
+            (&["--explain"][..], true),
+            (&["--no-cache"][..], false),
+        ] {
+            let (status, r, e) = fx.run(flags);
+            assert_eq!(status, Some(1), "{condition} {r} {e}");
+            let v = verdict_of(&r, "base.min");
+            assert_eq!(v["backends"][0]["cache_hit"], hit, "{condition} {flags:?}");
+            let reading = &v["findings"][0]["evidence"]["baseline"];
+            if field.is_empty() {
+                assert!(reading.is_null(), "{reading}");
+            } else {
+                assert_eq!(reading["current"], expected);
+                assert_eq!(reading["field"], field);
+            }
+        }
+    }
+}
+
+#[test]
 fn frozen_ceiling_does_not_move_on_an_improvement_an_overrun_or_allow_grow() {
     let fx = ceiling_fixture("ceiling");
     let set_value = |value| fx.ingest(&[("a", value, 0, "src/a", 10)]);

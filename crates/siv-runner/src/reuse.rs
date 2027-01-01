@@ -19,7 +19,7 @@ use siv_store::{FactStore, sha256_hex};
 use std::collections::{BTreeMap, BTreeSet};
 
 // Bump on changes to schema validation, projection, SQL or evidence semantics.
-const FORMAT: &str = "raw-verification-v3";
+const FORMAT: &str = "raw-verification-v4";
 
 #[derive(Serialize, Deserialize)]
 struct SavedRule {
@@ -203,8 +203,13 @@ impl Reuse {
                 }
                 _ => projection_key.clone(),
             };
+            // A permission alone is applied after evaluation. Its optional
+            // measurement changes the raw SQL columns even if the violation
+            // predicate and the tuple fingerprint are unchanged.
+            let limit = model.env.rules.get(&rule.name)?.baseline_limit.as_ref();
             let key = digest(&(
                 inputs,
+                limit,
                 &rule.name,
                 &rule.params,
                 FormalRuleSemantics::from(rule),
