@@ -95,6 +95,11 @@ def controllers(root):
     for part in ["app", "extractor"]:
         copy("examples/python-layers/" + part, root / part)
     copy("skills/create-rule/assets/controller-imports", root / "policy")
+    verify((ROOT / "skills/apply-rule/SKILL.md").read_text(), "`siv reference --format json`")
+    inventory = json.loads(run(root, "siv", "reference", "--format", "json"))
+    test, = (c for c in inventory["commands"] if c["path"] == "siv test")
+    if not any(arg["long"] == "--integration" for arg in test["arguments"]):
+        raise ValueError("Installed SIV lacks the integration test option")
     doctor = json.loads(run(root, "siv", "doctor", "--format", "json"))
     if "stdlib_recommendations" not in doctor:
         raise ValueError("Missing extractor recommendations from doctor")

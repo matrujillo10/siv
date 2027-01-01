@@ -10,7 +10,7 @@ pub struct Build {
     revision: Option<&'static str>,
 }
 
-const BUILD: Build = Build {
+pub(crate) const BUILD: Build = Build {
     version: env!("CARGO_PKG_VERSION"),
     revision: option_env!("SIV_BUILD_REVISION"),
 };

@@ -46,7 +46,14 @@ report the missing evidence and suggest a fixture that would resolve it.
 ## 3. Encode the evidence
 
 For read-only reviews, stop at a proposed change and test cases. Otherwise,
-run `siv --project <root> doctor --format json`. Check `stdlib_recommendations`,
+check the installed executable with `siv --version` and `siv --help`.
+When `reference` is available, run `siv reference --format json` to check
+the commands and flags this build accepts. Look up `siv test` in
+`commands[].path` and check `arguments[].long` for `--integration` before
+using it. For older releases use the subcommand's `--help` and matching
+release guide. A version number alone may cover several revisions.
+
+Run `siv --project <root> doctor --format json`. Check `stdlib_recommendations`,
 installed tools and suggested configuration before adding an extractor.
 Run `siv init` from the consumer root only for a new project. Review commands
 and obtain approval before installs or new trust. Review external code before setting `trusted = true`. This includes Git packages, extractors under `.siv/git-cache`, links outside the project and extractors bundled in external packages.

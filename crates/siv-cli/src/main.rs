@@ -24,6 +24,7 @@ mod doctor;
 mod emit_rules;
 mod govern;
 mod integration;
+mod reference;
 mod report;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -85,6 +86,9 @@ enum OutputFormat {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// List this build's commands and arguments without loading a project
+    Reference,
+
     /// Probe repository stacks and the canonical 6-rung extractor toolset
     Doctor,
 
@@ -107,10 +111,14 @@ enum Command {
 
     /// Check package or project consistency and redundancy with Z3
     Check {
+        /// Treat analysis warnings as failures (inconclusive checks are errors)
         #[arg(long)]
         strict: bool,
+        /// Override the bounded solver's entity scope (minimum 1)
         #[arg(long)]
         scope: Option<usize>,
+        /// Probe one scenario file for satisfiability instead of running the analysis.
+        /// Supply exactly one scenario. Its expect clause does not affect the answer.
         #[arg(long)]
         can_exist: Option<PathBuf>,
     },
@@ -131,7 +139,7 @@ enum Command {
         /// Evaluate the complete Git index, including verifier configuration.
         #[arg(long, conflicts_with_all=["govern","invalidate_cache"])]
         staged: bool,
-        /// Clear automatic extraction and L1 caches after preflight. Repopulate unless --no-cache is also set.
+        /// Clear automatic facts, verification evidence and L1 success after preflight. Repopulate unless --no-cache is also set.
         #[arg(long, conflicts_with = "govern")]
         invalidate_cache: bool,
         /// Limit concurrent extractors and Z3 combined (default: available parallelism, capped at 2).
@@ -179,6 +187,7 @@ enum Command {
     /// Validate JSONL against the declared producer schema and replace one scope in .siv/data/ingest.db.
     Ingest {
         /// Path to JSONL file or '-' for stdin
+        #[arg(value_name = "SOURCE")]
         source: String,
         /// Optional logical extractor identifier (defaults to 'manual')
         #[arg(long, default_value = "manual")]
@@ -211,7 +220,7 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum CacheCommand {
-    /// Clear cached facts and L1 consistency, or clear one extractor via --extractor
+    /// Clear automatic facts, verification evidence and L1 success, or clear one extractor via --extractor
     Clear {
         #[arg(long)]
         extractor: Option<String>,
@@ -263,6 +272,10 @@ fn plain_format(format: CliFormat, command: &Command) -> OutputFormat {
 fn dispatch(cli: Cli) -> ExitCode {
     let format = plain_format(cli.format, &cli.command);
     match cli.command {
+        Command::Reference => {
+            reference::print(format);
+            ExitCode::Pass
+        }
         Command::Doctor => cmd_doctor(&cli.project, format),
         Command::Init { ci } => cmd_init(&cli.project, format, ci.is_some()),
         Command::Govern(args) => {
@@ -709,18 +722,26 @@ fn load_single_scenario(path: &Path) -> Result<ScenarioDecl, String> {
     let src = fs::read_to_string(path)
         .map_err(|e| format!("failed reading scenario '{}': {e}", path.display()))?;
     let file = siv_lang::parse_file(&path.to_string_lossy(), &src).map_err(|e| e.to_string())?;
-    file.declarations
-        .into_iter()
-        .find_map(|d| match d {
-            Declaration::Scenario(s) => Some(s),
-            _ => None,
-        })
-        .ok_or_else(|| {
-            format!(
-                "file '{}' contains no `scenario` declaration",
-                path.display()
-            )
-        })
+    let mut scenarios = file.declarations.into_iter().filter_map(|d| match d {
+        Declaration::Scenario(s) => Some(s),
+        _ => None,
+    });
+    let first = scenarios.next().ok_or_else(|| {
+        format!(
+            "--can-exist requires exactly one scenario. File '{}' contains no `scenario` declaration",
+            path.display()
+        )
+    })?;
+    if let Some(second) = scenarios.next() {
+        return Err(format!(
+            "--can-exist requires exactly one scenario. File '{}' contains {} (first two: '{}', '{}'). Split the file or use `siv test <package>` to check the suite's expectations",
+            path.display(),
+            2 + scenarios.count(),
+            first.name,
+            second.name,
+        ));
+    }
+    Ok(first)
 }
 
 fn emit_cli_error(format: OutputFormat, code: ExitCode, message: &str) {
