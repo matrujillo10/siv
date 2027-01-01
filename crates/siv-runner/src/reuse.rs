@@ -11,6 +11,7 @@ use crate::declarative::{DeclarativeEvaluation, Witnesses, witness_formula, witn
 use crate::projector::ProjectionResult;
 use crate::{InputScope, attribution::Group};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use siv_ir::profile::CacheReason;
 use siv_ir::verdict::{BackendVerdict, L2Tier, QuantifierEvidence, Regime, VerdictStatus};
 use siv_lang::TypeEnv;
 use siv_pkg::LoadedProject;
@@ -214,7 +215,7 @@ impl Reuse {
             &crate::tolerances::Exceptions,
             &crate::baseline::BaselineState,
         )>,
-        mut misses: Option<&mut BTreeMap<String, &'static str>>,
+        mut misses: Option<&mut BTreeMap<String, CacheReason>>,
     ) -> Option<Self> {
         if model.rules.is_empty()
             && !project
@@ -338,9 +339,9 @@ impl Reuse {
             {
                 if let Some(misses) = misses.as_deref_mut() {
                     if valid {
-                        misses.insert(rule.name.clone(), "explanation_unavailable");
+                        misses.insert(rule.name.clone(), CacheReason::ExplanationUnavailable);
                     } else if saved.key != *key {
-                        misses.insert(rule.name.clone(), "key_changed");
+                        misses.insert(rule.name.clone(), CacheReason::KeyChanged);
                     }
                 }
                 record.rules.remove(&rule.name);
@@ -367,7 +368,7 @@ impl Reuse {
     pub fn projected(
         &mut self,
         projection: &ProjectionResult,
-        misses: Option<&mut BTreeMap<String, &'static str>>,
+        misses: Option<&mut BTreeMap<String, CacheReason>>,
     ) {
         if projection.data_quality_errors.is_empty() {
             if self.record.projection.is_none() {
@@ -379,7 +380,7 @@ impl Reuse {
             // reached this point. Preserve the reason for earlier misses.
             if let Some(misses) = misses {
                 for name in self.record.rules.keys() {
-                    misses.insert(name.clone(), "projection_invalid");
+                    misses.insert(name.clone(), CacheReason::ProjectionInvalid);
                 }
             }
             self.record = Record::default();

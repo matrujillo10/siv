@@ -21,6 +21,7 @@ use crate::tolerances::Exceptions;
 use crate::wasm::{WasmRunOptions, run_wasm_backend, run_wasm_backend_with};
 use siv_ir::ast::{Declaration, OpaqueRuleDecl, RuleDecl};
 use siv_ir::manifest::BackendExecution;
+use siv_ir::profile::CacheReason;
 use siv_ir::verdict::{
     BackendVerdict, ErrorDetail, ErrorKind, ExitCode, ExtractorReport, GuaranteeReport, L1Finding,
     L1Report, L1Severity, L1State, VerdictStatus,
@@ -711,11 +712,11 @@ pub(crate) fn run_loaded_project(
     };
     if timings.detailed && reuse_enabled {
         timings.cache_miss_default = if reuse.is_none() {
-            "unavailable"
+            CacheReason::Unavailable
         } else if invalidate_cache {
-            "invalidated"
+            CacheReason::Invalidated
         } else {
-            "no_valid_entry"
+            CacheReason::NoValidEntry
         };
     }
     // Every uncached opaque backend needs a live projection. Keep hits
@@ -773,7 +774,7 @@ pub(crate) fn run_loaded_project(
                         if timings.detailed && b.cached.is_some() {
                             timings
                                 .cache_misses
-                                .insert(name.clone(), "projection_invalid");
+                                .insert(name.clone(), CacheReason::ProjectionInvalid);
                         }
                         b.cached = None;
                     }
@@ -894,9 +895,11 @@ pub(crate) fn run_loaded_project(
             if configured.iter().any(|b| !b.backend.manifest.cacheable) {
                 timings
                     .cache_misses
-                    .insert(op.clone(), "backend_not_cacheable");
+                    .insert(op.clone(), CacheReason::BackendNotCacheable);
             } else if configured.iter().any(|b| b.key.is_none()) {
-                timings.cache_misses.insert(op.clone(), "unavailable");
+                timings
+                    .cache_misses
+                    .insert(op.clone(), CacheReason::Unavailable);
             }
         }
         timer.cache_hit = !custom.is_empty();

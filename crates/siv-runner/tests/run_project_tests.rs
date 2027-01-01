@@ -1,5 +1,6 @@
 //! `siv_runner::run_project`: the library entry point behind `siv run`.
 
+use siv_ir::profile::CacheReason;
 use siv_ir::verdict::{ExitCode, VerdictStatus};
 use siv_runner::{RunOptions, run_project, run_project_profiled};
 use std::fs;
@@ -1429,10 +1430,10 @@ fn profile_distinguishes_discarded_hits_from_rules_blocked_by_bad_data() {
     for row in &profile.rules {
         assert!(!row.cache_hit);
         if row.rule == "timeout_chain.ordered" {
-            assert_eq!(row.cache_reason.as_deref(), Some("not_evaluated"));
+            assert_eq!(row.cache_reason, Some(CacheReason::NotEvaluated));
             assert!(row.sql_ms.is_empty());
         } else {
-            assert_eq!(row.cache_reason.as_deref(), Some("projection_invalid"));
+            assert_eq!(row.cache_reason, Some(CacheReason::ProjectionInvalid));
             assert!(!row.sql_ms.is_empty());
         }
     }
