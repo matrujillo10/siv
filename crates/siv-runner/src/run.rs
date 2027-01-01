@@ -26,7 +26,7 @@ use siv_ir::verdict::{
     L1Report, L1Severity, L1State, VerdictStatus,
 };
 use siv_lang::TypeEnv;
-use siv_pkg::{LoadedBackend, LoadedProject, PkgError, load_project};
+use siv_pkg::{LoadedBackend, LoadedProject, PkgError};
 use siv_solver::{
     FindingSeverity, MergedModel, SolverConfig, analyzer::analyze_runtime_l1, merge_l1_project,
 };
@@ -165,7 +165,19 @@ fn run_project_inner(
         .unwrap_or(&opts.project_root)
         .to_owned();
     let project_root = project_root.as_path();
-    let project = load_project(project_root).map_err(|err| {
+    let snapshot_repo = staged
+        .as_ref()
+        .and_then(SnapshotCandidate::staged_repository);
+    if let Some(repo) = &snapshot_repo {
+        siv_pkg::snapshot::check_dependencies(project_root, repo)
+            .map_err(|err| RunProjectError::at("snapshot", err))?;
+    }
+    let project = siv_pkg::loader::load_project_with_cache(
+        project_root,
+        project_root,
+        snapshot_repo.as_deref(),
+    )
+    .map_err(|err| {
         let exit_code = match &err {
             PkgError::BinderConflict { .. }
             | PkgError::ImportCycle { .. }
@@ -178,6 +190,10 @@ fn run_project_inner(
         }
     })?;
 
+    if let Some(repo) = &snapshot_repo {
+        siv_pkg::snapshot::check_staged_files(&project, repo)
+            .map_err(|err| RunProjectError::at("snapshot", err))?;
+    }
     if opts.staged && !project.ingest_schemas.is_empty() {
         return Err(RunProjectError::at(
             "snapshot",

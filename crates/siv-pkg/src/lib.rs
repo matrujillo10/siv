@@ -3,6 +3,7 @@ mod binding_sources;
 pub use binding_sources::{BindingSources, BoundSource};
 pub mod error;
 pub mod loader;
+pub mod snapshot;
 
 pub use binder::flatten_binder;
 pub use error::{PkgError, Result};
