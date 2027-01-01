@@ -16,6 +16,11 @@ pub enum RunnerError {
     #[error("SQL lowering error: {0}")]
     Lowering(String),
 
+    #[error(
+        "temporal rule '{0}' requires paired snapshots and cannot use the external backend protocol"
+    )]
+    TemporalBackendInput(String),
+
     #[error("unsupported binder filter: {0}")]
     UnsupportedFilter(String),
 
