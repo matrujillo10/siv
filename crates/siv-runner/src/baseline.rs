@@ -464,6 +464,8 @@ pub struct BaselineState {
     pub active_rules: BTreeSet<String>,
     /// Rule declarations with explicit author permission, independent of project selection.
     pub eligible_rules: BTreeSet<String>,
+    /// Legacy files excluded from the protected reference's accepted debt.
+    pub ignored_reference_rules: BTreeSet<String>,
     /// Params hash of every active rule instance.
     pub params_hashes: BTreeMap<String, String>,
     /// The baseline files loaded at the start of the run.
@@ -489,9 +491,7 @@ impl BaselineState {
             if !rule.allow_baseline && self.files.contains_key(name) {
                 if reference {
                     self.files.remove(name);
-                    eprintln!(
-                        "warning: governance reference ignores {BASELINE_DIR}/{name}.json because rule '{name}' lacks `allow baseline`"
-                    );
+                    self.ignored_reference_rules.insert(name.clone());
                     continue;
                 }
                 return Err(BaselineError::Invalid {
@@ -516,6 +516,11 @@ impl BaselineState {
     /// fingerprint). Reported on stderr and in `GuaranteeReport.baseline_warnings`.
     pub fn warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
+        for name in &self.ignored_reference_rules {
+            out.push(format!(
+                "ignored {BASELINE_DIR}/{name}.json because rule '{name}' lacks `allow baseline`"
+            ));
+        }
         for (rule, file) in &self.files {
             if !self.active_rules.contains(rule) {
                 out.push(format!(

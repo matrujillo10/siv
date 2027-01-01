@@ -679,6 +679,15 @@ fn governed_legacy_baseline_can_be_removed_but_reauthorization_is_reviewed() {
     // Removing the stale file makes ordinary validation actionable again.
     fs::remove_file(&path).unwrap();
     let repair = r.evaluate();
+    let warns = |doc: &serde_json::Value| {
+        doc["diagnostics"].as_array().unwrap().iter().any(|d| {
+            d.as_str().is_some_and(|s| {
+                s.contains("reference: ignored siv/baselines/app.first.json")
+                    && s.contains("allow baseline")
+            })
+        })
+    };
+    assert!(warns(&repair), "{repair}");
     assert_eq!(repair["complete"], true, "{repair}");
     assert_eq!(repair["validation_exit_code"], 1, "{repair}");
     assert!(
@@ -693,6 +702,7 @@ fn governed_legacy_baseline_can_be_removed_but_reauthorization_is_reviewed() {
     r.file("pkg/first.siv", &permitted);
     fs::write(path, legacy).unwrap();
     let report = r.evaluate();
+    assert!(warns(&report), "{report}");
     assert_eq!(report["complete"], true, "{report}");
     assert_eq!(report["status"], "DENIED", "{report}");
     assert!(

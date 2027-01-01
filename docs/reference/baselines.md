@@ -45,6 +45,6 @@ Restore the rule and its inputs, then rerun verification. Use `--rule <name>` to
 
 ## Upgrading a governed project with existing baselines
 
-A protected branch created before `allow baseline` may still contain a file for a rule with no permission. Only the governance reference reads those files without applying them. The reference retains every raw violation. All files must still parse and validate. An ordinary run and the proposed verifier reject unpermitted files.
+A protected branch created before `allow baseline` may still contain a file for a rule with no permission. Only the governance reference reads those files without applying them. The reference retains every raw violation. The saved governance evaluation records ignored files in `diagnostics`, including on a repair that needs no authorization. All files must still parse and validate. An ordinary run and the proposed verifier reject unpermitted files.
 
 A repair change can remove the file and fix the violations. If the rule author instead enables permission and the project retains the old file, the comparison treats those entries as newly accepted debt, subject to the protected branch’s baseline approval policy.

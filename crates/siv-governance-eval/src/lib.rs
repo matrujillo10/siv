@@ -212,6 +212,16 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
     run_b.allow_stale = report.validation_options.allow_stale;
     run_b.l1 = report.validation_options.l1;
     let reference = evaluate_project(base, &run_a);
+    if let Ok(run) = &reference {
+        // Retain the protected side’s baseline decisions even on a repair
+        // with no approval request. These warnings do not invalidate evidence.
+        report.diagnostics.extend(
+            run.report
+                .baseline_warnings
+                .iter()
+                .map(|w| format!("reference: {w}")),
+        );
+    }
     let proposed_run = evaluate_project(candidate, &run_b);
     match (&reference, &proposed_run) {
         (Ok(a), Ok(b)) => match compare_evaluations(a, b) {
