@@ -198,7 +198,18 @@ def extractor(root):
     src = root / "src/service.py"
     put(src, "def work():\n    def legacy(): pass\n    return legacy\n")
     verify(shell(root, consumer), "[PASS] jobs.limit", "entities=2 relations=1")
+    def validate_reuse(result, hit, profile=None):
+        verdict, = result["verdicts"]
+        backend, = verdict["backends"]
+        if result.pop("projection_skipped") != hit or backend.pop("cache_hit") != hit:
+            raise ValueError(f"Expected projection and rule reuse = {hit}")
+        if profile is not None:
+            rule, = profile["rules"]
+            if profile["projection_skipped"] != hit or rule["cache_hit"] != hit:
+                raise ValueError(f"Inconsistent profile for reuse = {hit}")
+
     expected = report(root)
+    validate_reuse(expected, True)
     expected["l1"].pop("cache_hit")
     for flags, hits in [
         ([], 1),
@@ -216,6 +227,7 @@ def extractor(root):
             raise ValueError(f"Inconsistent L1 provenance with {flags}")
         if (stats["cache_hits"], stats["scopes_extracted"]) != (hits, 1 - hits):
             raise ValueError(f"Unexpected scope reuse with {flags}: {stats}")
+        validate_reuse(result, bool(hits), profile)
         if result != expected:
             raise ValueError(f"Changed verification with {flags}")
     put(src, "async def legacy(): pass\n")
