@@ -63,6 +63,11 @@ def api(path):
     return json.loads(run("gh", "api", path))
 
 
+def api_list(path):
+    """Every item of a list endpoint, across all pages."""
+    return [item for page in json.loads(run("gh", "api", "--paginate", "--slurp", path)) for item in page]
+
+
 def output(**values):
     """Write step outputs. The random delimiter keeps a value from defining other outputs."""
     with open(os.environ.get("GITHUB_OUTPUT", "/dev/stdout"), "a") as handle:
@@ -106,7 +111,7 @@ def linked_issues(repo, number, text):
 def previous_findings(repo, number):
     """What earlier runs of this review posted, newest first."""
     def ours(path):
-        return [item for item in api(f"repos/{repo}/pulls/{number}/{path}")
+        return [item for item in api_list(f"repos/{repo}/pulls/{number}/{path}")
                 if item["user"] and item["user"]["login"] == "github-actions[bot]"]
     found = [f"## {c['path']}:{c['line'] or c['original_line']}\n\n{c['body']}"
              for c in ours("comments?per_page=100&sort=created&direction=desc") if "reviewer</sub>" in c["body"]]
