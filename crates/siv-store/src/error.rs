@@ -9,12 +9,6 @@ pub enum StoreError {
     FactSchema(String),
     #[error("cannot migrate legacy manual facts: {0}")]
     ManualMigration(String),
-    #[error("extractor '{extractor}' emitted {kind} '{name}' outside its declared output schema")]
-    UndeclaredFact {
-        extractor: String,
-        kind: &'static str,
-        name: String,
-    },
     #[error("extractor '{extractor}' emitted an invalid entity or relation endpoint ID {id:?}")]
     InvalidId { extractor: String, id: String },
     #[error("SQLite error: {0}")]
@@ -104,24 +98,36 @@ pub enum StoreError {
     },
 
     #[error(
-        "entity ID collision in extractor '{extractor}': entity '{id}' emitted by both scope '{scope_a}' and scope '{scope_b}' with different payloads"
+        "entity ID collision in extractor '{extractor}': entity '{id}' emitted by both scope '{scope_a}' and scope '{scope_b}' with different payloads ({detail})"
     )]
     EntityIdCollision {
         extractor: String,
         id: String,
         scope_a: String,
         scope_b: String,
+        detail: String,
     },
 
     #[error(
-        "duplicate entity ID in extractor '{extractor}': entity '{id}' duplicated within scope '{scope}' with different payloads ({first_loc} vs {second_loc})"
+        "duplicate entity ID in extractor '{extractor}': entity '{id}' duplicated within scope '{scope}' with different payloads ({first_loc} vs {second_loc}, {detail})"
     )]
     DuplicateEntityInScope {
         extractor: String,
         id: String,
         scope: String,
-        first_loc: String,
-        second_loc: String,
+        first_loc: Box<str>,
+        second_loc: Box<str>,
+        detail: Box<str>,
+    },
+
+    #[error(
+        "extractor '{extractor}' required target '{target}' matched 0 files with file_patterns {patterns:?} (relative to the {base}). Check the patterns or set optional = true on this target if an empty selection is intentional"
+    )]
+    EmptyTarget {
+        extractor: String,
+        target: String,
+        patterns: Vec<String>,
+        base: &'static str,
     },
 
     #[error("invalid `file_patterns` glob '{pattern}': {reason}")]

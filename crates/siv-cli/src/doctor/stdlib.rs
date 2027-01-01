@@ -637,7 +637,12 @@ mod tests {
                 });
             let cfg = &rt.extractors[&r.extractor];
             assert_eq!(cfg.trusted, r.trusted_required);
-            assert_eq!(cfg.targets, r.targets);
+            assert!(
+                cfg.targets
+                    .iter()
+                    .map(|target| target.path())
+                    .eq(r.targets.iter())
+            );
         }
         let _ = fs::remove_dir_all(&root);
     }

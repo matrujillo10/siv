@@ -548,7 +548,7 @@ pub fn replay_extractor_fixtures(
             })?;
         let (expected, _) = parse_jsonl(Cursor::new(expected_text))?;
         let rt = ExtractorRuntimeConfig {
-            targets: vec![".".into()],
+            targets: vec![siv_ir::manifest::ExtractorTarget::optional(".")],
             trusted: true,
             options,
             ..Default::default()
