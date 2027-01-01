@@ -94,6 +94,9 @@ def controllers(root):
     for part in ["app", "extractor"]:
         copy("examples/python-layers/" + part, root / part)
     copy("skills/create-rule/assets/controller-imports", root / "policy")
+    doctor = json.loads(run(root, "siv", "doctor", "--format", "json"))
+    if "stdlib_recommendations" not in doctor:
+        raise ValueError("Missing extractor recommendations from doctor")
     run(root, "siv", "init")
     certify, consumer = blocks(example, "bash")
     create, = blocks("skills/create-rule/SKILL.md", "bash")
@@ -195,8 +198,20 @@ def extractor(root):
     put(src, "def work():\n    def legacy(): pass\n    return legacy\n")
     verify(shell(root, consumer), "[PASS] jobs.limit", "entities=2 relations=1")
     expected = report(root)
-    for flags in [[], ["--no-cache"], ["--invalidate-cache"], ["--invalidate-cache", "--no-cache"]]:
-        if report(root, *flags) != expected:
+    for flags, hits in [
+        ([], 1),
+        (["--no-cache"], 0),
+        ([], 1),
+        (["--invalidate-cache"], 0),
+        ([], 1),
+        (["--invalidate-cache", "--no-cache"], 0),
+        ([], 0),
+    ]:
+        result = report(root, "--profile", *flags)
+        stats, = result.pop("profile")["extractors"]
+        if (stats["cache_hits"], stats["scopes_extracted"]) != (hits, 1 - hits):
+            raise ValueError(f"Unexpected scope reuse with {flags}: {stats}")
+        if result != expected:
             raise ValueError(f"Changed verification with {flags}")
     put(src, "async def legacy(): pass\n")
     verdict, = report(root, code=1)["verdicts"]

@@ -5,6 +5,6 @@
 <dt><code>siv.extractor.toml</code></dt><dd>Declare the command, schema, cache scope, file patterns and blind spots.</dd>
 <dt><code>schema.siv</code></dt><dd>Define the entity and relation types the extractor emits.</dd>
 <dt><code>src/</code></dt><dd>Read the host payload and emit facts. Document assumptions in <code>README.md</code>.</dd>
-<dt><code>l2/fixtures/</code></dt><dd>Compare inputs with expected facts. Small, medium and large cases are useful conventions. Include cases spanning files where relevant.</dd>
+<dt><code>l2/fixtures/</code></dt><dd>For compatibility use <code>small/</code>, <code>medium/</code> and <code>large/</code>. Check that certification lists each intended case and compares its expected facts. Include cases spanning files where relevant.</dd>
 </dl>
 <p class="note">Review extractor code before trusting it. The v1 CLI does not sandbox filesystem access.</p>

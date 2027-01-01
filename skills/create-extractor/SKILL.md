@@ -231,6 +231,11 @@ if __name__ == "__main__":
     sys.exit(run_extractor(extract_target))
 ```
 
+Choose a Python interpreter that can parse the project's syntax. Check
+`python3 --version` against the project's Python requirement. Pin the
+interpreter in `command` when needed, and exercise a fixture that uses
+the newest syntax you rely on. Report parse failures as extraction errors.
+
 The line component distinguishes repeated definitions. Moving a definition changes this example's ID. For projects with long-lived baselines, choose a stable domain-specific identity where possible.
 
 `run_extractor` validates the payload strictly (`PayloadError`), checks the wire format before the host checks the producer schema, sorts the output deterministically and implements the failure contract above. For whole-program analyses (call graphs across files) use `read_payload()` / `Payload.files()` and `ExtractorContext.from_payload()` directly, analyse after reading every file, then `ctx.flush()`. See `sdk/python/README.md`.
@@ -265,7 +270,7 @@ if sym:
 
 ---
 
-## Step 6: Build Multi-Size L2 Fixtures & Certify (`siv test-l2`)
+## Step 6: Build Representative L2 Fixtures & Certify (`siv test-l2`)
 
 Exercise all emitted entity types and relations across the suite. Include
 at least one matching input file. A case for ignored files can select zero.
@@ -273,7 +278,7 @@ Use unique IDs within a fixture. Compare locations and attributes as well as
 IDs when investigating the first difference. Reference-only types belong
 to the producer that emits them.
 
-Small, medium and large are suggested sizes. For example, use these three cases under `l2/fixtures/`:
+For compatibility with hosts that discover only the following names, use these cases under `l2/fixtures/`. Confirm every expected case appears by name in the certification output.
 - **`small/`:** minimal happy-path file (1–3 entities).
 - **`medium/`:** edge cases (e.g., `ALTER`/`DROP`, nested scopes, multiple documents, comments, ignored files that do not match `file_patterns`).
 - **`large/`** — Use multiple files, repeated names in different scopes and deterministic ordering. Exercise relations if the model has them.
@@ -288,7 +293,7 @@ siv test-l2 siv/extractors/sample
 
 `siv test-l2` automatically verifies:
 1. **`[schema conformance] PASS`:** every emitted entity type, attribute name/type, and relation endpoint matches `schema.siv`.
-2. **`[fixture PASS]`** for each fixture against `expected.facts.jsonl`.
+2. **`[fixture PASS]`** for each discovered fixture against `expected.facts.jsonl`.
 3. **`[incremental determinism] PASS`** checks identity across clean roots,
    file creation orders and cache states for both scopes. Only `per_file`
    also exercises individual file edits against clean runs.
