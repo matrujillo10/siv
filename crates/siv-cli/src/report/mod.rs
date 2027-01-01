@@ -10,7 +10,10 @@ pub mod sarif;
 fn finding_message(f: &siv_ir::verdict::Finding) -> std::borrow::Cow<'_, str> {
     use siv_ir::verdict::{QuantifierEvidence, QuantifierKind};
     use std::fmt::Write;
-    fn append(text: &mut String, evidence: &[QuantifierEvidence], depth: usize) {
+    // One budget for the whole finding, including siblings and nested matches.
+    // A separate maximum at each level would still permit exponential output.
+    const MAX_DISPLAYED_MATCHES: usize = 12;
+    fn append(text: &mut String, evidence: &[QuantifierEvidence], depth: usize, left: &mut usize) {
         for q in evidence {
             let label = match q.quantifier {
                 QuantifierKind::Exists => "witnesses",
@@ -24,12 +27,21 @@ fn finding_message(f: &siv_ir::verdict::Finding) -> std::borrow::Cow<'_, str> {
                 q.entity_type,
                 q.matches.len()
             );
-            for m in &q.matches {
+            for (shown, m) in q.matches.iter().enumerate() {
+                if *left == 0 {
+                    let _ = write!(
+                        text,
+                        "\n{indent}  … and {} more (see --format json)",
+                        q.matches.len() - shown
+                    );
+                    break;
+                }
+                *left -= 1;
                 let _ = write!(text, "\n{indent}  {:?}", m.entity_id);
                 for (field, value) in &m.values {
                     let _ = write!(text, " {field}={value}");
                 }
-                append(text, &m.nested, depth + 2);
+                append(text, &m.nested, depth + 2, left);
             }
         }
     }
@@ -37,7 +49,8 @@ fn finding_message(f: &siv_ir::verdict::Finding) -> std::borrow::Cow<'_, str> {
         return (&f.message).into();
     }
     let mut text = f.message.clone();
-    append(&mut text, &f.evidence.quantifiers, 3);
+    let mut budget = MAX_DISPLAYED_MATCHES;
+    append(&mut text, &f.evidence.quantifiers, 3, &mut budget);
     if let Some(error) = &f.evidence.incomplete {
         let _ = write!(text, "\n      incomplete evidence: {error}");
     }

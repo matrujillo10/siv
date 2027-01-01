@@ -2905,6 +2905,44 @@ fn explain_keeps_sorted_nested_matches_attached_to_their_outer_subject() {
 }
 
 #[test]
+fn explain_bounds_nested_human_and_sarif_witnesses_but_keeps_json_complete() {
+    let fx = explain_fx(
+        "nested-budget",
+        "for i: Item when i.g == 0 forbid exists j: Item where (j.v > i.v and (exists k: Item where k.v > j.v))",
+    );
+    let ids: Vec<_> = (0..20).map(|i| format!("item-{i:02}")).collect();
+    let items: Vec<_> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i as i64, i as i64, "src/a", 1))
+        .collect();
+    fx.ingest(&items);
+    let (code, json, err) = fx.run(&["--explain"]);
+    assert_eq!(code, Some(1), "{err}");
+    let matches =
+        verdict_of(&json, "base.min")["findings"][0]["evidence"]["quantifiers"][0]["matches"]
+            .as_array()
+            .unwrap();
+    assert_eq!(matches.len(), 18);
+    assert_eq!(
+        matches[0]["nested"][0]["matches"][17]["entity_id"],
+        "item-19"
+    );
+    for format in ["human", "sarif"] {
+        let (code, text, err) = fx.cmd(&["--format", format, "run", "--explain"]);
+        assert_eq!(code, Some(1), "{err}");
+        let message = if format == "sarif" {
+            serde_json::from_str::<serde_json::Value>(&text).unwrap()["runs"][0]["results"][0]["message"]["text"].as_str().unwrap().to_owned()
+        } else {
+            text
+        };
+        assert!(message.contains("7 more (see --format json)"), "{message}");
+        assert!(message.contains("17 more (see --format json)"), "{message}");
+        assert!(!message.contains("item-19"), "{message}");
+    }
+}
+
+#[test]
 fn explain_reports_overflow_but_does_not_turn_a_conclusive_violation_into_an_error() {
     let fx = explain_fx(
         "partial-evidence",
