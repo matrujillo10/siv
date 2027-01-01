@@ -127,6 +127,12 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
         let project = match siv_pkg::loader::load_project_with_cache(root, &cache, Some(repo)) {
             Ok(p) => p,
             Err(
+                e @ (siv_pkg::PkgError::ProducerBinding(_) | siv_pkg::PkgError::FactSchema { .. }),
+            ) if label == "base" => {
+                incomplete(report, format!("base producer contract unavailable: {e}"));
+                return Ok(output);
+            }
+            Err(
                 e @ (siv_pkg::PkgError::GitFetchFailed { .. }
                 | siv_pkg::PkgError::ImportOutsideSnapshot(_)
                 | siv_pkg::PkgError::AbsoluteImport { .. }),

@@ -1222,3 +1222,24 @@ fn candidate_abort_keeps_saved_authorization_inconclusive() {
     );
     assert_eq!(audit["status"], "INCONCLUSIVE");
 }
+
+#[test]
+fn migrating_an_unresolvable_base_producer_is_inconclusive() {
+    let r = Repo::new("producer_base");
+    r.package();
+    r.file("siv/binder.siv", "binder b { bind raw.Row as M.T }");
+    r.commit();
+    r.file(
+        "siv/ingest/raw.siv",
+        "metamodel raw { entity Row { name: String } }",
+    );
+    let report = r.evaluate();
+    assert_eq!(report["complete"], false, "{report}");
+    assert_eq!(report["status"], "INCONCLUSIVE", "{report}");
+    assert!(
+        report["diagnostics"]
+            .to_string()
+            .contains("base producer contract unavailable"),
+        "{report}"
+    );
+}

@@ -176,6 +176,9 @@ pub struct DepSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeManifest {
+    /// Select a producer for unqualified raw selectors in imported binders and presets.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub binding_sources: BTreeMap<String, String>,
     #[serde(default)]
     pub solver: SolverRuntimeConfig,
     #[serde(default)]
