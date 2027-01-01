@@ -456,6 +456,7 @@ fn collect_predicates_and_rules(files: &[SivFile], env: &mut TypeEnv, errors: &m
                             RuleSignature {
                                 name: rname,
                                 is_opaque: false,
+                                temporal: rule.temporal,
                                 params: rule.params.clone(),
                                 metamodels: mms,
                             },
@@ -474,6 +475,7 @@ fn collect_predicates_and_rules(files: &[SivFile], env: &mut TypeEnv, errors: &m
                             RuleSignature {
                                 name: rname,
                                 is_opaque: true,
+                                temporal: false,
                                 params: Vec::new(),
                                 metamodels: mms,
                             },

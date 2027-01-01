@@ -691,7 +691,7 @@ fn sarif_run_that_cannot_load_the_project_is_still_one_valid_sarif_document() {
 #[test]
 fn sarif_is_rejected_by_commands_other_than_run() {
     let tmp = temp("sarif_other");
-    for cmd in [["verify"], ["doctor"], ["facts"]] {
+    for cmd in [["check"], ["doctor"], ["facts"]] {
         let out = Command::new(siv_bin())
             .arg("--project")
             .arg(&tmp)
@@ -1433,7 +1433,7 @@ done
             let mut cmd = Command::new(siv_bin());
             cmd.current_dir(repo_example("golden-set").join("project"))
                 .env("PATH", &tmp)
-                .arg("verify");
+                .arg("check");
             if strict {
                 cmd.arg("--strict");
             }

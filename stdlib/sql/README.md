@@ -116,7 +116,7 @@ A 1000-statement history (100 tables; create, index, 6 alters, policy, insert an
 ```bash
 cargo test -p siv-extract-sql                       # unit tests per statement kind + binary integration tests
 cargo build -p siv-extract-sql && cp -r stdlib/sql /tmp/siv-sql-l2 \
-  && PATH=target/debug:$PATH cargo run -p siv-cli -- test-l2 /tmp/siv-sql-l2   # L2 certification (run on a copy)
+  && PATH=target/debug:$PATH cargo run -p siv-cli -- certify /tmp/siv-sql-l2   # L2 certification (run on a copy)
 ```
 
 The three fixtures are multi-file migration histories: `small` (one file), `medium` (create, evolve, RLS and a rename) and `large` (multi-schema, `set_config`/`SET search_path`, quoted identifiers, partial/expression/composite indexes, composite FKs, `DROP SCHEMA CASCADE`, opaque function/`DO` bodies, a temporary table, and `options.json` with `file_order = "natural"` for `V1`/`V2`/`V10` files). The host's incremental-determinism check only applies to `per_file` extractors, so it does not run for this `per_target` extractor; determinism is covered by the integration tests (identical bytes for identical input; IDs independent of formatting, file names and lines).

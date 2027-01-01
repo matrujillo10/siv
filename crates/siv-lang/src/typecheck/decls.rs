@@ -139,8 +139,12 @@ pub(super) fn check_unused_predicate(
         let resolver = Resolver::new(env, used);
         let mut scope = Scope::new(active);
         for p in &pred.params {
-            let canon = env.resolve_entity_or_subset(active, &p.ty)?;
-            scope.bind_var(&p.name, resolver.fresh_var(), canon);
+            if let Some(ty) = super::expr::predicate_scalar(&p.ty) {
+                scope.bind_param(&p.name, ty);
+            } else {
+                let canon = env.resolve_entity_or_subset(active, &p.ty)?;
+                scope.bind_var(&p.name, resolver.fresh_var(), canon);
+            }
         }
         let t = resolver.expr(&scope, &pred.body)?;
         if t.ty != Ty::Prim(PrimType::Bool) {
@@ -192,6 +196,7 @@ pub(super) fn check_rule(
 
     let resolver = Resolver::new(env, used);
     let mut scope = Scope::new(&active);
+    scope.temporal = rule.temporal;
     let mut for_vars = Vec::new();
     // Parameters and invariant variables share one scope, so they share one name table.
     let mut scope_spans: HashMap<String, Span> = HashMap::new();
@@ -227,10 +232,10 @@ pub(super) fn check_rule(
             });
             continue;
         }
-        match env.resolve_entity_or_subset(&active, &v.ty) {
+        match scope.domain(env, &v.ty) {
             Ok(canon) => {
                 let id = resolver.fresh_var();
-                scope.bind_var(&v.name, id, canon.clone());
+                scope.bind_domain(&v.name, id, &canon);
                 for_vars.push(RBinding {
                     var: RVar {
                         id,
@@ -245,7 +250,10 @@ pub(super) fn check_rule(
 
     let when = match &rule.invariant.when {
         Some(when_expr) => match resolver.expr(&scope, when_expr) {
-            Ok(t) if t.ty == Ty::Prim(PrimType::Bool) => Some(t.into_formula()),
+            Ok(t) if t.ty == Ty::Prim(PrimType::Bool) => {
+                scope.assume_presence(when_expr);
+                Some(t.into_formula())
+            }
             Ok(t) => {
                 errors.push(LangError::Type {
                     span: when_expr.span.clone(),

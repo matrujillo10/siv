@@ -167,6 +167,7 @@ impl InputScope {
                     self.types.insert(av.clone());
                 }
             }
+            CoreFormula::Temporal { .. } => {}
             CoreFormula::Has { var, field } => self.read_attr(vars, var, field),
             CoreFormula::Cmp { left, right, .. } => {
                 self.walk_term(left, vars, env);
@@ -177,7 +178,9 @@ impl InputScope {
 
     fn walk_term(&mut self, t: &CoreTerm, vars: &mut Vec<(String, String)>, env: &TypeEnv) {
         match t {
-            CoreTerm::Attr { var, field } => self.read_attr(vars, var, field),
+            CoreTerm::PreviousAttr { var, field } | CoreTerm::Attr { var, field } => {
+                self.read_attr(vars, var, field)
+            }
             CoreTerm::Var(_) | CoreTerm::Literal(_) => {}
             CoreTerm::Arith { left, right, .. } => {
                 self.walk_term(left, vars, env);

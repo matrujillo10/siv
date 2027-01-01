@@ -1,5 +1,5 @@
 rule multi_tenant.no_physical_delete
-  core: forall op: DataModel.Operation. forall rec: DataModel.DataRecord. not DataModel.Operation.deletes(op, rec)
+  core: forall op: DataModel.Operation. forall rec: DataModel.DataRecord. (not (exists allowed: DataModel.PurgeEligible. (allowed == rec)) -> not DataModel.Operation.deletes(op, rec))
 
 rule multi_tenant.require_column
   params: column_name = "tenant_id"

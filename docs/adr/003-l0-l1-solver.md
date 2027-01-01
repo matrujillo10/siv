@@ -5,7 +5,7 @@
 
 ## Context
 
-`siv`'s L0 (intrinsic) and L1 (composed) analyzer must answer five formal questions over lowered `siv-ir` formulas—**satisfiability (with minimal conflicting core)**, **redundancy**, **dead rules/subsets/exceptions**, **witness/counterexample synthesis** (for L2 differential testing and Semantic Diff), and **derived obligations**—supporting finite entities/relations, linear integer arithmetic (e.g., `timeout_ms = 5000`), finite aggregates (`count`, `sum`, `min`, `max`), and bounded graph reachability (`reaches`, `acyclic`).
+`siv`'s L0 (intrinsic) and L1 (composed) analyzer must answer five formal questions over lowered `siv-ir` formulas—**satisfiability (with minimal conflicting core)**, **redundancy**, **dead rules/subsets**, **witness/counterexample synthesis** (for L2 differential testing and Semantic Diff), and **derived obligations**—supporting finite entities/relations, linear integer arithmetic (e.g., `timeout_ms = 5000`), finite aggregates (`count`, `sum`, `min`, `max`), and bounded graph reachability (`reaches`, `acyclic`).
 
 The solver must stay fast (milliseconds to low seconds), deterministic, never require a JVM, and avoid heavy C++ FFI build dependencies in the Rust core (ADR-001).
 

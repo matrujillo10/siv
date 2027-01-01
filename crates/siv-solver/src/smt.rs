@@ -1,10 +1,8 @@
 use crate::error::{Result, SolverError};
-use crate::merger::{
-    AppliedException, MergedModel, MergedRule, bound_class_shared_fields, collect_formula_strings,
-};
+use crate::merger::{MergedModel, MergedRule, bound_class_shared_fields, collect_formula_strings};
 use siv_ir::ast::{AggKind, ArithOp, Literal, PrimType, ScenarioDecl, ScenarioItem};
-use siv_ir::ir::CoreLit;
 use siv_ir::ir::{CoreCmpOp, CoreFormula, CoreTerm};
+use siv_ir::ir::{CoreLit, TemporalCheck, previous_base, previous_type};
 use siv_lang::typecheck::Ty;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -109,11 +107,6 @@ impl<'a> SmtEncoder<'a> {
                 collect_formula_strings(w, &mut strings);
             }
         }
-        for e in &model.exceptions {
-            if let Some(w) = &e.when_guard {
-                collect_formula_strings(w, &mut strings);
-            }
-        }
         let string_field_count = model
             .env
             .metamodels
@@ -122,8 +115,13 @@ impl<'a> SmtEncoder<'a> {
             .flat_map(|ent| ent.fields.values())
             .filter(|finfo| finfo.ty == Ty::Prim(PrimType::String))
             .count();
-        let strings =
-            StringPool::from_literals(strings).with_string_field_count(string_field_count);
+        let strings = StringPool::from_literals(strings).with_string_field_count(
+            if model.has_temporal_rules() {
+                string_field_count.saturating_mul(2)
+            } else {
+                string_field_count
+            },
+        );
 
         Self {
             model,
@@ -149,7 +147,7 @@ impl<'a> SmtEncoder<'a> {
     }
 
     /// Emits SMT-LIB2 prelude: logic, declarations for types/subsets/bound-classes/attributes/relations,
-    /// structural axioms, and exception toggle declarations.
+    /// and structural axioms.
     ///
     /// The output is deterministic: every iteration is over ordered collections (or sorted), so the
     /// same model always yields byte-identical text.
@@ -186,56 +184,87 @@ impl<'a> SmtEncoder<'a> {
             }
         }
 
+        // Logical slots align the two snapshots. An extractor's changed flag
+        // cannot witness a modification of a current-only entity.
+        let temporal = self.model.has_temporal_rules();
+        if temporal {
+            for i in 0..self.scope {
+                // An unpaired addition and deletion require two independent
+                // slots, even when the producer reused a textual identifier.
+                let mut current = Vec::new();
+                let mut old = Vec::new();
+                for ty in &declared_types {
+                    let now = in_sym(ty, i);
+                    let prior = in_sym(&previous_type(ty), i);
+                    out.push_str(&format!("(declare-const {prior} Bool)\n"));
+                    if !self.model.env.subset_parent.contains_key(ty) {
+                        current.push(now);
+                        old.push(prior);
+                    }
+                }
+                out.push_str(&format!(
+                    "(define-fun paired_{i} () Bool (and {} {}))\n(declare-const modified_{i} Bool)\n(assert (=> modified_{i} paired_{i}))\n",
+                    smt_or(&current),smt_or(&old)
+                ));
+                for (now, prior) in current.iter().zip(&old) {
+                    out.push_str(&format!("(assert (=> paired_{i} (= {now} {prior})))\n"));
+                }
+            }
+        }
+
         // 3. Attributes for every root entity (plus presence flags for optional fields).
         //    String attributes range over `[0, domain_size(scope))` (see `StringPool`).
         let string_domain = self.strings.domain_size(self.scope);
         for mm in self.model.env.metamodels.values() {
             for ent in mm.entities.values() {
-                for (fname, finfo) in &ent.fields {
-                    for i in 0..self.scope {
-                        if finfo.optional {
-                            out.push_str(&format!(
-                                "(declare-const {} Bool)\n",
-                                has_sym(&ent.canonical, fname, i)
-                            ));
-                        }
-                        let sym = attr_sym(&ent.canonical, fname, i);
-                        match &finfo.ty {
-                            Ty::Prim(PrimType::Int) => {
-                                out.push_str(&format!("(declare-const {sym} Int)\n"));
-                                // Fact values of `Int` attributes are `i64` (the runner rejects
-                                // anything else as a data-quality error), so Z3 must not invent
-                                // worlds the runner can never see. Intermediate arithmetic stays
-                                // unbounded (see `docs/spec/siv-language.md`, "Integer semantics").
+                let previous = temporal.then(|| previous_type(&ent.canonical));
+                for root in std::iter::once(ent.canonical.as_str()).chain(previous.as_deref()) {
+                    for (fname, finfo) in &ent.fields {
+                        for i in 0..self.scope {
+                            if finfo.optional {
                                 out.push_str(&format!(
-                                    "(assert (and (>= {sym} {}) (<= {sym} {})))\n",
-                                    format_smt_int(i64::MIN),
-                                    format_smt_int(i64::MAX)
+                                    "(declare-const {} Bool)\n",
+                                    has_sym(root, fname, i)
                                 ));
                             }
-                            Ty::Prim(PrimType::Bool) => {
-                                out.push_str(&format!("(declare-const {sym} Bool)\n"));
+                            let sym = attr_sym(root, fname, i);
+                            match &finfo.ty {
+                                Ty::Prim(PrimType::Int) => {
+                                    out.push_str(&format!("(declare-const {sym} Int)\n"));
+                                    // Fact values of `Int` attributes are `i64` (the runner rejects
+                                    // anything else as a data-quality error), so Z3 must not invent
+                                    // worlds the runner can never see. Intermediate arithmetic stays
+                                    // unbounded (see `docs/spec/siv-language.md`, "Integer semantics").
+                                    out.push_str(&format!(
+                                        "(assert (and (>= {sym} {}) (<= {sym} {})))\n",
+                                        format_smt_int(i64::MIN),
+                                        format_smt_int(i64::MAX)
+                                    ));
+                                }
+                                Ty::Prim(PrimType::Bool) => {
+                                    out.push_str(&format!("(declare-const {sym} Bool)\n"));
+                                }
+                                Ty::Prim(PrimType::String) => {
+                                    out.push_str(&format!("(declare-const {sym} Int)\n"));
+                                    out.push_str(&format!(
+                                        "(assert (and (>= {sym} 0) (< {sym} {string_domain})))\n"
+                                    ));
+                                }
+                                Ty::Enum(enum_canon) => {
+                                    let nvars = self
+                                        .model
+                                        .env
+                                        .enums
+                                        .get(enum_canon)
+                                        .map(|v| v.len())
+                                        .unwrap_or(1);
+                                    out.push_str(&format!("(declare-const {sym} Int)\n"));
+                                    out.push_str(&format!(
+                                        "(assert (and (>= {sym} 0) (< {sym} {nvars})))\n"
+                                    ));
+                                }
+                                _ => {}
                             }
-                            Ty::Prim(PrimType::String) => {
-                                out.push_str(&format!("(declare-const {sym} Int)\n"));
-                                out.push_str(&format!(
-                                    "(assert (and (>= {sym} 0) (< {sym} {string_domain})))\n"
-                                ));
-                            }
-                            Ty::Enum(enum_canon) => {
-                                let nvars = self
-                                    .model
-                                    .env
-                                    .enums
-                                    .get(enum_canon)
-                                    .map(|v| v.len())
-                                    .unwrap_or(1);
-                                out.push_str(&format!("(declare-const {sym} Int)\n"));
-                                out.push_str(&format!(
-                                    "(assert (and (>= {sym} 0) (< {sym} {nvars})))\n"
-                                ));
-                            }
-                            _ => {}
                         }
                     }
                 }
@@ -254,12 +283,7 @@ impl<'a> SmtEncoder<'a> {
             }
         }
 
-        // 5. Exception enable toggles
-        for (idx, _exc) in self.model.exceptions.iter().enumerate() {
-            out.push_str(&format!("(declare-const {} Bool)\n", exc_toggle_sym(idx)));
-        }
-
-        // 6. Structural axioms: subset inheritance (sorted: `subset_parent` is a hash map)
+        // 5. Structural axioms: subset inheritance (sorted: `subset_parent` is a hash map)
         let subset_parents: BTreeMap<&String, &String> =
             self.model.env.subset_parent.iter().collect();
         for (sub_canon, parent_canon) in subset_parents {
@@ -270,6 +294,13 @@ impl<'a> SmtEncoder<'a> {
                     in_sym(sub_canon, i),
                     in_sym(parent_canon, i)
                 ));
+                if temporal {
+                    clauses.push(format!(
+                        "(=> {} {})",
+                        in_sym(&previous_type(sub_canon), i),
+                        in_sym(&previous_type(parent_canon), i)
+                    ));
+                }
             }
             out.push_str(&format!("(assert {})\n", smt_and(&clauses)));
         }
@@ -295,7 +326,7 @@ impl<'a> SmtEncoder<'a> {
             out.push_str(&format!("(assert {})\n", smt_and(&clauses)));
         }
 
-        // 7. Binder axioms: inclusion-based metamodel fusion (named for unsat core)
+        // 6. Binder axioms: inclusion-based metamodel fusion (named for unsat core)
         for (idx, bc) in self.model.bound_classes.iter().enumerate() {
             let mut clauses = Vec::new();
             for i in 0..self.scope {
@@ -360,7 +391,7 @@ impl<'a> SmtEncoder<'a> {
             }
         }
 
-        // 8. Relation binding implications (named for unsat core)
+        // 7. Relation binding implications (named for unsat core)
         for (idx, br) in self.model.bound_relations.iter().enumerate() {
             let arity = 1 + br.source_params.len();
             let mut clauses = Vec::new();
@@ -404,97 +435,11 @@ impl<'a> SmtEncoder<'a> {
         rels
     }
 
-    /// Encodes a merged rule (including any attached typed exceptions) into an SMT-LIB2 boolean expression.
+    /// Encodes the obligation itself. Runtime exceptions may excuse violations, but must
+    /// never weaken consistency, redundancy, witness or synthesis queries.
     /// Any lazily created reachability helper declarations are returned via `take_pending_decls()`.
     pub fn encode_rule(&mut self, rule: &MergedRule) -> Result<String> {
-        if rule.exception_indices.is_empty() {
-            return self.encode_formula(&rule.formula, &HashMap::new(), &HashMap::new());
-        }
-
-        // Peel top-level `Forall`s corresponding to `rule.for_vars` so exception guards apply inside
-        let mut inner = &rule.formula;
-        let mut peeled = Vec::new();
-        for _ in 0..rule.for_vars.len() {
-            if let CoreFormula::Forall { var, ty, body } = inner {
-                peeled.push((var.clone(), ty.clone()));
-                inner = body.as_ref();
-            } else {
-                break;
-            }
-        }
-
-        let excs: Vec<(usize, AppliedException)> = rule
-            .exception_indices
-            .iter()
-            .map(|&idx| (idx, self.model.exceptions[idx].clone()))
-            .collect();
-
-        self.encode_peeled_foralls(
-            &peeled,
-            0,
-            inner,
-            &excs,
-            &mut HashMap::new(),
-            &mut HashMap::new(),
-        )
-    }
-
-    fn encode_peeled_foralls(
-        &mut self,
-        peeled: &[(String, String)],
-        idx: usize,
-        inner: &CoreFormula,
-        excs: &[(usize, AppliedException)],
-        var_slots: &mut HashMap<String, usize>,
-        var_types: &mut HashMap<String, Vec<String>>,
-    ) -> Result<String> {
-        if idx == peeled.len() {
-            let body_smt = self.encode_formula(inner, var_slots, var_types)?;
-            let mut exc_guards = Vec::new();
-            for (eidx, exc) in excs {
-                if let Some(&slot) = var_slots.get(&exc.target_var) {
-                    let mut conds = vec![exc_toggle_sym(*eidx), bc_sym(&exc.bound_class_id, slot)];
-                    if let Some(ref w) = exc.when_guard {
-                        // Track the primary type plus all target types of the bound class so guards
-                        // mixing fields from multiple targets (even inside nested quantifiers or
-                        // aggregates) resolve each field to the exact root entity that declares it.
-                        let bc = self
-                            .model
-                            .bound_classes
-                            .iter()
-                            .find(|b| b.id == exc.bound_class_id);
-                        let mut exc_vtypes = var_types.clone();
-                        if let Some(bc) = bc {
-                            let candidates = exc_vtypes.entry(exc.target_var.clone()).or_default();
-                            for t in &bc.targets {
-                                if !candidates.iter().any(|existing| existing == t) {
-                                    candidates.push(t.clone());
-                                }
-                            }
-                        }
-                        conds.push(self.encode_formula(w, var_slots, &exc_vtypes)?);
-                    }
-                    exc_guards.push(format!("(not {})", smt_and(&conds)));
-                }
-            }
-            if exc_guards.is_empty() {
-                return Ok(body_smt);
-            }
-            return Ok(format!("(=> {} {body_smt})", smt_and(&exc_guards)));
-        }
-
-        let (vname, vty) = &peeled[idx];
-        let mut clauses = Vec::with_capacity(self.scope);
-        for slot in 0..self.scope {
-            var_slots.insert(vname.clone(), slot);
-            var_types.insert(vname.clone(), vec![vty.clone()]);
-            let sub =
-                self.encode_peeled_foralls(peeled, idx + 1, inner, excs, var_slots, var_types)?;
-            clauses.push(format!("(=> {} {sub})", in_sym(vty, slot)));
-        }
-        var_slots.remove(vname);
-        var_types.remove(vname);
-        Ok(smt_and(&clauses))
+        self.encode_formula(&rule.formula, &HashMap::new(), &HashMap::new())
     }
 
     /// Encodes a non-vacuous existence check: `exists v1: T1, ... . extra_guard(v...)`
@@ -515,41 +460,6 @@ impl<'a> SmtEncoder<'a> {
             0,
             bound_class_override,
             guard,
-            &mut var_slots,
-            &mut var_types,
-        )
-    }
-
-    /// Encodes a dead-exception probe: `exists x in bc_id. exc.when_guard(x)`
-    pub fn encode_exception_probe(
-        &mut self,
-        exc: &crate::merger::AppliedException,
-    ) -> Result<String> {
-        let bc = self
-            .model
-            .bound_classes
-            .iter()
-            .find(|b| b.id == exc.bound_class_id)
-            .ok_or_else(|| {
-                SolverError::Encoding(format!(
-                    "internal error: exception '{}' references unknown bound class '{}'",
-                    exc.id, exc.bound_class_id
-                ))
-            })?;
-        if bc.targets.is_empty() {
-            return Err(SolverError::Encoding(format!(
-                "internal error: bound class '{}' for exception '{}' has no target types",
-                bc.id, exc.id
-            )));
-        }
-        let candidate_vars = [(exc.target_var.clone(), bc.targets.clone())];
-        let mut var_slots = HashMap::new();
-        let mut var_types = HashMap::new();
-        self.encode_exists_rec(
-            &candidate_vars,
-            0,
-            Some((exc.target_var.as_str(), exc.bound_class_id.as_str())),
-            exc.when_guard.as_ref(),
             &mut var_slots,
             &mut var_types,
         )
@@ -771,6 +681,17 @@ impl<'a> SmtEncoder<'a> {
                 let prefix = self.ensure_reach_table(via, avoiding.as_deref());
                 Ok(format!("{prefix}_step{}_{fslot}_{tslot}", self.scope))
             }
+            CoreFormula::Temporal { var, check } => {
+                let slot = var_slots.get(var).ok_or_else(|| {
+                    SolverError::Encoding(format!("unbound temporal variable '{var}'"))
+                })?;
+                Ok(match check {
+                    TemporalCheck::HasCurrent | TemporalCheck::HasPrevious => {
+                        format!("paired_{slot}")
+                    }
+                    TemporalCheck::Modified => format!("modified_{slot}"),
+                })
+            }
             CoreFormula::Has { var, field } => {
                 let slot = *var_slots.get(var).ok_or_else(|| {
                     SolverError::Encoding(format!("unbound variable '{var}' in has()"))
@@ -818,13 +739,14 @@ impl<'a> SmtEncoder<'a> {
             .get(var)
             .ok_or_else(|| SolverError::Encoding(format!("unknown type for variable '{var}'")))?;
         for cand in candidates {
+            let cand = previous_base(cand).unwrap_or(cand);
             let root = self
                 .model
                 .env
                 .root_entity
                 .get(cand)
                 .map(String::as_str)
-                .unwrap_or(cand.as_str());
+                .unwrap_or(cand);
             if self.model.env.field_info(root, field).is_some() {
                 return Ok(root.to_string());
             }
@@ -842,6 +764,13 @@ impl<'a> SmtEncoder<'a> {
         var_types: &HashMap<String, Vec<String>>,
     ) -> Result<String> {
         match t {
+            CoreTerm::PreviousAttr { var, field } => {
+                let slot = *var_slots.get(var).ok_or_else(|| {
+                    SolverError::Encoding(format!("unbound temporal variable '{var}'"))
+                })?;
+                let root = self.resolve_field_root(var, field, var_types)?;
+                Ok(attr_sym(&previous_type(&root), field, slot))
+            }
             CoreTerm::Attr { var, field } => {
                 let slot = *var_slots.get(var).ok_or_else(|| {
                     SolverError::Encoding(format!("unbound variable '{var}' in attribute"))
@@ -983,6 +912,18 @@ impl<'a> SmtEncoder<'a> {
         out: &mut Vec<String>,
     ) -> Result<()> {
         match t {
+            CoreTerm::PreviousAttr { var, .. } => {
+                let slot = var_slots.get(var).ok_or_else(|| {
+                    SolverError::Encoding(format!("unbound temporal variable '{var}'"))
+                })?;
+                if !var_types
+                    .get(var)
+                    .is_some_and(|types| types.iter().any(|ty| previous_base(ty).is_some()))
+                {
+                    out.push(format!("paired_{slot}"));
+                }
+                Ok(())
+            }
             CoreTerm::Attr { var, field } => {
                 let slot = *var_slots.get(var).ok_or_else(|| {
                     SolverError::Encoding(format!("unbound variable '{var}' in attribute"))
@@ -1129,10 +1070,6 @@ pub fn has_sym(root_entity: &str, field: &str, slot: usize) -> String {
 pub fn rel_sym(canonical_rel: &str, tuple: &[usize]) -> String {
     let suffix: Vec<String> = tuple.iter().map(usize::to_string).collect();
     format!("rel_{}_{}", sanitize(canonical_rel), suffix.join("_"))
-}
-
-pub fn exc_toggle_sym(idx: usize) -> String {
-    format!("__exc_enabled_{idx}")
 }
 
 pub fn smt_and(parts: &[String]) -> String {

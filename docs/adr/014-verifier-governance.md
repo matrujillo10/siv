@@ -9,7 +9,7 @@
 
 A developer or coding agent can change both the application and the verifier that judges it. A pull request can turn a failing check green by fixing the code, narrowing a binding, changing an extractor dependency, relaxing a rule or waiving existing debt. The final verdict alone cannot distinguish these actions. This creates an incentive for reward hacking.
 
-Governance answers three questions. What changed in the verifier or in the debt the project accepts? Which guarantees could the change affect? Who, if anyone, authorized that change? Ordinary rules still describe the system. `siv verify` still checks logical consistency, `siv test-l2` certifies packages and `siv run` checks the application. Approval cannot convert a failing application invariant into a pass.
+Governance answers three questions. What changed in the verifier or in the debt the project accepts? Which guarantees could the change affect? Who, if anyone, authorized that change? Ordinary rules still describe the system. `siv check` still checks logical consistency, `siv certify` certifies packages and `siv run` checks the application. Approval cannot convert a failing application invariant into a pass.
 
 ## Decision
 
@@ -226,7 +226,7 @@ Replay affected packages and extractors, widening when impact is uncertain. Prot
 
 Under behavioral or strict protection, changes to or deletion of existing fixtures, including expected facts, require review. A changed extractor with no original fixtures also needs review. Newly supplied fixtures cannot substitute for missing protected evidence. New fixtures are allowed. Keep the fixture verdict against `expected.facts.jsonl` separate from the cross-revision comparison. Derive fingerprints for review and retain only the relevant differences in the report. Ignore standalone line and source_file hints when ownership is unchanged. An ID or owning scope change remains significant.
 
-In `siv test-l2` only, for both `per_target` and `per_file` extractors, select the fixture with the most input files and check identity across clean roots, reversed file creation order and cached/uncached executions with fixed dependencies and options. IDs, types and relation endpoints must agree.
+In `siv test` and `siv certify`, for both `per_target` and `per_file` extractors, select the fixture with the most input files and check identity across clean roots, reversed file creation order and cached/uncached executions with fixed dependencies and options. IDs, types and relation endpoints must agree.
 
 ### 6. Exceptions and accepted debt
 
@@ -249,7 +249,7 @@ exceptions payments {
 }
 ```
 
-Support a specific violation fingerprint or a predicate scope. Evaluate every predicate independently in SQL against raw violations. Overlapping matches count once for disposition and separately for staleness. The report counts distinct violation fingerprints per declaration in `exception_usage` and across declarations in `exempted_violations`. It retains each backend observation in `exempted_findings`. A fingerprint exception matches a concrete finding after evaluation and is excluded from Z3. Opaque rules support only fingerprints. All findings with the same rule and backend-reported entity ID share a fingerprint. Govern newly exempted identities per rule and backend even when the exceptions file is unchanged. Report concrete scope impact. Permanent exceptions are valid. Metadata is arbitrary key/value data. `expires` is informational for possible reminders. There is no expiration state, ticket field or date-based enforcement. Comments are editable history and cannot authorize a change.
+Support a specific violation fingerprint or a predicate scope. Evaluate every predicate independently in SQL against raw violations. Overlapping matches count once for disposition and separately for staleness. The report counts distinct violation fingerprints per declaration in `exception_usage` and across declarations in `exempted_violations`. It retains each backend observation in `exempted_findings`. A fingerprint exception matches a concrete finding after evaluation. All exceptions are excluded from Z3. Opaque rules support only fingerprints. All findings with the same rule and backend-reported entity ID share a fingerprint. Govern newly exempted identities per rule and backend even when the exceptions file is unchanged. Report concrete scope impact. Permanent exceptions are valid. Metadata is arbitrary key/value data. `expires` is informational for possible reminders. There is no expiration state, ticket field or date-based enforcement. Comments are editable history and cannot authorize a change.
 
 | Operation | Governance treatment |
 |---|---|
@@ -261,7 +261,7 @@ Support a specific violation fingerprint or a predicate scope. Evaluate every pr
 | Create or grow a baseline | One debt-acceptance operation for newly admitted fingerprints, even if total size falls |
 | Only remove baseline entries | No reapproval |
 
-A stale exception matches no raw violation on a conclusive run and blocks both validation and governance until cleaned up. A predicate requires a nonempty raw domain to establish staleness. For example, the absence of any delete operation in a billing sample tells us nothing about a retention predicate for deletes. An exact fingerprint can be checked directly against the complete raw findings. This differs from a logically impossible exception detected by consistency analysis. Never infer staleness from incomplete evidence. While the raw violation exists, its exemption preserves any prior baseline entry and prevents recording a new one (ADR-013). Governance approval does not bypass the independent `siv baseline check` command or ordinary stale-entry checks.
+A stale exception matches no raw violation on a conclusive run and blocks both validation and governance until cleaned up. A predicate requires a nonempty raw domain to establish staleness. For example, the absence of any delete operation in a billing sample tells us nothing about a retention predicate for deletes. An exact fingerprint can be checked directly against the complete raw findings. Exception guards are type-checked. Only runtime evidence establishes whether they matched. Report exceptions for inactive rules separately. They have no effect and cannot become stale until their rules are evaluated. Never infer staleness from incomplete evidence. While the raw violation exists, its exemption preserves any prior baseline entry and prevents recording a new one (ADR-013). Governance approval does not bypass the independent `siv baseline check` command or ordinary stale-entry checks.
 
 ### 7. Approval requests and provider behavior
 

@@ -25,5 +25,5 @@ python3 -m unittest discover -s examples/golden-set/extractors/topology-json-ext
 To certify against the L2 fixtures without writing artifacts into the repo:
 
 ```bash
-siv test-l2 --project "$(mktemp -d)" examples/golden-set/extractors/topology-json-extractor
+siv certify --project "$(mktemp -d)" examples/golden-set/extractors/topology-json-extractor
 ```

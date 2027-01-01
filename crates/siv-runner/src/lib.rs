@@ -10,6 +10,7 @@ pub mod formal;
 mod profile;
 pub mod projector;
 pub mod run;
+pub mod temporal;
 mod tolerances;
 pub mod wasm;
 

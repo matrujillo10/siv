@@ -1,8 +1,6 @@
 use crate::error::Result;
 use crate::merger::MergedModel;
-use crate::smt::{
-    SmtEncoder, attr_sym, bc_sym, cartesian_slots, exc_toggle_sym, has_sym, in_sym, rel_sym, smt_or,
-};
+use crate::smt::{SmtEncoder, attr_sym, bc_sym, cartesian_slots, has_sym, in_sym, rel_sym, smt_or};
 use crate::z3::{SatStatus, SolverConfig, Z3Session};
 use serde::{Deserialize, Serialize};
 use siv_ir::ast::{PrimType, ScenarioDecl};
@@ -34,8 +32,6 @@ pub enum FindingKind {
     VacuousType,
     DeadAntecedent,
     RedundantRule,
-    DeadException,
-    /// An `except` item targets a rule that the project's `ruleset` does not enable.
     InactiveException,
     Inconclusive,
 }
@@ -56,6 +52,7 @@ pub struct AnalysisReport {
     pub rules_checked: usize,
     pub opaque_rules: Vec<String>,
     pub bound_classes_checked: usize,
+    /// Statically checked declarations, including inactive predicates and fingerprints.
     pub exceptions_checked: usize,
     pub findings: Vec<AnalysisFinding>,
 }
@@ -93,7 +90,7 @@ pub struct SynthesisModel {
 /// Runs ADR-008 Queries 1, 2, and 3 over a single incremental Z3 session:
 /// 1. Global satisfiability (`FAIL` on UNSAT + minimal unsat core)
 /// 2. Redundancy sweep (`WARN`, `--strict` -> `FAIL`)
-/// 3. Dead bound classes & dead rule antecedents (`FAIL` against vacuous truth) + unnecessary exceptions (`WARN`)
+/// 3. Dead bound classes & dead rule antecedents (`FAIL` against vacuous truth)
 pub fn analyze_model(
     model: &MergedModel,
     level: VerificationLevel,
@@ -110,7 +107,22 @@ pub fn analyze_model_with_profile(
     cfg: &SolverConfig,
     queries: Option<&mut Vec<SolverQueryProfile>>,
 ) -> Result<AnalysisReport> {
-    analyze(model, level, cfg, queries, true)
+    let mut report = analyze(model, level, cfg, queries, true)?;
+    // A static declaration check, independent of Z3 and of any runtime
+    // consistency cache. The runner reports inactive usage separately.
+    for e in &model.inactive_exceptions {
+        report.findings.push(AnalysisFinding {
+            kind: FindingKind::InactiveException,
+            severity: FindingSeverity::Warn,
+            subject: e.id.clone(),
+            message: format!(
+                "Exception '{}' on line {} has no effect because rule '{}' is disabled (reason: {})",
+                e.id, e.line, e.rule_name, e.because
+            ),
+            unsat_core: Vec::new(),
+        });
+    }
+    Ok(report)
 }
 
 /// Check the composed model during a run. Implication between rules is an
@@ -255,12 +267,6 @@ fn analyze(
         ));
     }
 
-    let mut exception_probes: Vec<(String, String, String)> = Vec::new();
-    for exc in &model.exceptions {
-        let probe = enc.encode_exception_probe(exc)?;
-        exception_probes.push((exc.id.clone(), exc.rule_name.clone(), probe));
-    }
-
     let extra_decls = enc.take_pending_decls();
 
     let mut z3 = Z3Session::start(cfg)?;
@@ -268,20 +274,6 @@ fn analyze(
     z3.send(&extra_decls)?;
 
     let mut findings = Vec::new();
-
-    // An exception on a rule the ruleset leaves out is accepted but has no effect; say so.
-    for inactive in &model.inactive_exceptions {
-        findings.push(AnalysisFinding {
-            kind: FindingKind::InactiveException,
-            severity: FindingSeverity::Warn,
-            subject: inactive.id.clone(),
-            message: format!(
-                "Exception '{}' targets rule '{}', which the ruleset does not enable, so it has no effect (because: {})",
-                inactive.id, inactive.rule_name, inactive.because
-            ),
-            unsat_core: Vec::new(),
-        });
-    }
 
     let enabled = queries.is_some();
     let mut check = |z3: &mut Z3Session, start: Option<Instant>, kind: &str, subject: &str| {
@@ -313,9 +305,6 @@ fn analyze(
         }
         let start = enabled.then(Instant::now);
         z3.push()?;
-        for idx in &rule.exception_indices {
-            z3.send(&format!("(assert (not {}))", exc_toggle_sym(*idx)))?;
-        }
         z3.send(&format!("(assert (not {expr}))"))?;
         match check(&mut z3, start, "prohibition_domain", &rule.name)? {
             SatStatus::Unsat => findings.push(AnalysisFinding {
@@ -331,16 +320,11 @@ fn analyze(
         z3.pop()?;
     }
 
-    // Base frame with all rules asserted + all exceptions enabled
+    // Base frame with all rules asserted without project exceptions
     let start = enabled.then(Instant::now);
     z3.push()?;
     for (smt_name, _, smt_expr) in &encoded_rules {
         z3.send(&format!("(assert (! {smt_expr} :named {smt_name}))"))?;
-    }
-    // Exception toggles are plain (unnamed) assertions: enabling an exception only ever relaxes a
-    // rule, so naming the toggle would only add noise to unsat cores.
-    for idx in 0..model.exceptions.len() {
-        z3.send(&format!("(assert {})", exc_toggle_sym(idx)))?;
     }
 
     // --- Query 1: Global Satisfiability ---
@@ -368,7 +352,7 @@ fn analyze(
                 rules_checked: model.rules.len(),
                 opaque_rules: model.opaque_rules.clone(),
                 bound_classes_checked: model.bound_classes.len(),
-                exceptions_checked: model.exceptions.len(),
+                exceptions_checked: model.exception_count,
                 findings,
             });
         }
@@ -381,54 +365,11 @@ fn analyze(
                 rules_checked: model.rules.len(),
                 opaque_rules: model.opaque_rules.clone(),
                 bound_classes_checked: model.bound_classes.len(),
-                exceptions_checked: model.exceptions.len(),
+                exceptions_checked: model.exception_count,
                 findings,
             });
         }
         SatStatus::Sat => {}
-    }
-
-    // --- Query 3c: Dead Exceptions (bound class + exception `when` guard must be satisfiable) ---
-    for (exc_id, rule_name, probe_smt) in &exception_probes {
-        let start = enabled.then(Instant::now);
-        z3.push()?;
-        z3.send(&format!("(assert {probe_smt})"))?;
-        match check(&mut z3, start, "exception", exc_id)? {
-            SatStatus::Unsat => {
-                let core: Vec<String> = z3
-                    .get_unsat_core()?
-                    .into_iter()
-                    .map(|s| enc.human_label(&s))
-                    .collect();
-                let message = if core.is_empty() {
-                    format!(
-                        "Exception '{exc_id}' on rule '{rule_name}' has a self-contradictory `when` guard (within scope {})",
-                        cfg.scope
-                    )
-                } else {
-                    format!(
-                        "Exception '{exc_id}' on rule '{rule_name}' is dead (impossible within scope {}): no instance can match its bound class and `when` guard under active rules",
-                        cfg.scope
-                    )
-                };
-                findings.push(AnalysisFinding {
-                    kind: FindingKind::DeadException,
-                    severity: FindingSeverity::Fail,
-                    subject: exc_id.clone(),
-                    message,
-                    unsat_core: core,
-                });
-            }
-            SatStatus::Unknown => {
-                findings.push(inconclusive_finding(
-                    exc_id,
-                    &format!("dead-exception check for '{exc_id}'"),
-                    cfg,
-                ));
-            }
-            SatStatus::Sat => {}
-        }
-        z3.pop()?;
     }
 
     // Probe the full policy first. Retry only unreachable selections against
@@ -445,9 +386,6 @@ fn analyze(
                 if !rule.is_prohibition {
                     z3.send(&format!("(assert (! {expr} :named {name}))"))?;
                 }
-            }
-            for idx in 0..model.exceptions.len() {
-                z3.send(&format!("(assert {})", exc_toggle_sym(idx)))?;
             }
         }
         // --- Query 3b: Dead Rule Antecedents (and BoundClass x When-Guard intersections) ---
@@ -548,9 +486,6 @@ fn analyze(
         }
         let start = enabled.then(Instant::now);
         z3.push()?;
-        for idx in 0..model.exceptions.len() {
-            z3.send(&format!("(assert {})", exc_toggle_sym(idx)))?;
-        }
         for (j, (_, _, expr)) in encoded_rules.iter().enumerate() {
             if j != probe.rule_idx {
                 z3.send(&format!("(assert {expr})"))?;
@@ -580,9 +515,6 @@ fn analyze(
         // individual assertions so the unsat core still identifies each rule.
         for (idx, (_, _, expr)) in encoded_rules.iter().enumerate() {
             z3.send(&format!("(define-fun siv_sweep_{idx} () Bool {expr})"))?;
-        }
-        for idx in 0..model.exceptions.len() {
-            z3.send(&format!("(assert {})", exc_toggle_sym(idx)))?;
         }
         for i in 0..encoded_rules.len() {
             let start = enabled.then(Instant::now);
@@ -629,13 +561,13 @@ fn analyze(
         rules_checked: model.rules.len(),
         opaque_rules: model.opaque_rules.clone(),
         bound_classes_checked: model.bound_classes.len(),
-        exceptions_checked: model.exceptions.len(),
+        exceptions_checked: model.exception_count,
         findings,
     })
 }
 
 /// Query 5 (ADR-008): Derived Obligations — checks whether a concrete `.siv` `scenario`
-/// can exist under all active rules + Binder + Exceptions (`siv verify --can-exist`).
+/// can exist under all active rules + Binder (`siv check --can-exist`).
 pub fn check_can_exist(
     model: &MergedModel,
     scenario: &ScenarioDecl,
@@ -663,9 +595,6 @@ pub fn check_can_exist(
     z3.send(&extra_decls)?;
     for (smt_name, smt_expr) in &encoded_rules {
         z3.send(&format!("(assert (! {smt_expr} :named {smt_name}))"))?;
-    }
-    for idx in 0..model.exceptions.len() {
-        z3.send(&format!("(assert {})", exc_toggle_sym(idx)))?;
     }
     z3.send(&format!(
         "(assert (! {scenario_smt} :named target_scenario))"
@@ -834,9 +763,6 @@ pub fn synthesize_models(
     let mut z3 = Z3Session::start(cfg)?;
     z3.send(&prelude)?;
     z3.send(&extra_decls)?;
-    for idx in 0..model.exceptions.len() {
-        z3.send(&format!("(assert {})", exc_toggle_sym(idx)))?;
-    }
     let absence_allowed = !negate_rules && model.rules.iter().any(|r| r.is_prohibition);
     if !non_empty.is_empty() && !absence_allowed {
         z3.send(&format!("(assert {})", smt_or(&non_empty)))?;

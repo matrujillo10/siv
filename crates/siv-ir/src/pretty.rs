@@ -353,6 +353,11 @@ fn write_formula(f: &mut fmt::Formatter<'_>, c: &CoreFormula, operand: bool) -> 
             }
             f.write_char(')')
         }
+        CoreFormula::Temporal { var, check } => match check {
+            crate::ir::TemporalCheck::HasCurrent => write!(f, "exists({var})"),
+            crate::ir::TemporalCheck::HasPrevious => write!(f, "exists(previous.{var})"),
+            crate::ir::TemporalCheck::Modified => write!(f, "modified({var})"),
+        },
         CoreFormula::Has { var, field } => write!(f, "has({var}.{field})"),
         CoreFormula::Cmp { op, left, right } => {
             f.write_char('(')?;
@@ -406,6 +411,7 @@ fn write_nary(f: &mut fmt::Formatter<'_>, word: &str, items: &[CoreFormula]) -> 
 /// `scale_operand` is true for the operand of `INT * <term>`, where a nested scale needs parens.
 fn write_term(f: &mut fmt::Formatter<'_>, t: &CoreTerm, scale_operand: bool) -> fmt::Result {
     match t {
+        CoreTerm::PreviousAttr { var, field } => write!(f, "previous.{var}.{field}"),
         CoreTerm::Attr { var, field } => write!(f, "{var}.{field}"),
         CoreTerm::Var(v) => f.write_str(v),
         CoreTerm::Literal(lit) => write!(f, "{lit}"),

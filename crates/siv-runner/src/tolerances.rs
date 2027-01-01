@@ -28,6 +28,7 @@ pub(crate) struct ExceptionSummary {
 #[derive(Default)]
 pub(crate) struct Exceptions {
     declared: BTreeMap<String, BTreeMap<String, Declaration>>,
+    inactive_rules: BTreeSet<String>,
     nonempty_domains: BTreeSet<String>,
     by_fingerprint: BTreeMap<String, BTreeMap<String, ExceptionNames>>,
     pub(crate) exempted: Vec<ExemptedFinding>,
@@ -36,16 +37,34 @@ pub(crate) struct Exceptions {
 impl Exceptions {
     pub(crate) fn new(merged: &MergedModel, exceptions: Option<&ExceptionsDecl>) -> Self {
         let mut tracker = Self::default();
-        for exception in &merged.exceptions {
+        for e in &merged.exceptions {
             tracker
                 .declared
-                .entry(exception.rule_name.clone())
+                .entry(e.rule_name.clone())
                 .or_default()
                 .insert(
-                    exception.id.clone(),
+                    e.id.clone(),
                     Declaration {
                         kind: ExceptionKind::Predicate,
-                        line: exception.line,
+                        line: e.line,
+                    },
+                );
+        }
+        for e in &merged.inactive_exceptions {
+            tracker.inactive_rules.insert(e.rule_name.clone());
+            tracker
+                .declared
+                .entry(e.rule_name.clone())
+                .or_default()
+                .insert(
+                    e.id.clone(),
+                    Declaration {
+                        kind: if e.fingerprint {
+                            ExceptionKind::Fingerprint
+                        } else {
+                            ExceptionKind::Predicate
+                        },
+                        line: e.line,
                     },
                 );
         }
@@ -53,6 +72,9 @@ impl Exceptions {
             for item in &exceptions.items {
                 if let (Some(id), Some(fingerprint)) = (&item.name, &item.fingerprint) {
                     let rule = item.rule.as_dotted();
+                    if tracker.inactive_rules.contains(&rule) {
+                        continue;
+                    }
                     tracker.declared.entry(rule.clone()).or_default().insert(
                         id.clone(),
                         Declaration {
@@ -205,6 +227,7 @@ impl Exceptions {
         }
         let mut summary = ExceptionSummary::default();
         for (rule, declarations) in &self.declared {
+            let inactive = self.inactive_rules.contains(rule);
             let conclusive = conclusive_rules.contains(rule);
             let nonempty = self.nonempty_domains.contains(rule);
             let mut undetermined = false;
@@ -219,9 +242,10 @@ impl Exceptions {
                     source_file: "siv/exceptions.siv".into(),
                     line: declaration.line,
                     matched_violations,
+                    inactive,
                     conclusive,
                 });
-                if matched_violations > 0 {
+                if inactive || matched_violations > 0 {
                     continue;
                 }
                 if !conclusive {

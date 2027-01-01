@@ -52,6 +52,17 @@ pub struct ScenarioOutcome {
     pub observations: Vec<ScenarioObservation>,
 }
 
+/// Test feedback cannot be persisted as a certificate or used to revoke one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuleTestReport {
+    pub package: String,
+    pub rule: Option<String>,
+    pub scenarios: Vec<ScenarioOutcome>,
+    pub warnings: Vec<String>,
+    pub failures: Vec<String>,
+    pub passed: bool,
+}
+
 /// Measurements from a single rule evaluation on a hand-authored scenario.
 /// Observations never substitute for independently authored expectations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,7 +127,7 @@ pub struct BackendL2Summary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_key: Option<String>,
     /// What the artifact key is bound to (custom Back-ends whose rule exists in the package).
-    /// Used by `siv test-l2` to write the artifact, or revoke a stale one when certification fails.
+    /// Used by `siv certify` to write the artifact, or revoke a stale one when certification fails.
     #[serde(skip)]
     pub certification: Option<CertificationInputs>,
 }
@@ -137,6 +148,9 @@ impl BackendL2Summary {
 pub struct L2Report {
     pub package: String,
     pub l0_passed: bool,
+    /// No L0 solver query is needed for a purely opaque package.
+    #[serde(default)]
+    pub l0_scope: Option<usize>,
     pub l0_messages: Vec<String>,
     /// Non-blocking diagnostics, separate from consistency and certification evidence.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

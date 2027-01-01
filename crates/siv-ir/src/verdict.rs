@@ -439,7 +439,7 @@ pub enum L1Severity {
     Error,
 }
 
-/// One finding of the L1 analysis (a conflict, a dead class/rule/exception, a redundant rule, ...).
+/// One finding of the L1 analysis (a conflict, a dead class/rule, a redundant rule, ...).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct L1Finding {
     /// `snake_case` finding kind of `siv-solver` (`global_unsat`, `dead_bound_class`, ...).
@@ -472,7 +472,7 @@ impl L1Report {
         Self {
             status: L1State::NotRun,
             reason: Some(
-                "not computed by `siv run`; pass --l1 to run it here, or run `siv verify`".into(),
+                "not computed by `siv run`; pass --l1 to run it here, or run `siv check`".into(),
             ),
             scope: None,
             rules_checked: None,
@@ -506,6 +506,9 @@ pub struct ExceptionUsage {
     pub line: usize,
     /// A rule and ordered tuple count once across backends.
     pub matched_violations: usize,
+    /// The project ruleset explicitly leaves the target rule disabled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inactive: bool,
     /// Counts can be partial if evaluation was inconclusive.
     pub conclusive: bool,
 }

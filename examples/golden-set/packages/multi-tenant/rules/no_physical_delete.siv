@@ -1,9 +1,10 @@
 rule multi_tenant.no_physical_delete on DataModel {
-  summary "Data records must never be physically deleted"
+  summary "Only purge-eligible records may be physically deleted"
   docs "./docs/no_physical_delete.md"
 
   invariant {
     for op: Operation, rec: DataRecord
+    when not exists allowed: PurgeEligible where allowed == rec
     forbid op.deletes(rec)
   }
 }

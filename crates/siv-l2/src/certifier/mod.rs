@@ -25,6 +25,8 @@ pub use extractor::certify_extractor_package;
 pub use report::{
     BackendL2Summary, DiscrepancyKind, DiscrepancySample, ExtractorFixtureSummary,
     ExtractorL2Report, L2Report, MAX_DIFF_SCOPE, MAX_DISCREPANCY_SAMPLES, MIN_DIFF_SCOPE,
-    ScenarioObservation, ScenarioOutcome,
+    RuleTestReport, ScenarioObservation, ScenarioOutcome,
 };
-pub use ruleset::{certify_ruleset_package, certify_ruleset_package_with_oracle_tamper};
+pub use ruleset::{
+    certify_ruleset_package, certify_ruleset_package_with_oracle_tamper, test_ruleset_package,
+};

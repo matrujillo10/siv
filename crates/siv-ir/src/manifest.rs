@@ -54,8 +54,8 @@ pub struct RulesetManifest {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RulesetL2Config {
-    /// Map of `<rule_name> -> { <param_name>: <literal> }` used by `siv verify` (L0) and
-    /// `siv test-l2` when certifying a standalone ruleset package whose rules omit defaults.
+    /// Map of `<rule_name> -> { <param_name>: <literal> }` used by `siv check` (L0) and
+    /// `siv certify` when certifying a standalone ruleset package whose rules omit defaults.
     #[serde(default)]
     pub params: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
 }
