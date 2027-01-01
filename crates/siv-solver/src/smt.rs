@@ -135,7 +135,11 @@ impl<'a> SmtEncoder<'a> {
     }
 
     pub fn add_scenario_strings(&mut self, sc: &ScenarioDecl) {
-        for item in &sc.items {
+        for item in sc
+            .items
+            .iter()
+            .chain(sc.temporal.iter().flat_map(|h| &h.previous))
+        {
             if let ScenarioItem::Instance(inst) = item {
                 for (_, lit, _) in &inst.fields {
                     if let Literal::String(s) = lit {
@@ -512,48 +516,96 @@ impl<'a> SmtEncoder<'a> {
         let mut constraints = Vec::new();
         let mut next_slot = 0usize;
 
+        let temporal = self.model.has_temporal_rules();
+        if temporal && sc.temporal.is_none() {
+            return Err(SolverError::Encoding(format!(
+                "scenario '{}' and active rules must agree on temporal context. Supply both previous {{ ... }} and current {{ ... }} for a temporal comparison",
+                sc.name
+            )));
+        }
+        let mut assign = |inst: &siv_ir::ast::InstanceDecl,
+                          prior: bool,
+                          current_slot: Option<usize>|
+         -> Result<(usize, String)> {
+            let slot = current_slot.unwrap_or_else(|| {
+                let i = next_slot;
+                next_slot += 1;
+                i
+            });
+            if slot >= self.scope {
+                return Err(SolverError::Encoding(format!(
+                    "scenario '{}' has more instances than solver scope {} (increase --scope)",
+                    sc.name, self.scope
+                )));
+            }
+            let canon_ty = self
+                .model
+                .env
+                .resolve_entity_or_subset(&active_mms, &inst.ty)?;
+            let root = self
+                .model
+                .env
+                .root_entity
+                .get(&canon_ty)
+                .unwrap_or(&canon_ty);
+            let root_ty = if prior {
+                previous_type(root)
+            } else {
+                root.clone()
+            };
+            constraints.push(if prior {
+                in_sym(&previous_type(&canon_ty), slot)
+            } else {
+                in_sym(&canon_ty, slot)
+            });
+            let mut provided_fields = BTreeSet::new();
+            for (fname, flit, _) in &inst.fields {
+                provided_fields.insert(fname.as_str());
+                if self.model.env.is_field_optional(root, fname) {
+                    constraints.push(has_sym(&root_ty, fname, slot));
+                }
+                let sym = attr_sym(&root_ty, fname, slot);
+                let core = self.model.env.core_literal(&active_mms, flit)?;
+                let val = self.encode_literal(&core)?;
+                constraints.push(format!("(= {sym} {val})"));
+            }
+            if let Some(fields) = self.model.env.entity_fields.get(root) {
+                for (fname, finfo) in fields {
+                    if finfo.optional && !provided_fields.contains(fname.as_str()) {
+                        constraints.push(format!("(not {})", has_sym(&root_ty, fname, slot)));
+                    }
+                }
+            }
+            Ok((slot, canon_ty))
+        };
         for item in &sc.items {
             if let ScenarioItem::Instance(inst) = item {
-                if next_slot >= self.scope {
-                    return Err(SolverError::Encoding(format!(
-                        "scenario '{}' has more instances than solver scope {} (increase --scope)",
-                        sc.name, self.scope
-                    )));
+                inst_slots.insert(inst.name.clone(), assign(inst, false, None)?);
+            }
+        }
+        if temporal && let Some(history) = &sc.temporal {
+            let mut pairs = BTreeMap::new();
+            let mut flags = BTreeMap::new();
+            for pair in &history.pairs {
+                let (slot, _) = inst_slots.get(&pair.current).ok_or_else(|| {
+                    SolverError::Encoding(format!("unknown current instance '{}'", pair.current))
+                })?;
+                pairs.insert(&pair.previous, *slot);
+                flags.insert(*slot, pair.modified);
+            }
+            // Historical edges are type-checked independently. The current
+            // rule language only reads scalar data from the previous side.
+            for item in &history.previous {
+                if let ScenarioItem::Instance(inst) = item {
+                    assign(inst, true, pairs.get(&inst.name).copied())?;
                 }
-                let slot = next_slot;
-                next_slot += 1;
-                let canon_ty = self
-                    .model
-                    .env
-                    .resolve_entity_or_subset(&active_mms, &inst.ty)?;
-                let root_ty = self
-                    .model
-                    .env
-                    .root_entity
-                    .get(&canon_ty)
-                    .cloned()
-                    .unwrap_or_else(|| canon_ty.clone());
-                constraints.push(in_sym(&canon_ty, slot));
-
-                let mut provided_fields = BTreeSet::new();
-                for (fname, flit, _) in &inst.fields {
-                    provided_fields.insert(fname.as_str());
-                    if self.model.env.is_field_optional(&root_ty, fname) {
-                        constraints.push(has_sym(&root_ty, fname, slot));
-                    }
-                    let sym = attr_sym(&root_ty, fname, slot);
-                    let core = self.model.env.core_literal(&active_mms, flit)?;
-                    let val = self.encode_literal(&core)?;
-                    constraints.push(format!("(= {sym} {val})"));
+            }
+            for slot in 0..next_slot {
+                if let Some(modified) = flags.get(&slot) {
+                    constraints.push(format!("(= modified_{slot} {modified})"));
+                } else {
+                    constraints.push(format!("(not paired_{slot})"));
                 }
-                if let Some(fields) = self.model.env.entity_fields.get(&root_ty) {
-                    for (fname, finfo) in fields {
-                        if finfo.optional && !provided_fields.contains(fname.as_str()) {
-                            constraints.push(format!("(not {})", has_sym(&root_ty, fname, slot)));
-                        }
-                    }
-                }
-                inst_slots.insert(inst.name.clone(), (slot, canon_ty));
             }
         }
 

@@ -716,7 +716,25 @@ pub struct ScenarioDecl {
     pub name: String,
     pub metamodels: Vec<QualIdent>,
     pub expect: ScenarioExpect,
+    /// Current projection. A single-snapshot fixture cannot silently stand
+    /// in for a temporal scenario with an empty predecessor.
     pub items: Vec<ScenarioItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temporal: Option<ScenarioHistory>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScenarioHistory {
+    pub previous: Vec<ScenarioItem>,
+    pub pairs: Vec<ScenarioPair>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScenarioPair {
+    pub current: String,
+    pub previous: String,
+    pub modified: bool,
     pub span: Span,
 }
 
