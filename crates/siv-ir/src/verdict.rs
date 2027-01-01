@@ -182,6 +182,73 @@ pub enum ErrorKind {
     IntegerOverflow,
 }
 
+/// One closed walk witnessing a failed top-level acyclicity check.
+/// The first and last node IDs are equal, including for self-loops.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CycleWitness {
+    pub relation: String,
+    pub nodes: Vec<String>,
+}
+
+/// Operand values from the query which decided a global integer comparison.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedComparison {
+    pub left: i64,
+    pub operator: String,
+    pub right: i64,
+    /// False when the comparison itself is forbidden.
+    pub expected: bool,
+}
+
+/// Every satisfying existential binding or failing universal binding. Keep
+/// nested results with the parent that made them relevant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuantifierEvidence {
+    pub variable: String,
+    pub entity_type: String,
+    pub quantifier: QuantifierKind,
+    pub matches: Vec<QuantifierMatch>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuantifierKind {
+    Exists,
+    Forall,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuantifierMatch {
+    pub entity_id: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub values: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nested: Vec<QuantifierEvidence>,
+}
+
+/// Display evidence. The fingerprint is based solely on the rule and tuple.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindingEvidence {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison: Option<ObservedComparison>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cycles: Vec<CycleWitness>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quantifiers: Vec<QuantifierEvidence>,
+    /// A conclusive result may have an incomplete enumeration of witnesses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<String>,
+}
+
+impl FindingEvidence {
+    pub fn is_empty(&self) -> bool {
+        self.comparison.is_none()
+            && self.cycles.is_empty()
+            && self.quantifiers.is_empty()
+            && self.incomplete.is_none()
+    }
+}
+
 /// Actionable violation finding emitted by a Back-end.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
@@ -197,6 +264,8 @@ pub struct Finding {
     /// `sha256:<hex>` violation fingerprint (ADR-013), stamped by the host before applying tolerances. Empty only on findings that have not been through the host yet.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fingerprint: String,
+    #[serde(default, skip_serializing_if = "FindingEvidence::is_empty")]
+    pub evidence: FindingEvidence,
     pub message: String,
     pub source_file: String,
     pub line: usize,

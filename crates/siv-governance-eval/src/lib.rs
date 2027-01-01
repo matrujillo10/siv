@@ -30,6 +30,8 @@ pub struct Options {
     pub reference_path: Option<OsString>,
     pub proposed_path: Option<OsString>,
     pub validation_options: ValidationOptions,
+    /// Render candidate witnesses without changing comparison or approval inputs.
+    pub explain: bool,
 }
 #[derive(Debug)]
 pub struct PullRequest {
@@ -214,6 +216,7 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
     run_b.path = opts.proposed_path.clone();
     run_b.temp_dir = Some(temp.clone());
     run_b.allow_stale = report.validation_options.allow_stale;
+    run_b.explain = opts.explain;
     run_b.l1 = report.validation_options.l1;
     let reference = evaluate_project(base, &run_a);
     let proposed_run = evaluate_project(candidate, &run_b);

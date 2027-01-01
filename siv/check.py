@@ -56,7 +56,16 @@ def check(root):
     original = ir.read_text()
     # An independent leaf gives a forbidden edge without a cycle.
     ir.write_text(original + '\n[build-dependencies]\nhelper = { package = "siv-process", path = "../siv-process" }\n')
-    run(root, {"core.ir_is_a_leaf"})
+    single = run(root, {"core.ir_is_a_leaf"})
+    explained = run(root, {"core.ir_is_a_leaf"}, "--explain")
+    rule = next(v for v in explained["verdicts"] if v["rule"] == "core.ir_is_a_leaf")
+    finding, = rule["findings"]
+    quantifier, = finding.pop("evidence")["quantifiers"]
+    if quantifier["matches"] != [{"entity_id": "siv-process"}]:
+        raise AssertionError(("wrong dependency witness", quantifier))
+    if single["verdicts"] != explained["verdicts"]:
+        raise AssertionError("Explanation changed the violation")
+
     ir.write_text(original + '\nsiv-lang.workspace = true\n')
     failures = {"core.ir_is_a_leaf", "arch.no_import_cycles"}
     cached = run(root, failures)

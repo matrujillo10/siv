@@ -136,6 +136,9 @@ enum Command {
         /// Include baselined findings in SARIF `results[]` as unchanged, suppressed results
         #[arg(long)]
         include_baselined: bool,
+        /// Include ordered quantifier witnesses and compared values for declarative findings.
+        #[arg(long)]
+        explain: bool,
         /// Include wall-clock stage, extractor, rule and backend metrics (human or JSON).
         #[arg(long, conflicts_with = "govern")]
         profile: bool,
@@ -275,6 +278,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             jobs,
             allow_stale,
             include_baselined,
+            explain,
             profile,
         } => {
             if profile && matches!(cli.format, CliFormat::Sarif) {
@@ -282,7 +286,13 @@ fn dispatch(cli: Cli) -> ExitCode {
                 return ExitCode::NoEvidence;
             }
             if govern {
-                return govern::combined(&cli.project, cli.format, evaluation, allow_stale);
+                return govern::combined(
+                    &cli.project,
+                    cli.format,
+                    evaluation,
+                    allow_stale,
+                    explain,
+                );
             }
             if evaluation.governance_only() {
                 emit_run_error(
@@ -301,6 +311,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                     invalidate_cache,
                     jobs,
                     allow_stale,
+                    explain,
                 },
                 cli.format,
                 include_baselined,

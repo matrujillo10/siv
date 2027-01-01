@@ -51,6 +51,8 @@ pub struct RunOptions {
     /// Do not fail a rule because its baseline has stale entries (ADR-013). The entries are
     /// still listed in the report.
     pub allow_stale: bool,
+    /// Collect witnesses for declarative failures after the verdict is decided.
+    pub explain: bool,
 }
 
 impl RunOptions {
@@ -61,6 +63,7 @@ impl RunOptions {
             invalidate_cache: false,
             jobs: None,
             allow_stale: false,
+            explain: false,
         }
     }
 }
@@ -152,6 +155,7 @@ fn run_project_inner(
 
     let mut evaluation = EvaluationOptions::new(project_root, project_root);
     evaluation.allow_stale = opts.allow_stale;
+    evaluation.explain = opts.explain;
     evaluation.l1 = true;
     evaluation.jobs = opts.jobs.unwrap_or_else(|| {
         std::thread::available_parallelism()
@@ -579,6 +583,7 @@ pub(crate) fn run_loaded_project(
                 rule,
                 &meta.summary,
                 &mut timer.sql,
+                opts.explain,
             )
             .map_err(RunProjectError::error)?;
             if let Some(cache) = &mut reuse {

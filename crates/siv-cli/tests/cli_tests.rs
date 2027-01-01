@@ -2837,6 +2837,267 @@ impl BaselineFx {
     }
 }
 
+fn explain_fx(tag: &str, body: &str) -> BaselineFx {
+    let fx = BaselineFx::new(tag, "use base.min");
+    std::fs::write(
+        fx.tmp.join("pkg/rules/min.siv"),
+        format!("rule base.min on M {{ summary \"policy\" docs \"d.md\" invariant {{ {body} }} }}"),
+    )
+    .unwrap();
+    fx
+}
+
+#[test]
+fn explain_keeps_sorted_nested_matches_attached_to_their_outer_subject() {
+    let fx = explain_fx(
+        "nested-evidence",
+        "for i: Item when i.g == 0 forbid exists j: Item where (j.v > i.v and (exists k: Item where k.v > j.v))",
+    );
+    fx.ingest(&[
+        ("z", 11, 9, "src/a", 1),
+        ("root's-id", 9, 0, "src/a", 2),
+        ("a", 10, 7, "src/a", 3),
+        ("b", 12, 8, "src/a", 4),
+    ]);
+    let (code, report, err) = fx.run(&[]);
+    assert_eq!(code, Some(1), "{err} {report}");
+    let plain = verdict_of(&report, "base.min");
+    assert_eq!(plain["entities_evaluated"], 1);
+    assert!(plain["findings"][0].get("evidence").is_none());
+
+    let (code, report, err) = fx.run(&["--explain"]);
+    assert_eq!(code, Some(1), "{err} {report}");
+    let mut v = verdict_of(&report, "base.min").clone();
+    let evidence = v["findings"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("evidence")
+        .unwrap();
+    assert_eq!(&v, plain, "evidence must not affect identity or counts");
+    assert!(evidence.get("incomplete").is_none());
+    let q = &evidence["quantifiers"][0];
+    assert_eq!(q["quantifier"], "exists");
+    assert_eq!(q["variable"], "j");
+    let matches = q["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 2);
+    assert_eq!(matches[0]["entity_id"], "a");
+    assert_eq!(matches[0]["values"], serde_json::json!({"v": 10}));
+    assert_eq!(
+        matches[0]["nested"][0]["matches"],
+        serde_json::json!([
+            {"entity_id": "b", "values": {"v": 12}},
+            {"entity_id": "z", "values": {"v": 11}}
+        ])
+    );
+    assert_eq!(matches[1]["entity_id"], "z");
+    assert_eq!(
+        matches[1]["nested"][0]["matches"],
+        serde_json::json!([
+            {"entity_id": "b", "values": {"v": 12}}
+        ])
+    );
+    let (code, human, err) = fx.cmd(&["run", "--explain"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        human.contains("witnesses for j") && human.contains("\"b\" v=12"),
+        "{human}"
+    );
+}
+
+#[test]
+fn explain_bounds_nested_human_and_sarif_witnesses_but_keeps_json_complete() {
+    let fx = explain_fx(
+        "nested-budget",
+        "for i: Item when i.g == 0 forbid exists j: Item where (j.v > i.v and (exists k: Item where k.v > j.v))",
+    );
+    let ids: Vec<_> = (0..20).map(|i| format!("item-{i:02}")).collect();
+    let items: Vec<_> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i as i64, i as i64, "src/a", 1))
+        .collect();
+    fx.ingest(&items);
+    let (code, json, err) = fx.run(&["--explain"]);
+    assert_eq!(code, Some(1), "{err}");
+    let matches =
+        verdict_of(&json, "base.min")["findings"][0]["evidence"]["quantifiers"][0]["matches"]
+            .as_array()
+            .unwrap();
+    assert_eq!(matches.len(), 18);
+    assert_eq!(
+        matches[0]["nested"][0]["matches"][17]["entity_id"],
+        "item-19"
+    );
+    for format in ["human", "sarif"] {
+        let (code, text, err) = fx.cmd(&["--format", format, "run", "--explain"]);
+        assert_eq!(code, Some(1), "{err}");
+        let message = if format == "sarif" {
+            serde_json::from_str::<serde_json::Value>(&text).unwrap()["runs"][0]["results"][0]["message"]["text"].as_str().unwrap().to_owned()
+        } else {
+            text
+        };
+        assert!(message.contains("7 more (see --format json)"), "{message}");
+        assert!(message.contains("17 more (see --format json)"), "{message}");
+        assert!(!message.contains("item-19"), "{message}");
+    }
+}
+
+#[test]
+fn explain_reports_overflow_but_does_not_turn_a_conclusive_violation_into_an_error() {
+    let fx = explain_fx(
+        "partial-evidence",
+        "for i: Item when i.g == 0 forbid exists j: Item where j.v + 1 > i.v + 1",
+    );
+    fx.ingest(&[
+        ("root", 9, 0, "src/a", 1),
+        ("a", 10, 1, "src/a", 2),
+        ("bad", i64::MAX, 2, "src/a", 3),
+        ("z", 11, 3, "src/a", 4),
+    ]);
+    let (normal, plain, err) = fx.run(&[]);
+    assert_eq!(normal, Some(1), "{err} {plain}");
+    let (code, report, err) = fx.run(&["--explain"]);
+    assert_eq!(code, normal, "{err} {report}");
+    let mut v = verdict_of(&report, "base.min").clone();
+    let evidence = v["findings"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("evidence")
+        .unwrap();
+    assert_eq!(&v, verdict_of(&plain, "base.min"));
+    assert!(
+        evidence["incomplete"]
+            .as_str()
+            .unwrap()
+            .contains("overflow")
+    );
+    assert_eq!(
+        evidence["quantifiers"][0]["matches"],
+        serde_json::json!([
+            {"entity_id": "a", "values": {"v": 10}},
+            {"entity_id": "z", "values": {"v": 11}}
+        ])
+    );
+    let (code, text, err) = fx.cmd(&["--format", "sarif", "run", "--explain"]);
+    assert_eq!(code, normal, "{err}");
+    let log: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(
+        log["runs"][0]["results"][0]["message"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("incomplete evidence: integer overflow")
+    );
+    fx.ingest(&[("root", 9, 0, "src/a", 1), ("bad", i64::MAX, 2, "src/a", 3)]);
+    for args in [&[][..], &["--explain"][..]] {
+        let (code, report, err) = fx.run(args);
+        assert_eq!(code, Some(3), "{err} {report}");
+    }
+}
+
+#[test]
+fn explain_distinguishes_an_empty_witness_set_from_universal_counterexamples() {
+    for (tag, body, kind, ids) in [
+        (
+            "none",
+            "assert exists j: Item where j.v > 50",
+            "exists",
+            vec![],
+        ),
+        (
+            "all",
+            "assert forall j: Item where j.v < 5",
+            "forall",
+            vec!["hi"],
+        ),
+        (
+            "branch",
+            "forbid ((exists j: Item where j.v > 8) or (exists x: Item where x.v > 20))",
+            "exists",
+            vec!["hi"],
+        ),
+    ] {
+        let fx = explain_fx(tag, body);
+        fx.ingest(&[("hi", 10, 1, "a", 1), ("lo", 1, 2, "a", 2)]);
+        let (code, report, err) = fx.run(&["--explain"]);
+        assert_eq!(code, Some(1), "{tag} {err} {report}");
+        let q = &verdict_of(&report, "base.min")["findings"][0]["evidence"]["quantifiers"];
+        assert_eq!(q.as_array().unwrap().len(), 1);
+        assert_eq!(q[0]["quantifier"], kind);
+        let got: Vec<_> = q[0]["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["entity_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(got, ids);
+    }
+}
+
+#[test]
+fn global_evidence_reaches_json_human_and_sarif_without_becoming_identity() {
+    let fx = BaselineFx::new("global-evidence", "use base.min\n use base.pair");
+    let mm = "entity Item { v: Int g: Int } relation Item.calls(Item)";
+    std::fs::write(
+        fx.tmp.join("pkg/metamodel.siv"),
+        format!("metamodel M {{ {mm} }}"),
+    )
+    .unwrap();
+    std::fs::write(
+        fx.proj.join("siv/ingest/manual.siv"),
+        format!("metamodel raw {{ {mm} }}"),
+    )
+    .unwrap();
+    std::fs::write(fx.proj.join("siv/binder.siv"), "binder consumer {\n bind items: raw.Item as M.Item\n bind relation raw.Item.calls as M.Item.calls\n}").unwrap();
+    for (name, expr) in [
+        ("min", "sum(i.v for i: Item) <= 40"),
+        ("pair", "acyclic(calls)"),
+    ] {
+        std::fs::write(
+            fx.tmp.join(format!("pkg/rules/{name}.siv")),
+            format!("rule base.{name} on M {{\n summary \"check {name}\"\n docs \"d.md\"\n invariant {{ assert {expr} }}\n}}")
+        ).unwrap();
+    }
+    let facts = fx.tmp.join("facts.jsonl");
+    let mut fingerprints = Vec::new();
+    for v in [42, 43] {
+        std::fs::write(&facts, r#"{"kind":"entity","id":"a","type":"raw.Item","attrs":{"v":VALUE,"g":0},"source_file":"src/a.sql","line":12}
+{"kind":"relation","name":"raw.Item.calls","from":"a","to":"a","source_file":"src/a.sql","line":15}
+"#.replace("VALUE", &v.to_string())).unwrap();
+        let (code, _, err) = fx.cmd(&["ingest", facts.to_str().unwrap()]);
+        assert_eq!(code, Some(0), "{err}");
+        let (code, report, err) = fx.run(&["--static"]);
+        assert_eq!(code, Some(1), "{err} {report}");
+        let cmp = &verdict_of(&report, "base.min")["findings"][0];
+        assert_eq!(cmp["evidence"]["comparison"]["left"], v);
+        fingerprints.push(cmp["fingerprint"].clone());
+        let cycle = &verdict_of(&report, "base.pair")["findings"][0];
+        assert_eq!(
+            cycle["evidence"]["cycles"][0]["nodes"],
+            serde_json::json!(["a", "a"])
+        );
+        assert_eq!(cycle["line"], 12);
+        assert_eq!(cycle["entity_id"], "__system__");
+        assert!(cycle.get("tuple").is_none());
+    }
+    assert!(fingerprints[0].as_str().unwrap().starts_with("sha256:"));
+    assert_eq!(fingerprints[0], fingerprints[1]);
+    let (code, text, err) = fx.cmd(&["run", "--static"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(text.contains("observed 43 <= 40, expected true"), "{text}");
+    let (code, out, err) = fx.cmd(&["--format", "sarif", "run", "--static"]);
+    assert_eq!(code, Some(1), "{err}");
+    let log: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let cycle = log["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["ruleId"] == "base.pair")
+        .unwrap();
+    let loc = &cycle["locations"][0]["physicalLocation"];
+    assert_eq!(loc["artifactLocation"]["uri"], "src/a.sql");
+    assert_eq!(loc["region"]["startLine"], 12);
+}
+
 impl Drop for BaselineFx {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.tmp);

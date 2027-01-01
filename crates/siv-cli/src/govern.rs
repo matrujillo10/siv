@@ -175,9 +175,23 @@ pub fn cmd(project: &Path, fmt: CliFormat, args: Govern) -> Result<ExitCode> {
         }
     }
 }
-pub fn combined(project: &Path, fmt: CliFormat, run: RunArgs, allow_stale: bool) -> ExitCode {
+pub fn combined(
+    project: &Path,
+    fmt: CliFormat,
+    run: RunArgs,
+    allow_stale: bool,
+    explain: bool,
+) -> ExitCode {
     let args = EvaluateArgs { run, l1: true };
-    match local(project, fmt, args, Invocation::Run { allow_stale }) {
+    match local(
+        project,
+        fmt,
+        args,
+        Invocation::Run {
+            allow_stale,
+            explain,
+        },
+    ) {
         Err(error) if matches!(fmt, CliFormat::Json) => {
             let message = format!("{error:#}");
             println!(
@@ -197,7 +211,7 @@ pub fn combined(project: &Path, fmt: CliFormat, run: RunArgs, allow_stale: bool)
 
 enum Invocation {
     Evaluate,
-    Run { allow_stale: bool },
+    Run { allow_stale: bool, explain: bool },
 }
 
 fn local(
@@ -216,9 +230,16 @@ fn local(
         pull_request: pr_event()?,
         reference_path: args.run.reference_path,
         proposed_path: args.run.proposed_path,
+        explain: matches!(invocation, Invocation::Run { explain: true, .. }),
         validation_options: ValidationOptions {
             l1: true,
-            allow_stale: matches!(invocation, Invocation::Run { allow_stale: true }),
+            allow_stale: matches!(
+                invocation,
+                Invocation::Run {
+                    allow_stale: true,
+                    ..
+                }
+            ),
         },
     })?;
     let mut data = json!(result.report);

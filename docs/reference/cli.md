@@ -41,6 +41,7 @@ For a single known finding, use a named exception with the full fingerprint from
 | `siv doctor` | Inspect the local environment and extractor availability. |
 | `siv run` | Check composed consistency with Z3, evaluate configured rules against extracted facts and print a Guarantee Report. |
 | `siv run --jobs 1` | Run extractors and Z3 serially. The automatic limit is the available CPU parallelism capped at two. |
+| `siv run --explain` | Trace quantified failures to matching entities and their compared values. |
 | `siv run --profile` | Include timings, scope reuse and fact counts in the Guarantee Report. |
 | `siv run --no-cache` | Re-extract without reading or storing automatic results. |
 | `siv run --invalidate-cache` | Clear automatic facts, verification evidence and cached L1 success after preflight, then repopulate them. |
@@ -111,6 +112,22 @@ Run JSON now uses schema version 3. Check `status` before reading the report. Bo
 - `aborted` means the pipeline stopped before producing a report. Read `phase` and `diagnostics[]`. Each entry includes a message and the extractor alias when available. The top-level `message` remains available. There are no verdicts.
 
 For `run --govern`, the outer `status` remains the governance decision. The candidate run is under `validation`. If governance fails before it can produce an evaluation, the outer status is `ERROR` and the run abort is under `validation`. A missing comparison revision produces `INCONCLUSIVE` and exit 2. A candidate extractor crash preserves the extractor alias, phase and exit 3. An aborted candidate has no verdict, so the governance field `validation_exit_code` stays null. The live run reports the error under `validation.exit_code` and in its combined exit code. Saved governance evaluation files keep their own schema and authorization policy.
+
+### Evidence for global findings
+
+For a failed global comparison such as `assert sum(i.cost for i: Item) <= 40`, the message includes the observed values. The JSON finding includes `evidence.comparison` with `left`, `operator`, `right` and `expected`. The expected truth value is false for a forbidden comparison. SQL returns both integer values from the same evaluation. Compound conditions do not trigger extra queries to obtain missing operands.
+
+For a failed top-level `acyclic` assertion, `evidence.cycles[]` contains the relation and a complete closed list of node IDs, even when the displayed cycle is abbreviated. The first witness node with a path and a positive line supplies `source_file` and `line` on the finding itself. Human output, SARIF and baseline hints reuse this location, which may change across runs. If no node qualifies, the finding stays unlocated and SARIF keeps a logical location. Global identity stays `__system__` with an empty tuple. Measurements, paths and witness IDs are excluded from the violation fingerprint.
+
+### Explaining quantifier witnesses
+
+Use `siv --format json run --explain` to investigate a violation without rewriting the rule. For example, a rule that forbids an operation when a matching call exists reports one violation for that operation. The finding's `evidence.quantifiers[]` lists each matching call under `matches`, ordered by entity ID. A universal assertion reports counterexamples. If a required witness is absent, the match list is empty.
+
+- Each entry names the quantifier, the variable and its canonical entity type. Matches carry `entity_id`, any compared attribute `values` and any `nested` evidence for that match. A presence test alone never includes the value. Treat the output as project data.
+- Human and SARIF messages show up to 12 matches per finding across all nested quantifiers and include counts for omitted matches. Use `--format json` for the complete evidence. With `--govern` this detail applies to the candidate report. The approval inputs stay the same.
+- Ordinary queries can stop at the first decisive witness. Expanding a finding can cost more time and memory, especially for nested quantifiers. A decisive witness still counts when another candidate overflows. Read `evidence.incomplete` for the reason and treat the listed matches as partial. An overflow that prevents the original decision remains an error with either command.
+
+This explains quantifiers in the logical condition of a failed declarative rule. It does not enumerate aggregate inputs or paths through `reaches`. Finding tuples, counts, exception matches, baseline fingerprints and exit status stay the same.
 
 ### Exception usage
 
@@ -377,7 +394,7 @@ siv binder [OPTIONS]
 siv check [OPTIONS]
   --strict --scope <SCOPE> --can-exist <CAN_EXIST>
 siv run [OPTIONS]
-  --static --against <AGAINST> --report <REPORT> --reference-path <REFERENCE_PATH> --proposed-path <PROPOSED_PATH> --no-cache --govern --invalidate-cache --jobs <JOBS> --allow-stale --include-baselined --profile
+  --static --against <AGAINST> --report <REPORT> --reference-path <REFERENCE_PATH> --proposed-path <PROPOSED_PATH> --no-cache --govern --invalidate-cache --jobs <JOBS> --allow-stale --include-baselined --explain --profile
 siv baseline [OPTIONS] <COMMAND>
 siv baseline freeze [OPTIONS]
   --rule <RULE> --allow-grow --jobs <JOBS>
