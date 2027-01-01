@@ -35,6 +35,8 @@ pub struct EvaluationOptions {
     pub path: Option<OsString>,
     pub allow_stale: bool,
     pub l1: bool,
+    /// Only ordinary project runs opt in to concurrent extraction.
+    pub(crate) jobs: std::num::NonZeroUsize,
 }
 
 impl EvaluationOptions {
@@ -46,6 +48,7 @@ impl EvaluationOptions {
             path: None,
             allow_stale: false,
             l1: false,
+            jobs: std::num::NonZeroUsize::MIN,
         }
     }
 }
@@ -75,7 +78,6 @@ pub fn evaluate_project(
         Some(&scratch.0),
         true,
         false,
-        std::num::NonZeroUsize::MIN,
         &mut crate::profile::Timings::new(),
     )?;
     Ok(EvaluationRun {

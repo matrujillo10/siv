@@ -153,17 +153,17 @@ fn run_project_inner(
     let mut evaluation = EvaluationOptions::new(project_root, project_root);
     evaluation.allow_stale = opts.allow_stale;
     evaluation.l1 = true;
+    evaluation.jobs = opts.jobs.unwrap_or_else(|| {
+        std::thread::available_parallelism()
+            .unwrap_or(std::num::NonZeroUsize::MIN)
+            .min(std::num::NonZeroUsize::new(2).unwrap())
+    });
     let (mut report, baseline, _, _) = run_loaded_project(
         &project,
         &evaluation,
         None,
         opts.no_cache,
         opts.invalidate_cache,
-        opts.jobs.unwrap_or_else(|| {
-            std::thread::available_parallelism()
-                .unwrap_or(std::num::NonZeroUsize::MIN)
-                .min(std::num::NonZeroUsize::new(2).unwrap())
-        }),
         &mut timings,
     )?;
     if profile {
@@ -178,9 +178,9 @@ pub(crate) fn run_loaded_project(
     scratch: Option<&Path>,
     no_cache: bool,
     invalidate_cache: bool,
-    jobs: std::num::NonZeroUsize,
     timings: &mut Timings,
 ) -> Result<(GuaranteeReport, BaselineState, MergedModel, RunEvidence), RunProjectError> {
+    let jobs = opts.jobs;
     let project_root = opts.verification_root.as_path();
     let comparable = scratch.is_some();
     let subprocess_tmp = scratch.map(|path| path.join("tmp"));
