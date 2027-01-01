@@ -283,3 +283,18 @@ fn unavailable_gitlinks_fail_inside_the_project_only() {
         "{diagnostic}"
     );
 }
+
+#[test]
+fn available_shallow_base_and_uncommitted_index_blobs_are_both_readable() {
+    let repo = Repo::new("shallow-staged");
+    repo.git(&["clone", "--no-local", "--depth=1", ".", "copy"]);
+    repo.file("copy/module/a file", "staged only");
+    repo.git(&["-C", "copy", "add", "module/a file"]);
+    repo.file("copy/module/a file", "unstaged");
+    let s = TemporalSnapshot::prepare(&repo.0.join("copy/module"), "HEAD", true).unwrap();
+    assert_eq!(fs::read(s.previous().join("a file")).unwrap(), b"common");
+    assert_eq!(
+        fs::read(s.candidate().join("a file")).unwrap(),
+        b"staged only"
+    );
+}

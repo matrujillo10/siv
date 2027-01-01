@@ -41,23 +41,39 @@ impl TemporalSnapshot {
         }
 
         let scratch = Scratch::create(&repo)?;
-        // Clone only the local metadata. Even write-tree and index refreshes run in
-        // the private clone. There is no worktree registration, stash or Git archive.
-        let clone = scratch.0.join("objects");
+        // A shared clone may silently fall back to copying only reachable objects
+        // for a shallow source, losing the index's uncommitted blobs. Instead,
+        // write trees to a private object database that reads the original objects.
+        let scratch_repo = scratch.0.join("repository");
+        let format = query(&repo, &["rev-parse", "--show-object-format"])?;
         checked(
             command(&repo)
                 .args([
-                    "clone",
+                    "init",
                     "--quiet",
-                    "--shared",
-                    "--no-checkout",
                     "--template=",
+                    &format!("--object-format={format}"),
                     "--",
-                    ".",
                 ])
-                .arg(&clone),
+                .arg(&scratch_repo),
         )?;
-        let git_dir = clone.join(".git");
+        let git_dir = scratch_repo.join(".git");
+        let objects = query(
+            &repo,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "objects",
+            ],
+        )?;
+        if objects.contains(['\n', '\r']) {
+            return Err(Error::other("Git object directory contains a line break"));
+        }
+        fs::write(
+            git_dir.join("objects/info/alternates"),
+            format!("{objects}\n"),
+        )?;
         fs::create_dir_all(git_dir.join("info"))?;
         // The highest priority attributes disable *all* checkout byte rewriting,
         // including repository filters, even for files marked export-ignore.
@@ -70,13 +86,13 @@ impl TemporalSnapshot {
             copy_index(&repo, &git_dir)?;
             // Reject unmerged entries and exclude intent-to-add placeholders. Read
             // the pinned tree back so skip-worktree bits cannot hide staged files.
-            let tree = query(&clone, &["write-tree"])?;
-            materialize(&clone, &tree, "candidate", relative)?;
+            let tree = query(&scratch_repo, &["write-tree"])?;
+            materialize(&scratch_repo, &tree, "candidate", relative)?;
             Some(tree)
         } else {
             None
         };
-        materialize(&clone, &base, "previous", relative)?;
+        materialize(&scratch_repo, &base, "previous", relative)?;
         let previous = project_path(&scratch.0.join("previous"), relative)?;
         let candidate = if staged {
             project_path(&scratch.0.join("candidate"), relative)?
@@ -195,11 +211,11 @@ fn copy_index(repo: &Path, destination: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn materialize(clone: &Path, tree: &str, name: &str, project: &Path) -> io::Result<()> {
-    checked(command(clone).args(["read-tree", "--reset", tree]))?;
+fn materialize(scratch_repo: &Path, tree: &str, name: &str, project: &Path) -> io::Result<()> {
+    checked(command(scratch_repo).args(["read-tree", "--reset", tree]))?;
     // A gitlink has no blob in this repository. Treating it as an empty
     // directory would silently erase a subtree from the comparison.
-    let mut files = command(clone);
+    let mut files = command(scratch_repo);
     files.args(["--literal-pathspecs", "ls-files", "--stage", "-z", "--"]);
     if !project.as_os_str().is_empty() {
         files.arg(project);
@@ -214,9 +230,9 @@ fn materialize(clone: &Path, tree: &str, name: &str, project: &Path) -> io::Resu
             String::from_utf8_lossy(entry)
         )));
     }
-    let destination = clone.with_file_name(name);
+    let destination = scratch_repo.with_file_name(name);
     fs::create_dir(&destination)?;
-    checked(command(clone).args([
+    checked(command(scratch_repo).args([
         "checkout-index",
         "--all",
         "--ignore-skip-worktree-bits",
