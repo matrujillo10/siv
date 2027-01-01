@@ -13,9 +13,10 @@ Starter architecture rules over source-code structure, read from SCIP indexes by
 | [`arch.ports_have_implementations`](docs/ports_have_implementations.md) | an interface of the ports layer that nothing implements | `ports` |
 
 A **layer** is a *namespace*: a module-name prefix ending at a segment boundary (`orderdesk.domain` for Python,
-`src/domain` for TypeScript, `example.com/shop/domain` for Go). Rules and binder filters have no string
-operation, so the extractor materialises every prefix as a `Namespace` with `Namespace.contains(Module)` and the
-rules quantify over it. A `use` appears once per rule in a ruleset, hence the four `forbidden_*` slots (an unused
+`src/domain` for TypeScript, `example.com/shop/domain` for Go). The extractor represents those prefixes
+as `Namespace` entities with `Namespace.contains(Module)` links. The rules use these links so that
+`orderdesk.domain` includes `orderdesk.domain.orders` and excludes `orderdesk.domainExtra`.
+A bare `starts_with` test would select both. A `use` appears once per rule in a ruleset, hence the four `forbidden_*` slots (an unused
 slot is `""`, which is explicitly guarded as inactive).
 
 `layer`, `forbidden_1` and `ports` are **required** parameters (no placeholder defaults, so a project cannot

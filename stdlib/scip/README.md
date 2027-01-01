@@ -133,8 +133,9 @@ A **namespace** is a prefix of a module name ending at a segment boundary, the w
 `shop.domain.orders` is under `shop`, `shop.domain` and `shop.domain.orders`; `src/domain/order.ts` under `src`,
 `src/domain` and `src/domain/order.ts`; the Go package `example.com/shop/store` under `example.com`,
 `example.com/shop` and itself. Separators are `.` for Python and `/` for TypeScript and Go; `shop.dom` is not a
-prefix of `shop.domain`. Rules and binders have no string operation, so this is how a rule names a layer
-("modules under `shop.domain`"). The edges are materialised for every prefix, so the fact count grows with
+prefix of `shop.domain`. Use these namespaces for rules about layers.
+A text predicate such as `starts_with(m.name, "shop.dom")` also matches `shop.domain` because it checks a raw prefix.
+A namespace lookup respects segment boundaries. The edges are materialised for every prefix, so the fact count grows with
 modules times name depth. Namespaces are per `(language, package)`: the same prefix in two packages is two
 namespaces, ID `namespace:<language>:<package>:<prefix>`.
 
