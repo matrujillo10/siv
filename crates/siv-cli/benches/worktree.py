@@ -92,9 +92,12 @@ def identify(path):
 def comparable(report):
     # Older binaries omit the completion marker. All successful runs here
     # must provide the full list of verdicts, including the reference run.
-    if "verdicts" not in report or report.get("status", "completed") != "completed":
+    version = report.get("schema_version")
+    if version not in (2, 3) or "verdicts" not in report:
+        raise RuntimeError("Expected a v2 or v3 verification report")
+    if report.get("status", "completed" if version == 2 else None) != "completed":
         raise RuntimeError("Expected a completed verification")
-    return {k: v for k, v in report.items() if k not in ("build", "status")}
+    return {k: v for k, v in report.items() if k not in ("build", "status", "schema_version")}
 
 
 def check(result, expected, label):
