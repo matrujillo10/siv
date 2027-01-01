@@ -17,8 +17,9 @@ use std::collections::{BTreeSet, HashMap};
 /// What a name in scope stands for.
 #[derive(Clone, Debug)]
 enum Binding {
-    /// A rule parameter (substituted when the rule is lowered).
-    Param(PrimType),
+    /// Rule parameters are symbolic until lowering. A predicate parameter
+    /// holds the caller's already resolved argument, with its original IDs.
+    Param(Box<Typed>),
     /// A bound entity variable.
     Var {
         id: VarId,
@@ -30,6 +31,20 @@ enum Binding {
     },
 }
 
+/// Predicate declarations share the variable grammar. Only unqualified
+/// primitive names denote scalar parameters.
+pub(super) fn predicate_scalar(ty: &QualIdent) -> Option<PrimType> {
+    match ty.parts.as_slice() {
+        [name] => match name.as_str() {
+            "Bool" => Some(PrimType::Bool),
+            "Int" => Some(PrimType::Int),
+            "String" => Some(PrimType::String),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The names visible at one point of an expression, and the metamodels they resolve in.
 #[derive(Clone)]
 pub(super) struct Scope<'a> {
@@ -39,6 +54,9 @@ pub(super) struct Scope<'a> {
     /// Variable whose fields may be written bare (`status` for `rec.status`), used by
     /// exception guards.
     implicit_receiver: Option<String>,
+    /// Facts established by a positive conjunction, keyed by binding site.
+    present: BTreeSet<(VarId, String)>,
+    require_presence: bool,
 }
 
 impl<'a> Scope<'a> {
@@ -47,11 +65,50 @@ impl<'a> Scope<'a> {
             active,
             names: HashMap::new(),
             implicit_receiver: None,
+            present: BTreeSet::new(),
+            require_presence: false,
         }
     }
 
     pub(super) fn bind_param(&mut self, name: &str, ty: PrimType) {
-        self.names.insert(name.to_string(), Binding::Param(ty));
+        self.bind_value(
+            name,
+            Typed::term(Ty::Prim(ty), RTerm::Param(name.to_owned())),
+        );
+    }
+
+    fn bind_value(&mut self, name: &str, value: Typed) {
+        self.names
+            .insert(name.to_string(), Binding::Param(Box::new(value)));
+    }
+
+    /// Only explicit, positive has() tests grant access. In particular,
+    /// neither side of an OR or implication establishes presence here.
+    pub(super) fn assume_presence(&mut self, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::Has { target, field } => {
+                if let Some(Binding::Var { id, .. }) = self.names.get(target) {
+                    self.present.insert((*id, field.clone()));
+                }
+            }
+            ExprKind::And(a, b) => {
+                self.assume_presence(a);
+                self.assume_presence(b);
+            }
+            _ => {}
+        }
+    }
+
+    fn check_presence(&self, id: VarId, target: &str, field: &str, span: &Span) -> Result<()> {
+        if self.require_presence && !self.present.contains(&(id, field.to_owned())) {
+            return Err(LangError::Type {
+                span: span.clone(),
+                message: format!(
+                    "optional field '{target}.{field}' needs an explicit has({target}.{field}) in 'when' or to the left of 'and'"
+                ),
+            });
+        }
+        Ok(())
     }
 
     pub(super) fn bind_var(&mut self, name: &str, id: VarId, ty: String) {
@@ -207,10 +264,15 @@ impl<'e> Resolver<'e> {
                 self.formula(scope, a)?,
                 self.formula(scope, b)?,
             ]))),
-            ExprKind::And(a, b) => Ok(Typed::formula(RFormula::And(vec![
-                self.formula(scope, a)?,
-                self.formula(scope, b)?,
-            ]))),
+            ExprKind::And(a, b) => {
+                let left = self.formula(scope, a)?;
+                let mut right = scope.clone();
+                right.assume_presence(a);
+                Ok(Typed::formula(RFormula::And(vec![
+                    left,
+                    self.formula(&right, b)?,
+                ])))
+            }
             ExprKind::Implies(a, b) => Ok(Typed::formula(RFormula::Implies(
                 Box::new(self.formula(scope, a)?),
                 Box::new(self.formula(scope, b)?),
@@ -285,15 +347,20 @@ impl<'e> Resolver<'e> {
                 self.scale(scope, Coefficient::Literal(*coeff), inner)
             }
             ExprKind::ParamScale { param, expr: inner } => {
-                if !matches!(scope.names.get(param), Some(Binding::Param(PrimType::Int))) {
-                    return Err(LangError::Type {
-                        span: expr.span.clone(),
-                        message: format!(
-                            "linear scaling requires an integer literal or Int rule parameter as coefficient, found '{param}'"
-                        ),
-                    });
-                }
-                self.scale(scope, Coefficient::Param(param.clone()), inner)
+                let coeff = match scope.names.get(param) {
+                    Some(Binding::Param(p)) if p.ty == Ty::Prim(PrimType::Int) => match &p.node {
+                        Node::Term(RTerm::Param(name)) => Some(Coefficient::Param(name.clone())),
+                        Node::Term(RTerm::Lit(CoreLit::Int(n))) => Some(Coefficient::Literal(*n)),
+                        _ => None,
+                    },
+                    _ => None,
+                }.ok_or_else(|| LangError::Type {
+                    span: expr.span.clone(),
+                    message: format!(
+                        "linear scaling requires an integer literal or Int rule parameter as coefficient, found '{param}'"
+                    ),
+                })?;
+                self.scale(scope, coeff, inner)
             }
             ExprKind::Acyclic(rel_qi) => {
                 let rel = env.find_binary_relation_in_scope(scope.active, rel_qi)?;
@@ -351,10 +418,7 @@ impl<'e> Resolver<'e> {
                     }
                     Binding::Param(p) => Err(LangError::Type {
                         span: expr.span.clone(),
-                        message: format!(
-                            "has() requires an entity variable, found {}",
-                            Ty::Prim(*p)
-                        ),
+                        message: format!("has() requires an entity variable, found {}", p.ty),
                     }),
                 }
             }
@@ -423,6 +487,9 @@ impl<'e> Resolver<'e> {
                                         message: format!("type '{ty}' has no field '{field}'"),
                                     }
                                 })?;
+                            if finfo.optional {
+                                scope.check_presence(*id, target, field, &expr.span)?;
+                            }
                             let opt_bool_attr = (finfo.optional
                                 && finfo.ty == Ty::Prim(PrimType::Bool))
                             .then(|| (target.clone(), field.clone()));
@@ -439,7 +506,7 @@ impl<'e> Resolver<'e> {
                             span: expr.span.clone(),
                             message: format!(
                                 "cannot access field '{field}' on non-entity type {}",
-                                Ty::Prim(*p)
+                                p.ty
                             ),
                         }),
                     }
@@ -470,12 +537,8 @@ impl<'e> Resolver<'e> {
                 Some(Binding::Var { id, ty, .. }) => {
                     Ok(Typed::term(Ty::Entity(ty.clone()), RTerm::Var(*id)))
                 }
-                Some(Binding::Param(p)) => {
-                    Ok(Typed::term(Ty::Prim(*p), RTerm::Param(name.clone())))
-                }
-                None => self
-                    .implicit_field(scope, name)
-                    .ok_or_else(|| unknown_variable(&expr.span, name, scope)),
+                Some(Binding::Param(p)) => Ok(*p.clone()),
+                None => self.implicit_field(scope, name, &expr.span),
             },
             ExprKind::List(lits) => {
                 if lits.is_empty() {
@@ -540,20 +603,24 @@ impl<'e> Resolver<'e> {
     }
 
     /// A bare name that is a field of the scope's implicit receiver (exception guards).
-    fn implicit_field(&self, scope: &Scope<'_>, name: &str) -> Option<Typed> {
-        let recv = scope.implicit_receiver.as_ref()?;
+    fn implicit_field(&self, scope: &Scope<'_>, name: &str, span: &Span) -> Result<Typed> {
+        let unknown = || unknown_variable(span, name, scope);
+        let recv = scope.implicit_receiver.as_ref().ok_or_else(unknown)?;
         let Some(Binding::Var {
             id,
             ty,
             extra_owners,
         }) = scope.names.get(recv)
         else {
-            return None;
+            return Err(unknown());
         };
-        let finfo = field_of(self.env, ty, extra_owners, name)?;
+        let finfo = field_of(self.env, ty, extra_owners, name).ok_or_else(unknown)?;
+        if finfo.optional {
+            scope.check_presence(*id, recv, name, span)?;
+        }
         let opt_bool_attr = (finfo.optional && finfo.ty == Ty::Prim(PrimType::Bool))
             .then(|| (recv.clone(), name.to_string()));
-        Some(Typed {
+        Ok(Typed {
             ty: finfo.ty.clone(),
             node: Node::Term(RTerm::Attr {
                 var: *id,
@@ -702,7 +769,7 @@ impl<'e> Resolver<'e> {
                     span: span.clone(),
                     message: format!(
                         "cannot invoke relation '{method}' on non-entity type {}",
-                        Ty::Prim(*p)
+                        p.ty
                     ),
                 });
             }
@@ -827,12 +894,29 @@ impl<'e> Resolver<'e> {
             });
         }
         let mut inner = Scope::new(scope.active);
+        inner.present.clone_from(&scope.present);
         for (arg, param) in args.iter().zip(pred.params.iter()) {
             if arg.name.is_some() {
                 return Err(LangError::Type {
                     span: arg.span.clone(),
                     message: format!("predicate '{pname}' does not accept named arguments"),
                 });
+            }
+            if let Some(ty) = predicate_scalar(&param.ty) {
+                let mut caller = scope.clone();
+                caller.require_presence = true;
+                let actual = self.expr(&caller, &arg.value)?;
+                if actual.ty != Ty::Prim(ty) {
+                    return Err(LangError::Type {
+                        span: arg.span.clone(),
+                        message: format!(
+                            "predicate '{pname}' parameter '{}' expects '{ty}', found {}",
+                            param.name, actual.ty
+                        ),
+                    });
+                }
+                inner.bind_value(&param.name, actual);
+                continue;
             }
             let expected = env
                 .resolve_entity_or_subset(scope.active, &param.ty)

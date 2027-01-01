@@ -1299,3 +1299,93 @@ fn per_rule_scenario_expectations_are_nonempty_unique_and_resolved() {
     let valid = parse_file("test.siv", &source("app.large: fail")).unwrap();
     typecheck_files(&[valid]).unwrap();
 }
+
+#[test]
+fn scalar_predicates_inline_hygienically_and_keep_scaling_linear() {
+    let src = r#"
+metamodel M { entity T { tag: String count: Int } }
+predicate more(k: Int, n: Int) = k * n > 4
+predicate accepted(x: String, y: Bool) = y and x in ["read", "write"]
+predicate wraps(t: T, n: Int) =
+    accepted(t.tag, more(n, t.count)) and (exists item: T where item.tag == t.tag)
+rule r(scale: Int = 4) on M {
+    summary "s" docs "d"
+    invariant { for item: T assert wraps(item, scale) and more(3, item.count + 1) }
+}
+"#;
+    let file = parse_file("scalar.siv", src).unwrap();
+    let env = typecheck_files(std::slice::from_ref(&file)).unwrap();
+    let Declaration::Rule(rule) = file.declarations.last().unwrap() else {
+        panic!()
+    };
+    let lowered = lower_rule(
+        &env,
+        rule,
+        &HashMap::from([("scale".into(), Literal::Int(11))]),
+    )
+    .unwrap()
+    .formula();
+    let json = serde_json::to_string(&lowered).unwrap();
+    for fragment in ["item__1", "read", "write", "11"] {
+        assert!(json.contains(fragment), "{json}");
+    }
+    for (bad, expected) in [
+        ("more(item.count, item.count)", "Int rule parameter"),
+        ("more(true, 1)", "expects 'Int'"),
+        ("accepted(item, true)", "expects 'String'"),
+        ("accepted(item.tag, 1)", "expects 'Bool'"),
+        ("accepted(item.tag, missing)", "missing"),
+    ] {
+        let text = src.replace("wraps(item, scale) and more(3, item.count + 1)", bad);
+        let errors = typecheck_files(&[parse_file("bad.siv", &text).unwrap()]).unwrap_err();
+        assert!(errors.to_string().contains(expected), "{errors}");
+    }
+}
+
+#[test]
+fn optional_scalar_arguments_need_an_explicit_guard_for_the_same_binding() {
+    let check = |condition: &str| {
+        let src = format!(
+            r#"
+metamodel M {{ entity T {{ n?: Int enabled?: Bool }} }}
+predicate positive(n: Int) = n > 0
+predicate active(value: Bool) = value
+predicate other(t: T) = positive(t.n)
+rule r on M {{
+    summary "s" docs "d"
+    invariant {{ for t: T, u: T {condition} }}
+}}
+"#
+        );
+        let src = if condition.contains("other(") {
+            src
+        } else {
+            src.replace("predicate other(t: T) = positive(t.n)", "")
+        };
+        typecheck_files(&[parse_file("optional.siv", &src).unwrap()])
+    };
+    for good in [
+        "when has(t.n) assert positive(t.n)",
+        "assert has(t.n) and positive(t.n + 1)",
+        "when has(t.n) and has(u.n) assert positive(t.n - u.n)",
+        "assert has(t.enabled) and active(t.enabled)",
+        "assert has(t.n) and other(t)",
+    ] {
+        check(good).unwrap_or_else(|e| panic!("{good}: {e}"));
+    }
+    for bad in [
+        "assert positive(t.n)",
+        "assert positive(t.n + 1)",
+        "assert positive(t.n) and has(t.n)",
+        "assert has(t.n) or positive(t.n)",
+        "assert has(t.n) implies positive(t.n)",
+        "when not has(t.n) assert positive(t.n)",
+        "when has(t.n) assert positive(u.n)",
+        "when has(t.n) assert exists t: T where positive(t.n)",
+        "assert active(t.enabled)",
+        "when has(u.n) assert other(t)",
+    ] {
+        let e = check(bad).unwrap_err();
+        assert!(e.to_string().contains("explicit has("), "{bad}: {e}");
+    }
+}

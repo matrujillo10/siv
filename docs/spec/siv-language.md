@@ -153,6 +153,31 @@ A bare `exists` or `forall` with a `where` body followed by `and`, `or` or `impl
 
 For migration, wrap the entire former `where` body to preserve the previous meaning. Check the rule with both an empty domain and a witness that satisfies just one test. Governed projects can land this grouping change with the previous toolchain before upgrading the verifier that reads both snapshots.
 
+### Typed predicate parameters
+
+A predicate can combine entity parameters with positional `Int`, `String` and `Bool` arguments. Primitive names refer to scalar types. Qualify an entity that shares one of these names, as in `M.String`. Results are always boolean. The typechecker inlines each call before SQL or Z3 runs, retaining the caller's variable bindings and rule parameters.
+
+Illustrative fragment for an HTTP policy whose `method` may be absent.
+
+```text
+predicate read_method(method: String) = method in ["GET", "HEAD"]
+predicate allowed(method: String, retries: Int, enabled: Bool) =
+    enabled and retries <= 3 and read_method(method)
+
+rule http.retry_policy on HTTP {
+  summary "Require a safe method for retries"
+  docs "docs/retries.md"
+
+  invariant {
+    for r: Request
+    when r.retries > 0
+    assert has(r.method) and allowed(r.method, r.retries, r.enabled)
+  }
+}
+```
+
+Guard optional scalar arguments with `has()`. A positive `when has(r.method)` filter skips requests lacking a method. The `assert has(r.method) and ...` form above fails those requests instead. A guard for a different entity, a negated guard or a guard on another branch of `or` does not establish presence. Coefficients inside predicates may resolve to integer literals or `Int` rule parameters. Passing a field as a coefficient would allow nonlinear arithmetic and is rejected.
+
 ### Graphs (`acyclic`, `reaches`), Predicates, Aggregates & Opaque Rules
 ```text
 rule arch.no_import_cycles on CodeGraph {

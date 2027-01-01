@@ -349,8 +349,12 @@ struct Compiled {
 }
 
 fn compile_rule(invariant: &str) -> Compiled {
+    compile_with_predicates("", invariant)
+}
+
+fn compile_with_predicates(predicates: &str, invariant: &str) -> Compiled {
     let src = format!(
-        "{MM}\nrule m.r on M {{\n  summary \"s\"\n  docs \"d\"\n  invariant {{ {invariant} }}\n}}\n"
+        "{MM}\n{predicates}\nrule m.r on M {{\n  summary \"s\"\n  docs \"d\"\n  invariant {{ {invariant} }}\n}}\n"
     );
     let file = parse_file("case.siv", &src)
         .unwrap_or_else(|e| panic!("parse failed for invariant `{invariant}`: {e}"));
@@ -3375,4 +3379,50 @@ fn absent_optional_settles_comparisons_with_an_overflowing_sibling() {
     }
     let inv = "assert sum(t.g for t: T where t.f + 1 > 0) == 0";
     assert_eq!(try_sql(&compile_rule(inv), &data), Ok(true), "{inv}");
+}
+
+#[test]
+fn guarded_scalar_predicates_agree_in_sql_and_z3() {
+    let with_smt = require_z3();
+    let predicates = r#"
+        predicate allowed(method: String) = method in ["GET", "HEAD"]
+        predicate safe(method: String, count: Int, enabled: Bool) =
+            enabled and count > 0 and allowed(method)
+    "#;
+    let compiled = compile_with_predicates(
+        predicates,
+        "for t: T when has(t.s) assert has(t.b) and has(t.f) and safe(t.s, t.f + 1, t.b)",
+    );
+    use V::{Bool, Int, Str};
+    let cases: &[(Attrs, bool)] = &[
+        (&[], true),
+        (&[("s", Str("GET")), ("b", Bool(true))], false),
+        (
+            &[("s", Str("HEAD")), ("b", Bool(true)), ("f", Int(0))],
+            true,
+        ),
+        (
+            &[("s", Str("HEAD")), ("b", Bool(false)), ("f", Int(0))],
+            false,
+        ),
+        (
+            &[("s", Str("GET")), ("b", Bool(true)), ("f", Int(-1))],
+            false,
+        ),
+        (
+            &[("s", Str("PUT")), ("b", Bool(true)), ("f", Int(1))],
+            false,
+        ),
+    ];
+    for &(attrs, expected) in cases {
+        let w = [ent("T", "t1", attrs)];
+        assert_eq!(
+            try_sql(&compiled, &facts_jsonl(&w, "M", false)),
+            Ok(expected),
+            "{w:?}"
+        );
+        if with_smt {
+            assert_eq!(run_smt(&compiled, &w, expected), expected, "{w:?}");
+        }
+    }
 }
