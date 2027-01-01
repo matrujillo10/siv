@@ -46,6 +46,7 @@ def exercise(project, starlette):
     def commit(label):
         git(project, "add", "-f", "src", "policy", "extractor", "siv")
         git(project, "commit", "-qm", label)
+        git(project, "update-ref", "refs/remotes/origin/main", "HEAD")
         return git(project, "rev-parse", "HEAD").strip()
 
     git(project, "init", "-q")

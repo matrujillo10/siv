@@ -53,11 +53,13 @@ resolved debt. It then simulates a project that retained the stale file
 and checks 10 → 13 with and without cache. Finally `siv baseline prune
 --rule code.limit` removes the last stale entry and its file.
 
-The driver commits each comparison base and uses `against = "HEAD"` for
-the next uncommitted change. It stages 13, fixes the working tree to 12,
+The [configuration](siv/runtime.toml) uses `against = "origin/main"`.
+Set this to your PR target and make sure CI has its merge base. Comparing
+a clean CI checkout with its own HEAD misses every committed change.
+The driver advances a local `origin/main` tracking ref in the temporary
+project after each simulated merge. It stages 13, fixes the working tree to 12,
 then removes the working copy of the baseline. `siv run --staged` must
 still read **both** the score of 13 and the ceiling of 15 from the index.
-For an actual PR use the target branch as the comparison reference.
 
 ## Check a real module
 
