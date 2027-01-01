@@ -1235,7 +1235,7 @@ fn write_ruleset_with_backend(
     std::fs::write(
         dir.join("rules/r.siv"),
         format!(
-            "rule {rule_name} on {mm_name} {{\n  summary \"test\"\n  docs \"./r.md\"\n  invariant {{\n    for e: E\n    assert true\n  }}\n}}\n"
+            "opaque rule {rule_name} on {mm_name} {{ summary \"test\" docs \"./r.md\" reason \"external\" }}\n"
         ),
     )
     .unwrap();

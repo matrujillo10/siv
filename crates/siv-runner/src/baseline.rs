@@ -460,6 +460,8 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), BaselineError> {
 /// Baseline facts of one run that are not part of the JSON report.
 #[derive(Debug, Clone, Default)]
 pub struct BaselineState {
+    /// Cross-snapshot findings cannot be frozen as standing permissions.
+    pub temporal_rules: BTreeSet<String>,
     /// Rules the project evaluates (formal and opaque).
     pub active_rules: BTreeSet<String>,
     /// Params hash of every active rule instance.
@@ -580,6 +582,11 @@ pub fn apply_baselines(
             state.conclusive.insert(v.rule.clone());
         }
 
+        // The loader rejects a temporal baseline. Even a caller supplying
+        // its own in-memory state cannot suppress a change this way.
+        if state.temporal_rules.contains(&v.rule) {
+            continue;
+        }
         let Some(file) = state.files.get(&v.rule) else {
             continue;
         };
@@ -688,7 +695,7 @@ pub struct BaselinePlan {
 pub enum PlanError {
     #[error("unknown rule '{0}': no active rule and no baseline file has that name")]
     UnknownRule(String),
-    /// A rule whose evaluation is not conclusive (`ERROR`, `NO_EVIDENCE`) cannot be baselined or pruned.
+    /// A temporal rule or one without a conclusive evaluation cannot be baselined or pruned.
     #[error("{}", format_refused(.0))]
     Refused(Vec<(String, String)>),
     /// New fingerprints would be added to an existing baseline without `--allow-grow`.
@@ -697,13 +704,11 @@ pub enum PlanError {
 }
 
 fn format_refused(items: &[(String, String)]) -> String {
-    let mut s = String::from(
-        "refusing to touch baselines of rules without a conclusive evaluation (nothing was written):",
-    );
+    let mut s = String::from("refusing to update baselines (nothing was written):");
     for (rule, why) in items {
         s.push_str(&format!("\n  {rule}: {why}"));
     }
-    s.push_str("\nfix the rule's evaluation first, or select other rules with `--rule <name>`");
+    s.push_str("\nresolve each issue above, or select other rules with `--rule <name>`");
     s
 }
 
@@ -778,6 +783,15 @@ pub fn plan_baseline(
     let mut growth = Vec::new();
     let exempted = exempted_fingerprints(&report.exempted_findings);
     for rule in selected {
+        if state.temporal_rules.contains(&rule) {
+            if rule_filter.is_some() {
+                return Err(PlanError::Refused(vec![(
+                    rule,
+                    "temporal rules do not support baselines".into(),
+                )]));
+            }
+            continue;
+        }
         let existing = state.files.get(&rule);
         if !state.active_rules.contains(&rule) {
             refused.push((
@@ -1637,6 +1651,41 @@ mod tests {
             // Inconclusive: no staleness judgement and the rule cannot be frozen.
             assert!(!state.conclusive.contains("r"));
             assert!(verdicts[0].stale_baseline_entries.is_empty());
+        }
+    }
+
+    #[test]
+    fn temporal_rules_cannot_match_or_freeze_a_standing_baseline() {
+        let backends = vec![backend(
+            "decl",
+            "r",
+            VerdictStatus::Fail,
+            vec![stamped("r", "a")],
+        )];
+        let mut verdicts = vec![consolidate("r", &backends)];
+        let mut state = state_with("r", &["a"]);
+        state.temporal_rules.insert("r".into());
+        apply_baselines(&mut verdicts, &backends, &mut state, false, &[]);
+        assert_eq!(verdicts[0].status, VerdictStatus::Fail);
+        assert_eq!(verdicts[0].findings.len(), 1);
+        assert!(verdicts[0].baselined_findings.is_empty());
+        state.files.clear();
+        let report =
+            crate::aggregator::build_guarantee_report("p".into(), verdicts, vec![], vec![]).0;
+        for command in [
+            BaselineCommand::Freeze { allow_grow: true },
+            BaselineCommand::Prune,
+        ] {
+            assert!(matches!(
+                plan_baseline(command, Some("r"), &report, &state),
+                Err(PlanError::Refused(_))
+            ));
+            assert!(
+                plan_baseline(command, None, &report, &state)
+                    .unwrap()
+                    .rules
+                    .is_empty()
+            );
         }
     }
 

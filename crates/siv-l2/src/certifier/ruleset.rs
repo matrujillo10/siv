@@ -1,22 +1,11 @@
-//! Ruleset-package certification: L0 check, Tier 1 author scenarios, then the per-Back-end
-//! differential certification (Tier 2) driven by the Z3 worlds of [`super::worlds`].
+//! Author scenarios, opaque backend certification and SMT/SQL cross-checks.
 
-use super::oracle::{
-    empty_binder, eval_all_declarative_on_facts, eval_single_rule_on_facts,
-    reject_undecided_oracle, run_custom_backend_on_facts, run_custom_backend_on_facts_in,
-};
-use super::report::{
-    BackendL2Summary, DiscrepancyKind, DiscrepancySample, L2Report, RuleTestReport, ScenarioOutcome,
-};
+use super::oracle::{eval_all_declarative_on_facts, run_custom_backend_on_facts};
+use super::report::{BackendL2Summary, L2Report, RuleTestReport, ScenarioOutcome};
 use super::tally::Tally;
-use super::worlds::{
-    World, cross_check_declarative_rule, oracle_checked_world, single_rule_model,
-    synthesize_worlds, world_key,
-};
+use super::worlds::cross_check_declarative_rule;
 use crate::error::Result;
-use crate::scenario::{
-    expectations, matches_rules, mutate_scenario_facts, scenario_files, scenario_to_facts,
-};
+use crate::scenario::{expectations, matches_rules, scenario_files, scenario_world};
 use siv_ir::ast::{Declaration, ScenarioExpect};
 use siv_ir::fact::FactRecord;
 use siv_ir::manifest::BackendExecution;
@@ -24,7 +13,7 @@ use siv_ir::verdict::{BackendVerdict, L2Tier, Regime, VerdictStatus};
 use siv_lang::{TypeEnv, typecheck_files};
 use siv_pkg::{LoadedBackend, load_ruleset_package};
 use siv_runner::{CertificationEvidence, CertificationInputs, RuleSubject};
-use siv_solver::merger::{MergedModel, MergedRule};
+use siv_solver::merger::MergedModel;
 use siv_solver::{SolverConfig, VerificationLevel, analyze_model, merge_l0_package_with_params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -49,43 +38,27 @@ pub fn test_ruleset_package(pkg_dir: &Path, rule: Option<&str>) -> Result<RuleTe
         0,
         None,
     )?;
-    let mut failures = report.missing_expectations;
-    for name in report.opaque_without_backend {
-        failures.push(format!("opaque rule '{name}' has no executable backend"));
-    }
-    for backend in report.backends.iter().filter(|b| !b.certified) {
-        failures.push(format!(
-            "{}: {} failed comparisons, {} technical errors, {} tests",
-            backend.backend_id,
-            backend.scenarios_failed,
-            backend.technical_errors,
-            backend.scenarios_run
-        ));
-        failures.extend(
-            backend
-                .discrepancies
-                .iter()
-                .map(|d| format!("{}: {}", d.source, d.detail)),
-        );
-    }
+    let passed = report.missing_expectations.is_empty()
+        && report.opaque_without_backend.is_empty()
+        && report.backends.iter().all(|b| b.certified)
+        && report.scenarios.iter().all(|s| s.passed);
     Ok(RuleTestReport {
         package: report.package,
         rule: rule.map(str::to_owned),
-        passed: failures.is_empty() && report.scenarios.iter().all(|s| s.passed),
+        passed,
         scenarios: report.scenarios,
         warnings: report.warnings,
-        failures,
+        missing_expectations: report.missing_expectations,
+        opaque_without_backend: report.opaque_without_backend,
+        backends: report.backends.into_iter().map(Into::into).collect(),
     })
 }
 
 /// Runs L2 certification on a Ruleset package (`siv.ruleset.toml`, ADR-007):
 /// 1. L0 intrinsic consistency check via Z3.
-/// 2. Tier 1: human-auditable `.siv` `scenario` blocks in `l2/{scenarios,positive,negative,mutants}/`;
-///    every Back-end is compared against *its own rule's* verdict on the scenario.
-/// 3. Tier 2: oracle-guided Z3 differential synthesis (non-vacuous positive worlds, observable
-///    blocking clauses, scopes 2..=5) + mutations, classifying exact FP vs FN discrepancies for
-///    every programmatic WASM / formal Back-end. Every synthesized world is first cross-checked
-///    against the SQL oracle (`SEMANTICS_MISMATCH` on disagreement).
+/// 2. Tier 1: human-auditable `.siv` `scenario` blocks in `l2/scenarios/`
+///    with explicit expectations for each rule.
+/// 3. Cross-check bounded Z3 worlds against SQLite for each declarative rule.
 pub fn certify_ruleset_package(
     pkg_dir: &Path,
     solver_cfg: &SolverConfig,
@@ -131,7 +104,6 @@ fn run_suite(
 
     let mut scenario_entries = Vec::new();
     let suite = siv_pkg::loader::ScenarioSuite::load(pkg_dir)?;
-    let per_rule = suite.per_rule;
     let certifying = matches!(purpose, Purpose::Certify);
     let selected = match purpose {
         Purpose::Test { rule } => rule,
@@ -139,10 +111,10 @@ fn run_suite(
     };
     let evidence = certifying
         .then(|| CertificationEvidence::new(&suite, solver_cfg.scope, synth_models_per_polarity));
-    for (bucket, file) in scenario_files(suite)? {
+    for file in scenario_files(suite)? {
         for d in &file.declarations {
             if let Declaration::Scenario(sc) = d {
-                scenario_entries.push((bucket.to_string(), sc.clone()));
+                scenario_entries.push(sc.clone());
             }
         }
         all_files.push(file);
@@ -199,23 +171,21 @@ fn run_suite(
         {
             continue;
         }
-        let subject = merged
-            .rules
-            .iter()
-            .find(|rule| rule.name == lb.manifest.rule)
-            .map(RuleSubject::Formal)
-            .or_else(|| {
-                opaque_metamodels
-                    .get(&lb.manifest.rule)
-                    .map(|metamodels| RuleSubject::Opaque {
-                        name: &lb.manifest.rule,
-                        metamodels,
-                    })
-            });
+        let metamodels = opaque_metamodels.get(&lb.manifest.rule).ok_or_else(|| {
+            siv_pkg::PkgError::BackendTarget {
+                path: lb.dir.join("backend.toml"),
+                backend: lb.manifest.id.clone(),
+                rule: lb.manifest.rule.clone(),
+                reason: "is not an active opaque rule",
+            }
+        })?;
+        let subject = RuleSubject::Opaque {
+            name: &lb.manifest.rule,
+            metamodels,
+        };
         let certification = evidence
             .as_ref()
-            .zip(subject)
-            .map(|(evidence, subject)| {
+            .map(|evidence| {
                 CertificationInputs::compute(evidence, &lb.dir, &lb.manifest, subject, &env)
             })
             .transpose()?;
@@ -267,29 +237,22 @@ fn run_suite(
     let mut scenario_outcomes = Vec::new();
     let mut scenario_runs: Vec<ScenarioRun> = Vec::new();
 
-    for (bucket, sc) in &scenario_entries {
-        if let Some(name) = selected {
-            match &sc.expect {
-                ScenarioExpect::Rules(items)
-                    if !items.iter().any(|(r, _)| r.as_dotted() == name) =>
-                {
-                    continue;
-                }
-                // A legacy negative only tells us that some rule fails.
-                ScenarioExpect::Fail if rule_count > 1 => {
-                    warnings.push(format!("skipped '{}/{}': name the failing rules in l2/scenarios/ for focused tests", bucket, sc.name));
-                    continue;
-                }
-                _ => (),
-            }
+    for sc in &scenario_entries {
+        if let Some(name) = selected
+            && let ScenarioExpect::Rules(items) = &sc.expect
+            && !items.iter().any(|(r, _)| r.as_dotted() == name)
+        {
+            continue;
         }
-        let facts = scenario_to_facts(&env, sc).map_err(abort)?;
-        let (expected_status, expected_rules) = expectations(sc, bucket, &env, selection.as_ref());
+        let (facts, previous) =
+            scenario_world(&env, sc, merged.has_temporal_rules()).map_err(abort)?;
+        let (expected_status, expected_rules) = expectations(sc, &env, selection.as_ref());
         let (actual, observations) =
-            eval_all_declarative_on_facts(&env, &merged, &summaries, &facts).map_err(abort)?;
+            eval_all_declarative_on_facts(&env, &merged, &summaries, &facts, previous.as_ref())
+                .map_err(abort)?;
         scenario_outcomes.push(ScenarioOutcome {
             name: sc.name.clone(),
-            bucket: bucket.clone(),
+            bucket: "scenarios".into(),
             expected: expected_status.to_string(),
             expected_rules,
             actual,
@@ -299,7 +262,6 @@ fn run_suite(
         scenario_runs.push(ScenarioRun {
             name: sc.name.clone(),
             package_expected: expected_status,
-            package_oracle: actual,
             facts,
         });
     }
@@ -308,14 +270,12 @@ fn run_suite(
     let mut backend_summaries = Vec::new();
     let mut rules_with_custom_backends = std::collections::HashSet::new();
     let ctx = CertifyCtx {
-        evidence: evidence.as_ref(),
         env: &env,
         merged: &merged,
         summaries: &summaries,
         scenarios: &scenario_runs,
         solver_cfg,
         synth_count: synth_models_per_polarity,
-        opaque_rule_count: opaque_metamodels.len(),
         oracle_tamper,
     };
 
@@ -354,9 +314,7 @@ fn run_suite(
                 continue;
             }
             let (run, failed) = comparisons.entry(o.rule.clone()).or_default();
-            let passed = if outcome.expected_rules.is_empty() {
-                outcome.passed
-            } else if let Some(expected) = outcome.expected_rules.get(&o.rule) {
+            let passed = if let Some(expected) = outcome.expected_rules.get(&o.rule) {
                 o.status == *expected
             } else if o.status == VerdictStatus::Pass {
                 continue;
@@ -368,43 +326,41 @@ fn run_suite(
         }
     }
 
-    // Pure declarative rules with no custom Back-ends certify as `declarative_exact`
+    // All declarative rules use the built-in implementation.
     for rule in &merged.rules {
-        if !rules_with_custom_backends.contains(&rule.name) {
-            let (run, failed) = comparisons
-                .get(rule.name.as_str())
-                .copied()
-                .unwrap_or_default();
-            let cross = cross_check_declarative_rule(&ctx, rule).map_err(abort)?;
-            backend_summaries.push(BackendL2Summary {
-                backend_id: format!("declarative:{}", rule.name),
-                rule: rule.name.clone(),
-                regime: Regime::ExactStatic,
-                tier: L2Tier::DeclarativeExact,
-                scenarios_run: run,
-                scenarios_failed: failed,
-                scenarios_skipped: scenario_outcomes.len() - run,
-                differential_worlds_tested: 0,
-                positive_worlds_tested: cross.positive_tested,
-                positive_worlds_exercising_guard: cross.positive_exercising_guard,
-                negative_worlds_tested: cross.negative_tested,
-                false_positives: 0,
-                false_negatives: 0,
-                technical_errors: 0,
-                semantics_mismatches: cross.mismatches,
-                discrepancies: cross.discrepancies,
-                certified: l0_passed && failed == 0 && cross.mismatches == 0,
-                artifact_key: None,
-                certification: None,
-            });
-        }
+        let (run, failed) = comparisons
+            .get(rule.name.as_str())
+            .copied()
+            .unwrap_or_default();
+        let cross = cross_check_declarative_rule(&ctx, rule).map_err(abort)?;
+        backend_summaries.push(BackendL2Summary {
+            backend_id: format!("declarative:{}", rule.name),
+            rule: rule.name.clone(),
+            regime: Regime::ExactStatic,
+            tier: L2Tier::DeclarativeExact,
+            scenarios_run: run,
+            scenarios_failed: failed,
+            scenarios_skipped: scenario_outcomes.len() - run,
+            differential_worlds_tested: 0,
+            positive_worlds_tested: cross.positive_tested,
+            positive_worlds_exercising_guard: cross.positive_exercising_guard,
+            negative_worlds_tested: cross.negative_tested,
+            false_positives: 0,
+            false_negatives: 0,
+            technical_errors: 0,
+            semantics_mismatches: cross.mismatches,
+            discrepancies: cross.discrepancies,
+            certified: l0_passed && failed == 0 && cross.mismatches == 0,
+            artifact_key: None,
+            certification: None,
+        });
     }
 
     let mut missing_expectations = Vec::new();
-    if !certifying && (scenario_outcomes.is_empty() || rule_count == 0) {
+    if scenario_outcomes.is_empty() || rule_count == 0 {
         missing_expectations.push("no applicable author scenarios for the requested rules".into());
     }
-    if certifying && per_rule {
+    if certifying {
         let missing = uncovered_rules(&merged, &opaque_metamodels, &scenario_outcomes);
         for backend in &mut backend_summaries {
             if missing.contains_key(&backend.rule) {
@@ -425,12 +381,12 @@ fn run_suite(
         && missing_expectations.is_empty();
 
     // Only a fully certified package entitles its custom Back-ends to artifacts, and never on
-    // zero evidence (a Back-end that ran no scenario and no differential world proved nothing).
+    // zero evidence (a backend must match the author’s own expectations).
     if certified {
         for b in &mut backend_summaries {
             if b.certified
                 && b.certification.is_some()
-                && b.scenarios_run + b.differential_worlds_tested > 0
+                && b.scenarios_run > 0
                 && siv_runner::is_certifiable_tier(b.tier)
             {
                 b.artifact_key = b.certification.as_ref().map(CertificationInputs::key);
@@ -452,8 +408,7 @@ fn run_suite(
     })
 }
 
-/// Require both outcomes from the shared suite. Legacy package failures, synthetic
-/// worlds and unlisted observations cannot supply an authored witness.
+/// Require both outcomes from the shared suite. Synthetic worlds and unlisted observations cannot supply an authored witness.
 fn uncovered_rules(
     merged: &MergedModel,
     opaque: &BTreeMap<String, Vec<String>>,
@@ -462,10 +417,7 @@ fn uncovered_rules(
     let mut passing = BTreeSet::new();
     let mut exercised = BTreeSet::new();
     let mut failing = BTreeSet::new();
-    for sc in scenarios
-        .iter()
-        .filter(|s| s.bucket == "scenarios" && s.passed)
-    {
+    for sc in scenarios.iter().filter(|s| s.passed) {
         for o in &sc.observations {
             let name = o.rule.as_str();
             match sc.expected_rules.get(name) {
@@ -521,66 +473,23 @@ pub(super) struct ScenarioRun {
     pub(super) name: String,
     /// The scenario's own `expect` (package level: every rule together).
     pub(super) package_expected: VerdictStatus,
-    /// What the declarative oracle said about the whole package on these facts.
-    pub(super) package_oracle: VerdictStatus,
     pub(super) facts: Vec<FactRecord>,
 }
 
 /// Everything `certify_single_backend` needs from the package-level run.
 pub(super) struct CertifyCtx<'a> {
-    pub(super) evidence: Option<&'a CertificationEvidence>,
     pub(super) env: &'a TypeEnv,
     pub(super) merged: &'a MergedModel,
     pub(super) summaries: &'a BTreeMap<String, String>,
     pub(super) scenarios: &'a [ScenarioRun],
     pub(super) solver_cfg: &'a SolverConfig,
     pub(super) synth_count: usize,
-    pub(super) opaque_rule_count: usize,
     pub(super) oracle_tamper: Option<OracleTamper<'a>>,
-}
-
-/// Per-rule expectation of a scenario for this Back-end (M-L2-1): the verdict of *this rule's*
-/// declarative oracle on the scenario facts, never the package-level `expect` (a scenario that
-/// only violates another rule says nothing about this one). Opaque rules have no oracle: the
-/// package-level `expect` is used only where it determines their verdict unambiguously
-/// (`expect pass`: every rule passes; `expect fail` with no formal rule failing and a single
-/// opaque rule: that rule is the culprit); otherwise there is no individual expectation.
-pub(super) fn tier1_expectation(
-    ctx: &CertifyCtx<'_>,
-    single_model: &MergedModel,
-    target_rule: Option<&MergedRule>,
-    opaque: bool,
-    sc: &ScenarioRun,
-) -> Result<Option<VerdictStatus>> {
-    if let Some(rule) = target_rule {
-        let summary = ctx
-            .summaries
-            .get(&rule.name)
-            .map(String::as_str)
-            .unwrap_or("");
-        let verdict = eval_single_rule_on_facts(
-            ctx.env,
-            single_model,
-            rule,
-            summary,
-            &sc.facts,
-            &empty_binder(),
-        )?;
-        reject_undecided_oracle(&verdict)?;
-        return Ok(Some(verdict.status));
-    }
-    Ok(match sc.package_expected {
-        VerdictStatus::Pass => Some(VerdictStatus::Pass),
-        _ if opaque && ctx.opaque_rule_count == 1 && sc.package_oracle == VerdictStatus::Pass => {
-            Some(VerdictStatus::Fail)
-        }
-        _ => None,
-    })
 }
 
 pub(super) fn certify_single_backend(
     ctx: &CertifyCtx<'_>,
-    subject: Option<RuleSubject<'_>>,
+    subject: RuleSubject<'_>,
     certification: Option<CertificationInputs>,
     lb: &LoadedBackend,
     outcomes: &mut [ScenarioOutcome],
@@ -588,180 +497,47 @@ pub(super) fn certify_single_backend(
     let env = ctx.env;
     let mut tally = Tally::default();
 
-    // Reject a Back-end whose `backend.toml` names a rule that does not exist in the package.
-    let Some(subject) = subject else {
-        return Ok(BackendL2Summary {
-            backend_id: lb.manifest.id.clone(),
-            rule: lb.manifest.rule.clone(),
-            regime: lb.manifest.regime,
-            tier: L2Tier::Uncertified,
-            scenarios_run: 0,
-            scenarios_failed: 0,
-            scenarios_skipped: 0,
-            differential_worlds_tested: 0,
-            positive_worlds_tested: 0,
-            positive_worlds_exercising_guard: 0,
-            negative_worlds_tested: 0,
-            false_positives: 0,
-            false_negatives: 0,
-            technical_errors: 1,
-            semantics_mismatches: 0,
-            discrepancies: vec![DiscrepancySample {
-                source: format!("backend:{}", lb.manifest.id),
-                kind: DiscrepancyKind::Error,
-                frontend_status: VerdictStatus::Error,
-                backend_status: VerdictStatus::Skipped,
-                detail: format!(
-                    "Back-end '{}' references rule '{}', which does not exist in this package",
-                    lb.manifest.id, lb.manifest.rule
-                ),
-            }],
-            certified: false,
-            artifact_key: None,
-            certification: None,
-        });
-    };
-    let target_rule = match subject {
-        RuleSubject::Formal(rule) => Some(rule),
-        RuleSubject::Opaque { .. } => None,
-    };
-    let rule_params = target_rule.map(|r| r.params.clone()).unwrap_or_default();
+    let rule_params = BTreeMap::new();
 
-    // Single-rule MergedModel for per-rule oracle evaluation and focused Z3 synthesis
-    let single_model = target_rule.map(|rule| single_rule_model(ctx.merged, rule));
-    let tier1_model = single_model.as_ref().unwrap_or(ctx.merged);
-
-    // Tier 1: Author `.siv` scenarios, compared against this rule's own oracle verdict
+    // Tier 1 uses the author's expectations. Unlisted rules are still run:
+    // errors and unexpected failures block the scenario, passes earn no credit.
     for (sc, outcome) in ctx.scenarios.iter().zip(outcomes.iter_mut()) {
-        let explicit = !outcome.expected_rules.is_empty();
-        let expected = if explicit {
-            outcome.expected_rules.get(&lb.manifest.rule).copied()
-        } else {
-            tier1_expectation(ctx, tier1_model, target_rule, target_rule.is_none(), sc)?
-        };
-        // Even an unattributed scenario can expose a technical failure. Run it
-        // without granting credit for a failure already explained by the oracle.
+        let expected = outcome.expected_rules.get(&lb.manifest.rule).copied();
         let bv = run_custom_backend_on_facts(env, lb, subject, &rule_params, &sc.facts)?;
         outcome.observations.push((&bv).into());
         // Merge opaque Back-end verdicts into the package scenario outcome (`Error > Fail > Pass`).
-        if target_rule.is_none() || (explicit && bv.status == VerdictStatus::Error) {
-            outcome.actual = match (outcome.actual, bv.status) {
-                (VerdictStatus::Error, _) | (_, VerdictStatus::Error) => VerdictStatus::Error,
-                (VerdictStatus::Fail, _) | (_, VerdictStatus::Fail) => VerdictStatus::Fail,
-                (previous, VerdictStatus::Pass) => previous,
-                _ => VerdictStatus::NoEvidence,
-            };
-        }
+        outcome.actual = match (outcome.actual, bv.status) {
+            (VerdictStatus::Error, _) | (_, VerdictStatus::Error) => VerdictStatus::Error,
+            (VerdictStatus::Fail, _) | (_, VerdictStatus::Fail) => VerdictStatus::Fail,
+            (previous, VerdictStatus::Pass) => previous,
+            _ => VerdictStatus::NoEvidence,
+        };
         if let Some(expected) = expected {
             tally.scenarios_run += 1;
             if bv.status != expected {
                 tally.scenarios_failed += 1;
                 tally.record_backend_discrepancy(format!("scenario:{}", sc.name), expected, &bv);
             }
-        } else if explicit {
-            if bv.status == VerdictStatus::Pass {
-                tally.scenarios_skipped += 1;
-            } else {
-                // A second failure cannot hide behind a named failing rule.
-                tally.scenarios_run += 1;
-                tally.scenarios_failed += 1;
-                tally.record_backend_discrepancy(
-                    format!("scenario:{}", sc.name),
-                    VerdictStatus::Pass,
-                    &bv,
-                );
-            }
-        } else if bv.status == VerdictStatus::Error {
+        } else if bv.status == VerdictStatus::Pass {
+            tally.scenarios_skipped += 1;
+        } else {
             tally.scenarios_run += 1;
             tally.scenarios_failed += 1;
             tally.record_backend_discrepancy(
                 format!("scenario:{}", sc.name),
-                sc.package_expected,
+                VerdictStatus::Pass,
                 &bv,
             );
-        } else if bv.status == VerdictStatus::Fail && sc.package_oracle == VerdictStatus::Pass {
-            // This opaque rule witnessed the package-level `expect fail`.
-            tally.scenarios_run += 1;
-        } else {
-            tally.scenarios_skipped += 1;
         }
     }
 
-    // Tier 2: Oracle-guided differential testing (only when rule has a formal `.siv` Front-end)
-    if ctx.evidence.is_some()
-        && let (Some(rule), Some(single_model)) = (target_rule, single_model.as_ref())
-    {
-        let rule_summary = ctx
-            .summaries
-            .get(&rule.name)
-            .map(String::as_str)
-            .unwrap_or("");
-
-        // Distinct observable worlds only: a world already present (as a Z3 world, a scenario
-        // mutant, ...) is never compared twice nor counted twice.
-        let mut seen: BTreeSet<String> = BTreeSet::new();
-        // 2a/2b. Z3 positive (`Formula`, guard exercised) and negative (`not Formula`) worlds
-        let mut test_worlds =
-            synthesize_worlds(single_model, ctx.solver_cfg, ctx.synth_count, &mut seen)?;
-
-        // 2c. Oracle-checked mutants of author positive scenarios
-        for (sc, outcome) in ctx.scenarios.iter().zip(outcomes.iter()) {
-            let positive = if outcome.expected_rules.is_empty() {
-                sc.package_expected == VerdictStatus::Pass
-            } else {
-                outcome.expected_rules.get(&rule.name) == Some(&VerdictStatus::Pass)
-            };
-            if !positive {
-                continue;
-            }
-            for (mut_label, mut_facts) in mutate_scenario_facts(env, &sc.facts) {
-                if seen.insert(world_key(&mut_facts)) {
-                    test_worlds.push(World {
-                        source: format!("{}/{mut_label}", sc.name),
-                        facts: mut_facts,
-                        binder: empty_binder(),
-                        polarity: None,
-                    });
-                }
-            }
-        }
-
-        for world in test_worlds {
-            let Some(oracle) =
-                oracle_checked_world(ctx, single_model, rule, rule_summary, &world, &mut tally)?
-            else {
-                continue;
-            };
-            let bv = run_custom_backend_on_facts_in(
-                env,
-                lb,
-                subject,
-                &rule_params,
-                &world.facts,
-                &world.binder,
-                None,
-            )?;
-            tally.diff_tested += 1;
-            if bv.status != oracle.status {
-                tally.record_backend_discrepancy(world.source, oracle.status, &bv);
-            }
-        }
-    }
-
-    // Tier reflects the evidence actually gathered, never an assumption:
-    // - `differential`: the rule has a formal `.siv` oracle and at least one world was compared;
-    // - `empirical`: author `.siv` scenarios ran against the Back-end;
-    // - `uncertified`: no evidence at all.
-    let tier = if target_rule.is_some() && tally.diff_tested > 0 {
-        L2Tier::Differential
-    } else if tally.scenarios_run > 0 {
+    let tier = if tally.scenarios_run > 0 {
         L2Tier::Empirical
     } else {
         L2Tier::Uncertified
     };
 
-    let certified = tier != L2Tier::Uncertified
-        && tally.certified(lb.manifest.regime, lb.manifest.error_direction);
+    let certified = tier != L2Tier::Uncertified && tally.certified();
 
     Ok(BackendL2Summary {
         backend_id: lb.manifest.id.clone(),
@@ -771,7 +547,7 @@ pub(super) fn certify_single_backend(
         scenarios_run: tally.scenarios_run,
         scenarios_failed: tally.scenarios_failed,
         scenarios_skipped: tally.scenarios_skipped,
-        differential_worlds_tested: tally.diff_tested,
+        differential_worlds_tested: 0,
         positive_worlds_tested: tally.positive_tested,
         positive_worlds_exercising_guard: tally.positive_exercising_guard,
         negative_worlds_tested: tally.negative_tested,

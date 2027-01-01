@@ -1,3 +1,0 @@
-scenario missing on Workspace expect fail {
-  Crate cli { name: "siv-cli" }
-}

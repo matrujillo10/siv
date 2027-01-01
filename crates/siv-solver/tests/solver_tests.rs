@@ -258,8 +258,9 @@ fn can_exist_blocks_inverted_timeouts_and_allows_valid_chain() {
         ..Default::default()
     };
 
-    let bad_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/golden-set/packages/timeout-chain/l2/negative/inverted_timeouts.siv");
+    let bad_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+        "../../examples/golden-set/packages/timeout-chain/l2/scenarios/inverted_timeouts.siv",
+    );
     let bad_src = std::fs::read_to_string(&bad_path).unwrap();
     let bad_file = parse_file("inverted.siv", &bad_src).unwrap();
     let Declaration::Scenario(bad_sc) = &bad_file.declarations[0] else {
@@ -972,12 +973,15 @@ scenario absent on M expect pass {
 
     // 6-case NULL/optional bivalued matrix verified against Z3 when `t1.x` is absent
     let cases = [
-        ("for t: T assert t.x > 0", false),
-        ("for t: T assert t.x != 0", false),
-        ("for t: T assert not (t.x == 0)", true),
-        ("for t: T forbid t.x <= 0", true),
-        ("for t: T assert forall c: C where t.x < c.y", false),
-        ("assert forall t: T where t.x > 0", false),
+        ("for t: T assert has(t.x) and t.x > 0", false),
+        ("for t: T assert has(t.x) and t.x != 0", false),
+        ("for t: T assert not (has(t.x) and t.x == 0)", true),
+        ("for t: T forbid has(t.x) and t.x <= 0", true),
+        (
+            "for t: T assert forall c: C where (has(t.x) and t.x < c.y)",
+            false,
+        ),
+        ("assert forall t: T where (has(t.x) and t.x > 0)", false),
     ];
 
     for (inv_body, expected_can_exist) in cases {

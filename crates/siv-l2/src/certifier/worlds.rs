@@ -28,6 +28,7 @@ pub(super) enum WorldPolarity {
 pub(super) struct World {
     pub(super) source: String,
     pub(super) facts: Vec<FactRecord>,
+    pub(super) previous: Option<crate::scenario::PreviousFacts>,
     pub(super) binder: siv_ir::ir::ResolvedBinder,
     pub(super) polarity: Option<WorldPolarity>,
 }
@@ -121,12 +122,22 @@ pub(super) fn synthesize_worlds(
                 let Some(facts) = list.get(round) else {
                     continue;
                 };
-                if !seen.insert(world_key(&facts.records)) {
+                let mut key = world_key(&facts.records);
+                if let Some(previous) = &facts.previous {
+                    key = serde_json::to_string(&(
+                        key,
+                        world_key(&previous.records),
+                        &previous.pairs,
+                    ))
+                    .expect("string world key");
+                }
+                if !seen.insert(key) {
                     continue;
                 }
                 worlds.push(World {
                     source: format!("z3:{label}@{scope}#{picked}"),
                     facts: facts.records.clone(),
+                    previous: facts.previous.clone(),
                     binder: facts.binder.clone(),
                     polarity: Some(polarity),
                 });
@@ -160,6 +171,7 @@ pub(super) fn oracle_checked_world(
         rule_summary,
         &world.facts,
         &world.binder,
+        world.previous.as_ref(),
     )?;
     if oracle.status == VerdictStatus::Error {
         // The runner evaluates `Int` arithmetic exactly over `i64` and answers `ERROR` when an

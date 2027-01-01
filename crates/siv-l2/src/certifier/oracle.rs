@@ -3,6 +3,7 @@
 
 use super::report::ScenarioObservation;
 use crate::error::Result;
+use crate::scenario::PreviousFacts;
 use siv_ir::fact::FactRecord;
 use siv_ir::ir::ResolvedBinder;
 use siv_ir::manifest::BackendExecution;
@@ -22,15 +23,9 @@ pub(super) fn eval_all_declarative_on_facts(
     merged: &MergedModel,
     summaries: &BTreeMap<String, String>,
     facts: &[FactRecord],
+    previous: Option<&PreviousFacts>,
 ) -> Result<(VerdictStatus, Vec<ScenarioObservation>)> {
-    let mut store = FactStore::open_in_memory()?;
-    store.replace_scope_facts("l2", "0", "scenario", "h", facts)?;
-    let proj = project_binder_to_sqlite(&mut store, env, &empty_binder())?;
-    if !proj.data_quality_errors.is_empty() {
-        return Err(
-            siv_runner::RunnerError::DataQuality(proj.format_data_quality_summary()).into(),
-        );
-    }
+    let store = project_world(env, facts, &empty_binder(), previous)?;
 
     // A violation settles the logical expectation, but a later evaluation error
     // invalidates the evidence for the whole scenario.
@@ -79,14 +74,7 @@ pub(super) fn reject_undecided_oracle(bv: &BackendVerdict) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn eval_single_rule_on_facts(
-    env: &TypeEnv,
-    merged: &MergedModel,
-    rule: &MergedRule,
-    summary: &str,
-    facts: &[FactRecord],
-    binder: &ResolvedBinder,
-) -> Result<BackendVerdict> {
+fn project_side(env: &TypeEnv, facts: &[FactRecord], binder: &ResolvedBinder) -> Result<FactStore> {
     let mut store = FactStore::open_in_memory()?;
     store.replace_scope_facts("l2", "0", "diff", "h", facts)?;
     let proj = project_binder_to_sqlite(&mut store, env, binder)?;
@@ -95,6 +83,37 @@ pub(crate) fn eval_single_rule_on_facts(
             siv_runner::RunnerError::DataQuality(proj.format_data_quality_summary()).into(),
         );
     }
+    Ok(store)
+}
+
+fn project_world(
+    env: &TypeEnv,
+    facts: &[FactRecord],
+    binder: &ResolvedBinder,
+    previous: Option<&PreviousFacts>,
+) -> Result<FactStore> {
+    let mut store = project_side(env, facts, binder)?;
+    if let Some(old) = previous {
+        let prior = project_side(env, &old.records, &old.binder)?;
+        let pairs = old
+            .pairs
+            .iter()
+            .map(|(key, (id, modified))| (key.as_str(), id.as_str(), *modified));
+        siv_runner::temporal::link_previous_projection(&mut store, &prior, env, pairs)?;
+    }
+    Ok(store)
+}
+
+pub(crate) fn eval_single_rule_on_facts(
+    env: &TypeEnv,
+    merged: &MergedModel,
+    rule: &MergedRule,
+    summary: &str,
+    facts: &[FactRecord],
+    binder: &ResolvedBinder,
+    previous: Option<&PreviousFacts>,
+) -> Result<BackendVerdict> {
+    let store = project_world(env, facts, binder, previous)?;
     Ok(eval_declarative_rule(
         store.connection(),
         merged,

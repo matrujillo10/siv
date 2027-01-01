@@ -1,0 +1,10 @@
+scenario scheduled_purge on StorageAsset expect pass {
+  StoredFile invoice { path: "invoices/a", status: Lifecycle.ExpiredRetention }
+  PurgeJob purge { name: "retention" }
+  purge.purges(invoice)
+}
+
+scenario unscheduled_purge on StorageAsset expect { retention.purge_expired: fail } {
+  StoredFile invoice { path: "invoices/a", status: Lifecycle.ExpiredRetention }
+  PurgeJob purge { name: "retention" }
+}

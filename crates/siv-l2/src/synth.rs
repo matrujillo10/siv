@@ -1,6 +1,7 @@
+use crate::scenario::PreviousFacts;
 use siv_ir::ast::PrimType;
 use siv_ir::fact::FactRecord;
-use siv_ir::ir::{ResolvedBinder, ResolvedBinding};
+use siv_ir::ir::{ResolvedBinder, ResolvedBinding, previous_type};
 use siv_lang::typecheck::Ty;
 use siv_solver::SynthesisModel;
 use siv_solver::merger::MergedModel;
@@ -12,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug)]
 pub struct SynthesizedFacts {
     pub records: Vec<FactRecord>,
+    pub previous: Option<PreviousFacts>,
     pub binder: ResolvedBinder,
 }
 
@@ -21,6 +23,49 @@ pub fn z3_model_to_facts(
     scope: usize,
     synth: &SynthesisModel,
 ) -> SynthesizedFacts {
+    let (records, binder) = decode_snapshot(model, scope, synth, false);
+    let previous = model.has_temporal_rules().then(|| {
+        let (previous_records, prior_binder) = decode_snapshot(model, scope, synth, true);
+        let mut pairs = BTreeMap::new();
+        let yes = |name: &str| synth.assignments.get(name).is_some_and(|s| s == "true");
+        for mm in model.env.metamodels.values() {
+            for ent in mm.entities.values() {
+                for slot in 0..scope {
+                    if yes(&in_sym(&ent.canonical, slot))
+                        && yes(&in_sym(&previous_type(&ent.canonical), slot))
+                    {
+                        let id = format!("slot_{slot}__{}", sanitize(&ent.canonical));
+                        pairs.insert(id.clone(), (id, yes(&format!("modified_{slot}"))));
+                    }
+                }
+            }
+        }
+        PreviousFacts {
+            records: previous_records,
+            binder: prior_binder,
+            pairs,
+        }
+    });
+    SynthesizedFacts {
+        records,
+        binder,
+        previous,
+    }
+}
+
+fn decode_snapshot(
+    model: &MergedModel,
+    scope: usize,
+    synth: &SynthesisModel,
+    old: bool,
+) -> (Vec<FactRecord>, ResolvedBinder) {
+    let version = |ty: &str| {
+        if old {
+            previous_type(ty)
+        } else {
+            ty.to_owned()
+        }
+    };
     let mut memberships = BTreeMap::new();
     let enc = SmtEncoder::new(model, scope);
     let mut records = Vec::new();
@@ -30,7 +75,7 @@ pub fn z3_model_to_facts(
     for mm in model.env.metamodels.values() {
         for ent in mm.entities.values() {
             for slot in 0..scope {
-                let sym = in_sym(&ent.canonical, slot);
+                let sym = in_sym(&version(&ent.canonical), slot);
                 if synth.assignments.get(&sym).map(String::as_str) == Some("true") {
                     emitted_slots
                         .entry((slot, ent.canonical.clone()))
@@ -47,7 +92,7 @@ pub fn z3_model_to_facts(
                 .cloned()
                 .unwrap_or_else(|| sub.canonical.clone());
             for slot in 0..scope {
-                let sym = in_sym(&sub.canonical, slot);
+                let sym = in_sym(&version(&sub.canonical), slot);
                 if synth.assignments.get(&sym).map(String::as_str) == Some("true") {
                     emitted_slots
                         .entry((slot, root.clone()))
@@ -82,12 +127,12 @@ pub fn z3_model_to_facts(
         if let Some(fields) = model.env.entity_fields.get(root_canon) {
             for (fname, finfo) in fields {
                 if finfo.optional {
-                    let hsym = has_sym(root_canon, fname, *slot);
+                    let hsym = has_sym(&version(root_canon), fname, *slot);
                     if synth.assignments.get(&hsym).map(String::as_str) != Some("true") {
                         continue;
                     }
                 }
-                let asym = attr_sym(root_canon, fname, *slot);
+                let asym = attr_sym(&version(root_canon), fname, *slot);
                 let raw = synth.assignments.get(&asym).map(String::as_str);
                 let val = match &finfo.ty {
                     Ty::Prim(PrimType::Int) => {
@@ -133,46 +178,49 @@ pub fn z3_model_to_facts(
         });
     }
 
-    // 3. Emit Relation FactRecords for active binary relations
-    for mm in model.env.metamodels.values() {
-        for rel in &mm.relations {
-            let arity = 1 + rel.params.len();
-            if arity != 2 {
-                continue;
-            }
-            let recv_root = model
-                .env
-                .root_entity
-                .get(&rel.receiver)
-                .cloned()
-                .unwrap_or_else(|| rel.receiver.clone());
-            let param_root = model
-                .env
-                .root_entity
-                .get(&rel.params[0])
-                .cloned()
-                .unwrap_or_else(|| rel.params[0].clone());
-            for tuple in cartesian_slots(scope, 2) {
-                let rsym = rel_sym(&rel.canonical, &tuple);
-                if synth.assignments.get(&rsym).map(String::as_str) == Some("true") {
-                    let from_in = in_sym(&rel.receiver, tuple[0]);
-                    let to_in = in_sym(&rel.params[0], tuple[1]);
-                    if synth.assignments.get(&from_in).map(String::as_str) == Some("true")
-                        && synth.assignments.get(&to_in).map(String::as_str) == Some("true")
-                    {
-                        records.push(FactRecord::Relation {
-                            name: rel.canonical.clone(),
-                            from: format!("slot_{}__{}", tuple[0], sanitize(&recv_root)),
-                            to: vec![format!("slot_{}__{}", tuple[1], sanitize(&param_root))],
-                            source_file: "<z3-synth>".to_string(),
-                            line: 0,
-                        });
+    // The supported temporal expressions query previous scalar data only.
+    // Current relations have no implied historical counterparts.
+    if !old {
+        // 3. Emit Relation FactRecords for active binary relations
+        for mm in model.env.metamodels.values() {
+            for rel in &mm.relations {
+                let arity = 1 + rel.params.len();
+                if arity != 2 {
+                    continue;
+                }
+                let recv_root = model
+                    .env
+                    .root_entity
+                    .get(&rel.receiver)
+                    .cloned()
+                    .unwrap_or_else(|| rel.receiver.clone());
+                let param_root = model
+                    .env
+                    .root_entity
+                    .get(&rel.params[0])
+                    .cloned()
+                    .unwrap_or_else(|| rel.params[0].clone());
+                for tuple in cartesian_slots(scope, 2) {
+                    let rsym = rel_sym(&rel.canonical, &tuple);
+                    if synth.assignments.get(&rsym).map(String::as_str) == Some("true") {
+                        let from_in = in_sym(&rel.receiver, tuple[0]);
+                        let to_in = in_sym(&rel.params[0], tuple[1]);
+                        if synth.assignments.get(&from_in).map(String::as_str) == Some("true")
+                            && synth.assignments.get(&to_in).map(String::as_str) == Some("true")
+                        {
+                            records.push(FactRecord::Relation {
+                                name: rel.canonical.clone(),
+                                from: format!("slot_{}__{}", tuple[0], sanitize(&recv_root)),
+                                to: vec![format!("slot_{}__{}", tuple[1], sanitize(&param_root))],
+                                source_file: "<z3-synth>".to_string(),
+                                line: 0,
+                            });
+                        }
                     }
                 }
             }
         }
     }
-
     let bindings = memberships
         .into_iter()
         .map(|(source_type, targets)| ResolvedBinding {
@@ -184,13 +232,13 @@ pub fn z3_model_to_facts(
             defined_in: siv_ir::Span::default(),
         })
         .collect();
-    SynthesizedFacts {
+    (
         records,
-        binder: ResolvedBinder {
+        ResolvedBinder {
             name: "l2_synth".into(),
             bindings,
             relation_bindings: Vec::new(),
             unclassified_policies: Vec::new(),
         },
-    }
+    )
 }

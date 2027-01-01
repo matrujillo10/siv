@@ -1,5 +1,0 @@
-scenario missing on Packages expect fail {
-  RuntimeLoad first { name: "parser" }
-  RuntimeLoad second { name: "logger" }
-  ProductionDependency declared_parser { name: "parser" }
-}

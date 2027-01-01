@@ -1,3 +1,6 @@
+mod temporal;
+pub use temporal::{EntityPair, PreparedTemporal, TemporalScope};
+
 use crate::error::{Result, StoreError};
 use crate::fingerprint::{fingerprint_package_dir, hex_encode};
 use crate::git::Index;
@@ -633,6 +636,9 @@ fn plan_extraction(
     no_cache: bool,
 ) -> Result<ExtractionPlan> {
     let manifest = &prepared.manifest;
+    if manifest.extractor.temporal {
+        return Err(StoreError::FactSchema("temporal producer requires paired inputs, single-snapshot extraction cannot validate it".into()));
+    }
     let extractor_id = &manifest.package.name;
     let extractor_ver = &manifest.package.version;
     let scopes = &mut prepared.scopes;
@@ -690,20 +696,15 @@ fn timed_capture(prepared: &PreparedExtractor) -> (Result<Vec<u8>>, Duration) {
 
 fn capture(prepared: &PreparedExtractor) -> Result<Vec<u8>> {
     let PreparedExtractor {
-        program,
-        extractor_dir,
         manifest,
         runtime_cfg,
         project_root,
-        verification_root,
-        env_policy,
         scopes: dirty,
         ..
     } = prepared;
     if dirty.is_empty() {
         return Ok(Vec::new());
     }
-    let extractor_id = &manifest.package.name;
     // Invoke external extractor subprocess with the JSON payload (v1, ADR-012 amendment 5) on
     // stdin and an enforced timeout.
     let input_payload = serde_json::json!({
@@ -717,6 +718,21 @@ fn capture(prepared: &PreparedExtractor) -> Result<Vec<u8>> {
         })).collect::<Vec<_>>(),
     });
 
+    launch(prepared, &input_payload)
+}
+
+/// Both wire protocols use the same executable, environment, timeout and output checks.
+fn launch(prepared: &PreparedExtractor, input_payload: &serde_json::Value) -> Result<Vec<u8>> {
+    let PreparedExtractor {
+        program,
+        extractor_dir,
+        manifest,
+        runtime_cfg,
+        verification_root,
+        env_policy,
+        ..
+    } = prepared;
+    let extractor_id = &manifest.package.name;
     let mut args: Vec<std::ffi::OsString> = Vec::new();
     for arg in &manifest.extractor.command[1..] {
         // Resolve relative script paths inside the extractor package directory as absolute paths
@@ -731,7 +747,7 @@ fn capture(prepared: &PreparedExtractor) -> Result<Vec<u8>> {
     let timeout_ms = runtime_cfg.timeout_ms.max(1);
     let spec = SubprocessSpec::new(program.path.as_os_str(), args)
         .cwd(verification_root)
-        .stdin(serde_json::to_vec(&input_payload).unwrap_or_default())
+        .stdin(serde_json::to_vec(input_payload).unwrap_or_default())
         .timeout(Duration::from_millis(timeout_ms))
         .env(env_policy.clone())
         .address_space_limit(AddressSpaceLimit::from_mb(runtime_cfg.memory_limit_mb));

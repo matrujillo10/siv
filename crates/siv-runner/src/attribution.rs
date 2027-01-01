@@ -210,11 +210,28 @@ pub fn check_supply(
     model: &MergedModel,
 ) -> std::result::Result<(), String> {
     let mut available = Supply::default();
+    let mut temporal = BTreeSet::new();
+    let mut ordinary = BTreeSet::new();
     let manual = project
         .ingest_schemas
         .iter()
-        .map(|(alias, schema)| Supply::producer(project, model, schema, alias, true));
-    for source in automatic(project, model).map(|(_, s)| s).chain(manual) {
+        .map(|(alias, schema)| (false, Supply::producer(project, model, schema, alias, true)));
+    let active = project
+        .extractors
+        .iter()
+        .filter(|(alias, _)| project.runtime.extractors.contains_key(*alias))
+        .map(|(alias, pkg)| {
+            (
+                pkg.manifest.extractor.temporal,
+                Supply::producer(project, model, &pkg.schema, alias, false),
+            )
+        });
+    let needs_pairs = model.has_temporal_rules();
+    for (paired, source) in active.chain(manual) {
+        if needs_pairs {
+            let kinds = if paired { &mut temporal } else { &mut ordinary };
+            kinds.extend(source.types.iter().cloned());
+        }
         available.types.extend(source.types);
         available.relations.extend(source.relations);
     }
@@ -222,8 +239,17 @@ pub fn check_supply(
     let mut missing = BTreeSet::new();
     for rule in &model.rules {
         let scope = InputScope::for_rule(rule, &model.env);
-        for ty in scope.types().difference(&available.types) {
-            missing.insert(format!("rule '{}': entity type '{ty}'", rule.name));
+        for ty in scope.types() {
+            let base = siv_ir::ir::previous_base(ty).unwrap_or(ty);
+            if !available.types.contains(base) {
+                missing.insert(format!("rule '{}': entity type '{ty}'", rule.name));
+            }
+        }
+        for ty in scope.paired_types() {
+            // An unpaired row from an ordinary producer would look like a new entity.
+            if !temporal.contains(ty) || ordinary.contains(ty) {
+                missing.insert(format!("rule '{}': '{ty}' needs temporal producers exclusively for previous or modified reads",rule.name));
+            }
         }
         for name in scope.relations().difference(&available.relations) {
             missing.insert(format!("rule '{}': relation '{name}'", rule.name));

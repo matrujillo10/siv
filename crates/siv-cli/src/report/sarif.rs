@@ -929,6 +929,7 @@ mod tests {
     fn report(verdicts: Vec<InvariantVerdict>, exit_code: ExitCode) -> GuaranteeReport {
         GuaranteeReport {
             projection_skipped: false,
+            snapshots: None,
             profile: None,
             schema_version: REPORT_SCHEMA_VERSION,
             project: "p".into(),
