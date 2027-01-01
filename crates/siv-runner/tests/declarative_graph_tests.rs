@@ -430,3 +430,97 @@ fn rels_indexes_serve_both_directions_of_a_relation_driven_join() {
         "{rev}"
     );
 }
+
+#[test]
+fn nested_existence_and_edge_guards_preserve_domains_and_indeterminate_values() {
+    let mut f = String::new();
+    node(&mut f, "Src", "a", 0);
+    node(&mut f, "Node", "b", 1);
+    node(&mut f, "Dst", "c", 1);
+    node(&mut f, "Node", "d", i64::MAX);
+    edge(&mut f, "a", "b");
+    edge(&mut f, "b", "c");
+
+    use VerdictStatus::{Error, Fail, Pass};
+    let chain = "for a: Src assert exists b: Node, c: Dst where (a.calls(b) and b.calls(c))";
+    let all = "for a: Src assert forall b: Node where (a.calls(b) implies b.w + 1 > 0)";
+    for (inv, status) in [
+        (chain, Pass),
+        // The inner a shadows the outer one. It cannot constrain b to
+        // predecessors of the source, which has no incoming edge.
+        (
+            "for a: Src assert exists b: Node where exists a: Dst where b.calls(a)",
+            Pass,
+        ),
+        (
+            "for c: Dst assert exists b: Node, a: Src where (b.calls(c) and a.calls(b))",
+            Pass,
+        ),
+        (
+            "for a: Src assert exists b: Node, c: Guard where (a.calls(b) and c.w > 0)",
+            Fail,
+        ),
+        (
+            "for a: Src assert exists b: Node, c: Dst where (a.calls(b) and c.calls(b))",
+            Fail,
+        ),
+        (
+            "for c: Dst assert exists b: Node, a: Src where (c.calls(b) or a.w == 0)",
+            Pass,
+        ),
+        (all, Pass), // The overflowing d is not adjacent to a.
+        (
+            "for c: Dst assert forall b: Node where (b.calls(c) implies b.w == 0)",
+            Fail,
+        ),
+        (
+            "for c: Dst assert forall b: Node where (c.calls(b) implies false)",
+            Pass,
+        ),
+        (
+            "for c: Dst assert forall b: Src where (b.calls(c) implies false)",
+            Pass,
+        ),
+    ] {
+        assert_eq!(run(inv, &f).verdict.status, status, "{inv}");
+    }
+
+    edge(&mut f, "a", "d");
+    assert_eq!(run(all, &f).verdict.status, Error);
+    // An overflow cannot hide a separate counterexample or a valid witness.
+    assert_eq!(
+        run(
+            "for a: Src assert forall b: Node where (a.calls(b) implies b.w + 1 == 0)",
+            &f
+        )
+        .verdict
+        .status,
+        Fail
+    );
+    assert_eq!(
+        run(
+            "for a: Src assert exists b: Node, c: Dst where (a.calls(b) and b.w + 1 > c.w)",
+            &f
+        )
+        .verdict
+        .status,
+        Pass
+    );
+}
+
+#[test]
+fn existential_identity_keeps_subset_membership_and_finding_order() {
+    let mut f = String::new();
+    node(&mut f, "Node", "z", 0);
+    node(&mut f, "Src", "s", 0);
+    node(&mut f, "Dst", "a", 0);
+    let r = run("for a: Node assert exists b: Src where b == a", &f);
+    assert_eq!(r.verdict.entities_evaluated, Some(3));
+    let ids: Vec<_> = r
+        .verdict
+        .findings
+        .iter()
+        .map(|f| f.entity_id.as_str())
+        .collect();
+    assert_eq!(ids, ["a", "z"]);
+}
