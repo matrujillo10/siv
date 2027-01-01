@@ -339,7 +339,7 @@ pub fn graph(
     let mut suites = BTreeMap::new();
     for (alias, rs) in &p.rulesets {
         let mut scenario_files = Edges::new();
-        for bucket in ["negative", "mutants"] {
+        for bucket in ["negative", "mutants", "scenarios"] {
             files(
                 &rs.root,
                 &rs.root.join("l2").join(bucket),

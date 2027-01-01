@@ -257,15 +257,24 @@ Each entry applies to all occurrences of the exact unqualified raw selector, inc
 An unqualified source matching a declared model relation still means an implication between model relations. To select a raw relation with the same name, write the producer prefix. When an exception refers to a binding with a quoted producer, use the binding label, for example `for resources`.
 
 ### L2 Test Scenario (`scenario` — stack-agnostic, human-auditable)
+Place shared author scenarios in `l2/scenarios/*.siv`. Each scenario evaluates every rule. Write the fully qualified rule name and expected result for every assertion. For example, suppose `app.v_positive` and `app.w_positive` independently require positive values for their respective fields.
+
 ```text
-scenario invalid_timeout_chain on ServiceBoundary expect fail {
-  Worker billing_worker { timeout_ms: 5000 }
-  Gateway billing_gateway { timeout_ms: 3000 }
-  Ingress billing_ingress { timeout_ms: 10000 }
-  billing_gateway.fronts(billing_worker)
-  billing_ingress.exposes(billing_gateway)
+scenario both_good on M expect pass {
+  Item i { v: 1, w: 1 }
+}
+scenario only_w_bad on M expect { app.v_positive: pass, app.w_positive: fail } {
+  Item i { v: 1, w: -1 }
+}
+scenario both_bad on M expect { app.v_positive: fail, app.w_positive: fail } {
+  Item i { v: -1, w: -1 }
 }
 ```
+
+- `expect pass` asserts PASS for every rule. A map must contain at least one entry. Duplicate and unknown names are errors.
+- An unlisted PASS earns no credit. Any unlisted failure or technical error blocks certification. Multiple rules can share a failing example.
+- The shared suite must demonstrate both outcomes for every rule. An ordinary rule with a `for` domain needs a passing example that selects at least one subject. A global rule, a `prohibition rule` or an opaque rule can pass without a subject count. An opaque backend must match the author's answers.
+- For migration, legacy `l2/positive/`, `l2/negative/` and `l2/mutants/` scenarios keep their package-wide `expect pass` or `expect fail` syntax. Once `l2/scenarios/` exists, legacy cases still run, but only the shared suite supplies the required per-rule evidence. Move all scenarios for the package in the same change. Run `siv test-l2` again and check `expected_rules`, `observations` and `missing_expectations` in JSON.
 
 ---
 
@@ -410,7 +419,10 @@ except_scope    = "for" qual_ident [ "where" expr ] [ "when" expr ] ;
 
 (* --- L2 Test Scenario --- *)
 scenario_decl   = "scenario" IDENT "on" qual_ident { "," qual_ident }
-                  "expect" ( "pass" | "fail" ) "{" { scenario_item } "}" ;
+                  "expect" ( expected_status | "{" rule_expect { "," rule_expect } "}" )
+                  "{" { scenario_item } "}" ;
+rule_expect     = qual_ident ":" expected_status ;
+expected_status = "pass" | "fail" ;
 scenario_item   = instance_decl | rel_fact ;
 instance_decl   = qual_ident IDENT "{" [ field_init { "," field_init } [ "," ] ] "}" ;
 field_init      = IDENT ":" literal ;

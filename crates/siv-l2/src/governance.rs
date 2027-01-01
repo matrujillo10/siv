@@ -5,10 +5,10 @@ use crate::certifier::{
     empty_binder, eval_single_rule_on_facts, run_custom_backend_on_facts,
     run_custom_backend_on_facts_in,
 };
-use crate::scenario::scenario_to_facts;
+use crate::scenario::{expectations, matches_rules, scenario_files, scenario_to_facts};
 use crate::{L2Error, Result};
 use serde::{Deserialize, Serialize};
-use siv_ir::ast::{Declaration, ScenarioDecl, ScenarioExpect};
+use siv_ir::ast::{Declaration, ScenarioDecl, ScenarioExpect, SivFile};
 use siv_ir::fact::FactRecord;
 use siv_ir::manifest::{BackendExecution, ExtractorRuntimeConfig};
 use siv_ir::verdict::{BackendVerdict, VerdictStatus};
@@ -108,11 +108,20 @@ pub fn replay_ruleset_scenarios_for_active_in(
     active_backends: Option<&BTreeSet<String>>,
     formal_environment: Option<&siv_runner::formal::FormalEnvironment<'_>>,
 ) -> Result<RulesetReplay> {
-    let _original = load_ruleset_package(original_dir)?;
+    let original = load_ruleset_package(original_dir)?;
     let verifier = load_ruleset_package(verifier_dir)?;
-    let cases = original_scenarios(original_dir)?;
+    let mut cases = original_scenarios(original_dir)?;
+    // Check authored names before selection: a typo must not look like a deliberate removal.
+    if cases
+        .iter()
+        .any(|(_, sc)| matches!(sc.expect, ScenarioExpect::Rules(_)))
+    {
+        let mut files = original.files;
+        files.extend(replay_files(&cases));
+        typecheck_files(&files)?;
+    }
     replay_cases(
-        &cases,
+        &mut cases,
         &verifier,
         active_rules,
         active_backends,
@@ -122,34 +131,25 @@ pub fn replay_ruleset_scenarios_for_active_in(
 
 fn original_scenarios(root: &Path) -> Result<Vec<(String, ScenarioDecl)>> {
     let mut out = Vec::new();
-    for category in ["positive", "negative", "mutants"] {
-        let dir = root.join("l2").join(category);
-        if !dir.is_dir() {
-            continue;
-        }
-        let mut paths: Vec<_> = fs::read_dir(&dir)
-            .map_err(|source| L2Error::Io {
-                path: dir.clone(),
-                source,
-            })?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "siv"))
-            .collect();
-        paths.sort();
-        for path in paths {
-            let file = siv_pkg::loader::read_siv(&path)?;
-            for decl in file.declarations {
-                if let Declaration::Scenario(sc) = decl {
-                    out.push((category.to_string(), sc));
-                }
+    for (category, file) in scenario_files(root)? {
+        for decl in file.declarations {
+            if let Declaration::Scenario(sc) = decl {
+                out.push((category.to_string(), sc));
             }
         }
     }
     Ok(out)
 }
 
+fn replay_files(cases: &[(String, ScenarioDecl)]) -> impl Iterator<Item = SivFile> {
+    cases.iter().map(|(_, sc)| SivFile {
+        path: "<l2-governance-replay>".to_string(),
+        declarations: vec![Declaration::Scenario(sc.clone())],
+    })
+}
+
 fn replay_cases(
-    cases: &[(String, ScenarioDecl)],
+    cases: &mut [(String, ScenarioDecl)],
     verifier: &LoadedRuleset,
     active_rules: Option<&BTreeSet<String>>,
     active_backends: Option<&BTreeSet<String>>,
@@ -167,20 +167,20 @@ fn replay_cases(
         });
     }
     let mut files = verifier.files.clone();
-    // The scenario declarations are lowered against the original ruleset's metamodel. The caller
-    // supplies scenarios parsed from that package, so re-typechecking against candidate is required.
-    // A failed candidate typecheck is surfaced as a distinct metamodel incompatibility state.
-    let scenario_files = cases
-        .iter()
-        .map(|(_, sc)| siv_ir::ast::SivFile {
-            path: "<l2-governance-replay>".to_string(),
-            declarations: vec![Declaration::Scenario(sc.clone())],
-        })
-        .collect::<Vec<_>>();
-    // Candidate verifier loading/typechecking failures are unexpected replay errors and remain
-    // inconclusive. Only a valid candidate that cannot express an original case is incompatible.
-    typecheck_files(&files)?;
-    files.extend(scenario_files);
+    // A removed rule changes which results are expected, not which facts are replayed.
+    // Keep the original case even if every named expectation is inactive.
+    let candidate = typecheck_files(&files)?;
+    for (_, sc) in cases.iter_mut() {
+        if let ScenarioExpect::Rules(items) = &mut sc.expect {
+            items.retain(|(name, _)| {
+                let name = name.as_dotted();
+                candidate.rules.contains_key(&name)
+                    && active_rules.is_none_or(|active| active.contains(&name))
+            });
+        }
+    }
+    // Only a valid candidate that cannot express the original facts is incompatible.
+    files.extend(replay_files(cases));
     let env = match typecheck_files(&files) {
         Ok(env) => env,
         Err(e) => {
@@ -212,7 +212,7 @@ fn replay_cases(
         })
         .collect::<BTreeMap<_, _>>();
     let mut scenarios = Vec::new();
-    for (category, sc) in cases {
+    for (category, sc) in cases.iter() {
         let facts = match scenario_to_facts(&env, sc) {
             Ok(f) => f,
             Err(e) => {
@@ -223,10 +223,7 @@ fn replay_cases(
                 });
             }
         };
-        let expected = match sc.expect {
-            ScenarioExpect::Pass => VerdictStatus::Pass,
-            ScenarioExpect::Fail => VerdictStatus::Fail,
-        };
+        let (expected, authored) = expectations(sc, category, &env, active_rules);
         let mut evidence = Vec::new();
         let mut rule_expectations = BTreeMap::new();
         for rule in &merged.rules {
@@ -237,7 +234,12 @@ fn replay_cases(
             let bv =
                 eval_single_rule_on_facts(&env, &merged, rule, summary, &facts, &empty_binder())?;
             rule_expectations.insert(rule.name.clone(), bv.status);
-            evidence.push(make_evidence(&bv, Some(bv.status)));
+            let expected = if category != "scenarios" {
+                Some(bv.status)
+            } else {
+                authored.get(&rule.name).copied()
+            };
+            evidence.push(make_evidence(&bv, expected));
         }
         for backend in &verifier.backends {
             if active_rules.is_some_and(|active| !active.contains(&backend.manifest.rule)) {
@@ -276,7 +278,11 @@ fn replay_cases(
             } else {
                 run_custom_backend_on_facts(&env, backend, subject, &params, &facts)?
             };
-            let expected = rule_expectations.get(&backend.manifest.rule).copied();
+            let expected = if category != "scenarios" {
+                rule_expectations.get(&backend.manifest.rule).copied()
+            } else {
+                authored.get(&backend.manifest.rule).copied()
+            };
             evidence.push(make_evidence(&bv, expected));
         }
         evidence.sort_by(|a, b| (&a.rule, &a.backend).cmp(&(&b.rule, &b.backend)));
@@ -293,12 +299,17 @@ fn replay_cases(
         } else {
             VerdictStatus::Pass
         };
+        let passed = actual == expected
+            && matches_rules(
+                &authored,
+                evidence.iter().map(|e| (e.rule.as_str(), e.actual)),
+            );
         scenarios.push(ScenarioReplay {
             identity: sc.name.clone(),
             category: category.clone(),
             expected,
             actual,
-            passed: actual == expected,
+            passed,
             evidence,
         });
     }
@@ -434,7 +445,9 @@ pub fn compare_ruleset_replays_with_active(
                 original_status: Some(oe.actual),
                 candidate_status: ce.map(|e| e.actual),
                 original_failed: oe.actual == VerdictStatus::Fail
-                    && matches!(os.category.as_str(), "negative" | "mutants"),
+                    && (matches!(os.category.as_str(), "negative" | "mutants")
+                        || (os.category == "scenarios"
+                            && oe.expected == Some(VerdictStatus::Fail))),
                 lost_fingerprints: old.difference(&new).cloned().collect(),
                 gained_fingerprints: new.difference(&old).cloned().collect(),
             });

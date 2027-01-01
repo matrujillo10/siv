@@ -16,6 +16,7 @@
 *(Declarative SQLite Back-ends are L2-exact by construction — `declarative_exact` — while still running Tier 1 scenarios to verify human intent.)*
 
 1. **Tier 1 — Auditable Empirical Scenarios (Mandatory Floor):**
+   - For shared suites use [per-rule expectations](#shared-author-scenarios) in `l2/scenarios/`. The package-level convention below applies to legacy suites.
    - Authors write human-readable **`scenario` blocks in `.siv`** (never raw JSONL) inside `l2/positive/`, `l2/negative/`, and `l2/mutants/` (which permanently capture community-reported bypasses / reward-hacking regressions).
    - `siv` type-checks scenarios against the Metamodel and lowers them internally to `Fact IR` to feed the Back-end.
    - The scenario's `expect` is a **package-level** expectation (all rules together) and is checked against the declarative oracle for the whole package. Each Back-end, however, is compared with **its own rule's** verdict: the oracle evaluates that single rule on the scenario facts (Amendment 2). A scenario that only violates another rule therefore never makes a correct Back-end fail.
@@ -95,3 +96,11 @@ An extractor relation with a nonempty array of destinations represents one unary
 Consider two rules requiring positive values for `v` and `w`. An example with `v = 1` and `w = -1` satisfies the first rule and violates the second. Both outcomes accompany the package failure. The measurements come from the existing evaluation of the example. A backend that never executed contributes no observation. Solver-generated worlds have separate counts.
 
 Observations describe what happened. Only the author can specify what should have happened for each rule. In particular, a package-wide `expect fail` alone cannot establish that a particular rule fired on its intended subject. This report field leaves certification eligibility and stored artifact identity unchanged. Older reports have no such observations.
+
+## Shared author scenarios
+
+Packages migrate as a unit by placing [scenarios with named expectations](../spec/siv-language.md) in `l2/scenarios/`. The shared suite must demonstrate both passing and failing outcomes for every rule. Subject rules also need a nonempty passing selection, except explicit prohibitions. Only an author assertion supplies credit. Unlisted successes and generated worlds do not meet this requirement. Every unexpected failure or technical error blocks the suite.
+
+`scenarios[].expected_rules` records the author assertions, including the expansion of `expect pass` to all rules. The package verdict can agree while individual observations disagree. Check `scenarios[].passed` for the combined result. `missing_expectations` identifies rules without sufficient witnesses. Legacy directories keep their existing interpretation during the migration.
+
+The declarative oracle checks the same expectations as the attached backend. For a mixed example, the backend's mutation seeds come from examples expecting PASS for its own rule. Governance protects the shared files and replays the original assertions along with the original facts.

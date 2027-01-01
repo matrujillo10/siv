@@ -13,9 +13,11 @@ use super::worlds::{
     World, cross_check_declarative_rule, oracle_checked_world, single_rule_model,
     synthesize_worlds, world_key,
 };
-use crate::error::{L2Error, Result};
-use crate::scenario::{mutate_scenario_facts, scenario_to_facts};
-use siv_ir::ast::{Declaration, ScenarioDecl, ScenarioExpect};
+use crate::error::Result;
+use crate::scenario::{
+    expectations, matches_rules, mutate_scenario_facts, scenario_files, scenario_to_facts,
+};
+use siv_ir::ast::Declaration;
 use siv_ir::fact::FactRecord;
 use siv_ir::manifest::BackendExecution;
 use siv_ir::verdict::{BackendVerdict, L2Tier, Regime, VerdictStatus};
@@ -25,8 +27,7 @@ use siv_runner::{CertificationInputs, RuleSubject};
 use siv_solver::merger::{MergedModel, MergedRule};
 use siv_solver::{SolverConfig, VerificationLevel, analyze_model, merge_l0_package_with_params};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Hook that may rewrite the declarative SQL oracle's verdict on a named world before the
 /// SMT/SQL cross-check. Exists so tests can force a disagreement between the two oracles.
@@ -34,7 +35,7 @@ pub(super) type OracleTamper<'a> = &'a dyn Fn(&str, BackendVerdict) -> BackendVe
 
 /// Runs L2 certification on a Ruleset package (`siv.ruleset.toml`, ADR-007):
 /// 1. L0 intrinsic consistency check via Z3.
-/// 2. Tier 1: human-auditable `.siv` `scenario` blocks in `l2/{positive,negative,mutants}/`;
+/// 2. Tier 1: human-auditable `.siv` `scenario` blocks in `l2/{scenarios,positive,negative,mutants}/`;
 ///    every Back-end is compared against *its own rule's* verdict on the scenario.
 /// 3. Tier 2: oracle-guided Z3 differential synthesis (non-vacuous positive worlds, observable
 ///    blocking clauses, scopes 2..=5) + mutations, classifying exact FP vs FN discrepancies for
@@ -75,31 +76,14 @@ pub(super) fn certify_ruleset_package_inner(
     let pkg = load_ruleset_package(pkg_dir)?;
     let mut all_files = pkg.files.clone();
 
-    // Discover and parse `.siv` scenarios under l2/{positive,negative,mutants}/
-    let mut scenario_entries: Vec<(String, ScenarioDecl)> = Vec::new();
-    for bucket in ["positive", "negative", "mutants"] {
-        let dir = pkg_dir.join("l2").join(bucket);
-        if !dir.is_dir() {
-            continue;
-        }
-        let mut paths: Vec<PathBuf> = fs::read_dir(&dir)
-            .map_err(|source| L2Error::Io {
-                path: dir.clone(),
-                source,
-            })?
-            .filter_map(|e| e.ok().map(|x| x.path()))
-            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("siv"))
-            .collect();
-        paths.sort();
-        for p in paths {
-            let f = siv_pkg::loader::read_siv(&p)?;
-            for d in &f.declarations {
-                if let Declaration::Scenario(sc) = d {
-                    scenario_entries.push((bucket.to_string(), sc.clone()));
-                }
+    let mut scenario_entries = Vec::new();
+    for (bucket, file) in scenario_files(pkg_dir)? {
+        for d in &file.declarations {
+            if let Declaration::Scenario(sc) = d {
+                scenario_entries.push((bucket.to_string(), sc.clone()));
             }
-            all_files.push(f);
         }
+        all_files.push(file);
     }
 
     let env = typecheck_files(&all_files)?;
@@ -145,16 +129,14 @@ pub(super) fn certify_ruleset_package_inner(
 
     for (bucket, sc) in &scenario_entries {
         let facts = scenario_to_facts(&env, sc)?;
-        let expected_status = match sc.expect {
-            ScenarioExpect::Pass => VerdictStatus::Pass,
-            ScenarioExpect::Fail => VerdictStatus::Fail,
-        };
+        let (expected_status, expected_rules) = expectations(sc, bucket, &env, None);
         let (actual, observations) =
             eval_all_declarative_on_facts(&env, &merged, &summaries, &facts)?;
         scenario_outcomes.push(ScenarioOutcome {
             name: sc.name.clone(),
             bucket: bucket.clone(),
             expected: expected_status.to_string(),
+            expected_rules,
             actual,
             passed: actual == expected_status,
             observations,
@@ -199,28 +181,58 @@ pub(super) fn certify_ruleset_package_inner(
         .filter(|name| !rules_with_custom_backends.contains(*name))
         .cloned()
         .collect();
+    let mut comparisons = BTreeMap::<String, (usize, usize)>::new();
     for (scenario, outcome) in scenario_runs.iter().zip(&mut scenario_outcomes) {
         // A passing declarative fragment cannot establish a package PASS/FAIL when an opaque rule
         // has no executable Back-end at all.
         if outcome.actual == VerdictStatus::Pass && !opaque_without_backend.is_empty() {
             outcome.actual = VerdictStatus::NoEvidence;
         }
-        outcome.passed = outcome.actual == scenario.package_expected;
+        outcome.passed = outcome.actual == scenario.package_expected
+            && matches_rules(
+                &outcome.expected_rules,
+                outcome
+                    .observations
+                    .iter()
+                    .map(|o| (o.rule.as_str(), o.status)),
+            );
+        // The custom backends keep their own tallies. Count only named or
+        // failed comparisons for declarative rules in a shared scenario.
+        for o in &outcome.observations {
+            if rules_with_custom_backends.contains(&o.rule) {
+                continue;
+            }
+            let (run, failed) = comparisons.entry(o.rule.clone()).or_default();
+            let passed = if outcome.expected_rules.is_empty() {
+                outcome.passed
+            } else if let Some(expected) = outcome.expected_rules.get(&o.rule) {
+                o.status == *expected
+            } else if o.status == VerdictStatus::Pass {
+                continue;
+            } else {
+                false
+            };
+            *run += 1;
+            *failed += usize::from(!passed);
+        }
     }
 
     // Pure declarative rules with no custom Back-ends certify as `declarative_exact`
     for rule in &merged.rules {
         if !rules_with_custom_backends.contains(&rule.name) {
-            let scen_failed = scenario_outcomes.iter().filter(|s| !s.passed).count();
+            let (run, failed) = comparisons
+                .get(rule.name.as_str())
+                .copied()
+                .unwrap_or_default();
             let cross = cross_check_declarative_rule(&ctx, rule)?;
             backend_summaries.push(BackendL2Summary {
                 backend_id: format!("declarative:{}", rule.name),
                 rule: rule.name.clone(),
                 regime: Regime::ExactStatic,
                 tier: L2Tier::DeclarativeExact,
-                scenarios_run: scenario_outcomes.len(),
-                scenarios_failed: scen_failed,
-                scenarios_skipped: 0,
+                scenarios_run: run,
+                scenarios_failed: failed,
+                scenarios_skipped: scenario_outcomes.len() - run,
                 differential_worlds_tested: 0,
                 positive_worlds_tested: cross.positive_tested,
                 positive_worlds_exercising_guard: cross.positive_exercising_guard,
@@ -230,17 +242,32 @@ pub(super) fn certify_ruleset_package_inner(
                 technical_errors: 0,
                 semantics_mismatches: cross.mismatches,
                 discrepancies: cross.discrepancies,
-                certified: l0_passed && scen_failed == 0 && cross.mismatches == 0,
+                certified: l0_passed && failed == 0 && cross.mismatches == 0,
                 artifact_key: None,
                 certification: None,
             });
         }
     }
 
+    let mut missing_expectations = Vec::new();
+    if pkg_dir.join("l2/scenarios").is_dir() {
+        let missing = uncovered_rules(&merged, &opaque_metamodels, &scenario_outcomes);
+        for backend in &mut backend_summaries {
+            if missing.contains_key(&backend.rule) {
+                backend.certified = false;
+            }
+        }
+        for (name, gaps) in missing {
+            missing_expectations.push(format!("{name} needs {}", gaps.join(" and ")));
+        }
+    }
     let all_scenarios_ok = scenario_outcomes.iter().all(|s| s.passed);
     let all_backends_ok = backend_summaries.iter().all(|b| b.certified);
-    let certified =
-        l0_passed && all_scenarios_ok && all_backends_ok && opaque_without_backend.is_empty();
+    let certified = l0_passed
+        && all_scenarios_ok
+        && all_backends_ok
+        && opaque_without_backend.is_empty()
+        && missing_expectations.is_empty();
 
     // Only a fully certified package entitles its custom Back-ends to artifacts, and never on
     // zero evidence (a Back-end that ran no scenario and no differential world proved nothing).
@@ -262,10 +289,64 @@ pub(super) fn certify_ruleset_package_inner(
         l0_messages,
         warnings,
         opaque_without_backend,
+        missing_expectations,
         scenarios: scenario_outcomes,
         backends: backend_summaries,
         certified,
     })
+}
+
+/// Require both outcomes from the shared suite. Legacy package failures, synthetic
+/// worlds and unlisted observations cannot supply an authored witness.
+fn uncovered_rules(
+    merged: &MergedModel,
+    opaque: &BTreeMap<String, Vec<String>>,
+    scenarios: &[ScenarioOutcome],
+) -> BTreeMap<String, Vec<&'static str>> {
+    let mut passing = BTreeSet::new();
+    let mut exercised = BTreeSet::new();
+    let mut failing = BTreeSet::new();
+    for sc in scenarios
+        .iter()
+        .filter(|s| s.bucket == "scenarios" && s.passed)
+    {
+        for o in &sc.observations {
+            let name = o.rule.as_str();
+            match sc.expected_rules.get(name) {
+                Some(VerdictStatus::Pass) => {
+                    passing.insert(name);
+                    if o.backend_id.starts_with("declarative:")
+                        && o.entities_evaluated.is_some_and(|count| count > 0)
+                    {
+                        exercised.insert(name);
+                    }
+                }
+                Some(VerdictStatus::Fail) => {
+                    failing.insert(name);
+                }
+                _ => (),
+            }
+        }
+    }
+    let mut missing = BTreeMap::<String, Vec<&'static str>>::new();
+    let formal = merged
+        .rules
+        .iter()
+        .map(|r| (&r.name, !r.is_prohibition && !r.for_vars.is_empty()));
+    for (name, needs_subject) in formal.chain(opaque.keys().map(|name| (name, false))) {
+        if needs_subject && !exercised.contains(name.as_str()) {
+            missing
+                .entry(name.clone())
+                .or_default()
+                .push("a PASS with at least one selected subject");
+        } else if !passing.contains(name.as_str()) {
+            missing.entry(name.clone()).or_default().push("a PASS");
+        }
+        if !failing.contains(name.as_str()) {
+            missing.entry(name.clone()).or_default().push("a FAIL");
+        }
+    }
+    missing
 }
 
 /// Check only package paths. Exclude URLs, network paths and link fragments
@@ -397,20 +478,25 @@ pub(super) fn certify_single_backend(
     let tier1_model = single_model.as_ref().unwrap_or(ctx.merged);
 
     // Tier 1: Author `.siv` scenarios, compared against this rule's own oracle verdict
-    for (sc, outcome) in ctx.scenarios.iter().zip(outcomes) {
-        let expected = tier1_expectation(
-            ctx,
-            tier1_model,
-            target_rule,
-            opaque_metamodels.is_some(),
-            sc,
-        )?;
+    for (sc, outcome) in ctx.scenarios.iter().zip(outcomes.iter_mut()) {
+        let explicit = !outcome.expected_rules.is_empty();
+        let expected = if explicit {
+            outcome.expected_rules.get(&lb.manifest.rule).copied()
+        } else {
+            tier1_expectation(
+                ctx,
+                tier1_model,
+                target_rule,
+                opaque_metamodels.is_some(),
+                sc,
+            )?
+        };
         // Even an unattributed scenario can expose a technical failure. Run it
         // without granting credit for a failure already explained by the oracle.
         let bv = run_custom_backend_on_facts(env, lb, subject, &rule_params, &sc.facts)?;
         outcome.observations.push((&bv).into());
         // Merge opaque Back-end verdicts into the package scenario outcome (`Error > Fail > Pass`).
-        if opaque_metamodels.is_some() {
+        if opaque_metamodels.is_some() || (explicit && bv.status == VerdictStatus::Error) {
             outcome.actual = match (outcome.actual, bv.status) {
                 (VerdictStatus::Error, _) | (_, VerdictStatus::Error) => VerdictStatus::Error,
                 (VerdictStatus::Fail, _) | (_, VerdictStatus::Fail) => VerdictStatus::Fail,
@@ -423,6 +509,19 @@ pub(super) fn certify_single_backend(
             if bv.status != expected {
                 tally.scenarios_failed += 1;
                 tally.record_backend_discrepancy(format!("scenario:{}", sc.name), expected, &bv);
+            }
+        } else if explicit {
+            if bv.status == VerdictStatus::Pass {
+                tally.scenarios_skipped += 1;
+            } else {
+                // A second failure cannot hide behind a named failing rule.
+                tally.scenarios_run += 1;
+                tally.scenarios_failed += 1;
+                tally.record_backend_discrepancy(
+                    format!("scenario:{}", sc.name),
+                    VerdictStatus::Pass,
+                    &bv,
+                );
             }
         } else if bv.status == VerdictStatus::Error {
             tally.scenarios_run += 1;
@@ -456,11 +555,15 @@ pub(super) fn certify_single_backend(
             synthesize_worlds(single_model, ctx.solver_cfg, ctx.synth_count, &mut seen)?;
 
         // 2c. Oracle-checked mutants of author positive scenarios
-        for sc in ctx
-            .scenarios
-            .iter()
-            .filter(|s| s.package_expected == VerdictStatus::Pass)
-        {
+        for (sc, outcome) in ctx.scenarios.iter().zip(outcomes.iter()) {
+            let positive = if outcome.expected_rules.is_empty() {
+                sc.package_expected == VerdictStatus::Pass
+            } else {
+                outcome.expected_rules.get(&rule.name) == Some(&VerdictStatus::Pass)
+            };
+            if !positive {
+                continue;
+            }
             for (mut_label, mut_facts) in mutate_scenario_facts(env, &sc.facts) {
                 if seen.insert(world_key(&mut_facts)) {
                     test_worlds.push(World {

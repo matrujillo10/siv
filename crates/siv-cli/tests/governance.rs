@@ -1459,3 +1459,57 @@ fn report_a_rule_edit_without_observed_loss_and_keep_the_approval_decision() {
         String::from_utf8_lossy(&out.stdout).contains("no observed coverage or violation loss")
     );
 }
+
+#[test]
+fn shared_scenario_witness_is_protected_and_only_the_failing_rule_gets_credit() {
+    let r = Repo::new("shared-scenario");
+    r.package();
+    fs::remove_file(r.0.join("pkg/l2/negative/bad.siv")).unwrap();
+    let path = "pkg/l2/scenarios/mixed.siv";
+    r.file(path, r#"scenario mixed on M expect { app.first: fail, app.second: pass } { T t { name: "bad" } }"#);
+    r.commit();
+    r.rule("first", "!=", "changed");
+    let v = r.evaluate();
+    let cases = &v["requests"][0]["evidence"]["l2"]["scenarios"];
+    assert_eq!(cases["negative_evidence"], true, "{v}");
+    assert_eq!(cases["losses"].as_object().unwrap().len(), 1, "{v}");
+    r.rule("first", "!=", "bad");
+    fs::remove_file(r.0.join(path)).unwrap();
+    let v = r.evaluate();
+    assert_eq!(v["requests"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["requests"][0]["rule"], "app.first", "{v}");
+}
+
+#[test]
+fn scenario_cli_identifies_unlisted_failures_even_when_the_package_verdict_matches() {
+    if std::env::var("SIV_SKIP_Z3").as_deref() == Ok("1") {
+        return;
+    }
+    let r = Repo::new("shared-cli");
+    r.package();
+    r.file(
+        "pkg/l2/scenarios/both.siv",
+        r#"scenario both on M expect { app.first: fail } {
+        T a { name: "bad" }
+        T b { name: "forbidden" }
+    }"#,
+    );
+    let json = r.cli(&["test-l2", "pkg"], 1);
+    assert_eq!(json["certified"], false);
+    let sc = json["scenarios"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "both")
+        .unwrap();
+    assert_eq!(sc["expected_rules"], json!({"app.first":"FAIL"}));
+    assert_eq!(sc["expected"], sc["actual"]);
+    assert_eq!(sc["passed"], false);
+    let output = r.command().args(["test-l2", "pkg"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("app.second / declarative:app.second reported an undeclared FAIL"),
+        "{text}"
+    );
+}

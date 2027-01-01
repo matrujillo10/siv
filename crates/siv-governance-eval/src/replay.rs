@@ -109,8 +109,7 @@ impl Replay {
                     .iter()
                     .filter(|d| d.rule == rule && d.backend == backend)
                 {
-                    negative |=
-                        d.original_failed && matches!(d.category.as_str(), "negative" | "mutants");
+                    negative |= d.original_failed;
                     if !d.lost_fingerprints.is_empty() || d.candidate_status.is_none() {
                         losses.insert(
                             format!("{}/{}", d.category, d.identity),

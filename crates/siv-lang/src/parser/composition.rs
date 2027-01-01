@@ -312,15 +312,29 @@ impl Parser {
             metamodels.push(self.parse_qual_ident()?);
         }
         self.expect_kw("expect")?;
-        let (exp_str, exp_span) = self.expect_ident()?;
-        let expect = match exp_str.as_str() {
-            "pass" => ScenarioExpect::Pass,
-            "fail" => ScenarioExpect::Fail,
-            other => {
-                return Err(LangError::Parse {
-                    span: exp_span,
-                    message: format!("expected 'pass' or 'fail', found '{other}'"),
-                });
+        let expect = if self.eat(&TokenKind::LBrace) {
+            let mut rules = Vec::new();
+            let mut names = std::collections::BTreeSet::new();
+            loop {
+                let rule = self.parse_qual_ident()?;
+                if !names.insert(rule.as_dotted()) {
+                    return Err(LangError::Parse {
+                        message: format!("duplicate expectation for rule '{rule}'"),
+                        span: rule.span,
+                    });
+                }
+                self.expect(&TokenKind::Colon, "':'")?;
+                rules.push((rule, self.parse_expected_status()?));
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::RBrace, "'}'")?;
+            ScenarioExpect::Rules(rules)
+        } else {
+            match self.parse_expected_status()? {
+                ExpectedStatus::Pass => ScenarioExpect::Pass,
+                ExpectedStatus::Fail => ScenarioExpect::Fail,
             }
         };
         self.expect(&TokenKind::LBrace, "'{'")?;
@@ -336,6 +350,18 @@ impl Parser {
             items,
             span: start.merge(&end),
         })
+    }
+
+    fn parse_expected_status(&mut self) -> Result<ExpectedStatus> {
+        let (word, span) = self.expect_ident()?;
+        match word.as_str() {
+            "pass" => Ok(ExpectedStatus::Pass),
+            "fail" => Ok(ExpectedStatus::Fail),
+            other => Err(LangError::Parse {
+                span,
+                message: format!("expected 'pass' or 'fail', found '{other}'"),
+            }),
+        }
     }
 
     fn parse_scenario_item(&mut self) -> Result<ScenarioItem> {

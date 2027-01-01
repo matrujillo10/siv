@@ -697,9 +697,16 @@ pub struct ExceptItem {
 // --- L2 Test Scenario ---
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExpectedStatus {
+    Pass,
+    Fail,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScenarioExpect {
     Pass,
     Fail,
+    Rules(Vec<(QualIdent, ExpectedStatus)>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

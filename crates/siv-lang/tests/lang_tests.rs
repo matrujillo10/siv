@@ -1278,3 +1278,24 @@ rule r on M {
             .contains("Unknown")
     );
 }
+
+#[test]
+fn per_rule_scenario_expectations_are_nonempty_unique_and_resolved() {
+    let source = |expect: &str| {
+        format!(
+            r#"
+        metamodel M {{ entity T {{ n: Int }} }}
+        rule app.large on M {{ summary "large" docs "d" invariant {{ for t: T assert t.n < 42 }} }}
+        scenario check on M expect {{ {expect} }} {{ T t {{ n: 43 }} }}
+    "#
+        )
+    };
+    for bad in ["", "app.large: maybe", "app.large: pass, app.large: fail"] {
+        assert!(parse_file("test.siv", &source(bad)).is_err(), "{bad}");
+    }
+    let typo = parse_file("test.siv", &source("app.lagre: fail")).unwrap();
+    let error = typecheck_files(&[typo]).unwrap_err().to_string();
+    assert!(error.contains("unknown rule 'app.lagre'"), "{error}");
+    let valid = parse_file("test.siv", &source("app.large: fail")).unwrap();
+    typecheck_files(&[valid]).unwrap();
+}
