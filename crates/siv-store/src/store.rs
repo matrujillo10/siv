@@ -1037,9 +1037,16 @@ pub fn scope_files_filtered_in_project(
     project_root: &Path,
     patterns: &[String],
 ) -> Result<Vec<(PathBuf, String)>> {
-    let matcher = FilePatterns::new(patterns)?;
+    scope_files_matching(dir, project_root, &FilePatterns::new(patterns)?)
+}
+
+pub(crate) fn scope_files_matching(
+    dir: &Path,
+    project_root: &Path,
+    matcher: &FilePatterns,
+) -> Result<Vec<(PathBuf, String)>> {
     let mut out = Vec::new();
-    let (walk_dir, walked) = walk_scope_files_with_patterns(dir, project_root, &matcher)?;
+    let (walk_dir, walked) = walk_scope_files_with_patterns(dir, project_root, matcher)?;
     let dir_is_file = walk_dir.is_file();
     for f in walked {
         let rel = if dir_is_file {

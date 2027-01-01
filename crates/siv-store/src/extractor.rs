@@ -3,9 +3,7 @@ use crate::fingerprint::{fingerprint_package_dir, hex_encode};
 use crate::git::Index;
 use crate::ingest::parse_jsonl;
 pub use crate::schema::ExtractorSchema;
-use crate::store::{
-    FactStore, compute_file_hash, hash_scope_files, scope_files_filtered_in_project,
-};
+use crate::store::{FactStore, compute_file_hash, hash_scope_files, scope_files_matching};
 use crate::walk::{DiscoveredFile, FilePatterns, validate_target_contained, walk_with_index};
 use sha2::{Digest, Sha256};
 use siv_ir::fact::FactRecord;
@@ -191,11 +189,13 @@ pub fn prepare_cli_extractor(
     ExtractorPreflight::new(project_root, no_cache).prepare(extractor_dir, manifest, runtime_cfg)
 }
 
-/// Share one index observation across the extractors of a single ordinary run.
+type ProgramDigests = HashMap<PathBuf, String>;
+
+/// Share one index observation and one digest per physical program in an ordinary run.
 /// Discard after preflight, before starting extraction.
 pub struct ExtractorPreflight<'a> {
     root: &'a Path,
-    no_cache: bool,
+    program_digests: Option<ProgramDigests>,
     index: Index,
 }
 
@@ -208,7 +208,7 @@ impl<'a> ExtractorPreflight<'a> {
         };
         Self {
             root,
-            no_cache,
+            program_digests: (!no_cache).then(ProgramDigests::new),
             index,
         }
     }
@@ -224,7 +224,7 @@ impl<'a> ExtractorPreflight<'a> {
             manifest,
             runtime_cfg,
             self.root,
-            self.no_cache,
+            self.program_digests.as_mut(),
             (self.root, None),
             &mut self.index,
         )
@@ -247,7 +247,7 @@ pub fn prepare_cli_extractor_for_verifier(
         manifest,
         runtime_cfg,
         project_root,
-        no_cache,
+        (!no_cache).then(ProgramDigests::new).as_mut(),
         (verification_root, path),
         &mut Index::default(),
     )
@@ -258,7 +258,7 @@ fn prepare(
     manifest: &ExtractorManifest,
     runtime_cfg: &ExtractorRuntimeConfig,
     project_root: &Path,
-    no_cache: bool,
+    program_digests: Option<&mut ProgramDigests>,
     (verification_root, path): (&Path, Option<&std::ffi::OsStr>),
     index: &mut Index,
 ) -> Result<PreparedExtractor> {
@@ -289,7 +289,7 @@ fn prepare(
         &runtime_cfg.options,
         &verification_root,
         &env_policy,
-        no_cache,
+        program_digests,
     )?;
 
     let code_hash = if manifest.extractor.dependencies.is_empty() {
@@ -364,9 +364,8 @@ fn prepare(
                 let checked = validate_target_contained(&abs, project_root_ref)
                     .map_err(|e| attach_extractor_id(e, extractor_id))?;
                 let effective_abs = checked.effective_path(project_root_ref);
-                let listed =
-                    scope_files_filtered_in_project(&effective_abs, project_root_ref, patterns)
-                        .map_err(|e| attach_extractor_id(e, extractor_id))?;
+                let listed = scope_files_matching(&effective_abs, project_root_ref, &matcher)
+                    .map_err(|e| attach_extractor_id(e, extractor_id))?;
                 record_selection(listed.len())?;
                 // Also reject indirect overlap through in-project symlinks inside one target
                 // pointing into another configured `per_target` target.
@@ -969,12 +968,12 @@ fn compute_extractor_fingerprint(
     options: &serde_json::Map<String, serde_json::Value>,
     project_root: &Path,
     env: &EnvPolicy,
-    skip_program_hash: bool,
+    program_digests: Option<&mut ProgramDigests>,
 ) -> Result<(String, PreparedProgram)> {
     let referenced: Vec<PathBuf> = command.iter().map(|a| extractor_dir.join(a)).collect();
     let code = fingerprint_package_dir(extractor_dir, &referenced)?;
     let name = &command[0];
-    let program = prepare_program(extractor_id, name, project_root, env, skip_program_hash)?;
+    let program = prepare_program(extractor_id, name, project_root, env, program_digests)?;
     let identity = match &program.digest {
         Some(hash) => format!("program\0{name}\0{hash}"),
         None => "program\0<uncached>".to_string(),
@@ -1114,7 +1113,7 @@ pub fn resolve_extractor_program(
     project_root: &Path,
     env: &EnvPolicy,
 ) -> Result<PathBuf> {
-    Ok(prepare_program(extractor_id, name, project_root, env, true)?.path)
+    Ok(prepare_program(extractor_id, name, project_root, env, None)?.path)
 }
 
 fn prepare_program(
@@ -1122,7 +1121,7 @@ fn prepare_program(
     name: &str,
     project_root: &Path,
     env: &EnvPolicy,
-    skip_hash: bool,
+    program_digests: Option<&mut ProgramDigests>,
 ) -> Result<PreparedProgram> {
     let (path, target) = if companion_name(name).is_some() {
         let path = resolve_stdlib_program(name)?;
@@ -1144,9 +1143,19 @@ fn prepare_program(
         let target = physical_target(&path)?;
         (path, target)
     };
-    let digest = (!skip_hash)
-        .then(|| hash_file_streaming(&target))
-        .transpose()?;
+    // Only share the byte digest. Resolution, invocation path and command name are
+    // per extractor, and revalidate() always reads the executable again at launch.
+    let digest = if let Some(digests) = program_digests {
+        Some(if let Some(digest) = digests.get(&target) {
+            digest.clone()
+        } else {
+            let digest = hash_file_streaming(&target)?;
+            digests.insert(target.clone(), digest.clone());
+            digest
+        })
+    } else {
+        None
+    };
     Ok(PreparedProgram {
         path,
         target,
@@ -1308,7 +1317,7 @@ fn prepared_scopes_invalidate_real_pre_generation_keys() {
         &rt.options,
         &root,
         &EnvPolicy::default(),
-        false,
+        Some(&mut ProgramDigests::new()),
     )
     .unwrap();
     let legacy = combine_hashes(&code, &environment_fingerprint(&rt.pass_env).0);
@@ -1367,4 +1376,67 @@ fn companion_commands_are_exact_names_and_never_paths() {
         assert!(validate_windows_command(Path::new(r"\\server\bin\tool.exe")).is_ok());
         assert!(validate_windows_command(Path::new(r".\bin\tool.exe")).is_ok());
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn preflight_shares_only_program_bytes_and_rechecks_each_launch() {
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = std::env::temp_dir().join(format!("siv_preflight_program_{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let dir = root.join("package");
+    fs::create_dir(&dir).unwrap();
+    fs::write(root.join("input.txt"), "input").unwrap();
+    let binary = root.join("interpreter");
+    let alias = root.join("alias");
+    let original = "#!/bin/sh\nexit 0\n";
+    fs::write(&binary, original).unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(&binary, &alias).unwrap();
+    let rt = ExtractorRuntimeConfig {
+        targets: vec![".".into()],
+        ..Default::default()
+    };
+    let manifest = |path: &Path| -> ExtractorManifest {
+        serde_json::from_value(serde_json::json!({
+            "package": {"name": "shared", "version": "0.1.0"},
+            "extractor": {"dependencies": [], "cache_scope": "per_target", "command": [path],
+                          "file_patterns": ["input.txt"]}
+        }))
+        .unwrap()
+    };
+    let mut session = ExtractorPreflight::new(&root, false);
+    let first = session.prepare(&dir, &manifest(&binary), &rt).unwrap();
+    let second = session.prepare(&dir, &manifest(&alias), &rt).unwrap();
+    assert_eq!(session.program_digests.as_ref().unwrap().len(), 1);
+    assert_eq!(first.program.digest, second.program.digest);
+    assert_eq!(first.program.path, binary);
+    assert_eq!(second.program.path, alias);
+    assert_ne!(
+        first.scopes[0].2, second.scopes[0].2,
+        "command spelling matters"
+    );
+    first.program.revalidate().unwrap();
+    second.program.revalidate().unwrap();
+
+    // Even a same-size replacement must be detected at launch and in a new preflight.
+    fs::write(&binary, "#!/bin/sh\nexit 1\n").unwrap();
+    assert!(first.program.revalidate().is_err());
+    assert!(second.program.revalidate().is_err());
+    let refreshed = prepare_cli_extractor(&dir, &manifest(&alias), &rt, &root, false).unwrap();
+    assert_ne!(refreshed.program.digest, second.program.digest);
+
+    // Retargeting an alias to another copy of the same bytes is a separate change.
+    let copy = root.join("another");
+    fs::copy(&binary, &copy).unwrap();
+    fs::remove_file(&alias).unwrap();
+    symlink(&copy, &alias).unwrap();
+    assert!(refreshed.program.revalidate().is_err());
+    let mut uncached = ExtractorPreflight::new(&root, true);
+    let plan = uncached.prepare(&dir, &manifest(&alias), &rt).unwrap();
+    assert!(plan.program.digest.is_none());
+    assert!(uncached.program_digests.is_none());
+    fs::remove_dir_all(root).unwrap();
 }

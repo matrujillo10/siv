@@ -59,17 +59,37 @@ const DIRECTORY_SKIPPED_DIRS: &[&str] = &[".siv"];
 #[derive(Debug, Clone)]
 pub struct FilePatterns {
     set: Option<GlobSet>,
+    // Literal directory prefixes, including the trailing slash. Empty means
+    // at least one pattern might match at any depth, so traverse everything.
+    prefixes: Vec<String>,
 }
 
 impl FilePatterns {
     /// Compiles `patterns`; fails with [`StoreError::InvalidFilePattern`] naming the bad one.
     pub fn new(patterns: &[String]) -> Result<Self> {
         if patterns.is_empty() {
-            return Ok(Self { set: None });
+            return Ok(Self {
+                set: None,
+                prefixes: vec![],
+            });
         }
         let mut builder = GlobSetBuilder::new();
+        let mut prefixes = Vec::new();
         for raw in patterns {
-            builder.add(compile(raw)?);
+            let glob = compile(raw)?;
+            // Stop before the first wildcard, class, alternation or escape.
+            // Never use a partial component to prove a subtree irrelevant.
+            let pattern = glob.glob();
+            let end = pattern
+                .find(['*', '?', '[', '{', '\\'])
+                .unwrap_or(pattern.len());
+            if let Some((directory, _)) = pattern[..end].rsplit_once('/') {
+                prefixes.push(format!("{directory}/"));
+            }
+            builder.add(glob);
+        }
+        if prefixes.len() != patterns.len() {
+            prefixes.clear();
         }
         let set = builder
             .build()
@@ -77,7 +97,24 @@ impl FilePatterns {
                 pattern: patterns.join(", "),
                 reason: e.to_string(),
             })?;
-        Ok(Self { set: Some(set) })
+        Ok(Self {
+            set: Some(set),
+            prefixes,
+        })
+    }
+
+    fn may_match_below(&self, root: &Path, path: &Path) -> bool {
+        if self.prefixes.is_empty() {
+            return true;
+        }
+        // Match the logical spelling, including symlink aliases, exactly as
+        // is_match does. The directory may contain a prefix or lie below it.
+        let mut relative = rel_slash(root, path);
+        relative.push('/');
+        let dir = relative.trim_start_matches("./");
+        self.prefixes
+            .iter()
+            .any(|p| p.starts_with(dir) || dir.starts_with(p))
     }
 
     /// `true` when no `file_patterns` were configured (matches every file).
@@ -673,14 +710,13 @@ fn walk_scope_files_inner(
     }
     let mut active_ancestors = HashSet::new();
     active_ancestors.insert(checked.canon_target);
-    let has_patterns = patterns.is_some_and(|p| !p.is_empty());
+    let patterns = patterns.filter(|p| !p.is_empty());
     let mut files = Vec::new();
     visit_scope_dir(
         &walk_dir,
         &walk_dir,
         &checked.canon_root,
         patterns,
-        has_patterns,
         &mut active_ancestors,
         &mut files,
     )?;
@@ -693,7 +729,6 @@ fn visit_scope_dir(
     current_dir: &Path,
     canon_root: &Path,
     patterns: Option<&FilePatterns>,
-    has_patterns: bool,
     active_ancestors: &mut HashSet<PathBuf>,
     files: &mut Vec<PathBuf>,
 ) -> Result<()> {
@@ -722,8 +757,7 @@ fn visit_scope_dir(
                 Ok(r) => r,
                 Err(source) => {
                     if is_broken_symlink(&path) {
-                        if has_patterns
-                            && let Some(matcher) = patterns
+                        if let Some(matcher) = patterns
                             && matcher.is_match(&rel_slash(root_dir, &path))
                         {
                             return Err(StoreError::Io { path, source });
@@ -742,7 +776,9 @@ fn visit_scope_dir(
                 source,
             })?;
             if target_meta.is_dir() {
-                if DIRECTORY_SKIPPED_DIRS.contains(&name) {
+                if DIRECTORY_SKIPPED_DIRS.contains(&name)
+                    || patterns.is_some_and(|p| !p.may_match_below(root_dir, &path))
+                {
                     continue;
                 }
                 if !active_ancestors.insert(resolved.clone()) {
@@ -753,7 +789,6 @@ fn visit_scope_dir(
                     &path,
                     canon_root,
                     patterns,
-                    has_patterns,
                     active_ancestors,
                     files,
                 );
@@ -763,7 +798,9 @@ fn visit_scope_dir(
                 files.push(path);
             }
         } else if lmeta.file_type().is_dir() {
-            if DIRECTORY_SKIPPED_DIRS.contains(&name) {
+            if DIRECTORY_SKIPPED_DIRS.contains(&name)
+                || patterns.is_some_and(|p| !p.may_match_below(root_dir, &path))
+            {
                 continue;
             }
             let canon_child = path.canonicalize().unwrap_or_else(|_| path.clone());
@@ -775,7 +812,6 @@ fn visit_scope_dir(
                 &path,
                 canon_root,
                 patterns,
-                has_patterns,
                 active_ancestors,
                 files,
             );
@@ -1001,4 +1037,90 @@ mod tests {
         );
         fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn prune_only_when_every_pattern_has_an_incompatible_directory_prefix() {
+    let root = Path::new("root");
+    let scan = |patterns: &[&str], dir: &str| {
+        let patterns = patterns.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        FilePatterns::new(&patterns)
+            .unwrap()
+            .may_match_below(root, &root.join(dir))
+    };
+    let nested = &["./src/pkg/**/item.rs", "lib/[ab]/*.py"];
+    for dir in ["src", "src/pkg", "src/pkg/sub", "lib", "lib/a"] {
+        assert!(scan(nested, dir), "{dir}");
+    }
+    for dir in ["src/packages", "src/pkg2", "library", "out"] {
+        assert!(!scan(nested, dir), "{dir}");
+    }
+    for pattern in [
+        "*.rs",
+        "./*.rs",
+        "**/item.rs",
+        "a*/b",
+        "?/b",
+        "{a,b}/c",
+        "[ab]/c",
+        r"a\*/b",
+    ] {
+        assert!(scan(&["src/**/*.rs", pattern], "out"), "{pattern}");
+    }
+    assert!(scan(&[], "anything"));
+}
+
+#[cfg(test)]
+#[test]
+fn pruned_directory_inventory_matches_a_full_walk_then_filter() {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("siv_pruned_walk_{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let target = root.join("module");
+    for file in [
+        "src/pkg/lib.rs",
+        "src/pkg/sub/main.rs",
+        "src/pkg2/main.rs",
+        "src/skip.txt",
+        "lib/b/a.py",
+        "lib/a/x.rs",
+        "lib/.hidden/test.py",
+        "outside/test.py",
+        "root.py",
+    ] {
+        let path = target.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, file).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink("outside", target.join("alias")).unwrap();
+        symlink("../..", target.join("src/pkg/loop")).unwrap();
+        fs::create_dir(target.join(r"src\pkg")).unwrap();
+        fs::write(target.join(r"src\pkg/lib.rs"), "backslash").unwrap();
+    }
+    let full = walk_scope_files_in_project(&target, &root).unwrap();
+    for patterns in [
+        vec!["./src/pkg/**/*.rs", "lib/{a,b}/*.py"],
+        vec!["src/**/main.rs", "lib/[ab]/?.rs", "alias/**/*.py"],
+        vec!["lib/.hidden/test.py", "outside/**"],
+        vec!["src/*/*.rs", "*.py"],
+        vec!["**/*.py", "src/pkg/lib.rs"],
+        vec!["missing/**/*.py"],
+        vec![],
+    ] {
+        let patterns = patterns.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        let matcher = FilePatterns::new(&patterns).unwrap();
+        let expected = full
+            .iter()
+            .map(|p| (p.clone(), rel_slash(&target, p)))
+            .filter(|(_, rel)| matcher.is_match(rel))
+            .collect::<Vec<_>>();
+        let actual = crate::scope_files_filtered_in_project(&target, &root, &patterns).unwrap();
+        assert_eq!(actual, expected, "{patterns:?}");
+    }
+    fs::remove_dir_all(root).unwrap();
 }
