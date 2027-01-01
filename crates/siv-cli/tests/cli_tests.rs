@@ -2402,6 +2402,11 @@ fn cli_no_io_in_tx_example_options_are_applied_and_invalidate_the_cache() {
     assert_eq!(code, Some(3), "report={report} stderr={stderr}");
     let message = report["message"].as_str().unwrap_or_default();
     assert!(message.contains("unknown option(s) io_call"), "{report}");
+    assert_eq!(report["status"], "aborted");
+    assert_eq!(report["phase"], "extraction");
+    assert_eq!(report["diagnostics"][0]["extractor"], "python-transactions");
+    assert_eq!(report["diagnostics"][0]["message"], message);
+    assert!(report.get("verdicts").is_none());
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -2643,7 +2648,9 @@ fn baseline_freeze_then_run_reports_baselined_and_a_new_violation_fails() {
     // No baseline yet: two violations block the run.
     let (code, report, _) = fx.run(&["--static"]);
     assert_eq!(code, Some(1), "{report}");
-    assert_eq!(report["schema_version"], 2);
+    assert_eq!(report["schema_version"], 3);
+    assert_eq!(report["status"], "completed");
+    assert_eq!(report["build"]["version"], env!("CARGO_PKG_VERSION"));
     let fps: Vec<String> = verdict_of(&report, "base.min")["findings"]
         .as_array()
         .unwrap()
@@ -3727,4 +3734,47 @@ fn cli_baseline_migrate_is_pure_idempotent_and_preserves_partially_baselined_pro
     assert!(stderr.contains("empty legacy schema_version 1"), "{stderr}");
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn run_abort_and_version_identify_the_same_build() {
+    let root = std::env::temp_dir().join(format!("siv-absent-{}", std::process::id()));
+    let (code, report, _) = run_json(&root);
+    assert_eq!(code, Some(3));
+    assert_eq!(report["exit_code"], 3);
+    assert_eq!(report["schema_version"], 3);
+    assert_eq!(report["status"], "aborted");
+    assert_eq!(report["phase"], "project_loading");
+    assert!(report.get("verdicts").is_none());
+    assert_eq!(report["diagnostics"][0]["message"], report["message"]);
+    let out = Command::new(siv_bin()).arg("--version").output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains(report["build"]["version"].as_str().unwrap()));
+    if let Some(revision) = report["build"]["revision"].as_str() {
+        assert!(text.contains(revision), "{text}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn closed_stdout_preserves_the_run_exit_code() {
+    use std::process::Stdio;
+    let fx = BaselineFx::new("closed_pipe", "use base.min(floor: 10)");
+    for (value, expected) in [(11, 0), (3, 1)] {
+        fx.ingest(&[("a", value, 0, "a.sql", 1)]);
+        for format in ["json", "human", "sarif"] {
+            // Close the read end before spawning the child to avoid scheduling races.
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            let out = Command::new(siv_bin())
+                .current_dir(&fx.proj)
+                .args(["--format", format, "run"])
+                .stdout(Stdio::from(writer))
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(expected), "{out:?}");
+            assert!(!String::from_utf8_lossy(&out.stderr).contains("panicked"));
+        }
+    }
 }

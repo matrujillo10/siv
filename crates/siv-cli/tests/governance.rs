@@ -165,10 +165,11 @@ fn bootstrap_and_local_enforcement_are_distinct_from_ci_authorization() {
         r.cli(&["run", "--govern", "--against", "HEAD"], 0)["status"],
         "PASSED"
     );
-    assert_eq!(
-        r.cli(&["run", "--govern", "--against", "unavailable"], 2)["status"],
-        "INCONCLUSIVE"
-    );
+    let unavailable = r.cli(&["run", "--govern", "--against", "unavailable"], 2);
+    assert_eq!(unavailable["status"], "INCONCLUSIVE");
+    assert_eq!(unavailable["exit_code"], 2);
+    assert_eq!(unavailable["validation"]["status"], "aborted");
+    assert!(unavailable["validation"].get("verdicts").is_none());
     r.file(
         "siv/governance.siv",
         "governance p { governance_changes allow }",
@@ -460,6 +461,8 @@ fn ci_authorization_applies_opt_in_validation_to_the_compared_candidate() {
         let combined = r.cli(&["run", "--govern", flag, "--against", "HEAD"], code);
         assert_eq!(combined["validation_options"], options);
         assert_eq!(combined["validation"]["exit_code"], code);
+        assert_eq!(combined["validation"]["status"], "completed");
+        assert_eq!(combined["exit_code"], code);
     }
 }
 
@@ -1091,4 +1094,78 @@ print('{"kind":"relation","name":"dummy.Node.edge","from":"shadow","to":["shadow
         );
         check(&r.evaluate());
     }
+}
+
+#[test]
+fn candidate_violation_takes_precedence_over_incomplete_comparison() {
+    let r = extracted_project("mixed-exit");
+    // The reference cannot run. The repaired candidate produces a real violation.
+    r.file("helper.py", "raise RuntimeError('reference unavailable')\n");
+    r.commit();
+    r.file("helper.py", "def emit(fact): return True\n");
+    let run = r.cli(&["run", "--govern", "--against", "HEAD"], 1);
+    assert_eq!(run["status"], "INCONCLUSIVE", "{run}");
+    assert_eq!(run["validation"]["status"], "completed");
+    assert_eq!(run["validation"]["exit_code"], 1);
+    assert_eq!(run["exit_code"], 1);
+}
+
+#[test]
+fn governed_candidate_abort_preserves_the_real_extraction_error() {
+    let r = extracted_project("candidate-crash");
+    r.commit();
+    r.file("helper.py", "raise RuntimeError('candidate failed')\n");
+    let plain = r.cli(&["run"], 3);
+    let run = r.cli(&["run", "--govern", "--against", "HEAD"], 3);
+    assert_eq!(run["schema_version"], 1);
+    assert_eq!(run["validation_exit_code"], Value::Null);
+    assert_eq!(run["exit_code"], 3);
+    let candidate = &run["validation"];
+    assert_eq!(candidate["status"], "aborted");
+    assert_eq!(candidate["schema_version"], 3);
+    assert_eq!(candidate["phase"], "extraction");
+    assert_eq!(candidate["diagnostics"][0]["extractor"], "facts");
+    assert!(candidate.get("verdicts").is_none());
+    for key in ["exit_code", "phase", "status", "schema_version"] {
+        assert_eq!(candidate[key], plain[key]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn candidate_abort_keeps_saved_authorization_inconclusive() {
+    let r = extracted_project("saved-abort");
+    let (mut cmd, base, head, merge) = merge_evaluation(&r, |r| {
+        // Change only application input so no verifier change needs approval.
+        r.file("data/rows.jsonl", "invalid JSON\n");
+    });
+    let out = cmd.args(["--report", "evaluation.json"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let saved: Value =
+        serde_json::from_slice(&fs::read(r.0.join("evaluation.json")).unwrap()).unwrap();
+    assert_eq!(saved["complete"], false);
+    assert_eq!(saved.get("validation_exit_code"), Some(&Value::Null));
+    let authorize = mock_authorizer(&r, base, head, merge);
+    assert_eq!(authorize(2)["status"], "INCONCLUSIVE");
+    let audit = checked(
+        r.command()
+            .args([
+                "govern",
+                "authorize",
+                "evaluation.json",
+                "--repository",
+                "org/name",
+                "--pr",
+                "42",
+                "--mode",
+                "audit",
+                "--format",
+                "json",
+            ])
+            .env("PATH", &r.0)
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert_eq!(audit["status"], "INCONCLUSIVE");
 }

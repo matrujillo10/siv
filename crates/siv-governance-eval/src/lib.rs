@@ -41,7 +41,9 @@ pub struct PullRequest {
 }
 pub struct Evaluation {
     pub report: EvaluationReport,
-    pub validation: Option<GuaranteeReport>,
+    /// None when the candidate never ran. Preserve a failed execution separately
+    /// from an unavailable comparison so the CLI can report its phase and alias.
+    pub validation: Option<Result<GuaranteeReport, siv_runner::RunProjectError>>,
 }
 fn incomplete(report: &mut EvaluationReport, message: impl ToString) {
     report.complete = false;
@@ -213,28 +215,30 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
             }
         }
     }
-    if let Ok(run) = proposed_run {
-        if !run.report.stale_exceptions.is_empty() {
-            let mut stale = run
-                .report
-                .stale_exceptions
-                .iter()
-                .map(|e| (&e.rule, &e.name))
-                .collect::<Vec<_>>();
-            stale.sort();
-            request(
-                report,
-                None,
-                None,
-                "stale_exceptions",
-                policy.default_policy().request(Decision::Deny),
-                json!({"exceptions": stale}),
-                Value::Null,
-            );
-        }
-        report.validation_exit_code = Some(run.report.exit_code);
-        output.validation = Some(run.report);
+    if let Ok(run) = &proposed_run
+        && !run.report.stale_exceptions.is_empty()
+    {
+        let mut stale = run
+            .report
+            .stale_exceptions
+            .iter()
+            .map(|e| (&e.rule, &e.name))
+            .collect::<Vec<_>>();
+        stale.sort();
+        request(
+            report,
+            None,
+            None,
+            "stale_exceptions",
+            policy.default_policy().request(Decision::Deny),
+            json!({"exceptions": stale}),
+            Value::Null,
+        );
     }
+    // Authorization consumes the saved verdict. Only a completed candidate
+    // produces one. The live CLI also needs the underlying execution error.
+    report.validation_exit_code = proposed_run.as_ref().ok().map(|run| run.report.exit_code);
+    output.validation = Some(proposed_run.map(|run| run.report));
     for reason in &comparison.diagnostics {
         incomplete(report, reason);
     }

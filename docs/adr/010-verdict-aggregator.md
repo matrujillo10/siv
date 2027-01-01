@@ -33,6 +33,15 @@ Whenever two Back-ends of different regimes run on the same invariant in the sam
 - **`static = PASS` & `dynamic = FAIL`:** flagged as `static_blind_spot` (direct signal of a static false negative or agent reward hacking, actionable as a new L2 `mutant` case).
 - **`static = FAIL` & `dynamic = PASS`:** flagged as `possible_static_fp_or_unexercised_branch` for human triage.
 
+### 4. Current run report schema (version 3)
+
+Version 3 supersedes the version 2 report described in amendments 7–9. The CLI includes `schema_version`, `status`, `exit_code` and `build.version` in run JSON. It includes `build.revision` when the build can identify the source revision.
+
+- A `completed` run carries the Guarantee Report fields at the top level. This includes runs with failures. The `errors` field remains a numeric count.
+- An `aborted` run has no verdicts. It reports the failing `phase`, a `message` and `diagnostics[]` with a message and an extractor alias where available.
+
+In a combined governance run the candidate run appears under `validation`. Saved governance reports and baseline files retain their own schema versions.
+
 ## Consequences
 
 ### Positive
