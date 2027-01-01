@@ -32,6 +32,13 @@ When upgrading, review previously active symlinks. If a linked package resolves 
 
 ## 3. Testing and certification
 
-Include small, medium and large fixtures under `l2/fixtures/` with expected facts. Include at least one cross-file relationship if the extractor depends on directory scope. Run `siv test-l2` for the package and check coverage on a project with known violations.
+Include small, medium and large fixtures under `l2/fixtures/` with expected facts. Include at least one cross-file relationship if the extractor uses `per_target`. Run `siv test-l2` for the package and check coverage on a project with known violations.
 
-Regenerate derived inputs such as SCIP indexes whenever the source changes. Use `siv run --no-cache` after changing a dependency that the executable cache key cannot track, such as a shared library.
+Regenerate derived inputs such as SCIP indexes whenever the source changes. Bump `package.version` when behavior changes because of an external dependency outside the cache key, such as a shared library. A local `siv run --invalidate-cache` refreshes only that project’s cache.
+
+
+## Migrating cross-file extractors
+
+Rename `cache_scope = "directory"` to `cache_scope = "per_target"`. The manifest and the stdin payload use the same spelling. The old value is rejected. Update vendored Python SDK copies, check custom payload parsers and rebuild Rust extractors with `CacheScope::PerTarget`. The standard SQL, Kubernetes and SCIP packages require matching host and extractor versions. Existing `per_file` manifests stay valid.
+
+Each target is an independent unit. If a fact depends on several files, select all of them under one common target with a list such as `file_patterns = ["src/**/*.py", "config/**/*.toml"]` in the manifest. Changing one matching file re-extracts that entire target. If the files describe independent facts, use separate scopes and join those facts in a rule. A separate target does not become dirty merely because a neighboring target changed.

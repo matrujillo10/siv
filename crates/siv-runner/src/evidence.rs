@@ -76,6 +76,7 @@ pub fn evaluate_project(
         &options,
         Some(&scratch.0),
         true,
+        false,
         &mut crate::profile::Timings::new(),
     )?;
     Ok(EvaluationRun {

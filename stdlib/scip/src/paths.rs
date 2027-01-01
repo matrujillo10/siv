@@ -233,7 +233,7 @@ mod tests {
     fn project_relative_dir_reuses_rel_path_and_allows_root() {
         let payload = Payload {
             project_root: PathBuf::from("/work/proj"),
-            cache_scope: siv_extractor_sdk::CacheScope::Directory,
+            cache_scope: siv_extractor_sdk::CacheScope::PerTarget,
             options: serde_json::Map::new(),
             targets: Vec::new(),
         };

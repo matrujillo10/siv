@@ -167,6 +167,14 @@ impl FactStore {
         Ok(())
     }
 
+    fn has_cache_table(&self) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cache_entries')",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
     fn check_and_create_schema(&self, location: &str, kind: i32) -> Result<()> {
         let current_ver: i32 = self
             .conn
@@ -174,11 +182,7 @@ impl FactStore {
         let app_id: i32 = self
             .conn
             .query_row("PRAGMA application_id", [], |row| row.get(0))?;
-        let has_cache_table: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cache_entries')",
-            [],
-            |row| row.get(0),
-        )?;
+        let has_cache_table = self.has_cache_table()?;
         let has_any_table: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table')",
             [],
@@ -847,6 +851,58 @@ impl FactStore {
         Ok(())
     }
 
+    /// Entity attributes and relation destinations occupy column 4 of the
+    /// raw-row queries below. Look up scope ownership only on the error path.
+    /// Do not echo JSON values: serde's data errors can include source text.
+    fn decode_payload<T: serde::de::DeserializeOwned>(
+        &self,
+        row: &rusqlite::Row<'_>,
+        field: &str,
+    ) -> rusqlite::Result<(T, String)> {
+        const INDEX: usize = 4;
+        let fail = |reason: String| {
+            let read = |i: usize| {
+                row.get::<_, String>(i)
+                    .unwrap_or_else(|_| "<unreadable>".into())
+            };
+            let extractor = read(0);
+            let scope = read(1);
+            let identity = if field == "attrs_json" {
+                format!("entity '{}'", read(2))
+            } else {
+                format!("relation '{}' from '{}'", read(2), read(3))
+            };
+            let manual: rusqlite::Result<bool> = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM cache_entries
+                 WHERE extractor_id=?1 AND scope_key=?2 AND extractor_version='manual')",
+                params![extractor, scope],
+                |r| r.get(0),
+            );
+            let recovery = match manual {
+                Ok(true) => "restore the manual input with siv ingest for this producer and scope",
+                Ok(false) => "rebuild automatic facts with siv run --invalidate-cache",
+                Err(_) => "back up both Fact Stores before restoring the affected input",
+            };
+            rusqlite::Error::FromSqlConversionFailure(
+                INDEX,
+                row.get_ref(INDEX).map_or(rusqlite::types::Type::Text, |value| value.data_type()),
+                format!("cannot decode {field} for producer '{extractor}', scope '{scope}', {identity}: {reason}. {recovery}").into(),
+            )
+        };
+        let text: String = row
+            .get(INDEX)
+            .map_err(|_| fail("expected UTF-8 text".into()))?;
+        let value = serde_json::from_str(&text).map_err(|error| {
+            fail(format!(
+                "invalid JSON ({:?}) at line {}, column {}",
+                error.classify(),
+                error.line(),
+                error.column()
+            ))
+        })?;
+        Ok((value, text))
+    }
+
     pub fn load_all_entities(&self) -> Result<Vec<RawEntity>> {
         self.load_entities_checked(|_| Ok(()))
     }
@@ -861,15 +917,7 @@ impl FactStore {
              FROM raw_entities ORDER BY extractor_id, id, scope_key",
         )?;
         let rows = stmt.query_map([], |row| {
-            let attrs_str: String = row.get(4)?;
-            let attrs: BTreeMap<String, serde_json::Value> = serde_json::from_str(&attrs_str)
-                .map_err(|e| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        4,
-                        rusqlite::types::Type::Text,
-                        Box::new(e),
-                    )
-                })?;
+            let (attrs, attrs_str) = self.decode_payload(row, "attrs_json")?;
             Ok((
                 RawEntity {
                     extractor_id: row.get(0)?,
@@ -929,15 +977,7 @@ impl FactStore {
              FROM raw_relations ORDER BY name, from_id",
         )?;
         let rows = stmt.query_map([], |row| {
-            const TO_JSON: usize = 4;
-            let to_str: String = row.get(TO_JSON)?;
-            let to_ids: Vec<String> = serde_json::from_str(&to_str).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    TO_JSON,
-                    rusqlite::types::Type::Text,
-                    Box::new(e),
-                )
-            })?;
+            let (to_ids, _) = self.decode_payload(row, "to_json")?;
             Ok(RawRelation {
                 extractor_id: row.get(0)?,
                 scope_key: row.get(1)?,
@@ -970,7 +1010,7 @@ pub fn compute_dir_hash(dir: &Path) -> Result<String> {
     compute_dir_hash_filtered(dir, &[])
 }
 
-/// The files that make up a `directory`-scoped extractor scope: the regular files of
+/// The files that make up a `per_target`-scoped extractor scope: the regular files of
 /// [`walk_scope_files`](crate::walk_scope_files)`(dir)` matching `patterns` (all regular files
 /// when `patterns` is empty), sorted, as `(absolute path, path relative to `dir` with `/`
 /// separators)`. Patterns are matched against the relative path (the file name when `dir` is

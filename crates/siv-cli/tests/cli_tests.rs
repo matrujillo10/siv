@@ -2271,6 +2271,8 @@ fn check_checkout(project: &std::path::Path, call: &str, callback: &str, io: [&s
         .replace(call, &format!("transaction.on_commit(lambda: {call})"));
     std::fs::write(&file, &fixed).unwrap();
     assert!(check(true, 0, "PASS", 2).is_empty());
+    // Only an ordinary run stores the fixed graph for inspection below.
+    assert!(check(false, 0, "PASS", 2).is_empty());
 
     // Losing the callback also gives PASS with two pairs. Check the deferred path itself.
     let relations = FactStore::open(&FactStore::default_db_path(project))
@@ -2340,6 +2342,8 @@ fn cli_no_io_in_tx_inventory_sync_fails_then_passes_with_coverage() {
     assert_ne!(orig, fixed, "expected inventory-sync snippet to match");
     std::fs::write(&file, &fixed).unwrap();
     assert!(check(true, 0, "PASS", 1).is_empty());
+    // Only an ordinary run stores the fixed graph for inspection below.
+    assert!(check(false, 0, "PASS", 1).is_empty());
 
     // Confirm the transaction scope shifted to line 17, still calls apply_snapshot, no longer
     // reaches fetch_stock, and sync_stock still reaches io:app:requests.get outside the tx.

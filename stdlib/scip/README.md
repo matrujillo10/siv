@@ -43,16 +43,16 @@ was generated in (`scip-python index . --project-name <pkg> --output index.scip`
 `scip-typescript index --output index.scip`, `scip-go --output index.scip`). Any `*.scip` file below a
 target is read.
 
-## Scope design: why `directory`, and what `source_file` is
+## Scope design: why `per_target`, and what `source_file` is
 
 The host attributes every fact to a scope by its `source_file` (`siv-store`, `attribute_source_file`):
 
 * `per_file`: `source_file` must equal (or be a unique component-wise suffix/prefix of) a scope's file. A fact
   about `shop/orders.py` could only belong to the scope of `index.scip` if `source_file` were the index
   itself: every finding would then point at `index.scip:<line>`, which is not where the code is.
-* `directory`: `source_file` must lie under the scope's directory. Facts can point at the real sources.
+* `per_target`: `source_file` must lie under the scope's directory. Facts can point at the real sources.
 
-So the extractor declares `cache_scope = "directory"` and `file_patterns = ["**/*.scip"]`. The consequences
+So the extractor declares `cache_scope = "per_target"` and `file_patterns = ["**/*.scip"]`. The consequences
 are deliberate:
 
 * The cache hash of a scope covers exactly the `.scip` files below the target (the extractor reads nothing
@@ -183,7 +183,7 @@ Exit code 1, one `error: <index>: ...` line on stderr naming the project-relativ
 stdout**, for: a file that is not valid protobuf (corrupt or truncated mid-message), an empty file or one
 without metadata, an unsupported `Metadata.version`, a document outside the project/scope (above), an
 invalid occurrence range, a symbol the `scip` crate cannot parse, a *definition* of a symbol of another
-indexer (`scip-java`, ...), an unknown option, a payload that is not a `directory` scope. One bad index fails
+indexer (`scip-java`, ...), an unknown option, a payload that is not a `per_target` scope. One bad index fails
 the whole run; there is no partial output.
 
 A SCIP file cut off exactly *between* two top-level messages is a valid, shorter index: the format has no

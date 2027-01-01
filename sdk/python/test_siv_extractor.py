@@ -56,9 +56,9 @@ def run(handler, doc) -> tuple[int, str, str]:
 
 class TestReadPayload(unittest.TestCase):
     def test_valid_payload(self) -> None:
-        p = read(make_payload(options={"a": {"b": [1, 2.5, True, "x"]}}, cache_scope="directory"))
+        p = read(make_payload(options={"a": {"b": [1, 2.5, True, "x"]}}, cache_scope="per_target"))
         self.assertEqual(p.project_root, ROOT)
-        self.assertEqual(p.cache_scope, "directory")
+        self.assertEqual(p.cache_scope, "per_target")
         self.assertEqual(p.options, {"a": {"b": [1, 2.5, True, "x"]}})
         self.assertEqual(len(p.targets), 1)
         t = p.targets[0]
@@ -430,7 +430,7 @@ class TestRunExtractor(unittest.TestCase):
     def test_directory_scope_uses_files_not_a_walk(self) -> None:
         # the directory does not exist on disk: only payload files are used
         doc = make_payload(
-            cache_scope="directory",
+            cache_scope="per_target",
             targets=[{"scope_key": "d", "path": f"{ROOT}/d", "files": [f"{ROOT}/d/only.sql"]}],
         )
         seen: list[str] = []

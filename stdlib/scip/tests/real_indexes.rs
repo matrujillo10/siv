@@ -453,7 +453,7 @@ fn a_second_scope_in_the_same_payload_is_extracted_independently() {
     };
     let payload = json!({
         "project_root": proj.to_string_lossy(),
-        "cache_scope": "directory",
+        "cache_scope": "per_target",
         "options": {},
         "targets": [t("billing-py"), t("ledger-go")],
     });

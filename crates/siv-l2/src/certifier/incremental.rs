@@ -453,7 +453,7 @@ mod tests {
 
     #[test]
     fn certification_checks_both_cache_scopes_for_root_dependent_identities() {
-        for scope in ["directory", "per_file"] {
+        for scope in ["per_target", "per_file"] {
             let scratch = ScratchDir::new().unwrap();
             let pkg = &scratch.0;
             let fixture = pkg.join("l2/fixtures/small");

@@ -1132,7 +1132,7 @@ fn extractor_identity_determinism_is_root_order_and_cache_independent() {
     for root in [&root_a, &root_b] {
         let manifest_path = root.join("siv.extractor.toml");
         let manifest = std::fs::read_to_string(&manifest_path).unwrap();
-        std::fs::write(&manifest_path, manifest.replace("per_file", "directory")).unwrap();
+        std::fs::write(&manifest_path, manifest.replace("per_file", "per_target")).unwrap();
     }
     let directory_clean_a = run(&root_a, true);
     let directory_clean_b = run(&root_b, true);

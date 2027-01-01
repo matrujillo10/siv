@@ -36,12 +36,12 @@ exclude = ["charts/**/templates/**"]
 environment keeps `PATH`): install the binary (`cargo install --path stdlib/k8s`) or put its
 directory first on `PATH`. A missing binary is a spawn error naming it.
 
-## Scope: `cache_scope = "directory"`, one target per environment
+## Scope: `cache_scope = "per_target"`, one target per environment
 
 Service selectors, Ingress backends, RoleBinding subjects, HPA and PDB targets and the like are
 resolved **across the files** of a target. With `per_file` a cached Service file would keep stale
 relations when only a Deployment file changed (and a `per_file` extractor may not read files the
-host did not list for that scope). With `directory` the host hashes
+host did not list for that scope). With `per_target` the host hashes
 every matching file of the target, hands over the whole list, and re-extracts the target when any
 file changes. The cost is re-parsing the target's manifests, which is milliseconds.
 

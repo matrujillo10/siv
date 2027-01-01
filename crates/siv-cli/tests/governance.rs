@@ -350,7 +350,7 @@ version='1.0.0'
 [extractor]
 dependencies=['../helper.py']
 schema='schema.siv'
-cache_scope='directory'
+cache_scope='per_target'
 file_patterns=['**/*.jsonl']
 command=['python3','extract.py']
 "#,
@@ -1106,7 +1106,7 @@ fn strict_tracks_entity_bindings_and_rejects_untyped_relation_endpoints() {
         r.cli(&["run"], 0);
 
         // Neither position on the relation grants membership in Policy.
-        r.file("siv/extractors/shadow/siv.extractor.toml", "[package]\nname='shadow'\nversion='1.0.0'\n[extractor]\ndependencies=[]\ncache_scope='directory'\nfile_patterns=['**/*.jsonl']\ncommand=['python3','extract.py']\n");
+        r.file("siv/extractors/shadow/siv.extractor.toml", "[package]\nname='shadow'\nversion='1.0.0'\n[extractor]\ndependencies=[]\ncache_scope='per_target'\nfile_patterns=['**/*.jsonl']\ncommand=['python3','extract.py']\n");
         r.file(
             "siv/extractors/shadow/schema.siv",
             "metamodel dummy { entity Node { name: String } relation Node.edge(Node) }",

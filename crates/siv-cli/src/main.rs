@@ -123,6 +123,9 @@ enum Command {
         /// Evaluate governance and block on outstanding approvals as well as validation failures.
         #[arg(long)]
         govern: bool,
+        /// Clear the automatic extraction cache after preflight. Repopulate unless --no-cache is also set.
+        #[arg(long, conflicts_with = "govern")]
+        invalidate_cache: bool,
         /// Do not fail a rule because its baseline has stale entries (ADR-013)
         #[arg(long)]
         allow_stale: bool,
@@ -250,6 +253,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             r#static: _,
             evaluation,
             govern,
+            invalidate_cache,
             allow_stale,
             include_baselined,
             profile,
@@ -275,6 +279,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                 RunOptions {
                     project_root: cli.project,
                     no_cache: evaluation.no_cache,
+                    invalidate_cache,
                     strict_coverage: evaluation.strict_coverage,
                     l1: evaluation.l1,
                     allow_stale,

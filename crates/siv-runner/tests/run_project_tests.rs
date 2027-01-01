@@ -212,7 +212,7 @@ fn run_project_validates_all_extractors_before_mutating_sqlite() {
         );
     }
 
-    // 3. Same global pre-validation for overlapping `directory` targets on `siv-extract-sql`:
+    // 3. Same global pre-validation for overlapping `per_target` targets on `siv-extract-sql`:
     //    even if `topology` has changes, neither extractor runs and SQLite stays untouched.
     fs::create_dir_all(root.join("db/migrations/sub")).unwrap();
     let bad_overlap_rt = orig_rt.replace(
@@ -782,9 +782,9 @@ fn historical_upgrade_recovers_verdicts_and_coverage_and_guards_manual_collision
 
     let (tmp_base, root) = python_upgrade_project("verdicts");
 
-    // 1. Clean ground truth via `--no-cache`.
+    // 1. Force clean extraction and persist the reference rows for comparison.
     let mut cold_opts = RunOptions::new(&root);
-    cold_opts.no_cache = true;
+    cold_opts.invalidate_cache = true;
     let clean_report = run_project(&cold_opts).expect("clean run");
     assert_eq!(clean_report.exit_code, ExitCode::Fail);
     assert_eq!(clean_report.verdicts.len(), 1);

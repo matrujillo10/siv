@@ -8,7 +8,7 @@ license = "Apache-2.0"
 dependencies = []
 schema = "schema.siv"
 # The call graph spans files, so a scope is a whole source directory.
-cache_scope = "directory"
+cache_scope = "per_target"
 file_patterns = ["**/*.py"]
 command = ["python3", "src/extract.py"]
 blind_spots = [
