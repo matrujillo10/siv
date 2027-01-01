@@ -39,7 +39,9 @@ and baselines cannot waive a temporal obligation.
 
 Include a passing pair, a regression, a recovery, and the case where the
 function previously met the limit. Assert both rules separately in the
-shared scenario. Certification uses the raw limit. Verify the governed
+shared scenario. Keep both rules even if the raw limit logically implies
+the progress check. The limit can be baselined, so `check --strict` cannot
+use it to prove the progress check redundant. Certification uses the raw limit. Verify the governed
 result separately against a real Git base. The complete example lives in
 `examples/field/python-complexity` in the SIV source tree.
 

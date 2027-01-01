@@ -51,7 +51,7 @@ def exercise(project, starlette):
 
     git(project, "init", "-q")
     base = commit("Start with complexity 15")
-    siv("check")
+    siv("check", "--strict")
     siv("certify", "extractor")
     siv("certify", "policy")
     siv("baseline", "freeze", "--rule", "code.limit")
