@@ -184,6 +184,9 @@ pub enum PkgError {
     #[error("binder import '{0}' escapes its Git snapshot")]
     ImportOutsideSnapshot(PathBuf),
 
+    #[error("{0}")]
+    SnapshotDependency(String),
+
     #[error(
         "preset '{preset}' contains local binder import '{pattern}' at {span}; preset binders may only import other presets"
     )]

@@ -131,7 +131,7 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
         // Validate syntax before attempting network access or running any verifier code.
         siv_pkg::loader::load_project_governance(&root.join("siv/governance.siv"))?;
         evidence!(
-            snapshot::check_dependencies(root, repo)
+            siv_pkg::snapshot::check_dependencies(root, repo)
                 .with_context(|| format!("{label} snapshot dependencies"))
         );
         let project = match siv_pkg::loader::load_project_with_cache(root, &cache, Some(repo)) {

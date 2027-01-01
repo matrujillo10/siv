@@ -72,6 +72,12 @@ impl SnapshotCandidate {
     pub fn candidate(&self) -> &Path {
         &self.candidate
     }
+    /// Root of the complete indexed checkout, including sibling packages.
+    pub fn staged_repository(&self) -> Option<PathBuf> {
+        self.index_tree
+            .as_ref()
+            .map(|_| self.scratch.0.join("candidate"))
+    }
     pub fn candidate_tree(&self) -> Option<&str> {
         self.index_tree.as_deref()
     }

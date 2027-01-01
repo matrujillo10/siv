@@ -1340,7 +1340,7 @@ fn parse_siv(path: &Path) -> Result<SivFile> {
     Ok(parse_file(&display, &src)?)
 }
 
-fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+pub(crate) fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     read_toml_checked(path, |_, _| Ok(()))
 }
 

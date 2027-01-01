@@ -910,3 +910,101 @@ fn empty_base_cannot_hide_a_conflict_on_the_historical_fusion() {
         assert_eq!(verdict(&report, name)["entities_evaluated"], 0);
     }
 }
+
+#[test]
+fn staged_dependencies_are_indexed_or_pinned_before_loading_packages() {
+    let r = Repo::new("deps-outside");
+    let indexed = fs::read_to_string(r.0.join("siv/deps.toml")).unwrap();
+    for (kind, name) in [
+        ("rulesets", "checks"),
+        ("extractors", "audit"),
+        ("presets", "shared"),
+    ] {
+        r.write(
+            "siv/deps.toml",
+            &format!("[{kind}]\n{name}={{path='{}'}}\n", r.0.join(name).display()),
+        );
+        r.git(&["add", "siv/deps.toml"]);
+        r.write("siv/deps.toml", &indexed);
+        let err = r.run(&["--staged"], 3);
+        assert_eq!(err["phase"], "snapshot", "{err}");
+        let msg = err["message"].as_str().unwrap();
+        assert!(msg.contains(name) && msg.contains("relative"), "{msg}");
+        assert!(err.get("verdicts").is_none());
+    }
+    r.write(
+        "siv/deps.toml",
+        "[rulesets]\nchecks={git='https://example.invalid/policy',rev='main'}\n",
+    );
+    r.git(&["add", "siv/deps.toml"]);
+    let err = r.run(&["--staged"], 3);
+    assert!(
+        err["message"].as_str().unwrap().contains("full commit SHA"),
+        "{err}"
+    );
+
+    // A normal working-tree run still accepts a local absolute path.
+    r.write(
+        "siv/deps.toml",
+        &indexed.replace("../checks", &r.0.join("checks").to_string_lossy()),
+    );
+    let report = r.run(&[], 0);
+    assert_eq!(report["status"], "completed");
+}
+
+#[cfg(unix)]
+#[test]
+fn staged_verifier_links_must_stay_in_the_snapshot_even_for_nested_helpers() {
+    use std::os::unix::fs::symlink;
+    let r = Repo::new("linked-policy");
+    let exceptions = r.0.join("siv/exceptions.siv");
+    r.write("shared/exceptions.siv", "exceptions app {}");
+    symlink("../shared/exceptions.siv", &exceptions).unwrap();
+    r.write("shared/flag", "1");
+    let manifest = r.0.join("audit/siv.extractor.toml");
+    let syntax = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        manifest,
+        syntax.replace("dependencies=[]", "dependencies=['../helpers']"),
+    )
+    .unwrap();
+    let nested = r.0.join("helpers/link");
+    fs::create_dir(nested.parent().unwrap()).unwrap();
+    symlink("../shared/flag", &nested).unwrap();
+    // The repository may contain unrelated links that are not verifier inputs.
+    symlink(r.0.join("shared/flag"), r.0.join("unrelated")).unwrap();
+    r.git(&["add", "."]);
+    r.write("shared/exceptions.siv", "invalid unstaged change");
+    assert_eq!(r.run(&["--staged"], 0)["status"], "completed");
+    r.write("shared/exceptions.siv", "exceptions app {}");
+
+    let ceiling = r.0.join("siv/baselines/code.limit.json");
+    fs::create_dir_all(ceiling.parent().unwrap()).unwrap();
+    r.write("shared/ceiling.json", "{}");
+    for (link, file) in [
+        (&exceptions, "exceptions.siv"),
+        (&ceiling, "ceiling.json"),
+        (&nested, "flag"),
+    ] {
+        let original = fs::read_link(link).ok();
+        if original.is_some() {
+            fs::remove_file(link).unwrap();
+        }
+        symlink(r.0.join("shared").join(file), link).unwrap();
+        r.git(&["add", "."]);
+        let err = r.run(&["--staged"], 3);
+        assert_eq!(err["phase"], "snapshot", "{err}");
+        assert!(
+            err["message"]
+                .as_str()
+                .unwrap()
+                .contains("outside the Git snapshot"),
+            "{err}"
+        );
+        assert!(err.get("verdicts").is_none());
+        fs::remove_file(link).unwrap();
+        if let Some(original) = original {
+            symlink(original, link).unwrap();
+        }
+    }
+}
