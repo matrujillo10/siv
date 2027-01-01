@@ -40,8 +40,16 @@ def tree_rss_kib(pid, preexisting):
     return sum(rss.get(p, 0) for p in seen) * os.sysconf("SC_PAGE_SIZE") / 1024
 
 
-def run(binary, project, profile=False, uncached=False, memory=False):
+def git_env():
+    # Neither Git nor SIV should inherit the invoking hook's index or worktree.
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
+def run(binary, project, profile=False, uncached=False, memory=False, staged=False):
     command = [binary, "--project", project, "--format", "json", "run"]
+    env = git_env()
+    if staged:
+        command.append("--staged")
     if profile:
         command.append("--profile")
     if uncached:
@@ -51,7 +59,7 @@ def run(binary, project, profile=False, uncached=False, memory=False):
         # A full stat scan can take longer than a warm run on busy hosts.
         # Processes already alive before launch cannot be the child's descendants.
         preexisting = set(os.listdir("/proc"))
-        with tempfile.TemporaryFile() as output, subprocess.Popen(command, stdout=output) as child:
+        with tempfile.TemporaryFile() as output, subprocess.Popen(command, stdout=output, env=env) as child:
             peak = 0
             while child.poll() is None:
                 peak = max(peak, tree_rss_kib(child.pid, preexisting))
@@ -63,28 +71,56 @@ def run(binary, project, profile=False, uncached=False, memory=False):
             output.seek(0)
             return peak / 1024, json.load(output)
     start = time.monotonic_ns()
-    output = subprocess.run(command, stdout=subprocess.PIPE, check=True)
+    output = subprocess.run(command, stdout=subprocess.PIPE, check=True, env=env)
     return (time.monotonic_ns() - start) / 1_000_000, json.loads(output.stdout)
 
 
 def git(project, *args):
-    # Never use the calling worktree's index, even when invoked from a hook.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    subprocess.run(["git", *args], cwd=project, env=env, check=True)
+    return subprocess.check_output(
+        ["git", *args], cwd=project, env=git_env(), text=True
+    ).strip()
 
 
-def prepare(root, count, padding):
+def prepare(root, count, padding, *, staged=False):
     dst = root / "examples/golden-set"
-    ignore = shutil.ignore_patterns(".siv", "__pycache__")
+    ignore = shutil.ignore_patterns(".siv", "__pycache__", "target")
     shutil.copytree(ROOT / "examples/golden-set", dst, ignore=ignore)
     shutil.copytree(ROOT / "stdlib/sql", root / "stdlib/sql", ignore=ignore)
     project = dst / "project"
     for i in range(count - 3):
         data = dict(kind="Deployment", name=f"w{i}", tier="worker", timeout_ms=1000)
         (project / f"topology/w{i}.json").write_text(json.dumps(data) + " " * padding)
-    git(project, "init", "-q")
-    git(project, "add", "-f", "--", "topology")
+    if staged:
+        # The mixed golden set also has manual ingest schemas. An index cannot
+        # provide those facts. Time just the self-contained timeout policy.
+        shutil.rmtree(project / "siv/ingest")
+        (project / "siv/ruleset.siv").write_text("ruleset acme_billing { use timeout_chain.ordered }\n")
+        (project / "siv/binder.siv").write_text('binder acme_billing { import "../services/*/siv.binder.siv" }\n')
+        git(root, "init", "-q")
+        git(root, "add", "-f", "--", ".")
+    else:
+        git(project, "init", "-q")
+        git(project, "add", "-f", "--", "topology")
     return project
+
+
+def prepare_index(binary, project, worker, original, iteration):
+    worker.write_text(original + " " * (1 + iteration % 2))
+    git(project, "add", "-f", "--", "topology/worker.json")
+    staged_tree = git(project, "write-tree")
+    broken = dict(json.loads(original), timeout_ms=99000)
+    worker.write_text(json.dumps(broken))
+    if iteration == 0:
+        # Prove the two versions give different answers outside the timed run.
+        proc = subprocess.run(
+            [binary, "--project", project, "--format", "json", "run", "--no-cache"],
+            stdout=subprocess.PIPE, env=git_env(),
+        )
+        if proc.returncode != 1 or [
+            v["rule"] for v in json.loads(proc.stdout)["verdicts"] if v["status"] == "FAIL"
+        ] != ["timeout_chain.ordered"]:
+            raise RuntimeError("The unstaged timeout control must fail")
+    return staged_tree
 
 
 def identify(path):
@@ -132,7 +168,7 @@ def reverse_rules(project):
     ))
 
 
-def measure(root, binaries, runs, count, padding, memory, l1):
+def measure(root, binaries, runs, count, padding, memory, l1, staged):
     print(f"files={count} padding={padding} runs={runs}")
     for binary in binaries:
         identify(binary)
@@ -164,25 +200,40 @@ def measure(root, binaries, runs, count, padding, memory, l1):
             print("Solver", binary, "scope", result["l1"]["scope"],
                   json.dumps(result.pop("profile").get("solver_queries", "unavailable")))
             check(result, baseline, f"L1 profile with {binary}")
-    for scenario in ("warm", "one-edit", "staged", "multi-edit", "rule-order", "cold"):
+    scenarios = ["warm", "one-edit", "worktree-after-add", "multi-edit", "rule-order", "cold"]
+    if staged:
+        scenarios.append("index")
+    for scenario in scenarios:
+        if scenario == "index":
+            projects = {b: prepare(root / f"index-{i}", count, padding, staged=True)
+                        for i, b in enumerate(binaries)}
+            _, expected = run(binaries[0], projects[binaries[0]], uncached=True)
         samples = {binary: [] for binary in binaries}
         for i in range(runs + int(memory)):
             order = binaries if i % 2 == 0 else reversed(binaries)
             for binary in order:
                 project = projects[binary]
-                if scenario == "cold":
+                if scenario == "index":
+                    worker = project / "topology/worker.json"
+                    tree = prepare_index(binary, project, worker, originals["worker.json"], i)
+                elif scenario == "cold":
                     shutil.rmtree(project / ".siv/cache", ignore_errors=False)
                 elif scenario == "rule-order":
                     reverse_rules(project)
                 elif scenario != "warm":
                     # Change bytes every time while keeping the same verdict.
-                    spaces = {"one-edit": 1, "staged": 3, "multi-edit": 5}[scenario] + i % 2
+                    spaces = {"one-edit": 1, "worktree-after-add": 3, "multi-edit": 5}[scenario] + i % 2
                     for name, original in originals.items():
                         if name == "worker.json" or scenario == "multi-edit":
                             (project / "topology" / name).write_text(original + " " * spaces)
-                    if scenario == "staged":
+                    if scenario == "worktree-after-add":
                         git(project, "add", "-f", "--", "topology/worker.json")
-                sample, result = run(binary, project, memory=i == runs)
+                sample, result = run(binary, project, memory=i == runs, staged=scenario == "index")
+                if scenario == "index":
+                    if result.pop("snapshots")["staged_tree"] != tree or git(project, "write-tree") != tree:
+                        raise RuntimeError("Unexpected index snapshot")
+                    if json.loads(worker.read_text())["timeout_ms"] != 99000:
+                        raise RuntimeError("SIV changed the unstaged timeout")
                 if scenario == "rule-order" and i % 2 == 0:
                     result["verdicts"].reverse()
                     if i == runs + int(memory) - 1:
@@ -206,6 +257,7 @@ if __name__ == "__main__":
     parser.add_argument("--compare", type=Path, help="Optional compatible reference binary")
     parser.add_argument("--memory", action="store_true", help="Sample process tree RSS on Linux")
     parser.add_argument("--l1", action="store_true", help="Also profile an uncached L1 analysis with Z3")
+    parser.add_argument("--staged", action="store_true", help="Also time a full index snapshot using the timeout policy")
     options = parser.parse_args()
     if options.memory and not Path("/proc/self/stat").is_file():
         parser.error("--memory needs Linux /proc")
@@ -218,4 +270,4 @@ if __name__ == "__main__":
         programs.insert(0, options.compare.resolve())
     with tempfile.TemporaryDirectory() as scratch:
         measure(Path(scratch), programs, options.runs, options.files, options.padding,
-                options.memory, options.l1)
+                options.memory, options.l1, options.staged)
