@@ -46,6 +46,9 @@ pub enum PkgError {
     #[error("'{0}' must contain exactly one governance declaration")]
     InvalidGovernanceFile(PathBuf),
 
+    #[error("'{0}': move [solver] to siv/runtime.toml. siv/deps.toml only declares dependencies")]
+    MisplacedSolver(PathBuf),
+
     #[error("missing required project file '{0}' (run `siv init` to scaffold a project)")]
     MissingProjectFile(PathBuf),
 

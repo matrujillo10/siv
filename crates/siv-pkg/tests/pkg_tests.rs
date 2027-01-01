@@ -542,6 +542,27 @@ fn rejects_registry_version_dependencies_with_actionable_error() {
 }
 
 #[test]
+fn solver_settings_in_deps_point_to_runtime_and_unknown_keys_still_fail() {
+    let solver = "[solver]\ndefault_scope = 3\n";
+    let project = v1_surface_project("solver_in_deps", solver, None);
+    let error = load_project(&project).unwrap_err().to_string();
+    for needle in ["deps.toml", "[solver]", "siv/runtime.toml"] {
+        assert!(error.contains(needle), "{error}");
+    }
+
+    std::fs::write(project.join("siv/deps.toml"), "").unwrap();
+    std::fs::write(project.join("siv/runtime.toml"), solver).unwrap();
+    assert_eq!(
+        load_project(&project).unwrap().runtime.solver.default_scope,
+        3
+    );
+
+    std::fs::write(project.join("siv/deps.toml"), "[solvre]\n").unwrap();
+    assert!(matches!(load_project(&project), Err(PkgError::Toml { .. })));
+    let _ = std::fs::remove_dir_all(project);
+}
+
+#[test]
 fn rejects_templates_table_in_deps_with_actionable_error() {
     let tmp = v1_surface_project(
         "templates",
@@ -783,6 +804,11 @@ fn write_extractor_pkg(dir: &std::path::Path, name: &str) {
         ),
     )
     .unwrap();
+    std::fs::write(
+        dir.join("schema.siv"),
+        "metamodel Demo { entity Item { name: String } }\n",
+    )
+    .unwrap();
     std::fs::write(dir.join("extract.py"), "pass\n").unwrap();
 }
 
@@ -864,10 +890,87 @@ fn external_extractors_require_trusted_but_in_repo_ones_do_not() {
     p.check_extractor_trust()
         .expect("trusted external extractors are allowed");
 
-    // Declared but not configured (never runs) is not an error.
+    // Authorization only considers active entries. The runner separately requires
+    // a runtime entry for each explicitly declared standalone extractor.
     origins("").check_extractor_trust().unwrap();
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[cfg(unix)]
+#[test]
+fn discovered_extractors_use_physical_locations_and_inherit_external_origins() {
+    use std::{fs, os::unix::fs::symlink};
+    let tmp = std::env::temp_dir().join(format!("siv_discovered_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let root = tmp.join("project");
+    let local = root.join("siv/extractors");
+    fs::create_dir_all(&local).unwrap();
+    fs::write(root.join("siv/binder.siv"), "binder p {}").unwrap();
+    fs::write(
+        root.join("siv/deps.toml"),
+        "[rulesets]\ninside = { path = '../pkg' }\noutside = { path = '../../shared' }\n",
+    )
+    .unwrap();
+
+    let internal = root.join("vendor/local");
+    let external = tmp.join("external");
+    let cached = root.join(".siv/git-cache/tool");
+    write_extractor_pkg(&internal, "local");
+    write_extractor_pkg(&external, "remote");
+    write_extractor_pkg(&cached, "cached");
+    symlink(&internal, local.join("local")).unwrap();
+    symlink(&cached, local.join("cached")).unwrap();
+
+    let manifest = local.join("manifest");
+    fs::create_dir_all(&manifest).unwrap();
+    fs::copy(external.join("schema.siv"), manifest.join("schema.siv")).unwrap();
+    symlink(
+        external.join("siv.extractor.toml"),
+        manifest.join("siv.extractor.toml"),
+    )
+    .unwrap();
+
+    // An external bundle stays external even if a member links back into the project.
+    for (pkg, target) in [
+        (root.join("pkg"), &external),
+        (tmp.join("shared"), &internal),
+    ] {
+        fs::create_dir_all(pkg.join("extractors")).unwrap();
+        fs::write(
+            pkg.join("siv.ruleset.toml"),
+            "[package]\nname='rs'\nversion='1.0.0'\n[ruleset]\nrules=[]\n",
+        )
+        .unwrap();
+        symlink(target, pkg.join("extractors/toy")).unwrap();
+    }
+
+    let inactive = load_project(&root).unwrap();
+    inactive.check_extractor_trust().unwrap();
+    assert!(!inactive.extractors["local"].origin.is_external());
+    for alias in ["inside", "outside"] {
+        assert!(
+            inactive.rulesets[alias].bundled_extractors["toy"]
+                .origin
+                .is_external()
+        );
+    }
+    for name in ["inside/toy", "outside/toy", "cached", "manifest"] {
+        let config = format!("[extractors.\"{name}\"]\ntargets = ['src']\n");
+        let path = root.join("siv/runtime.toml");
+        fs::write(&path, &config).unwrap();
+        let p = load_project(&root).unwrap();
+        assert!(p.extractors[name].origin.is_external(), "{name}");
+        assert!(
+            matches!(p.check_extractor_trust(), Err(PkgError::UntrustedExtractor { name: key, .. }) if key == name)
+        );
+        fs::write(&path, format!("{config}trusted = true\n")).unwrap();
+        load_project(&root)
+            .unwrap()
+            .check_extractor_trust()
+            .unwrap();
+    }
+    let _ = fs::remove_dir_all(tmp);
 }
 
 #[test]

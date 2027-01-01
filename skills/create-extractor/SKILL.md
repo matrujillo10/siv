@@ -283,11 +283,12 @@ siv test-l2 <path/to/extractor-dir>
 ## Step 7: Wire Into a Project (Opt-In)
 
 1. Declare the extractor in `siv/deps.toml` (only needed for standalone extractors or `subdir` imports; omit for bundled or `siv/extractors/` local extractors).
-2. Activate it explicitly in `siv/runtime.toml`:
+2. Activate it in `siv/runtime.toml`. Each standalone dependency requires a runtime table under the same alias. Local and bundled extractors stay inactive until configured.
    ```toml
    [extractors."<name-or-ruleset/stack>"]
    targets = ["src"]
-   # Only for approved Git or out-of-repo extractors, including bundled ones:
+   # Review external code first. Git packages, links outside the project,
+   # packages in .siv/git-cache and bundles from external rulesets require consent.
    # trusted = true
 
    [extractors."<name-or-ruleset/stack>".options]   # optional, extractor-specific
