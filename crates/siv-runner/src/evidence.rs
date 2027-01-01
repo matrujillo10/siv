@@ -90,14 +90,14 @@ pub fn evaluate_project(
 /// bindings and rules. No ordinary facts, waivers or persistent stores participate.
 pub fn evaluate_fixture(
     project: &LoadedProject,
-    files: &BTreeMap<String, String>,
+    files: &BTreeMap<String, Vec<u8>>,
 ) -> std::result::Result<GuaranteeReport, RunProjectError> {
     use std::io::Write;
     let scratch =
         ScratchDirectory::new(&std::env::temp_dir()).map_err(RunProjectError::loading_error)?;
     let system = scratch.0.join("source");
     fs::create_dir(&system).map_err(RunProjectError::loading_error)?;
-    for (key, text) in files {
+    for (key, bytes) in files {
         // Keep fixture names portable. No symlinks or pre-existing files can be
         // supplied by the fixture. Reject path aliases before invoking any code.
         if key.contains(['\\', ':'])
@@ -116,7 +116,7 @@ pub fn evaluate_fixture(
                 .create_new(true)
                 .write(true)
                 .open(&path)?
-                .write_all(text.as_bytes())
+                .write_all(bytes)
         };
         write().map_err(|err| {
             RunProjectError::loading_error(format!("cannot write fixture file {key:?}: {err}"))

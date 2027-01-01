@@ -10,8 +10,38 @@ use std::path::Path;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Case {
-    files: BTreeMap<String, String>,
+    files: BTreeMap<String, Source>,
     expect: BTreeMap<String, Expect>,
+}
+
+/// Keep source names separate from stored names. A fixture can use a .bin
+/// suffix so production extractors don't pick up test inputs by accident.
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Source {
+    Text(String),
+    File { from: String },
+}
+
+impl Source {
+    fn bytes(&self, dir: &Path) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Text(text) => Ok(text.as_bytes().to_vec()),
+            Self::File { from } => {
+                if from.contains(['/', '\\', ':']) || matches!(from.as_str(), "" | "." | "..") {
+                    return Err(format!(
+                        "expected a sibling fixture file name, got {from:?}"
+                    ));
+                }
+                let path = dir.join(from);
+                let metadata = fs::symlink_metadata(&path).map_err(|e| format!("{from}: {e}"))?;
+                if !metadata.is_file() {
+                    return Err(format!("expected a regular fixture file at {from:?}"));
+                }
+                fs::read(&path).map_err(|e| format!("{from}: {e}"))
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -117,6 +147,15 @@ fn read_case(path: &Path) -> Result<Case, String> {
 
 fn evaluate(root: &Path) -> Result<Vec<CaseResult>, String> {
     let dir = root.join("siv/integration");
+    if !fs::symlink_metadata(&dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .is_dir()
+    {
+        return Err(format!(
+            "expected an integration directory at {}",
+            dir.display()
+        ));
+    }
     let mut paths = Vec::new();
     for item in fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
         let entry = item.map_err(|e| e.to_string())?;
@@ -143,11 +182,18 @@ fn evaluate(root: &Path) -> Result<Vec<CaseResult>, String> {
             exit_code: ExitCode::Pass,
             diagnostics: Vec::new(),
         };
-        match read_case(&path) {
-            Ok(case) => match siv_runner::evaluate_fixture(&project, &case.files) {
-                Ok(report) => result.compare(&case, &report),
-                Err(err) => result.error(err.message),
-            },
+        let run_case = || {
+            let case = read_case(&path)?;
+            let inputs = case
+                .files
+                .iter()
+                .map(|(key, src)| Ok((key.clone(), src.bytes(&dir)?)))
+                .collect::<Result<_, String>>()?;
+            let report = siv_runner::evaluate_fixture(&project, &inputs).map_err(|e| e.message)?;
+            Ok((case, report))
+        };
+        match run_case() {
+            Ok((case, report)) => result.compare(&case, &report),
             Err(err) => result.error(err),
         }
         results.push(result);

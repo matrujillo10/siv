@@ -226,6 +226,8 @@ Replay affected packages and extractors, widening when impact is uncertain. Prot
 
 Under behavioral or strict protection, changes to or deletion of existing fixtures, including expected facts, require review. A changed extractor with no original fixtures also needs review. Newly supplied fixtures cannot substitute for missing protected evidence. New fixtures are allowed. Keep the fixture verdict against `expected.facts.jsonl` separate from the cross-revision comparison. Derive fingerprints for review and retain only the relevant differences in the report. Ignore standalone line and source_file hints when ownership is unchanged. An ID or owning scope change remains significant.
 
+**Consumer integration cases.** `siv test --integration` deliberately omits project waivers, baselines and manual facts so an exemption cannot hide a broken binding. These are project assertions, separate from protected package L2 evidence. Neither behavioral nor strict governance replays the consumer suite. Run the command in CI and review changes to `siv/integration/` as project tests. Deleting a consumer case alone does not require a governance authorization.
+
 In `siv test` and `siv certify`, for both `per_target` and `per_file` extractors, select the fixture with the most input files and check identity across clean roots, reversed file creation order and cached/uncached executions with fixed dependencies and options. IDs, types and relation endpoints must agree.
 
 ### 6. Exceptions and accepted debt

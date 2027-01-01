@@ -94,8 +94,17 @@ Each `siv/integration/*.toml` describes a separate source tree. For example,
 the [inline query fixture](../../examples/python-layers/siv/integration/inline-query.toml)
 makes the same call in two places and expects only the service call to violate the rule.
 
-- `[files]` maps project-relative paths to UTF-8 source text. Use forward slashes.
-  Include inputs for all required targets. Each case must select at least one file.
+- `[files]` maps project-relative paths to inline UTF-8 text or the bytes of a
+  sibling fixture file. For example, `"app/index.scip" = { from = "shop.bin" }`
+  reads `siv/integration/shop.bin`. Use forward slashes in destination paths.
+  The `from` name must be a single regular file beside the TOML document.
+  Directories and symlinks are rejected. Pick a suffix excluded by your real
+  extraction patterns to keep test data out of production facts.
+- Include inputs for all required targets. Adding a target requires updating
+  cases that omit it. The same binary fixture can serve multiple cases.
+  This catches mistakes in the complete configuration, including a missing
+  second target when the first one still selects files. Every case needs
+  at least one selected file. Use `siv test PACKAGE` for isolated unit tests.
 - `[expect]` maps fully qualified rule names to `"pass"`, `"fail"` or
   `{ fail = [["source-id", "destination-id"]] }`. The last form checks the exact
   set of violating tuples. ID order follows the rule's `for` variables. A global
