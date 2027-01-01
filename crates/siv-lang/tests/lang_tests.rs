@@ -1151,6 +1151,7 @@ fn prohibition_is_explicit_and_uses_a_selection_instead_of_an_assertion() {
     typecheck_files(&[file]).unwrap();
     for (decl, body, message) in [
         ("rule", "for a: Call forbid true", "prohibition rule"),
+        ("prohibitions rule", "for a: Call", "'prohibition'"),
         ("prohibition rule", "", "requires a 'for'"),
         (
             "prohibition rule",

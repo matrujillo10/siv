@@ -161,7 +161,7 @@ impl Parser {
             Ok(Declaration::Governance(self.parse_governance()?))
         } else {
             Err(self.error_here(
-                "expected top-level declaration ('metamodel', 'predicate', 'rule', 'opaque', 'ruleset', 'binder', 'exceptions', 'scenario', or 'governance')".to_string(),
+                "expected top-level declaration ('metamodel', 'predicate', 'rule', 'prohibition', 'opaque', 'ruleset', 'binder', 'exceptions', 'scenario', or 'governance')".to_string(),
             ))
         }
     }
