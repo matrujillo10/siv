@@ -32,7 +32,7 @@ use siv_store::{
     ExtractorPreflight, ExtractorSchema, FactStore, execute_prepared_extractor,
     prepare_cli_extractor_for_verifier,
 };
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -365,6 +365,8 @@ pub(crate) fn run_loaded_project(
     )
     .map_err(|err| RunProjectError::at("model_merge", err))?;
 
+    attribution::check_supply(project, &merged)
+        .map_err(|err| RunProjectError::at("model_merge", err))?;
     timings.stage("model_merge");
     timings.binding.start(timings.detailed);
     let proj = project_binder(
@@ -591,17 +593,12 @@ pub(crate) fn run_loaded_project(
     // Extractors that ran, their declared blind spots, and which rules they can affect.
     let facts = attribution::extractor_facts(&store)
         .map_err(|err| RunProjectError::at("reporting", err))?;
-    let mut declared: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut extractor_reports = Vec::new();
     for (ext_name, ext_pkg) in &project.extractors {
         if !project.runtime.extractors.contains_key(ext_name) {
             continue;
         }
         let package = ext_pkg.manifest.package.name.clone();
-        declared.insert(
-            package.clone(),
-            ext_pkg.schema.metamodels.keys().cloned().collect(),
-        );
         extractor_reports.push(ExtractorReport {
             targets: selections
                 .remove(ext_name.as_str())
@@ -614,12 +611,7 @@ pub(crate) fn run_loaded_project(
             blind_spots: ext_pkg.manifest.extractor.blind_spots.clone(),
         });
     }
-    let fed = attribution::fed_metamodels(
-        &facts,
-        &declared,
-        &project.type_env,
-        &project.resolved_binder,
-    );
+    let fed = attribution::fed_metamodels(project, &merged);
     let rule_metamodels: BTreeMap<&str, &[String]> = merged
         .rules
         .iter()

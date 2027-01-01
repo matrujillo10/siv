@@ -595,6 +595,9 @@ fn load_merged_model(
         )
         .map_err(|e| (ExitCode::Error, e.to_string()))?;
 
+        siv_runner::attribution::check_supply(&project, &merged)
+            .map_err(|err| (ExitCode::Error, err))?;
+
         let cfg = SolverConfig {
             binary: project.runtime.solver.binary,
             scope: project.runtime.solver.default_scope,
