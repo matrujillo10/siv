@@ -255,6 +255,8 @@ For ordinary rules in a project with a temporal extractor, `siv baseline freeze 
 
 A pre-commit hook can use `siv run --staged` even for ordinary projects. This reads the entire staged project, including rules, exceptions, baselines and runtime settings. Stage all local dependencies. The index and the reference use Git's stored bytes. Working-tree comparisons preserve local bytes and apply Git's built-in text and ident checkout conversions to the base. For a selected input with a custom filter or `working-tree-encoding`, use a staged comparison. SIV never launches a checkout filter to build the base.
 
+Staged verification reads local L2 certificates from the original project’s `.siv/cache/l2/`. It computes each key from the indexed package, backend, scenarios and settings. An unstaged edit cannot change this key. If no certificate matches, the backend reports `uncertified`.
+
 The JSON report includes `snapshots.base_commit` for paired runs, `snapshots.staged_tree` for index runs, and `snapshots.previous_targets` with previous file counts per temporal producer. Current counts are in `extractors`.
 
 - Staged runs use a fresh store and reject manual ingestion configuration and `--invalidate-cache`. Local temporal runs use disposable extraction stores and retain local manual inputs for ordinary domains.
