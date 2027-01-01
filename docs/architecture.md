@@ -170,7 +170,7 @@ Legend: **`[x]` Built** · **`[~]` Partial** · **`[ ]` Pending**
 - [x] Hardened Python SDK (synthetic `ast-grep`/SARIF fixtures, `options`, file-list payload) & Clean Reference Examples
 - [x] `siv-stdlib` Rust Companion Extractors (`Code` SCIP for Python/TS/Go, `Data` SQL via `sqlparser`, `Infra` k8s YAML) + starter rulesets (`stdlib/rulesets/{data,infra,code}` with presets and examples, all L2-certified in CI) + `siv doctor` stdlib recommendations
 - [x] Monotonic Baselines (`siv baseline freeze|prune|check --against`, stable fingerprints, `BASELINED` verdicts, stale-entry reporting)
-- [x] `--format sarif` CLI output & Full Guarantee Report (`entities_evaluated`, real L2 tiers, L1 status (`siv run --l1`, explicit `not_run` otherwise), opaque rules, extractor and Back-end blind spots)
+- [x] `--format sarif` CLI output & Full Guarantee Report (`entities_evaluated`, real L2 tiers, mandatory L1 consistency on `siv run`, opaque rules, extractor and Back-end blind spots)
 - [ ] Meta-Rules & Governance (relaxation checks for gates, baselines, exceptions and binder exclusions; stale exceptions; approval requirements)
 
 ### `v2` — Dynamic Verification, Semantic Diff & Third-Party Ecosystem

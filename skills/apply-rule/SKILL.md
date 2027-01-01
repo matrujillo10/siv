@@ -97,8 +97,10 @@ After extractor changes, compare cached and
 `--no-cache` results, including a helper-only edit.
 
 Report `blind_spots` and the original verdict separately from your conclusion.
-`L1 consistency: NOT RUN` means this run skipped L1. Cite the separate
-`verify --strict` result or use `run --l1` with Z3. Report
+Check the L1 status and scope. This source build requires Z3 for `siv run`.
+A hit in `--profile` reuses only a successful consistency check. Application
+facts and deviations are evaluated on each run. Use `verify --strict` for a
+separate redundancy sweep. Report
 confirmed violations, false positives, unresolved paths and skipped checks.
 For a misleading verdict, show the team the smallest change to the facts,
 binding or invariant that separates the two cases. A missing fact cannot

@@ -81,6 +81,26 @@ fn modify(
             return err.exit_code;
         }
     };
+    use siv_ir::verdict::L1State;
+    if report.l1.status != L1State::Pass {
+        let code = if report.l1.status == L1State::Fail && report.exit_code != ExitCode::Error {
+            ExitCode::Fail
+        } else {
+            ExitCode::Error
+        };
+        let cause = report
+            .l1
+            .reason
+            .as_deref()
+            .or_else(|| report.l1.findings.first().map(|f| f.message.as_str()))
+            .unwrap_or("no conclusive consistency result");
+        emit_cli_error(
+            format,
+            code,
+            &format!("baseline unchanged, L1 {}: {cause}", report.l1.status),
+        );
+        return code;
+    }
     let plan = match plan_baseline(command, rule, &report, &state) {
         Ok(p) => p,
         Err(err) => {

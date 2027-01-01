@@ -406,7 +406,7 @@ pub struct ExtractorReport {
     pub blind_spots: Vec<String>,
 }
 
-/// Outcome of the optional L1 consistency analysis of the project (ADR-008) inside `siv run --l1`.
+/// Outcome of project L1 consistency analysis (ADR-008).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum L1State {
@@ -450,8 +450,7 @@ pub struct L1Finding {
     pub unsat_core: Vec<String>,
 }
 
-/// L1 status of a Guarantee Report. Only `siv run --l1` computes it; otherwise the status is
-/// `not_run` and `reason` says so, so a report never implies a consistency check that did not happen.
+/// Ordinary runs require consistency. Older reports and comparisons can lack L1 evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct L1Report {
     pub status: L1State,
@@ -471,9 +470,7 @@ impl L1Report {
     pub fn not_run() -> Self {
         Self {
             status: L1State::NotRun,
-            reason: Some(
-                "not computed by `siv run`; pass --l1 to run it here, or run `siv verify`".into(),
-            ),
+            reason: Some("L1 consistency was not evaluated for this report".into()),
             scope: None,
             rules_checked: None,
             findings: Vec::new(),
@@ -555,7 +552,7 @@ pub struct GuaranteeReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub undetermined_exception_rules: Vec<String>,
     pub opaque_rules: Vec<String>,
-    /// L1 consistency status (`not_run` unless `siv run --l1`, ADR-010 amendment 7).
+    /// L1 consistency status (ADR-010 amendment 7).
     #[serde(default = "L1Report::not_run")]
     pub l1: L1Report,
     /// Extractors that ran, with their declared blind spots (ADR-010 amendment 7).
@@ -625,7 +622,12 @@ mod tests {
         assert!(r.extractors.is_empty());
         let json = serde_json::to_value(&r).unwrap();
         assert_eq!(json["l1"]["status"], "not_run");
-        assert!(json["l1"]["reason"].as_str().unwrap().contains("--l1"));
+        assert!(
+            json["l1"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("not evaluated")
+        );
     }
 
     #[test]

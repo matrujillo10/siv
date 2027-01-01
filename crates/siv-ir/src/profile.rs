@@ -9,7 +9,10 @@ pub struct RunProfile {
     /// Non-overlapping parts of the binding stage, in milliseconds.
     #[serde(default)]
     pub binding_ms: BTreeMap<String, f64>,
-    /// Incremental L1 probes in execution order, only when L1 was requested.
+    /// A local hit reuses a completed consistency proof and runs no solver queries.
+    #[serde(default)]
+    pub l1_cache_hit: bool,
+    /// Incremental L1 probes in execution order, omitted on a cache hit.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub solver_queries: Vec<SolverQueryProfile>,
     pub extractors: Vec<ExtractorProfile>,

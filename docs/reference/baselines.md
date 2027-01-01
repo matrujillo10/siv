@@ -27,6 +27,8 @@ See [exception usage](cli.md#exception-usage) for per-declaration counts and ove
 | `siv baseline migrate` | Update the baseline format without evaluating rules. |
 | `siv baseline check --against <git-ref>` | Compare the current baseline with a Git revision and detect additions. |
 
+Both `freeze` and `prune` require successful L1 consistency. A violation of a consistent rule can be recorded. A solver error or a contradiction leaves every file untouched. Neither `migrate` nor `check` evaluates the rules.
+
 Use `--rule <name>` with freeze, prune or migrate to limit the operation to one rule. Run `siv run` after pruning. By default a stale entry blocks the run. The flag `--allow-stale` changes that behavior for the current run.
 
 ## 5. Recovering from a missing evaluation

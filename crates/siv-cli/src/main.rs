@@ -120,11 +120,11 @@ enum Command {
         #[arg(long)]
         r#static: bool,
         #[command(flatten)]
-        evaluation: govern::EvaluateArgs,
+        evaluation: govern::RunArgs,
         /// Evaluate governance and block on outstanding approvals as well as validation failures.
         #[arg(long)]
         govern: bool,
-        /// Clear the automatic extraction cache after preflight. Repopulate unless --no-cache is also set.
+        /// Clear automatic extraction and L1 caches after preflight. Repopulate unless --no-cache is also set.
         #[arg(long, conflicts_with = "govern")]
         invalidate_cache: bool,
         /// Do not fail a rule because its baseline has stale entries (ADR-013)
@@ -181,7 +181,7 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum CacheCommand {
-    /// Remove cached facts from .siv/cache/facts.db (all extractors, or one via --extractor)
+    /// Clear cached facts and L1 consistency, or clear one extractor via --extractor
     Clear {
         #[arg(long)]
         extractor: Option<String>,
@@ -281,7 +281,6 @@ fn dispatch(cli: Cli) -> ExitCode {
                     project_root: cli.project,
                     no_cache: evaluation.no_cache,
                     invalidate_cache,
-                    l1: evaluation.l1,
                     allow_stale,
                 },
                 cli.format,

@@ -984,7 +984,7 @@ fn historical_upgrade_recovers_verdicts_and_coverage_and_guards_manual_collision
 /// It asserts the 100 ms target on the best-of-N warm time of the configured golden set.
 /// The default timeout rule is declarative only. To include WASM, build and activate the
 /// optional checker before benchmarking and record the mode when comparing results.
-/// The Fact Store cache skips warm extractors. Z3 is not involved.
+/// Warm runs reuse extracted facts and successful consistency checks.
 #[test]
 #[ignore = "wall-clock benchmark: run with --release -- --ignored (see doc comment)"]
 fn warm_run_benchmark() {

@@ -167,7 +167,7 @@ pub struct CertificationInputs {
 }
 
 #[derive(Serialize)]
-struct FormalRuleSemantics<'a> {
+pub(crate) struct FormalRuleSemantics<'a> {
     // An ordinary rule may lower to the same formula, but it requires
     // different certification evidence. Preserve existing ordinary digests.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -176,6 +176,18 @@ struct FormalRuleSemantics<'a> {
     for_vars: &'a [(String, String)],
     formula: &'a siv_ir::ir::CoreFormula,
     when_guard: &'a Option<siv_ir::ir::CoreFormula>,
+}
+
+impl<'a> From<&'a MergedRule> for FormalRuleSemantics<'a> {
+    fn from(rule: &'a MergedRule) -> Self {
+        Self {
+            is_prohibition: rule.is_prohibition,
+            metamodels: &rule.metamodels,
+            for_vars: &rule.for_vars,
+            formula: &rule.formula,
+            when_guard: &rule.when_guard,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -211,13 +223,7 @@ impl CertificationInputs {
         let (rule_kind, rule_digest, params) = match subject {
             RuleSubject::Formal(r) => (
                 RuleKind::Formal,
-                sha256_hex(&serde_json::to_vec(&FormalRuleSemantics {
-                    is_prohibition: r.is_prohibition,
-                    metamodels: &r.metamodels,
-                    for_vars: &r.for_vars,
-                    formula: &r.formula,
-                    when_guard: &r.when_guard,
-                })?),
+                sha256_hex(&serde_json::to_vec(&FormalRuleSemantics::from(r))?),
                 r.params.clone(),
             ),
             RuleSubject::Opaque { metamodels, .. } => (

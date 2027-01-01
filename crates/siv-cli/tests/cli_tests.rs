@@ -4246,3 +4246,157 @@ fn closed_stdout_preserves_the_run_exit_code() {
         }
     }
 }
+
+#[test]
+fn l1_reuses_only_complete_logical_consistency_and_honors_cache_controls() {
+    let fx = BaselineFx::new("l1_cache", "use base.min(floor: 10)");
+    let verify = |flags: &[&str], code: i32, hit: bool| {
+        let mut args = vec!["--profile"];
+        args.extend_from_slice(flags);
+        let (actual, report, _) = fx.run(&args);
+        assert_eq!(actual, Some(code), "{report}");
+        assert_eq!(report["l1"]["status"], "pass", "{report}");
+        assert_eq!(report["profile"]["l1_cache_hit"], hit, "{report}");
+        assert_eq!(
+            report["profile"].get("solver_queries").is_none(),
+            hit,
+            "{report}"
+        );
+    };
+    fx.ingest(&[("a", 12, 0, "a.sql", 1)]);
+    verify(&["--no-cache"], 0, false);
+    verify(&[], 0, false);
+    verify(&[], 0, true);
+    verify(&["--no-cache"], 0, false);
+    verify(&[], 0, true);
+    verify(&["--invalidate-cache"], 0, false);
+    verify(&[], 0, true);
+    verify(&["--invalidate-cache", "--no-cache"], 0, false);
+    verify(&[], 0, false);
+
+    // A proof never excuses a violation. Re-evaluate data and project tolerances on each hit.
+    fx.ingest(&[("a", 8, 0, "a.sql", 2)]);
+    verify(&[], 1, true);
+    assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
+    verify(&[], 0, true);
+    let exception = fx.proj.join("siv/exceptions.siv");
+    std::fs::write(
+        &exception,
+        r#"exceptions consumer {
+        except legacy on base.min for items when v == 8 because "Imported record"
+    }"#,
+    )
+    .unwrap();
+    verify(&[], 0, true);
+    assert_eq!(fx.run(&[]).1["exempted_violations"], 1);
+    std::fs::remove_file(exception).unwrap();
+    std::fs::remove_file(fx.baseline_path("base.min")).unwrap();
+
+    let runtime = fx.proj.join("siv/runtime.toml");
+    std::fs::write(&runtime, "[solver]\ndefault_scope = 3\n").unwrap();
+    verify(&[], 1, false);
+    std::fs::write(&runtime, "[solver]\ndefault_scope = 3\ntimeout_ms = 5000\n").unwrap();
+    verify(&[], 1, false);
+    std::fs::write(
+        fx.proj.join("siv/ruleset.siv"),
+        "ruleset consumer { use base.min(floor: 8) }",
+    )
+    .unwrap();
+    verify(&[], 0, false);
+    let policy = fx.tmp.join("pkg/rules/min.siv");
+    let text = std::fs::read_to_string(&policy).unwrap();
+    std::fs::write(&policy, text.replace(">= floor", "> floor")).unwrap();
+    verify(&[], 1, false);
+    std::fs::write(
+        fx.tmp.join("pkg/metamodel.siv"),
+        "metamodel M { entity Item { v: Int g: Int extra?: Bool } subset Legacy of Item }",
+    )
+    .unwrap();
+    verify(&[], 1, false);
+    std::fs::write(
+        fx.proj.join("siv/binder.siv"),
+        "binder consumer { bind items: raw.Item as M.Legacy }",
+    )
+    .unwrap();
+    verify(&[], 1, false);
+    verify(&[], 1, true);
+    siv_store::FactStore::open_project(&fx.proj)
+        .unwrap()
+        .connection()
+        .execute("UPDATE main.l1_consistency SET digest = 'corrupt'", [])
+        .unwrap();
+    verify(&[], 1, false);
+    verify(&[], 1, true);
+    assert_eq!(fx.cmd(&["cache", "clear"]).0, Some(0));
+    verify(&[], 1, false);
+    assert_eq!(fx.cmd(&["run", "--l1"]).0, Some(2));
+}
+
+#[test]
+fn contradictory_policies_do_not_authorize_freezing_or_pruning() {
+    let fx = BaselineFx::new("l1_refuse", "use base.min(floor: 10)");
+    fx.ingest(&[("a", 8, 0, "a.sql", 1)]);
+    assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
+    let original = fx.baseline("base.min");
+    let rule = fx.tmp.join("pkg/rules/min.siv");
+    let src = std::fs::read_to_string(&rule).unwrap();
+    std::fs::write(
+        &rule,
+        src.replace("i.v >= floor", "i.v >= floor and i.v < floor"),
+    )
+    .unwrap();
+    for action in ["freeze", "prune"] {
+        let (code, _, err) = fx.cmd(&["baseline", action]);
+        assert_eq!(code, Some(1), "{err}");
+        assert!(err.contains("baseline unchanged, L1 FAIL"), "{err}");
+        assert_eq!(fx.baseline("base.min"), original);
+    }
+    std::fs::write(
+        fx.proj.join("siv/runtime.toml"),
+        "[solver]\nbinary='/no/such/z3'",
+    )
+    .unwrap();
+    assert_eq!(fx.cmd(&["baseline", "prune"]).0, Some(3));
+    assert_eq!(fx.baseline("base.min"), original);
+}
+
+#[cfg(unix)]
+#[test]
+fn l1_checks_solver_bytes_and_never_caches_unknown_or_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = BaselineFx::new("l1_solver_identity", "use base.min(floor: 10)");
+    let solver = fx.tmp.join("solver");
+    let calls = fx.tmp.join("calls");
+    let set = |body: &str| {
+        std::fs::write(
+            &solver,
+            format!("#!/bin/sh\necho run >> '{}'\n{body}\n", calls.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    std::fs::write(
+        fx.proj.join("siv/runtime.toml"),
+        format!("[solver]\nbinary='{}'\n", solver.display()),
+    )
+    .unwrap();
+    set("exec z3 \"$@\"");
+    for _ in 0..2 {
+        assert_eq!(fx.run(&[]).0, Some(0));
+    }
+    assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1);
+    set(r#"while IFS= read -r line; do
+        if [ "$line" = "(check-sat)" ]; then echo unknown; fi
+    done"#);
+    for _ in 0..2 {
+        let (code, report, _) = fx.run(&[]);
+        assert_eq!(code, Some(3), "{report}");
+        assert_eq!(
+            report["l1"]["findings"][0]["kind"], "inconclusive",
+            "{report}"
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 3);
+    std::fs::remove_file(solver).unwrap();
+    assert_eq!(fx.run(&[]).0, Some(3));
+}

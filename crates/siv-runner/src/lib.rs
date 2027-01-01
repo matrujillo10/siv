@@ -7,6 +7,7 @@ pub mod declarative;
 pub mod error;
 pub mod evidence;
 pub mod formal;
+mod l1_cache;
 mod profile;
 pub mod projector;
 pub mod run;

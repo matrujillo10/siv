@@ -17,7 +17,7 @@ use std::{
 };
 
 #[derive(Debug, Args, Default)]
-pub struct EvaluateArgs {
+pub struct RunArgs {
     /// Protected Git revision. Defaults to the merge base with the default branch.
     #[arg(long)]
     against: Option<String>,
@@ -30,9 +30,15 @@ pub struct EvaluateArgs {
     /// Use an independent executable search path for the proposed verifier.
     #[arg(long)]
     proposed_path: Option<OsString>,
-    /// Skip automatic extraction cache reads and writes. Governance always uses independent stores.
+    /// Skip automatic extraction and L1 cache reads and writes. Governance always uses independent stores.
     #[arg(long)]
     pub no_cache: bool,
+}
+
+#[derive(Debug, Args, Default)]
+struct EvaluateArgs {
+    #[command(flatten)]
+    run: RunArgs,
     /// Include the project's L1 consistency analysis (Z3) in the application verdict.
     #[arg(long)]
     pub l1: bool,
@@ -169,7 +175,8 @@ pub fn cmd(project: &Path, fmt: CliFormat, args: Govern) -> Result<ExitCode> {
         }
     }
 }
-pub fn combined(project: &Path, fmt: CliFormat, args: EvaluateArgs, allow_stale: bool) -> ExitCode {
+pub fn combined(project: &Path, fmt: CliFormat, run: RunArgs, allow_stale: bool) -> ExitCode {
+    let args = EvaluateArgs { run, l1: true };
     match local(project, fmt, args, Invocation::Run { allow_stale }) {
         Err(error) if matches!(fmt, CliFormat::Json) => {
             let message = format!("{error:#}");
@@ -205,10 +212,10 @@ fn local(
     );
     let result = evaluate(&Options {
         project: project.into(),
-        against: args.against,
+        against: args.run.against,
         pull_request: pr_event()?,
-        reference_path: args.reference_path,
-        proposed_path: args.proposed_path,
+        reference_path: args.run.reference_path,
+        proposed_path: args.run.proposed_path,
         validation_options: ValidationOptions {
             l1: args.l1,
             allow_stale: matches!(invocation, Invocation::Run { allow_stale: true }),
@@ -232,7 +239,7 @@ fn local(
         ("PASSED", ExitCode::Pass)
     };
     data["status"] = json!(status);
-    save(args.report.as_deref(), &data)?;
+    save(args.run.report.as_deref(), &data)?;
     let mut exit = ExitCode::Pass;
     let mut validation = result.report.validation_exit_code;
     if matches!(invocation, Invocation::Run { .. }) {
@@ -373,7 +380,7 @@ fn render(fmt: CliFormat, data: &Value, phase: &str, status: &str, validation: O
     }
 }
 
-impl EvaluateArgs {
+impl RunArgs {
     pub fn governance_only(&self) -> bool {
         self.against.is_some()
             || self.report.is_some()

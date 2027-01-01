@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
-/// Inputs of [`run_project`] (`siv --project <root> run [--no-cache] [--invalidate-cache] [--l1]`).
+/// Inputs of [`run_project`] (`siv --project <root> run [--no-cache] [--invalidate-cache]`).
 #[derive(Debug, Clone)]
 pub struct RunOptions {
     /// Consumer project root (the directory containing `siv/deps.toml`).
@@ -49,9 +49,6 @@ pub struct RunOptions {
     /// Do not fail a rule because its baseline has stale entries (ADR-013). The entries are
     /// still listed in the report.
     pub allow_stale: bool,
-    /// Also run the L1 consistency analysis of the project (Z3, ADR-008) and report its status.
-    /// When `false` the report's L1 status is an explicit `not_run`.
-    pub l1: bool,
 }
 
 impl RunOptions {
@@ -61,7 +58,6 @@ impl RunOptions {
             no_cache: false,
             invalidate_cache: false,
             allow_stale: false,
-            l1: false,
         }
     }
 }
@@ -153,7 +149,7 @@ fn run_project_inner(
 
     let mut evaluation = EvaluationOptions::new(project_root, project_root);
     evaluation.allow_stale = opts.allow_stale;
-    evaluation.l1 = opts.l1;
+    evaluation.l1 = true;
     let (mut report, baseline, _, _) = run_loaded_project(
         &project,
         &evaluation,
@@ -691,7 +687,8 @@ pub(crate) fn run_loaded_project(
         let l1 = run_l1(
             &merged,
             &project.runtime.solver,
-            timings.detailed.then_some(&mut timings.solver_queries),
+            timings,
+            (!no_cache && !comparable).then_some(&store),
             opts,
             subprocess_tmp.as_deref(),
         );
@@ -723,7 +720,8 @@ pub(crate) fn run_loaded_project(
 fn run_l1(
     merged: &MergedModel,
     solver: &siv_ir::manifest::SolverRuntimeConfig,
-    queries: Option<&mut Vec<siv_ir::profile::SolverQueryProfile>>,
+    timings: &mut Timings,
+    cache: Option<&FactStore>,
     opts: &EvaluationOptions,
     scratch: Option<&Path>,
 ) -> L1Report {
@@ -751,8 +749,24 @@ fn run_l1(
         scope: solver.default_scope,
         timeout_ms: solver.timeout_ms,
     };
+    let entry = cache.and_then(|store| crate::l1_cache::Entry::prepare(store, merged, &cfg));
+    if entry.as_ref().is_some_and(|e| e.matches()) {
+        timings.l1_cache_hit = true;
+        return L1Report {
+            status: L1State::Pass,
+            scope: Some(cfg.scope),
+            rules_checked: Some(merged.rules.len()),
+            ..L1Report::default()
+        };
+    }
+    let queries = timings.detailed.then_some(&mut timings.solver_queries);
     match analyze_runtime_l1(merged, &cfg, queries) {
         Ok(analysis) => {
+            if analysis.findings.is_empty()
+                && let Some(entry) = entry
+            {
+                entry.save_if_unchanged(&cfg);
+            }
             let findings: Vec<L1Finding> = analysis
                 .findings
                 .iter()

@@ -39,7 +39,7 @@ The examples follow the original query in `app/users/service.py:5`, the correcti
 
 ## 3. Consistency & Fidelity (L0, L1 & L2)
 
-The default run reports L1 as `NOT RUN`. The examples below explain the scope of each check. The Architecture guide runs the solver separately and shows why the original extractor needs a fixture for certification.
+The default run requires L1 consistency. The Architecture guide shows how consistent rules can still catch bugs and why an extractor needs a certification fixture.
 
 | Term | Meaning | Python example |
 |---|---|---|

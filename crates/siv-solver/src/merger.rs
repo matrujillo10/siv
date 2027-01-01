@@ -46,7 +46,7 @@ pub struct MergedRule {
     pub params: BTreeMap<String, serde_json::Value>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct BoundClass {
     pub id: String,
     pub source_type: String,
@@ -120,7 +120,7 @@ pub fn bound_class_shared_fields(env: &TypeEnv, bc: &BoundClass) -> Result<Vec<S
     Ok(out)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct BoundRelation {
     pub id: String,
     pub source_canonical: String,

@@ -36,6 +36,7 @@ pub(crate) struct Timings {
     stages: Vec<(&'static str, Duration)>,
     pub detailed: bool,
     pub binding: Breakdown,
+    pub l1_cache_hit: bool,
     pub solver_queries: Vec<SolverQueryProfile>,
     pub extractors: Vec<(ExtractorRunStats, Duration)>,
     pub rules: Vec<RuleTiming>,
@@ -72,6 +73,7 @@ impl Timings {
             stages: Vec::with_capacity(10),
             detailed: false,
             binding: Breakdown::default(),
+            l1_cache_hit: false,
             solver_queries: Vec::new(),
             extractors: Vec::new(),
             rules: Vec::new(),
@@ -100,6 +102,7 @@ impl Timings {
         RunProfile {
             total_ms,
             binding_ms: self.binding.values,
+            l1_cache_hit: self.l1_cache_hit,
             solver_queries: self.solver_queries,
             stages: self
                 .stages

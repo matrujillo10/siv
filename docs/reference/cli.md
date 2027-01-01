@@ -20,7 +20,7 @@ Use the bundled examples with a packaged binary. For this guide, build from the 
 1. The package's `siv.ruleset.toml` lists the metamodel and rule files. Declare the dependency in `siv/deps.toml`. Enable the individual rules with `use` in `siv/ruleset.siv`. Check the expected rule names in the run report. A package test can succeed before any consumer enables that rule.
 2. Each producer needs a [schema and runtime configuration](extractor-contract.md). Use `per_target` for analysis across files in one target and `per_file` only for independent files. Declare application environment inputs with `pass_env` in that extractor's `siv/runtime.toml` entry. Inspect `cache_env` with `siv --format json run --profile`. Keep executable lookup and host dependencies stable too.
 3. Inspect `siv --format json binder --resolved`. Qualify ambiguous raw selectors with their producer alias, e.g. `api.raw.Node`. For two classifications of the same selection, use one binding with multiple targets like `as DataModel.DataRecord, StorageAsset.StoredFile`. Use separate named bindings for distinct filters. A `bind relation` has no `where` clause. Bind its endpoints and scope the rule to a subset, or emit a distinct relation when the producer knows which edges qualify.
-4. Run `siv verify --strict` with Z3 to check the logical model. Run `siv run` to evaluate facts. Use `siv run --l1` to include consistency checks and skip the redundancy sweep. An ordinary run does not invoke Z3 for consistency. If Z3 answers `unknown` on a consistency probe, analysis fails. An `unknown` answer on a redundancy probe produces a warning that `verify --strict` treats as a failure. Run `siv test-l2` against the package for fixture-based certification.
+4. Run `siv verify --strict` with Z3 to check the logical model. Run `siv run` to evaluate facts and require consistency at the project scope. Install Z3 on your `PATH` or set `[solver].binary` in `siv/runtime.toml`. Remove the old `--l1` flag from run scripts. The redundancy sweep remains separate. If Z3 answers `unknown` on a consistency probe, analysis fails. An `unknown` answer on a redundancy probe produces a warning that `verify --strict` treats as a failure. Run `siv test-l2` against the package for fixture-based certification.
 
 ### Choosing an exception selector
 
@@ -39,17 +39,16 @@ For a single known finding, use a named exception with the full fingerprint from
 |---|---|
 | `siv init` | Create the initial project configuration. |
 | `siv doctor` | Inspect the local environment and extractor availability. |
-| `siv run` | Evaluate configured rules against extracted facts and print a Guarantee Report. Static analysis is the default. |
+| `siv run` | Check composed consistency with Z3, evaluate configured rules against extracted facts and print a Guarantee Report. |
 | `siv run --profile` | Include timings, scope reuse and fact counts in the Guarantee Report. |
 | `siv run --no-cache` | Re-extract without reading or storing automatic results. |
-| `siv run --invalidate-cache` | Clear automatic facts after preflight and repopulate them. |
+| `siv run --invalidate-cache` | Clear automatic facts and cached L1 success after preflight, then repopulate them. |
 | `siv ingest <file-or-dash> [--extractor <id>] [--scope <key>]` | Validate Fact IR JSONL against the declared manual producer schema and replace one manual scope. |
 | `siv facts --stats` | Inspect combined automatic and manual facts. |
-| `siv cache clear [--extractor <name>]` | Clear automatic facts. Manual input survives. |
+| `siv cache clear [--extractor <name>]` | Clear automatic facts and L1 success. A named extractor clears only its facts. Manual input survives. |
 | `siv binder --resolved` | Inspect the effective binder and its raw producers. JSON `binding_sources.entities` and `binding_sources.relations` map each flattened selector to its producer alias, extractor ID, manual flag and canonical name. Use the alias field directly, since aliases can contain punctuation. |
 | `siv emit-rules --check` | Check whether the generated rule documentation is current. |
 | `siv verify --strict` | Check rule consistency with Z3 and treat warnings as blocking. |
-| `siv run --l1` | Check composed consistency. Use `siv verify` for redundancy diagnostics. |
 | `siv test-l2` | Run certification checks for a rule or extractor package. |
 
 Use the [baseline commands](baselines.md) to track known violations separately from new ones.
@@ -157,7 +156,7 @@ The default output stays unchanged. With `--profile`, the human report lists all
 | Field | Interpretation |
 |---|---|
 | `total_ms` | Runner wall time from loading the project through report construction, excluding CLI startup, formatting and printing. |
-| `stages` | Project loading, discovery, hashing, store opening and validation, extraction, model merge, binding, evaluation, reporting and optional L1. Hashing includes extractor fingerprints and resolving physical input paths. |
+| `stages` | Project loading, discovery, hashing, store opening and validation, extraction, model merge, binding, evaluation, reporting and L1 consistency. Hashing includes extractor fingerprints and resolving physical input paths. |
 | `extractors[]` | Name, elapsed time including discovery and hashing, matched files, cached, extracted and removed scopes, current entity and relation counts, and counts written this run. Totals can include manual scopes sharing the package name. |
 | `extractors[].cache_env` | Environment inputs to the cache key, sorted by name. A present name maps to `true` even when its value is empty. An unset name requested in `pass_env` maps to `false`. Values are never included in this field. See [environment inputs](extractor-contract.md#environment-inputs). |
 | `extractors[].git_fingerprints` | Legacy counter, always zero. SIV hashes worktree bytes for every matched file. |
@@ -165,7 +164,8 @@ The default output stays unchanged. With `--profile`, the human report lists all
 | `rules[]` | Name, elapsed time, reported subject count (possibly unknown), findings after exemptions and baselines, and timings for each backend that ran. Backend times are included in rule time. |
 | `binding_ms` | Reads of raw entities and relations, creation of empty tables and indexes, entity projection, relation resolution and writes, attribute writes and validation, and commit. SQLite maintains each index during writes, so `schema_and_indexes` measures DDL only. |
 | `rules[].sql_ms` | SQL generation, graph preparation, fetching violations (including decoding findings), coverage, and any exception-domain or witness work. Missing phases did not run. |
-| `solver_queries[]` | With `--l1`, each incremental probe from pushing its frame through the satisfiability reply. Includes kind, subject and result. Encoding, startup, unsat-core retrieval and teardown contribute to the overall L1 stage. The human report lists the ten slowest probes. |
+| `l1_cache_hit` | True when the last complete consistency success applies to this run. |
+| `solver_queries[]` | On a miss, each incremental probe from pushing its frame through the satisfiability reply. Includes kind, subject and result. Encoding, startup, unsat-core retrieval and teardown contribute to the overall L1 stage. The human report lists the ten slowest probes. |
 
 These breakdowns are included in the corresponding stage and backend durations. Adding them to `stages` would count work twice. Teardown and instrumentation can leave a remainder. Query times reflect the order in which the engine executed them, including any first-use costs.
 
@@ -180,7 +180,7 @@ python3 crates/siv-cli/benches/worktree.py --files 5000 --padding 4096 --runs 11
 python3 crates/siv-cli/benches/worktree.py --files 1000 --runs 11 --memory --l1
 ```
 
-`--memory` samples the process tree in a separate run per scenario on Linux. Summed RSS can count shared pages more than once and miss short peaks between samples. `--l1` adds a separate warm solver profile and compares it to an unprofiled L1 run. Record the fixture revision along with the reported binary hashes, workload, Z3 version and scope when comparing builds. These synthetic measurements exercise the golden set and make no claim about other project sizes.
+`--memory` samples the process tree in a separate run per scenario on Linux. Summed RSS can count shared pages more than once and miss short peaks between samples. `--l1` asks the benchmark to profile an additional uncached run with individual solver queries and compare it to the ordinary report. Record the fixture revision along with the reported binary hashes, workload, Z3 version and scope when comparing builds. These synthetic measurements exercise the golden set and make no claim about other project sizes.
 
 ## Worktree fingerprints
 
@@ -190,6 +190,15 @@ Changes to `TZ`, `LANG`, `LANGUAGE`, `LC_*`, `SIV_*`, `pass_env` or variables fo
 
 ## Extraction cache controls
 
+The following options also control reuse of the last successful L1 consistency analysis.
+A hit requires the same active declarative rules and parameters, metamodels, logical
+bindings, SIV version and analysis generation, solver path and executable bytes,
+scope and timeout. Fact edits, exception changes and baseline edits do not change this
+key. SIV still validates those inputs and evaluates the current facts. A failed or
+inconclusive check cannot populate this cache. A missing solver is an error even on
+an unchanged project. The cache assumes a trusted local store and a self-contained
+solver. If a custom wrapper depends on other inputs, use `--no-cache`.
+
 | Command | Read automatic results | Clear existing automatic results | Store new automatic results |
 |---|---|---|---|
 | `siv run` | Yes | No | Yes |
@@ -197,7 +206,7 @@ Changes to `TZ`, `LANG`, `LANGUAGE`, `LC_*`, `SIV_*`, `pass_env` or variables fo
 | `siv run --invalidate-cache` | No | Yes | Yes |
 | `siv run --invalidate-cache --no-cache` | No | Yes | No |
 
-All four modes load manual input and run binding and evaluation. Bypass uses a temporary store so `siv facts --stats` still describes persisted facts. SIV checks for legacy manual scopes even when bypassing the cache. Invalidation clears automatic facts only after preflight and collision checks, before starting extractors. A later failure can leave the cache empty or partly repopulated. Governance already uses isolated stores and rejects `--invalidate-cache`.
+All four modes load manual input and run binding and evaluation. Bypass uses a temporary store so `siv facts --stats` still describes persisted facts. SIV checks for legacy manual scopes even when bypassing the cache. Invalidation clears automatic facts and L1 success only after preflight and collision checks, before starting extractors. A later failure can leave the cache empty or partly repopulated. Governance already uses isolated stores and rejects `--invalidate-cache`.
 
 If SIV cannot decode a stored payload, it stops before evaluating rules. Rebuild automatic data with `siv run --invalidate-cache`. Restore damaged manual data from the original JSONL with `siv ingest`, using the same producer and scope. An unreadable database can contain legacy manual scopes. If SIV cannot inspect those scopes, back up both databases and restore the damaged store before retrying, even with `--no-cache`. An external index still needs to be regenerated after source changes.
 
@@ -231,7 +240,7 @@ siv run --no-cache
 
 The last two commands preserve the manual inventory. Re-ingesting the same extractor and scope replaces its contents, including when the new input is empty. The default scope is the input path or `-` for stdin. Choose different scopes for distinct streams. Automatic and manual facts cannot own the same extractor and scope pair.
 
-- `.siv/cache/facts.db` holds rebuildable extraction results after migration.
+- `.siv/cache/facts.db` holds rebuildable extraction results and the last successful L1 key after migration.
 - `.siv/data/ingest.db` holds local manual inputs. Keep the original JSONL for recovery or for a fresh worktree. Deleting `.siv/` also deletes these inputs. Exclude `.siv/data/` from shared caches.
 - Before deleting a pre-upgrade cache, back it up and run `siv facts --stats` with the new binary. This migrates schema-v2 manual scopes automatically. If the command fails, preserve both files and resolve the reported conflict first. Older layouts with manual inputs require recovery with the original tool.
 - Governance continues to use fresh isolated databases. It does not load local manual inputs.
@@ -241,6 +250,8 @@ The last two commands preserve the manual inventory. Re-ingesting the same extra
 Use a source build that includes `siv govern`. The packaged 0.1.1 CLI predates governance. Before comparing revisions, update the [extractor manifests](extractor-contract.md) on both sides.
 
 `siv init` creates the project policy in `siv/governance.siv`. In a Git checkout, run `siv govern --against origin/main` to see which changes require approval. Both verifiers inspect the same candidate code. Use `siv run --govern` to include this check in local validation. Ordinary `siv run` skips governance.
+
+`siv run --govern` always requires L1 on the candidate. Standalone `siv govern evaluate` keeps the explicit `--l1` option. Both forms use isolated comparison stores.
 
 For CI, `siv init --ci github` installs two optional workflow templates. Keep approval credentials in the authorization workflow. Add any required validation flags directly to the protected evaluation command. The following example requires L1 consistency. Install Z3 in the evaluation job first.
 
@@ -291,7 +302,7 @@ siv binder [OPTIONS]
 siv verify [OPTIONS]
   --strict --scope <SCOPE> --can-exist <CAN_EXIST>
 siv run [OPTIONS]
-  --static --against <AGAINST> --report <REPORT> --reference-path <REFERENCE_PATH> --proposed-path <PROPOSED_PATH> --no-cache --l1 --govern --invalidate-cache --allow-stale --include-baselined --profile
+  --static --against <AGAINST> --report <REPORT> --reference-path <REFERENCE_PATH> --proposed-path <PROPOSED_PATH> --no-cache --govern --invalidate-cache --allow-stale --include-baselined --profile
 siv baseline [OPTIONS] <COMMAND>
 siv baseline freeze [OPTIONS]
   --rule <RULE> --allow-grow

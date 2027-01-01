@@ -126,8 +126,13 @@ for target in payload["targets"]:
     }
 
     fn evaluate(&self, verifier: &Path) -> EvaluationRun {
+        self.evaluate_with_l1(verifier, false)
+    }
+
+    fn evaluate_with_l1(&self, verifier: &Path, l1: bool) -> EvaluationRun {
         let project = siv_pkg::load_project(verifier).unwrap();
         let mut options = EvaluationOptions::new(verifier, &self.candidate);
+        options.l1 = l1;
         options.temp_dir = Some(self.root.join("temporary"));
         if verifier.join("tools").is_dir() {
             let inherited = std::env::var_os("PATH").unwrap();
@@ -290,7 +295,7 @@ exceptions sample {{
     assert_eq!(exemptions[0].exceptions, ["exact", "scope_a", "scope_b"]);
     assert_eq!(exemptions[0].finding.fingerprint, violation);
     let base = pair.evaluate(&pair.base);
-    let candidate = pair.evaluate(&pair.candidate);
+    let candidate = pair.evaluate_with_l1(&pair.candidate, true);
     assert_eq!(candidate.report, ordinary);
     let comparison = compare_evaluations(&base, &candidate).unwrap();
     let backend = &comparison.backends[0];

@@ -30,8 +30,8 @@ siv binder --resolved
 <dt>3 · Technical error</dt><dd>A syntax error in <code>get_user()</code> stops the Python extractor. Fix the Python source and run the check again.</dd>
 </dl>
 <p>Exit 2 can also indicate an unclassified entity under a blocking policy or an invalid command line. Read the diagnostic alongside the status. See <a href="cli-reference.html#2-output-formats---format">output formats and flags</a> for automation.</p>
-<details><summary>Optional consistency checks with Z3</summary>
-<p><code>siv verify --strict</code> checks the rules for consistency within the reported scope and treats warnings as blocking. <code>siv run --l1</code> adds the composed consistency check to the run report. Both require Z3. The static check above runs without it.</p>
+<details><summary>Consistency checks with Z3</summary>
+<p>Install Z3 before running this source build. <code>siv run</code> requires consistency within the reported scope. It can reuse a successful check after changes to application facts. <code>siv verify --strict</code> additionally checks for redundancy and treats warnings as blocking.</p>
 </details>
 <h2 id="verifier-governance">Governance and approvals</h2>
 <p>The SQL finding disappeared. Did the service start calling <code>find_user()</code>, or did someone change the rule to allow SQL in services? SIV evaluates the protected and proposed verifiers against the same proposed application. A fix makes both verifiers pass. A weaker rule can make only the proposed verifier pass.</p>

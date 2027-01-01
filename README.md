@@ -11,7 +11,7 @@ Turn your architectural decisions into rules you and your agents can check as yo
 
 SIV is a verification engine. Its core is independent of your programming language, architecture, and domain. You define your own model in [`.siv`](docs/spec/siv-language.md) by describing what exists in your system, how the parts relate, and what must always hold.
 
-[Extractors](sdk/python/README.md) turn code, schemas, and configuration into facts. A binder maps those facts to your model. SIV evaluates your rules against the mapped facts. With Z3, it can also detect conflicting rules within a bounded scope.
+[Extractors](sdk/python/README.md) turn code, schemas, and configuration into facts. A binder maps those facts to your model. SIV evaluates your rules against the mapped facts. In this source checkout, `siv run` also requires Z3 to check that the active rules can hold together within a bounded scope.
 
 [Install](#install-siv-011) · [Try the example](#try-it) · [Documentation](https://sivlang.com/docs/index.html) · [Releases](https://github.com/matrujillo10/siv/releases)
 
@@ -76,7 +76,7 @@ Tested on Debian 12.15 under amd64 emulation. [Build from source](docs/tutorial.
 
 For the packaged 0.1.1 CLI, use the [compatible example snapshot](https://github.com/matrujillo10/siv/tree/00b169201fac10c0a8cfafe3546e4729f9a58c81/examples/python-layers). The manifests on this branch declare extractor dependencies and require a matching source build.
 
-With SIV and Python 3.10+ installed, review the [local extractor](examples/python-layers/extractor/extract.py) and run from the repository root. No database or app server required.
+With SIV, Z3 and Python 3.10+ installed, review the [local extractor](examples/python-layers/extractor/extract.py) and run from the repository root. No database or app server required.
 
 ```sh
 siv --project examples/python-layers run

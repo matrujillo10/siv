@@ -152,6 +152,9 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
             }
         }
     }
+    if profile.l1_cache_hit {
+        let _ = writeln!(out, "  L1 consistency cache hit (no solver queries)");
+    }
     if !profile.solver_queries.is_empty() {
         let mut queries: Vec<_> = profile.solver_queries.iter().collect();
         queries.sort_by(|a, b| b.elapsed_ms.total_cmp(&a.elapsed_ms));

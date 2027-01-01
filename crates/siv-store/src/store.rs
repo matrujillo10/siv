@@ -226,6 +226,7 @@ impl FactStore {
             );
             self.conn.execute_batch(
                 r#"
+                DROP TABLE IF EXISTS l1_consistency;
                 DROP TABLE IF EXISTS cache_entries;
                 DROP TABLE IF EXISTS raw_entities;
                 DROP TABLE IF EXISTS raw_relations;
@@ -233,6 +234,14 @@ impl FactStore {
             )?;
         }
 
+        // Additive on existing v2 caches. Never write proof markers to durable manual input.
+        if kind == SIV_APPLICATION_ID {
+            self.conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS l1_consistency (
+                slot INTEGER PRIMARY KEY CHECK (slot = 1), digest TEXT NOT NULL
+            )",
+            )?;
+        }
         self.conn.execute_batch(&format!(
             r#"
             CREATE TABLE IF NOT EXISTS cache_entries (
@@ -280,6 +289,7 @@ impl FactStore {
 
     pub fn clear_all(&mut self) -> Result<()> {
         let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM main.l1_consistency", [])?;
         tx.execute("DELETE FROM main.cache_entries", [])?;
         tx.execute("DELETE FROM main.raw_entities", [])?;
         tx.execute("DELETE FROM main.raw_relations", [])?;

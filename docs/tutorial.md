@@ -32,7 +32,7 @@ Run the rest from the **repository root**, the folder containing
 [Cargo.toml](../Cargo.toml). The first build needs network access unless
 the [pinned Rust toolchain](../rust-toolchain.toml) and dependencies are cached.
 The extractor uses Python's standard library. You don't need Django, boto3, a database
-or access to S3. Only step 5 and the optional Golden Set verification need Z3.
+or access to S3. Install [Z3](https://github.com/Z3Prover/z3/releases) on your `PATH` before running SIV. Verify that `z3 --version` works.
 
 ```bash
 python3 --version
@@ -62,7 +62,7 @@ external call. Here is an excerpt from the report.
 
 ```text
 Guarantee Report (checkout) — total=1 pass=0 fail=1 error=0 no_evidence=0 skipped=0 unclassified=0
-  L1 consistency: NOT RUN (not computed by `siv run`; pass --l1 to run it here, or run `siv verify`)
+  L1 consistency: PASS, scope=6, rules=1
   Extractors (1):
     - python-transactions 0.3.0 — 5 entities, 4 relations, 8 declared blind spot(s)
       target app (required): 2 matched files
@@ -78,8 +78,8 @@ Guarantee Report (checkout) — total=1 pass=0 fail=1 error=0 no_evidence=0 skip
 The full report ends with a `Blind spots` section that lists every limitation the extractor
 declares (here eight). It says what a passing verdict does not cover: for example, calls
 on objects of unknown type are not resolved, so I/O behind them is not seen.
-`L1 consistency: NOT RUN` means this run did not check that the rules are consistent with each
-other (`siv verify` does; `siv run --l1` adds it to the report).
+`L1 consistency: PASS` means the rule is consistent within scope 6.
+The report still fails because the application violates that rule.
 
 The report uses two different starting directories. The location `app/checkout.py:6`
 is relative to your practice project and marks the **start of the transaction**.
@@ -136,7 +136,7 @@ sed -i.bak 's|^    upload(f"audit/{order[.]id}", b"")$|    transaction.on_commit
 
 ```text
 Guarantee Report (checkout) — total=1 pass=1 fail=0 error=0 no_evidence=0 skipped=0 unclassified=0
-  L1 consistency: NOT RUN (not computed by `siv run`; pass --l1 to run it here, or run `siv verify`)
+  L1 consistency: PASS, scope=6, rules=1
   Extractors (1):
     - python-transactions 0.3.0 — 6 entities, 5 relations, 8 declared blind spot(s)
       target app (required): 2 matched files
@@ -219,7 +219,7 @@ The second still reports `FAIL` at `app/checkout.py:6` and exits 1.
 
 - `verify --strict` checks the composed rule model with Z3. It treats warnings as
   failures. The result applies within the reported scope, here 6.
-- `run` checks the application's extracted facts. Review the count to see how many pairs were evaluated.
+- `run` checks consistency and evaluates the application's extracted facts. Review the count to see how many pairs were evaluated.
 
 A consistent rule can catch a bug. If `verify` cannot launch `z3`, it exits 3.
 You can still run the Python check.

@@ -496,7 +496,7 @@ fn ci_authorization_applies_opt_in_validation_to_the_compared_candidate() {
 
     let alias = r.cli(&["govern", flag, "--against", "HEAD"], 0);
     assert_eq!(alias["validation_exit_code"], code);
-    let combined = r.cli(&["run", "--govern", flag, "--against", "HEAD"], code);
+    let combined = r.cli(&["run", "--govern", "--against", "HEAD"], code);
     assert_eq!(combined["validation_options"], options);
     assert_eq!(combined["validation"]["exit_code"], code);
     assert_eq!(combined["validation"]["status"], "completed");
