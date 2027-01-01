@@ -19,7 +19,7 @@ fn compile(prefix: &str, body: &str) -> Result<MergedModel, String> {
     let src = format!(
         r#"
 metamodel Code {{
-  entity Function {{ complexity: Int annotation?: String }}
+  entity Function {{ complexity: Int annotation?: String units?: Int }}
 }}
 {prefix}rule code.ratchet on Code {{
   summary "Limit rising complexity"
@@ -293,4 +293,21 @@ fn deletion_evidence_uses_the_old_location_even_if_the_id_was_reused() {
     assert_eq!(v.findings.len(), 1);
     assert_eq!(v.findings[0].line, 1);
     assert_eq!(v.findings[0].entity_id, "reused");
+}
+
+#[test]
+fn a_previous_aggregate_only_skips_an_absent_value_on_its_own_row() {
+    compile(
+        "temporal ",
+        "assert sum(previous.h.units for h: previous.Function) >= 0",
+    )
+    .unwrap();
+    let bad = "when exists(previous.f) assert sum(previous.h.units + previous.f.units for h: previous.Function) >= 0";
+    let error = compile("temporal ", bad).unwrap_err();
+    assert!(error.contains("has(previous.f.units)"), "{error}");
+    compile(
+        "temporal ",
+        &bad.replace(" assert", " and has(previous.f.units) assert"),
+    )
+    .unwrap();
 }
