@@ -208,24 +208,6 @@ fn replay_cases(
     };
     let merged = merge_l0_package_with_params(&env, &verifier.files, &verifier.manifest.l2.params)?;
     let summaries = rule_summaries(&verifier.files);
-    let opaque_metamodels = verifier
-        .files
-        .iter()
-        .flat_map(|f| &f.declarations)
-        .filter_map(|d| {
-            if let Declaration::OpaqueRule(o) = d {
-                Some((
-                    o.name.as_dotted(),
-                    o.metamodels
-                        .iter()
-                        .map(|m| m.as_dotted())
-                        .collect::<Vec<_>>(),
-                ))
-            } else {
-                None
-            }
-        })
-        .collect::<BTreeMap<_, _>>();
     let mut scenarios = Vec::new();
     let needs_previous = merged.rules.iter().any(|r| {
         active_rules.is_none_or(|a| a.contains(&r.name))
@@ -271,26 +253,17 @@ fn replay_cases(
             if matches!(backend.manifest.execution, BackendExecution::Declarative) {
                 continue;
             }
-            let Some(metamodels) = opaque_metamodels.get(&backend.manifest.rule) else {
-                continue;
-            };
-            let subject = RuleSubject::Opaque {
-                name: &backend.manifest.rule,
-                metamodels,
-            };
-            let params = BTreeMap::new();
+            let subject = RuleSubject::opaque(&env, &backend.manifest.rule)?;
             let bv = if formal_environment.is_some() {
                 run_custom_backend_on_facts_in(
-                    &env,
                     backend,
                     subject,
-                    &params,
                     &facts,
                     &empty_binder(),
                     formal_environment,
                 )?
             } else {
-                run_custom_backend_on_facts(&env, backend, subject, &params, &facts)?
+                run_custom_backend_on_facts(backend, subject, &facts)?
             };
             let expected = authored.get(&backend.manifest.rule).copied();
             evidence.push(make_evidence(&bv, expected));

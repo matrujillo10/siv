@@ -159,7 +159,6 @@ fn run_suite(
     }
 
     let mut summaries = BTreeMap::new();
-    let mut opaque_metamodels: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut warnings = Vec::new();
     for d in pkg.files.iter().flat_map(|f| &f.declarations) {
         let (name, docs) = match d {
@@ -169,12 +168,7 @@ fn run_suite(
                 (name, &r.docs)
             }
             Declaration::OpaqueRule(o) if include(&o.name.as_dotted()) => {
-                let name = o.name.as_dotted();
-                opaque_metamodels.insert(
-                    name.clone(),
-                    o.metamodels.iter().map(|m| m.as_dotted()).collect(),
-                );
-                (name, &o.docs)
+                (o.name.as_dotted(), &o.docs)
             }
             _ => continue,
         };
@@ -196,18 +190,7 @@ fn run_suite(
         {
             continue;
         }
-        let metamodels = opaque_metamodels.get(&lb.manifest.rule).ok_or_else(|| {
-            siv_pkg::PkgError::BackendTarget {
-                path: lb.dir.join("backend.toml"),
-                backend: lb.manifest.id.clone(),
-                rule: lb.manifest.rule.clone(),
-                reason: "is not an active opaque rule",
-            }
-        })?;
-        let subject = RuleSubject::Opaque {
-            name: &lb.manifest.rule,
-            metamodels,
-        };
+        let subject = RuleSubject::opaque(&env, &lb.manifest.rule)?;
         let certification = evidence
             .as_ref()
             .map(|evidence| {
@@ -216,7 +199,6 @@ fn run_suite(
                     &lb.dir,
                     &lb.manifest,
                     subject,
-                    &env,
                     Some(&execution),
                 )
             })
@@ -320,11 +302,13 @@ fn run_suite(
         backend_summaries.push(summary);
     }
 
-    let opaque_without_backend: Vec<_> = opaque_metamodels
-        .keys()
+    let mut opaque_without_backend: Vec<_> = merged
+        .opaque_rules
+        .iter()
         .filter(|name| !rules_with_custom_backends.contains(*name))
         .cloned()
         .collect();
+    opaque_without_backend.sort();
     let mut comparisons = BTreeMap::<String, (usize, usize)>::new();
     for (scenario, outcome) in scenario_runs.iter().zip(&mut scenario_outcomes) {
         // A passing declarative fragment cannot establish a package PASS/FAIL when an opaque rule
@@ -394,7 +378,7 @@ fn run_suite(
         missing_expectations.push("no applicable author scenarios for the requested rules".into());
     }
     if certifying {
-        let missing = uncovered_rules(&merged, &opaque_metamodels, &scenario_outcomes);
+        let missing = uncovered_rules(&merged, &scenario_outcomes);
         for backend in &mut backend_summaries {
             if missing.contains_key(&backend.rule) {
                 backend.certified = false;
@@ -444,7 +428,6 @@ fn run_suite(
 /// Require both outcomes from the shared suite. Synthetic worlds and unlisted observations cannot supply an authored witness.
 fn uncovered_rules(
     merged: &MergedModel,
-    opaque: &BTreeMap<String, Vec<String>>,
     scenarios: &[ScenarioOutcome],
 ) -> BTreeMap<String, Vec<&'static str>> {
     let mut passing = BTreeSet::new();
@@ -474,7 +457,8 @@ fn uncovered_rules(
         .rules
         .iter()
         .map(|r| (&r.name, !r.is_prohibition && !r.for_vars.is_empty()));
-    for (name, needs_subject) in formal.chain(opaque.keys().map(|name| (name, false))) {
+    for (name, needs_subject) in formal.chain(merged.opaque_rules.iter().map(|name| (name, false)))
+    {
         if needs_subject && !exercised.contains(name.as_str()) {
             missing
                 .entry(name.clone())
@@ -528,20 +512,15 @@ pub(super) fn certify_single_backend(
     lb: &LoadedBackend,
     outcomes: &mut [ScenarioOutcome],
 ) -> Result<BackendL2Summary> {
-    let env = ctx.env;
     let mut tally = Tally::default();
-
-    let rule_params = BTreeMap::new();
 
     // Tier 1 uses the author's expectations. Unlisted rules are still run:
     // errors and unexpected failures block the scenario, passes earn no credit.
     for (sc, outcome) in ctx.scenarios.iter().zip(outcomes.iter_mut()) {
         let expected = outcome.expected_rules.get(&lb.manifest.rule).copied();
         let bv = run_custom_backend_on_facts_in(
-            env,
             lb,
             subject,
-            &rule_params,
             &sc.facts,
             &empty_binder(),
             Some(&ctx.execution),

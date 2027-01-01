@@ -1336,6 +1336,7 @@ metamodel G {
   relation Sub1.sub1_calls(Sub1)
   relation Sub2.sub2_calls(Sub2)
 }
+opaque rule g.inspect on G { summary "s" reason "r" docs "d" }
 rule g.no_base_reach on G {
   summary "start must not reach sink over Base.calls"
   docs "d1.md"
@@ -1480,36 +1481,42 @@ binder b {
     assert_eq!(proj.projected_relations, 2);
 
     let v_base = eval_declarative_rule(store.connection(), &merged, r_base_reach, "s").unwrap();
-    let bi_base = build_least_privilege_input(
-        store.connection(),
-        RuleSubject::Formal(r_base_reach),
-        &env,
-        BTreeMap::new(),
-    )
-    .unwrap();
+    let subject = RuleSubject::opaque(&env, "g.inspect").unwrap();
+    let input = build_least_privilege_input(store.connection(), subject).unwrap();
     assert_eq!(v_base.status, VerdictStatus::Fail);
     assert_eq!(v_base.entities_evaluated, Some(1), "pair (A, C) evaluated");
     assert_eq!(
-        bi_base.entities.len(),
+        input.entities.len(),
         3,
         "A, B_split, and C are Base members"
     );
-    assert_eq!(bi_base.relations.len(), 2);
-    assert!(backend_start_reaches_sink(&bi_base, "G.Base.calls"));
+    assert!(
+        input
+            .entities
+            .iter()
+            .all(|e| e.types.iter().any(|ty| ty == "G.Base"))
+    );
+    assert_eq!(input.relations.len(), 2);
+    assert!(backend_start_reaches_sink(&input, "G.Base.calls"));
 
     let v_sub1 = eval_declarative_rule(store.connection(), &merged, r_sub1_reach, "s").unwrap();
-    let bi_sub1 = build_least_privilege_input(
-        store.connection(),
-        RuleSubject::Formal(r_sub1_reach),
-        &env,
-        BTreeMap::new(),
-    )
-    .unwrap();
     assert_eq!(v_sub1.status, VerdictStatus::Pass);
     assert_eq!(v_sub1.entities_evaluated, Some(1), "pair (A, C) evaluated");
-    assert_eq!(bi_sub1.entities.len(), 2, "only A and C are Sub1 members");
-    assert!(bi_sub1.relations.is_empty());
-    assert!(!backend_start_reaches_sink(&bi_sub1, "G.Sub1.sub1_calls"));
+    // The opaque input contains all of G, including both sibling subsets.
+    let sub1: Vec<_> = input
+        .entities
+        .iter()
+        .filter(|e| e.types.iter().any(|ty| ty == "G.Sub1"))
+        .map(|e| e.id.as_str())
+        .collect();
+    assert_eq!(sub1, ["A", "C"]);
+    assert!(
+        !input
+            .relations
+            .iter()
+            .any(|r| r.name == "G.Sub1.sub1_calls")
+    );
+    assert!(!backend_start_reaches_sink(&input, "G.Sub1.sub1_calls"));
 }
 
 #[test]

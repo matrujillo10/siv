@@ -1,21 +1,10 @@
 //! Least-privilege `BackendInput` construction (ADR-005, "Strict least-privilege projection").
 //!
-//! Executable backends attach only to opaque rules. They receive current facts from the
-//! declared metamodels. A temporal rule runs in the built-in engine and cannot be represented
-//! by the single-snapshot backend protocol. The formal scope calculation remains useful for
-//! dependency tracking and for inspecting ordinary declarative rules:
-//!
-//! * **entities**: those that are members of a type the rule quantifies over (`for`, `forall`,
-//!   `exists`, `count`, `sum`, ...), of the `avoiding` type of a `reaches`, or of an endpoint type
-//!   (receiver / target) of a relation the rule uses. Each carries only the canonical types of
-//!   that set it is a member of, its source location, and
-//! * **attributes**: only the fields the rule reads (`x.f`, `has(x.f)`) on a type that entity is a
-//!   member of, so an entity that is merely a relation endpoint carries none;
-//! * **relations**: only the tuples of the relations the rule uses whose two endpoints are both
-//!   projected entities;
-//! * **params**: the rule's resolved parameters, unchanged.
-//!
-//! An `opaque` rule has no formula to narrow by. An empty metamodel list yields an empty input.
+//! Executable backends receive current facts from the metamodels of a checked opaque
+//! declaration. Entities carry their declared types, attributes and source locations.
+//! A relation is included only if both endpoints are projected. Opaque rules have no
+//! parameters. Declarative rules use [`InputScope::for_rule`] for dependency analysis
+//! and run in the built-in engine.
 //!
 //! The output is deterministic: entities by id, types and attributes by name, relation tuples by
 //! `(relation, from, to)`. The CLI (`siv run`) and the L2 certifier call
@@ -31,7 +20,7 @@ use siv_lang::TypeEnv;
 use siv_solver::MergedRule;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// What a rule is allowed to see: canonical types, the attributes read per type, and relations.
+/// A rule’s dependencies on canonical types, fields and relations.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InputScope {
     types: BTreeSet<String>,
@@ -39,20 +28,12 @@ pub struct InputScope {
     paired: BTreeSet<String>,
     attrs: BTreeMap<String, BTreeSet<String>>,
     /// Fields read through a variable whose type could not be resolved (never expected from a
-    /// type-checked rule); granted to every projected entity so the scope can only over-share.
+    /// type-checked rule). Opaque scopes are built directly from typed metamodels.
     unscoped_attrs: BTreeSet<String>,
     relations: BTreeSet<String>,
 }
 
 impl InputScope {
-    /// Scope of the rule a Back-end is attached to.
-    pub fn for_subject(subject: RuleSubject<'_>, env: &TypeEnv) -> Self {
-        match subject {
-            RuleSubject::Formal(rule) => Self::for_rule(rule, env),
-            RuleSubject::Opaque { metamodels, .. } => Self::for_metamodels(metamodels, env),
-        }
-    }
-
     /// Scope derived from a formal rule's lowered formula (and `for` variables / `when` guard).
     pub fn for_rule(rule: &MergedRule, env: &TypeEnv) -> Self {
         let mut scope = Self::default();
@@ -242,24 +223,12 @@ impl InputScope {
     }
 }
 
-/// Builds the [`BackendInput`] of the Back-end attached to `subject` from the projected SQLite
-/// `TEMP` metamodel tables, restricted to the rule's [`InputScope`] (see the module docs).
-///
-/// `params` are the rule's resolved parameters (empty for opaque rules) and are passed through.
+/// Projects an opaque rule's declared metamodels from the SQLite `TEMP` tables.
 pub fn build_least_privilege_input(
     conn: &Connection,
     subject: RuleSubject<'_>,
-    env: &TypeEnv,
-    params: BTreeMap<String, serde_json::Value>,
 ) -> Result<BackendInput> {
-    // Loading rejects executable manifests on every declarative rule. Direct library
-    // callers must not silently lose an entire snapshot when inspecting a formal rule.
-    if let RuleSubject::Formal(rule) = subject
-        && env.rules.get(&rule.name).is_some_and(|sig| sig.temporal)
-    {
-        return Err(crate::RunnerError::TemporalBackendInput(rule.name.clone()));
-    }
-    let scope = InputScope::for_subject(subject, env);
+    let scope = InputScope::for_metamodels(subject.metamodels(), subject.env());
 
     // Membership of each projected entity, restricted to the types the rule can see.
     let mut entity_types: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -316,10 +285,9 @@ pub fn build_least_privilege_input(
             let Some(types) = entity_types.get(&eid) else {
                 continue;
             };
-            let allowed = scope.unscoped_attrs.contains(&name)
-                || types
-                    .iter()
-                    .any(|t| scope.attrs.get(t).is_some_and(|a| a.contains(&name)));
+            let allowed = types
+                .iter()
+                .any(|t| scope.attrs.get(t).is_some_and(|a| a.contains(&name)));
             if !allowed {
                 continue;
             }
@@ -378,7 +346,7 @@ pub fn build_least_privilege_input(
     Ok(BackendInput {
         schema_version: BACKEND_SCHEMA_VERSION,
         rule: subject.name().to_string(),
-        params,
+        params: BTreeMap::new(),
         entities,
         relations,
     })

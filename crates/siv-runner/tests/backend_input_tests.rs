@@ -5,7 +5,6 @@ use siv_ir::backend::BackendInput;
 use siv_runner::{InputScope, RuleSubject, build_least_privilege_input, project_binder_to_sqlite};
 use siv_solver::{MergedModel, merge_l0_package};
 use siv_store::{FactStore, ingest_jsonl};
-use std::collections::BTreeMap;
 use std::io::Cursor;
 
 const SRC: &str = r#"
@@ -17,6 +16,7 @@ metamodel M {
   relation T.other(T)
   relation U.peer(U)
 }
+metamodel Elsewhere { entity Record {} }
 rule m.only_f on M {
   summary "s"
   docs "d"
@@ -51,6 +51,7 @@ temporal rule m.history on M {
       and sum(previous.s.f for s: previous.S) > 0
   }
 }
+opaque rule m.other on Elsewhere { summary "s" reason "r" docs "d" }
 opaque rule m.opaque on M {
   summary "s"
   reason "r"
@@ -80,8 +81,8 @@ impl Fixture {
     }
 }
 
-/// Facts (as JSONL lines): `T` t1/t2/t3 with `f` and `g`, `U` u1 with `x`, an undeclared extra
-/// attribute on t1, and relations `link`, `other` (over T) and `peer` (over U).
+/// Facts (as JSONL lines): `T` t1/t2/t3 with `f` and `g`, `U` u1/u2 with `x`,
+/// and relations `link`, `other` (over T) and `peer` (over U).
 fn facts() -> Vec<&'static str> {
     vec![
         r#"{"kind":"entity","id":"t1","type":"M.T","attrs":{"f":1,"g":10},"source_file":"a.yaml","line":1}"#,
@@ -110,8 +111,9 @@ fn store_with(lines: &[&str], env: &siv_lang::TypeEnv) -> FactStore {
     store
 }
 
-fn input_for(fx: &Fixture, store: &FactStore, subject: RuleSubject<'_>) -> BackendInput {
-    build_least_privilege_input(store.connection(), subject, &fx.env, BTreeMap::new()).unwrap()
+fn input_for(fx: &Fixture, store: &FactStore, name: &str) -> BackendInput {
+    let subject = RuleSubject::opaque(&fx.env, name).unwrap();
+    build_least_privilege_input(store.connection(), subject).unwrap()
 }
 
 fn ids(input: &BackendInput) -> Vec<&str> {
@@ -137,71 +139,16 @@ fn rel_names(input: &BackendInput) -> Vec<&str> {
 }
 
 #[test]
-fn rule_over_one_field_gets_neither_other_fields_nor_unrelated_types_nor_relations() {
+fn single_field_and_count_scopes_exclude_unrelated_types_fields_and_relations() {
     let fx = fixture();
-    let store = store_with(&facts(), &fx.env);
-    let input = input_for(&fx, &store, RuleSubject::Formal(fx.rule("m.only_f")));
-
-    assert_eq!(
-        ids(&input),
-        ["t1", "t2", "t3"],
-        "no entity of unrelated type U"
-    );
-    for id in ["t1", "t2", "t3"] {
+    for (rule, ty, field) in [("m.only_f", "M.T", "f"), ("m.counting", "M.U", "x")] {
+        let scope = InputScope::for_rule(fx.rule(rule), &fx.env);
+        assert_eq!(scope.types().iter().collect::<Vec<_>>(), [ty]);
         assert_eq!(
-            attr_names(&input, id),
-            ["f"],
-            "T.g must not be shared ({id})"
+            scope.attrs_of(ty).unwrap().iter().collect::<Vec<_>>(),
+            [field]
         );
-    }
-    assert!(
-        input.relations.is_empty(),
-        "no relation is used: {:?}",
-        input.relations
-    );
-    assert_eq!(input.entities[0].types, ["M.T"]);
-    assert_eq!(input.entities[0].source_file, "a.yaml");
-    assert_eq!(input.entities[0].line, 1);
-    assert_eq!(input.rule, "m.only_f");
-}
-
-#[test]
-fn relation_tuples_are_limited_to_the_relations_the_rule_uses() {
-    let fx = fixture();
-    let store = store_with(&facts(), &fx.env);
-    let input = input_for(&fx, &store, RuleSubject::Formal(fx.rule("m.chain")));
-
-    assert_eq!(ids(&input), ["t1", "t2", "t3"]);
-    assert_eq!(
-        rel_names(&input),
-        ["M.T.link"],
-        "neither `other` nor U.peer"
-    );
-    assert_eq!(input.relations.len(), 2);
-    for id in ["t1", "t2", "t3"] {
-        assert_eq!(attr_names(&input, id), ["f"], "only `f` is read ({id})");
-    }
-}
-
-#[test]
-fn counted_type_is_projected_with_only_the_filtered_attribute() {
-    let fx = fixture();
-    let store = store_with(&facts(), &fx.env);
-    let input = input_for(&fx, &store, RuleSubject::Formal(fx.rule("m.counting")));
-    assert_eq!(ids(&input), ["u1", "u2"], "T entities are not visible");
-    assert_eq!(attr_names(&input, "u1"), ["x"]);
-    assert!(input.relations.is_empty());
-}
-
-#[test]
-fn reaches_projects_its_relation_and_endpoint_types_without_attributes_it_does_not_read() {
-    let fx = fixture();
-    let store = store_with(&facts(), &fx.env);
-    let input = input_for(&fx, &store, RuleSubject::Formal(fx.rule("m.reach")));
-    assert_eq!(ids(&input), ["t1", "t2", "t3"]);
-    assert_eq!(rel_names(&input), ["M.T.link"]);
-    for e in &input.entities {
-        assert!(e.attrs.is_empty(), "{} leaks {:?}", e.id, e.attrs);
+        assert!(scope.relations().is_empty());
     }
 }
 
@@ -219,7 +166,9 @@ fn scope_of_a_rule_lists_exactly_its_types_attrs_and_relations() {
     // `avoiding: S` makes the subset's members visible (they decide which edges are followed).
     let reach = InputScope::for_rule(fx.rule("m.reach"), &fx.env);
     assert_eq!(reach.types().iter().collect::<Vec<_>>(), ["M.S", "M.T"]);
+    assert_eq!(reach.relations().iter().collect::<Vec<_>>(), ["M.T.link"]);
     assert!(reach.attrs_of("M.T").is_none());
+    assert!(reach.attrs_of("M.S").is_none());
 }
 
 #[test]
@@ -248,64 +197,57 @@ fn historical_reads_follow_the_same_schema_and_binding_dependencies() {
 }
 
 #[test]
-fn opaque_rule_gets_its_metamodels_declared_facts_and_empty_list_gets_nothing() {
+fn opaque_rule_gets_only_declared_facts_from_its_metamodel() {
     let fx = fixture();
     let mut lines = facts();
     lines.push(
         r#"{"kind":"entity","id":"t9","type":"M.T","attrs":{"f":9,"g":90,"undeclared":"x"},"source_file":"c.yaml","line":1}"#,
     );
+    lines.push(
+        r#"{"kind":"entity","id":"r1","type":"Elsewhere.Record","attrs":{},"source_file":"r.yaml","line":1}"#,
+    );
     let store = store_with(&lines, &fx.env);
-    let mms = vec!["M".to_string()];
-    let input = input_for(
-        &fx,
-        &store,
-        RuleSubject::Opaque {
-            name: "m.opaque",
-            metamodels: &mms,
-        },
-    );
+    let input = input_for(&fx, &store, "m.opaque");
+    assert_eq!(input.rule, "m.opaque");
+    assert!(input.params.is_empty());
     assert_eq!(ids(&input), ["t1", "t2", "t3", "t9", "u1", "u2"]);
+    assert_eq!(input.entities[0].types, ["M.T"]);
+    assert_eq!(input.entities[0].source_file, "a.yaml");
+    assert_eq!(input.entities[0].line, 1);
     assert_eq!(attr_names(&input, "t9"), ["f", "g"], "declared fields only");
+    assert_eq!(attr_names(&input, "u1"), ["x"]);
     assert_eq!(rel_names(&input), ["M.T.link", "M.T.other", "M.U.peer"]);
-
-    let nothing = input_for(
-        &fx,
-        &store,
-        RuleSubject::Opaque {
-            name: "m.opaque",
-            metamodels: &[],
-        },
-    );
-    assert!(nothing.entities.is_empty() && nothing.relations.is_empty());
-
-    let other = vec!["Elsewhere".to_string()];
-    let nothing = input_for(
-        &fx,
-        &store,
-        RuleSubject::Opaque {
-            name: "m.opaque",
-            metamodels: &other,
-        },
-    );
-    assert!(nothing.entities.is_empty());
+    assert_eq!(input.relations.len(), 4);
+    let links: Vec<_> = input
+        .relations
+        .iter()
+        .filter(|r| r.name == "M.T.link")
+        .map(|r| (r.from.as_str(), r.to.as_str()))
+        .collect();
+    assert_eq!(links, [("t1", "t2"), ("t2", "t3")]);
+    let other = input_for(&fx, &store, "m.other");
+    assert_eq!(ids(&other), ["r1"]);
+    assert!(other.relations.is_empty());
 }
 
 #[test]
-fn params_pass_through_unchanged() {
+fn unpopulated_opaque_metamodel_yields_no_facts() {
     let fx = fixture();
     let store = store_with(&facts(), &fx.env);
-    let params = BTreeMap::from([
-        ("limit".to_string(), serde_json::json!(7)),
-        ("name".to_string(), serde_json::json!("org_id")),
-    ]);
-    let input = build_least_privilege_input(
-        store.connection(),
-        RuleSubject::Formal(fx.rule("m.only_f")),
-        &fx.env,
-        params.clone(),
-    )
-    .unwrap();
-    assert_eq!(input.params, params);
+    let input = input_for(&fx, &store, "m.other");
+    assert!(input.entities.is_empty() && input.relations.is_empty());
+    assert_eq!(
+        InputScope::for_metamodels(&[], &fx.env),
+        InputScope::default()
+    );
+}
+
+#[test]
+fn backend_subject_rejects_declarative_and_missing_rules() {
+    let fx = fixture();
+    for name in ["m.only_f", "m.history", "m.missing"] {
+        assert!(RuleSubject::opaque(&fx.env, name).is_err(), "{name}");
+    }
 }
 
 #[test]
@@ -316,9 +258,9 @@ fn input_is_deterministic_regardless_of_fact_insertion_order() {
     reversed.reverse();
     let a = store_with(&forward, &fx.env);
     let b = store_with(&reversed, &fx.env);
-    for name in ["m.only_f", "m.chain", "m.reach", "m.counting"] {
-        let ia = input_for(&fx, &a, RuleSubject::Formal(fx.rule(name)));
-        let ib = input_for(&fx, &b, RuleSubject::Formal(fx.rule(name)));
+    for name in ["m.opaque", "m.other"] {
+        let ia = input_for(&fx, &a, name);
+        let ib = input_for(&fx, &b, name);
         assert_eq!(
             serde_json::to_string(&ia).unwrap(),
             serde_json::to_string(&ib).unwrap(),

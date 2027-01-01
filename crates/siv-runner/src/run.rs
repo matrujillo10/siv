@@ -26,7 +26,6 @@ use siv_ir::verdict::{
     BackendVerdict, ErrorDetail, ErrorKind, ExitCode, ExtractorReport, GuaranteeReport, L1Finding,
     L1Report, L1Severity, L1State, VerdictStatus,
 };
-use siv_lang::TypeEnv;
 use siv_pkg::{LoadedBackend, LoadedProject, PkgError};
 use siv_solver::{
     FindingSeverity, MergedModel, SolverConfig, analyzer::analyze_runtime_l1, merge_l1_project,
@@ -517,7 +516,6 @@ pub(crate) fn run_loaded_project(
     let mut all_opaques: Vec<OpaqueRuleDecl> = Vec::new();
     let mut meta_map: BTreeMap<String, InvariantMeta> = BTreeMap::new();
     let mut custom_backends: BTreeMap<String, Vec<ConfiguredBackend<'_>>> = BTreeMap::new();
-    let mut opaque_mms: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for rs in project.rulesets.values() {
         // Discover evidence once per package, only when a custom tier can be used.
         let evidence = std::cell::OnceCell::new();
@@ -565,10 +563,6 @@ pub(crate) fn run_loaded_project(
                     }
                     Declaration::OpaqueRule(o) => {
                         let name = o.name.as_dotted();
-                        opaque_mms.insert(
-                            name.clone(),
-                            o.metamodels.iter().map(|m| m.as_dotted()).collect(),
-                        );
                         meta_map.insert(
                             name.clone(),
                             InvariantMeta {
@@ -710,6 +704,12 @@ pub(crate) fn run_loaded_project(
 
     timings.stage("extraction");
     let merged = merged?;
+    let opaque_subjects = merged
+        .opaque_rules
+        .iter()
+        .map(|name| RuleSubject::opaque(&merged.env, name))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| RunProjectError::at("model_merge", err))?;
     timings.binding.start(timings.detailed);
     let mut exceptions = Exceptions::new(&merged, project_exceptions);
     let execution = FormalEnvironment {
@@ -752,20 +752,18 @@ pub(crate) fn run_loaded_project(
     // even if another backend must execute (for example, a dynamic check).
     let mut all_cached = true;
     if let Some(cache) = &mut reuse {
-        for op in &merged.opaque_rules {
+        for &subject in &opaque_subjects {
+            let op = subject.name();
             let Some(backends) = custom_backends.get_mut(op) else {
                 all_cached = false;
                 continue;
             };
-            let subject = RuleSubject::Opaque {
-                name: op,
-                metamodels: opaque_mms.get(op).map_or(&[], Vec::as_slice),
-            };
             for b in backends {
-                b.key =
-                    b.evidence.as_ref().ok().and_then(|e| {
-                        cache.opaque_key(project, b.backend, e, subject, &merged.env)
-                    });
+                b.key = b
+                    .evidence
+                    .as_ref()
+                    .ok()
+                    .and_then(|e| cache.opaque_key(project, b.backend, e, subject));
                 b.cached = b
                     .key
                     .as_ref()
@@ -881,14 +879,15 @@ pub(crate) fn run_loaded_project(
         metas.push(meta);
         timer.finish(timings);
     }
-    for op in &merged.opaque_rules {
+    for &subject in &opaque_subjects {
+        let op = subject.name();
         let mut timer = RuleTiming::start();
         if let Some(meta) = meta_map.get(op) {
             metas.push(meta.clone());
         }
-        let mms = opaque_mms.get(op).cloned().unwrap_or_default();
-        if let Some(dq_bv) = data_quality_verdict_for_rule(op, &mms, &proj.data_quality_errors) {
-            for mm in &mms {
+        let mms = subject.metamodels();
+        if let Some(dq_bv) = data_quality_verdict_for_rule(op, mms, &proj.data_quality_errors) {
+            for mm in mms {
                 covered_dq_mms.insert(mm.clone());
             }
             if comparable {
@@ -898,19 +897,8 @@ pub(crate) fn run_loaded_project(
             timer.finish(timings);
             continue;
         }
-        let subject = RuleSubject::Opaque {
-            name: op,
-            metamodels: &mms,
-        };
         let custom = custom_backends.get(op).map_or_else(Vec::new, |lbs| {
-            run_custom_backends(
-                execution,
-                &store,
-                lbs,
-                subject,
-                &merged.env,
-                &BTreeMap::new(),
-            )
+            run_custom_backends(execution, &store, lbs, subject)
         });
         if comparable && custom.is_empty() {
             evidence.unavailable(
@@ -924,11 +912,11 @@ pub(crate) fn run_loaded_project(
             if configured.iter().any(|b| !b.backend.manifest.cacheable) {
                 timings
                     .cache_misses
-                    .insert(op.clone(), CacheReason::BackendNotCacheable);
+                    .insert(op.to_owned(), CacheReason::BackendNotCacheable);
             } else if configured.iter().any(|b| b.key.is_none()) {
                 timings
                     .cache_misses
-                    .insert(op.clone(), CacheReason::Unavailable);
+                    .insert(op.to_owned(), CacheReason::Unavailable);
             }
         }
         timer.cache_hit = !custom.is_empty();
@@ -941,7 +929,7 @@ pub(crate) fn run_loaded_project(
                 && let (Some(cache), Some(key), Ok(evidence)) =
                     (&mut reuse, &configured.key, &configured.evidence)
                 && cache
-                    .opaque_key(project, configured.backend, evidence, subject, &merged.env)
+                    .opaque_key(project, configured.backend, evidence, subject)
                     .as_ref()
                     == Some(key)
             {
@@ -1044,7 +1032,11 @@ pub(crate) fn run_loaded_project(
         .rules
         .iter()
         .map(|r| (r.name.as_str(), r.metamodels.as_slice()))
-        .chain(opaque_mms.iter().map(|(n, m)| (n.as_str(), m.as_slice())))
+        .chain(
+            opaque_subjects
+                .iter()
+                .map(|subject| (subject.name(), subject.metamodels())),
+        )
         .collect();
     for v in &mut consolidated {
         let mms = rule_metamodels.get(v.rule.as_str()).copied().unwrap_or(&[]);
@@ -1303,8 +1295,6 @@ fn run_custom_backends(
     store: &FactStore,
     backends: &[ConfiguredBackend<'_>],
     subject: RuleSubject<'_>,
-    env: &TypeEnv,
-    params: &BTreeMap<String, serde_json::Value>,
 ) -> Vec<(BackendVerdict, Duration)> {
     let mut out = Vec::new();
     for configured in backends {
@@ -1321,7 +1311,6 @@ fn run_custom_backends(
                 &lb.dir,
                 &lb.manifest,
                 subject,
-                env,
                 Some(&execution),
             ),
             Err(err) => TierResolution::uncertified(Some(format!(
@@ -1333,38 +1322,37 @@ fn run_custom_backends(
             eprintln!("warning: {warning}");
         }
         let tier = resolution.tier;
-        let input =
-            match build_least_privilege_input(store.connection(), subject, env, params.clone()) {
-                Ok(i) => i,
-                Err(e) => {
-                    out.push((
-                        BackendVerdict {
+        let input = match build_least_privilege_input(store.connection(), subject) {
+            Ok(i) => i,
+            Err(e) => {
+                out.push((
+                    BackendVerdict {
+                        backend_id: lb.manifest.id.clone(),
+                        rule: subject.name().to_string(),
+                        regime: lb.manifest.regime,
+                        l2_tier: tier,
+                        status: VerdictStatus::Error,
+                        blocking_no_evidence: false,
+                        findings: Vec::new(),
+                        error: Some(ErrorDetail {
+                            kind: ErrorKind::Crash,
                             backend_id: lb.manifest.id.clone(),
-                            rule: subject.name().to_string(),
-                            regime: lb.manifest.regime,
-                            l2_tier: tier,
-                            status: VerdictStatus::Error,
-                            blocking_no_evidence: false,
-                            findings: Vec::new(),
-                            error: Some(ErrorDetail {
-                                kind: ErrorKind::Crash,
-                                backend_id: lb.manifest.id.clone(),
-                                elapsed_ms: 0,
-                                timeout_ms: lb.manifest.timeout_ms,
-                                stderr_excerpt: format!(
-                                    "failed to build least-privilege input for rule '{}': {e}",
-                                    subject.name()
-                                ),
-                            }),
-                            blind_spots: lb.manifest.blind_spots.clone(),
-                            entities_evaluated: None,
-                            coverage_kind: siv_ir::verdict::CoverageKind::Unknown,
-                        },
-                        start.elapsed(),
-                    ));
-                    continue;
-                }
-            };
+                            elapsed_ms: 0,
+                            timeout_ms: lb.manifest.timeout_ms,
+                            stderr_excerpt: format!(
+                                "failed to build least-privilege input for rule '{}': {e}",
+                                subject.name()
+                            ),
+                        }),
+                        blind_spots: lb.manifest.blind_spots.clone(),
+                        entities_evaluated: None,
+                        coverage_kind: siv_ir::verdict::CoverageKind::Unknown,
+                    },
+                    start.elapsed(),
+                ));
+                continue;
+            }
+        };
         let verdict = match &lb.manifest.execution {
             BackendExecution::Programmatic { .. } => match execution.scratch {
                 Some(scratch) => run_wasm_backend_with(
@@ -1476,7 +1464,13 @@ mod tests {
                 memory_limit_mb: None,
             },
         };
-        let mms = vec!["M".to_string()];
+        let file = siv_lang::parse_file(
+            "opaque.siv",
+            r#"metamodel M { entity Item {} }
+               opaque rule p.opaque on M { summary "s" reason "r" docs "d" }"#,
+        )
+        .unwrap();
+        let env = siv_lang::typecheck_files(&[file]).unwrap();
         let verdicts = run_custom_backends(
             FormalEnvironment::project(&tmp),
             &store,
@@ -1487,12 +1481,7 @@ mod tests {
                 key: None,
                 cached: None,
             }],
-            RuleSubject::Opaque {
-                name: "p.opaque",
-                metamodels: &mms,
-            },
-            &TypeEnv::default(),
-            &BTreeMap::new(),
+            RuleSubject::opaque(&env, "p.opaque").unwrap(),
         );
         assert_eq!(verdicts.len(), 1, "the only backend must not be dropped");
         assert_eq!(verdicts[0].0.status, VerdictStatus::Error);

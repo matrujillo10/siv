@@ -31,6 +31,7 @@ metamodel N {
   entity Rec { a: String  b: String }
   relation Log.logs(Rec)
 }
+opaque rule m.external on M { summary "s" reason "r" docs "d" }
 rule m.ne on M { summary "s" docs "d" invariant { for i: Item assert i.a != i.b } }
 rule m.eq on M { summary "s" docs "d" invariant { for i: Item assert i.a == i.b } }
 rule m.lit on M { summary "s" docs "d" invariant { for i: Item assert i.a != Status.Pending } }
@@ -140,20 +141,15 @@ impl Projected {
         v.findings.into_iter().map(|f| f.entity_id).collect()
     }
 
-    /// `(entity, a, b)` as a Back-end attached to `rule` receives them.
-    fn backend_attrs(&self, rule: &str) -> BTreeSet<(String, String, String)> {
-        let rule = self.model.rules.iter().find(|r| r.name == rule).unwrap();
-        let input = build_least_privilege_input(
-            self.store.connection(),
-            RuleSubject::Formal(rule),
-            &self.env,
-            BTreeMap::new(),
-        )
-        .unwrap();
+    /// `(entity, a, b)` for the items visible to the opaque rule.
+    fn backend_attrs(&self) -> BTreeSet<(String, String, String)> {
+        let subject = RuleSubject::opaque(&self.env, "m.external").unwrap();
+        let input = build_least_privilege_input(self.store.connection(), subject).unwrap();
         let text = |v: &serde_json::Value| v.as_str().unwrap().to_string();
         input
             .entities
             .iter()
+            .filter(|e| e.types.iter().any(|ty| ty == "M.Item"))
             .map(|e| (e.id.clone(), text(&e.attrs["a"]), text(&e.attrs["b"])))
             .collect()
     }
@@ -233,7 +229,7 @@ fn enum_attributes_are_canonical_on_every_typing_route() {
             .iter()
             .map(|(id, a, b)| (id.clone(), variant(a).into(), variant(b).into()))
             .collect();
-        assert_eq!(p.backend_attrs("m.ne"), expected, "{route}: back-end input");
+        assert_eq!(p.backend_attrs(), expected, "{route}: back-end input");
 
         assert_eq!(
             p.findings("m.ne"),
