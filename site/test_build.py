@@ -242,7 +242,7 @@ class BuildTest(unittest.TestCase):
         for term in ("app/users/service.py:5", "arch.queries_in_db", "arch.module_imports",
                      "siv --project policy verify --strict", "siv verify --strict",
                      "siv run --l1", "siv test-l2 policy", "siv test-l2 extractor",
-                     "L2 CERTIFIED · policy", "L2 FAILED · extractor"):
+                     "L2 CERTIFIED · policy", "L2 CERTIFIED · extractor", "L2 FAILED · extractor"):
             self.assertIn(term, visible)
         fixture = visible.split('data-lang="jsonl"', 1)[1].split("<code>", 1)[1].split("</code>", 1)[0]
         header, dependency, query = map(json.loads, fixture.splitlines())
