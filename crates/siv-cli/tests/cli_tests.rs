@@ -650,14 +650,20 @@ fn cli_rejects_runtime_typo_and_missing_extractor_and_supports_stats_clear_and_s
 
     // 2. Extractor in deps.toml omitted from runtime.toml MUST fail with exit 3
     std::fs::write(proj.join("siv/runtime.toml"), "").unwrap();
-    let missing_rt = Command::new(siv_bin())
-        .args(["--project", proj.to_str().unwrap(), "run", "--static"])
-        .output()
-        .unwrap();
-    assert_eq!(missing_rt.status.code(), Some(3));
-    assert!(
-        String::from_utf8_lossy(&missing_rt.stderr).contains("no [extractors.siv-extract-sql]")
-    );
+    for args in [&["run", "--static"][..], &["verify"]] {
+        let missing_rt = Command::new(siv_bin())
+            .arg("--project")
+            .arg(&proj)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(missing_rt.status.code(), Some(3), "{missing_rt:?}");
+        let stderr = String::from_utf8_lossy(&missing_rt.stderr);
+        assert!(
+            stderr.contains("no [extractors.siv-extract-sql] entry in siv/runtime.toml"),
+            "{stderr}"
+        );
+    }
 
     // 3. Remove extractor from deps.toml so 0 entities exist:
     //    - default `siv run` -> PASS annotated with `0 entities`

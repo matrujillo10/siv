@@ -18,7 +18,7 @@ The host provides the project root, cache scope, matched files and configured op
 
 ## 2. Distribution and trust
 
-Configure each standalone extractor declared in `siv/deps.toml` under the same alias in `siv/runtime.toml`. A missing runtime table blocks `siv run`. Locally discovered and bundled packages remain inactive until their runtime table is present.
+Configure each standalone extractor declared in `siv/deps.toml` under the same alias in `siv/runtime.toml`. A missing runtime table blocks `siv verify` and `siv run` before binding. Locally discovered and bundled packages remain inactive until their runtime table is present.
 
 | Source | Runtime table example |
 | --- | --- |

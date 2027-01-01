@@ -78,6 +78,11 @@ pub enum PkgError {
     },
 
     #[error(
+        "extractor '{name}' is declared under [extractors] in siv/deps.toml but has no {table} entry in siv/runtime.toml. Configure targets there or remove the dependency"
+    )]
+    MissingExtractorActivation { name: String, table: String },
+
+    #[error(
         "extractor key '{key}' is defined both under [extractors] in siv/deps.toml and as a project-local extractor at '{local_path}'; \
          rename one of them so extractor lookup in siv/runtime.toml is unambiguous"
     )]

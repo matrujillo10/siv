@@ -5,7 +5,7 @@ use crate::{LoadedExtractor, PkgError, Result};
 use siv_ir::Span;
 use siv_ir::ast::{CmpOp, Expr, ExprKind, Literal, PrimType};
 use siv_ir::ir::ResolvedBinder;
-use siv_ir::manifest::{DepsManifest, RuntimeManifest};
+use siv_ir::manifest::RuntimeManifest;
 use siv_lang::{LangError, TypeEnv};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -45,16 +45,13 @@ impl BindingSources {
     pub(crate) fn resolve(
         binder: &ResolvedBinder,
         model: &TypeEnv,
-        deps: &DepsManifest,
         runtime: &RuntimeManifest,
         extractors: &BTreeMap<String, LoadedExtractor>,
         manual: &BTreeMap<String, Arc<TypeEnv>>,
     ) -> Result<Self> {
         let producers: Vec<_> = extractors
             .iter()
-            .filter(|(alias, _)| {
-                deps.extractors.contains_key(*alias) || runtime.extractors.contains_key(*alias)
-            })
+            .filter(|(alias, _)| runtime.extractors.contains_key(*alias))
             .map(|(alias, ext)| Producer {
                 alias,
                 id: &ext.manifest.package.name,

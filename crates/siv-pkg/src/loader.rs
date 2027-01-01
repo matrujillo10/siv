@@ -369,7 +369,6 @@ pub fn load_project_with_cache(
     let binding_sources = crate::BindingSources::resolve(
         &resolved_binder,
         &type_env,
-        &deps,
         &runtime,
         &extractors,
         &ingest_schemas,
@@ -948,6 +947,7 @@ impl LoadedProject {
     ///   extractor `[package].name` (otherwise one alias would prune the other's cached scopes).
     /// - Two `[extractors]` entries in `siv/deps.toml` cannot resolve to the same `[package].name`.
     ///
+    /// Standalone dependencies must all be configured under their declared aliases.
     /// Bundled ruleset extractors and unconfigured `siv/extractors/*` packages are opt-in and only
     /// participate when configured in `siv/runtime.toml`.
     pub fn check_extractor_identities(&self) -> Result<()> {
@@ -965,14 +965,7 @@ impl LoadedProject {
             if let PackageOrigin::External { description } = &ext.origin
                 && !cfg.trusted
             {
-                let table = if name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-                {
-                    format!("[extractors.{name}]")
-                } else {
-                    format!("[extractors.\"{name}\"]")
-                };
+                let table = extractor_table(name);
                 return Err(PkgError::UntrustedExtractor {
                     name: name.clone(),
                     origin: description.clone(),
@@ -1375,6 +1368,18 @@ fn reject_unsupported_extractor_keys(path: &Path, table: &toml::Table) -> Result
     Ok(())
 }
 
+fn extractor_table(name: &str) -> String {
+    if !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        format!("[extractors.{name}]")
+    } else {
+        format!("[extractors.{name:?}]")
+    }
+}
+
 fn validate_extractor_identities(
     deps: &DepsManifest,
     runtime: &RuntimeManifest,
@@ -1418,5 +1423,15 @@ fn validate_extractor_identities(
         }
     }
 
+    // Require activation before resolving any binder selector. An unconfigured
+    // dependency can neither supply an input nor make another producer ambiguous.
+    for name in deps.extractors.keys() {
+        if !runtime.extractors.contains_key(name) {
+            return Err(PkgError::MissingExtractorActivation {
+                name: name.clone(),
+                table: extractor_table(name),
+            });
+        }
+    }
     Ok(())
 }
