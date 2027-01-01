@@ -21,6 +21,7 @@ siv run --static                      # Explicit alias of the default: the stati
 siv run --no-cache                    # Bypass reads and writes of automatic results
 siv run --invalidate-cache            # Clear automatic scopes after preflight and repopulate
 siv run --invalidate-cache --no-cache # Clear automatic scopes and leave the cache empty
+siv run --jobs 1                      # Run serially, default is available CPU parallelism capped at two
 siv run --profile                     # Adds wall-clock and scope metrics to human or JSON output
 siv run --format sarif --include-baselined  # Also emit baselined findings in SARIF results[] as suppressed results
 siv emit-rules [--check]              # Generates rules.siv.md (--check fails CI if stale)
@@ -32,8 +33,8 @@ siv check --can-exist <scenario.siv> # Checks derived obligations (Question #5)
 siv binder --resolved                 # Prints flattened effective Binder for debugging
 
 # Baselines for gradual adoption (ADR-013)
-siv baseline freeze [--rule <name>] [--allow-grow]   # Record current violations / drop stale entries
-siv baseline prune [--rule <name>]                   # Remove stale entries only
+siv baseline freeze [--rule <name>] [--allow-grow] [--jobs N]   # Record current violations / drop stale entries
+siv baseline prune [--rule <name>] [--jobs N]                   # Remove stale entries only
 siv baseline migrate [--rule <name>]                 # Pure v1 -> v2 format conversion (no evaluation, idempotent)
 siv baseline check --against <git-ref>               # Fail if any baseline gained entries vs. <git-ref>
 
@@ -70,7 +71,7 @@ siv certify [package]                    # Certifies rulesets (L0 + scenarios + 
 ## Amendments (`v1` / `v2` Surface Alignment)
 
 1. **`v1` Command & Flag Surface:**
-   - Added to `v1`: `siv doctor`, `siv facts --stats`, `siv cache clear [--extractor <name>]`, `siv baseline freeze [--rule <name>] [--allow-grow]`, `siv baseline prune [--rule <name>]`, `siv baseline migrate [--rule <name>]`, `siv baseline check --against <git-ref>`, `siv run --allow-stale`, `siv run --include-baselined`, and `--format sarif`.
+   - Added to `v1`: `siv doctor`, `siv facts --stats`, `siv cache clear [--extractor <name>]`, `siv baseline freeze [--rule <name>] [--allow-grow] [--jobs N]`, `siv baseline prune [--rule <name>] [--jobs N]`, `siv baseline migrate [--rule <name>]`, `siv baseline check --against <git-ref>`, `siv run --allow-stale`, `siv run --include-baselined`, and `--format sarif`.
    - `siv doctor` is a report: it exits `0` whether or not tools are missing (it probes the fixed canonical names, not `solver.binary`). Amendment 6 adds the `siv-stdlib` recommendations.
 2. **Deferred to `v2` (Hidden/Removed from `v1` `--help`):**
    - `siv run --dynamic` (ADR-006), `siv check --diff` (Semantic Diff), and `siv certify --formal` (Formal L2 Port) are **not part of the `v1` CLI**: the flags do not exist, so `clap` rejects them as unknown arguments (exit code `2` from the argument parser) instead of accepting them as silent no-ops.

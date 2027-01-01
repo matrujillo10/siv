@@ -2882,7 +2882,7 @@ fn baseline_freeze_then_run_reports_baselined_and_a_new_violation_fails() {
     );
 
     // Freeze records both; the file is deterministic (sorted, schema_version 2, informational hint).
-    let (code, stdout, stderr) = fx.cmd(&["baseline", "freeze"]);
+    let (code, stdout, stderr) = fx.cmd(&["baseline", "freeze", "--jobs", "1"]);
     assert_eq!(code, Some(0), "{stdout}{stderr}");
     assert!(stdout.contains("base.min: created (2 entries)"), "{stdout}");
     let file = fx.baseline("base.min");
@@ -2983,7 +2983,7 @@ fn baseline_fixed_violation_is_stale_until_pruned_and_allow_stale_opts_out() {
     assert_eq!(report["stale_baseline_entries"], 1);
 
     // Prune only removes: the remaining entry is untouched, nothing is added.
-    let (code, stdout, _) = fx.cmd(&["baseline", "prune"]);
+    let (code, stdout, _) = fx.cmd(&["baseline", "prune", "--jobs", "2"]);
     assert_eq!(code, Some(0), "{stdout}");
     assert!(
         stdout.contains("base.min: updated (+0 -1, 1 kept)"),

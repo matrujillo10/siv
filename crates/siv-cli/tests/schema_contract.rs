@@ -320,12 +320,19 @@ if name == 'jobs':
 
 #[test]
 fn zero_extractor_jobs_are_rejected_by_the_cli() {
-    let out = Command::new(env!("CARGO_BIN_EXE_siv"))
-        .args(["run", "--jobs", "0"])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("--jobs"));
+    for command in [
+        &["run"][..],
+        &["baseline", "freeze"],
+        &["baseline", "prune"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_siv"))
+            .args(command)
+            .args(["--jobs", "0"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--jobs"));
+    }
 }
 
 #[test]

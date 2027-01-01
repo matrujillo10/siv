@@ -204,7 +204,11 @@ reports the extraction error and discards any new solver result.
 SIV joins each batch before parsing outputs and committing each producer atomically
 in alias order. A failed producer blocks verification. Other successful producers can
 still refresh their caches. A shared storage error stops subsequent writes and batches.
-Use `--jobs 1` for memory-intensive extractors or programs sharing mutable resources.
+Projects migrating from serial extraction should pass `--jobs 1` to
+`siv run`, `siv baseline freeze` and `siv baseline prune` when an extractor
+needs exclusive access to a resource or high peak memory. All three commands
+have the same default and accept the same override. Library callers can set
+`RunOptions.jobs`. Baseline migration and comparison do not run extractors.
 The limit controls concurrent jobs. It does not cap total memory or threads inside
 an extractor. Governance evaluation stays serial and `--jobs` conflicts with `--govern`.
 Individual extractor timings can overlap, so use the extraction stage for wall time.
@@ -364,9 +368,9 @@ siv run [OPTIONS]
   --static --against <AGAINST> --report <REPORT> --reference-path <REFERENCE_PATH> --proposed-path <PROPOSED_PATH> --no-cache --govern --invalidate-cache --jobs <JOBS> --allow-stale --include-baselined --profile
 siv baseline [OPTIONS] <COMMAND>
 siv baseline freeze [OPTIONS]
-  --rule <RULE> --allow-grow
+  --rule <RULE> --allow-grow --jobs <JOBS>
 siv baseline prune [OPTIONS]
-  --rule <RULE>
+  --rule <RULE> --jobs <JOBS>
 siv baseline migrate [OPTIONS]
   --rule <RULE>
 siv baseline check [OPTIONS] --against <AGAINST>
