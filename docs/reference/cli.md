@@ -26,7 +26,7 @@ Use the bundled examples with a packaged binary. For this guide, build from the 
 
 The analysis report counts statically checked declarations in `exceptions_checked`, including fingerprints. Exceptions never change the solver verdict. An exception targeting a disabled rule yields `inactive_exception`, a warning that blocks under `--strict`. Ordinary runs mark its `exception_usage` entry with `inactive: true` and continue. Active rules with incomplete evaluation still report undetermined usage.
 
-**Migration.** The solver no longer reports `dead_exception` for impossible guards. Inspect `stale_exceptions` after evaluating relevant subjects and use `undetermined_exception_rules` to identify incomplete evaluations. A permanent policy boundary belongs in the rule or binding. See the [Golden Set example](../../examples/golden-set/packages/multi-tenant/docs/no_physical_delete.md).
+**Migration.** The solver no longer reports `dead_exception` for impossible guards. Inspect `stale_exceptions` after evaluating relevant subjects and use `undetermined_exception_rules` to identify incomplete evaluations. A permanent policy boundary belongs in the rule or binding. See the [Golden Set example](../tutorial.md#explore-the-golden-set).
 
 
 The Golden Set binds invoice objects with `where prefix == "invoices/"`. In an exception, use the binding label or repeat the source and its exact `where` filter. That filter identifies the bound class. Add `when status == Lifecycle.ExpiredRetention` to restrict the exception to members meeting that condition at evaluation time. Changing the binding filter in the exception alone can make it unresolvable.
