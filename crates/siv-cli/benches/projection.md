@@ -19,8 +19,14 @@ stride and also omits the first edge. Two rules check outgoing and incoming
 edges. The missing edge ensures a nonempty finding with a source location.
 
 The probe compares each exit code and the complete JSON report against the
-initial cold result. Only build information, timings and the solver reuse
-flag are excluded. Each timed run must reuse all extractor output.
+initial cold result. Only build information, timings and reuse flags are
+excluded. Use binaries with the same solver policy. A skipped L1 check and
+a successful one are different results.
+
+Before timing, the probe deletes only the verification record in its
+temporary project's SQLite store when present. It requires warm extraction,
+a full projection including relation writes, and live SQL for both rules.
+It reports evaluation separately from projection. Solver reuse stays enabled.
 The first binary alternates each round. CPU includes user and system time
 from `wait4`. Peak is the highest CLI RSS in each series. It excludes the
 initial extraction and is not a combined process-tree budget. The
