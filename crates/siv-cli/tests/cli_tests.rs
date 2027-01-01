@@ -3050,7 +3050,7 @@ fn frozen_ceiling_does_not_move_on_an_improvement_an_overrun_or_allow_grow() {
     let (code, out, err) = fx.cmd(&["baseline", "freeze"]);
     assert_eq!(code, Some(0), "{out} {err}");
     let first = fx.baseline("base.min");
-    assert_eq!(first["entries"][0]["frozen"], serde_json::json!({"i.v":15}));
+    assert_eq!(first["entries"][0]["frozen"], serde_json::json!({"0.v":15}));
     for (value, code, expected) in [(15, 0, "BASELINED"), (12, 0, "BASELINED"), (16, 1, "FAIL")] {
         set_value(value);
         for flags in [&[][..], &["--no-cache"][..]] {
@@ -3102,6 +3102,35 @@ fn frozen_ceiling_does_not_move_on_an_improvement_an_overrun_or_allow_grow() {
 }
 
 #[test]
+fn frozen_ceiling_survives_subject_renames_with_readable_diagnostics() {
+    let fx = ceiling_fixture("ceiling-rename");
+    let src = fx.tmp.join("pkg/rules/min.siv");
+    fx.ingest(&[("a", 15, 0, "src/a", 1)]);
+    assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
+    let saved = fx.baseline("base.min");
+    assert_eq!(fx.run(&[]).0, Some(0));
+    let renamed = std::fs::read_to_string(&src)
+        .unwrap()
+        .replace("for i:", "for item:")
+        .replace("i.v", "item.v");
+    std::fs::write(&src, renamed).unwrap();
+    for flags in [&[][..], &["--no-cache"][..]] {
+        let (code, report, err) = fx.run(flags);
+        assert_eq!(code, Some(0), "{report} {err}");
+        let verdict = verdict_of(&report, "base.min");
+        assert_eq!(verdict["status"], "BASELINED");
+        assert_eq!(
+            verdict["baselined_findings"][0]["evidence"]["baseline"],
+            serde_json::json!({"field":"item.v","current":15,"frozen":15})
+        );
+    }
+    assert_eq!(fx.cmd(&["baseline", "freeze", "--allow-grow"]).0, Some(0));
+    assert_eq!(fx.baseline("base.min")["entries"], saved["entries"]);
+    fx.ingest(&[("a", 16, 0, "src/a", 1)]);
+    assert_eq!(fx.run(&[]).0, Some(1));
+}
+
+#[test]
 fn frozen_ceiling_validates_input_and_rejects_edits_against_a_revision() {
     let fx = ceiling_fixture("ceiling-integrity");
     fx.ingest(&[("a", 15, 0, "src/a", 1)]);
@@ -3111,7 +3140,7 @@ fn frozen_ceiling_validates_input_and_rejects_edits_against_a_revision() {
     git(&fx.proj, &["add", "siv/baselines"]);
     git(&fx.proj, &["commit", "-q", "-m", "record"]);
     let mut edited = old.clone();
-    edited["entries"][0]["frozen"]["i.v"] = 17.into();
+    edited["entries"][0]["frozen"]["0.v"] = 17.into();
     let path = fx.baseline_path("base.min");
     std::fs::write(&path, edited.to_string()).unwrap();
     let (code, out, err) = fx.cmd(&["baseline", "check", "--against", "HEAD"]);
@@ -3121,8 +3150,8 @@ fn frozen_ceiling_validates_input_and_rejects_edits_against_a_revision() {
         "{out} {err}"
     );
     for bad in [
-        serde_json::json!({"i.g":15}),
-        serde_json::json!({"i.v":15.5}),
+        serde_json::json!({"0.g":15}),
+        serde_json::json!({"0.v":15.5}),
         serde_json::Value::Null,
     ] {
         edited["entries"][0]["frozen"] = bad;
@@ -3200,7 +3229,7 @@ regime = "exact_static"
     assert_eq!(code, Some(0), "{out} {err}");
     assert_eq!(
         fx.baseline("base.min")["entries"][0]["frozen"],
-        serde_json::json!({"i.v": 15})
+        serde_json::json!({"0.v": 15})
     );
 }
 
@@ -3220,7 +3249,17 @@ fn frozen_ceiling_tracks_the_specified_tuple_member_and_respects_exceptions() {
     assert_eq!(code, Some(0), "{out} {err}");
     let first = fx.baseline("base.pair");
     let entry = &first["entries"][0];
-    assert_eq!(entry["frozen"], serde_json::json!({"b.v":15}));
+    assert_eq!(entry["frozen"], serde_json::json!({"1.v":15}));
+    let measured = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        measured.replace("when b.v <= baseline.b.v", "when a.v <= baseline.a.v"),
+    )
+    .unwrap();
+    let (code, out, err) = fx.run(&[]);
+    assert_eq!(code, Some(3), "{out} {err}");
+    assert!(format!("{out} {err}").contains("0.v"));
+    std::fs::write(&path, measured).unwrap();
     set_pair(16);
     let (code, report, err) = fx.run(&[]);
     assert_eq!(code, Some(1), "{report} {err}");
@@ -3312,13 +3351,73 @@ fn explain_reuses_sufficient_decisions_in_both_directions() {
         }
         (v["findings"].clone(), pair["findings"].clone())
     };
+    let store = || siv_store::FactStore::open_project(&fx.proj).unwrap();
+    let raw = || {
+        store()
+            .connection()
+            .query_row("SELECT payload FROM main.verification", [], |row| {
+                row.get::<_, Vec<u8>>(0)
+            })
+            .unwrap()
+    };
     let plain = check(&[], false, false);
+    let ordinary = raw();
     let full = check(&["--explain"], false, true);
+    assert_eq!(
+        ordinary,
+        raw(),
+        "an explanation grew or changed the ordinary verification payload"
+    );
     assert_eq!(check(&["--explain"], true, true), full);
     assert_eq!(check(&[], true, true), plain);
     assert_eq!(check(&["--explain", "--no-cache"], false, false), full);
     assert_eq!(check(&["--explain"], true, true), full);
     assert_eq!(check(&["--no-cache"], false, false), plain);
+    // Refresh an unrelated rule in an ordinary run. The quantified rule's
+    // saved explanation survives the rewrite of the primary record.
+    let pair = fx.tmp.join("pkg/rules/pair.siv");
+    let original = std::fs::read_to_string(&pair).unwrap();
+    std::fs::write(&pair, original.replace("within a group", "in one group")).unwrap();
+    check(&[], true, false);
+    check(&["--explain"], true, true);
+    std::fs::write(&pair, original).unwrap();
+    assert_eq!(check(&[], true, false), plain);
+    assert_eq!(check(&["--explain"], true, true), full);
+    // Damage or absence in optional evidence is local to quantified rules.
+    // Also simulate an intact record referring to a different raw decision.
+    for damage in ["missing", "corrupt", "mismatch"] {
+        let db = store();
+        let conn = db.connection();
+        let changes = match damage {
+            "missing" => conn.execute("DELETE FROM main.verification_witnesses", []),
+            "corrupt" => conn.execute("UPDATE main.verification_witnesses SET digest='bad'", []),
+            _ => {
+                let bytes: Vec<u8> = conn
+                    .query_row(
+                        "SELECT payload FROM main.verification_witnesses",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                let mut data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                data["base.min"]["raw_digest"] = "stale".into();
+                let bytes = serde_json::to_vec(&data).unwrap();
+                conn.execute(
+                    "UPDATE main.verification_witnesses SET digest=?1, payload=?2",
+                    (siv_store::sha256_hex(&bytes), bytes),
+                )
+            }
+        };
+        assert_eq!(changes.unwrap(), 1);
+        drop(db);
+        assert_eq!(check(&[], true, true), plain);
+        assert_eq!(check(&["--explain"], false, true), full);
+        assert_eq!(check(&["--explain"], true, true), full);
+        assert_eq!(raw(), ordinary);
+    }
+    assert_eq!(check(&["--invalidate-cache"], false, false), plain);
+    assert_eq!(check(&["--explain"], false, true), full);
+    assert_eq!(check(&["--explain"], true, true), full);
     // Neither a pass nor a rule without quantifiers needs a witness query.
     fx.ingest(&[("a", 2, 0, "src/a", 1)]);
     assert_eq!(fx.run(&[]).0, Some(0));
