@@ -1285,10 +1285,10 @@ mod tests {
     #[test]
     fn exists_with_a_relation_atom_on_a_bound_variable_is_driven_from_mm_rels() {
         for inv in [
-            "for a: S assert exists b: N where a.calls(b) and b.w > 1",
-            "for a: S assert exists b: N where b.w > 1 and a.calls(b)",
+            "for a: S assert exists b: N where (a.calls(b) and b.w > 1)",
+            "for a: S assert exists b: N where (b.w > 1 and a.calls(b))",
             "for a: S assert exists b: N where b.calls(a)",
-            "for a: S assert exists b: N where a.calls(b) and b.w > 1 and b.calls(a)",
+            "for a: S assert exists b: N where (a.calls(b) and b.w > 1 and b.calls(a))",
         ] {
             let sql = violation_sql(inv);
             assert!(
@@ -1303,7 +1303,7 @@ mod tests {
     fn exists_without_a_usable_relation_atom_keeps_the_member_scan() {
         for inv in [
             "for a: S assert exists b: N where b.w > 1",
-            "for a: S assert exists b: N where a.calls(b) or b.w > 1",
+            "for a: S assert exists b: N where (a.calls(b) or b.w > 1)",
             "for a: S assert exists b: N where not a.calls(b)",
             "assert exists b: N where b.calls(b)",
         ] {
