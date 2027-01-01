@@ -102,11 +102,29 @@ impl Parser {
         }))
     }
 
+    fn parse_binding_source(&mut self, parts: usize) -> Result<QualIdent> {
+        if !matches!(self.peek().kind, TokenKind::StringLit(_)) {
+            return self.parse_qual_ident();
+        }
+        let (alias, span) = self.expect_string()?;
+        self.expect(&TokenKind::Dot, "'.'")?;
+        let mut source = self.parse_qual_ident()?;
+        if alias.is_empty() || source.parts.len() != parts {
+            return Err(LangError::Parse {
+                span,
+                message: "a producer qualifier requires a nonempty alias followed by the canonical source name".into(),
+            });
+        }
+        source.parts.insert(0, alias);
+        source.span = span.merge(&source.span);
+        Ok(source)
+    }
+
     fn parse_binder_bind(&mut self) -> Result<BinderItem> {
         let bstart = self.advance().span;
         if self.at_kw("relation") && !matches!(self.peek_at(1).kind, TokenKind::Colon) {
             self.advance(); // 'relation'
-            let source_relation = self.parse_qual_ident()?;
+            let source_relation = self.parse_binding_source(3)?;
             self.expect_kw("as")?;
             let mut targets = vec![self.parse_qual_ident()?];
             while self.eat(&TokenKind::Comma) {
@@ -130,7 +148,7 @@ impl Parser {
         } else {
             None
         };
-        let source_type = self.parse_qual_ident()?;
+        let source_type = self.parse_binding_source(2)?;
         let filter = if self.eat_kw("where") {
             Some(self.parse_expr()?)
         } else {
@@ -153,7 +171,7 @@ impl Parser {
 
     fn parse_binder_unclassified(&mut self) -> Result<BinderItem> {
         let ustart = self.advance().span;
-        let source_type = self.parse_qual_ident()?;
+        let source_type = self.parse_binding_source(2)?;
         self.expect(&TokenKind::FatArrow, "'=>'")?;
         let (pol_str, pend) = self.expect_ident()?;
         let policy = match pol_str.as_str() {
@@ -294,30 +312,102 @@ impl Parser {
             metamodels.push(self.parse_qual_ident()?);
         }
         self.expect_kw("expect")?;
-        let (exp_str, exp_span) = self.expect_ident()?;
-        let expect = match exp_str.as_str() {
-            "pass" => ScenarioExpect::Pass,
-            "fail" => ScenarioExpect::Fail,
-            other => {
-                return Err(LangError::Parse {
-                    span: exp_span,
-                    message: format!("expected 'pass' or 'fail', found '{other}'"),
-                });
+        let expect = if self.eat(&TokenKind::LBrace) {
+            let mut rules = Vec::new();
+            let mut names = std::collections::BTreeSet::new();
+            loop {
+                let rule = self.parse_qual_ident()?;
+                if !names.insert(rule.as_dotted()) {
+                    return Err(LangError::Parse {
+                        message: format!("duplicate expectation for rule '{rule}'"),
+                        span: rule.span,
+                    });
+                }
+                self.expect(&TokenKind::Colon, "':'")?;
+                rules.push((rule, self.parse_expected_status()?));
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::RBrace, "'}'")?;
+            ScenarioExpect::Rules(rules)
+        } else {
+            match self.parse_expected_status()? {
+                ExpectedStatus::Pass => ScenarioExpect::Pass,
+                ExpectedStatus::Fail => ScenarioExpect::Fail,
             }
         };
         self.expect(&TokenKind::LBrace, "'{'")?;
-        let mut items = Vec::new();
-        while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
-            items.push(self.parse_scenario_item()?);
-        }
+        let (items, temporal) = if self.at_kw("previous")
+            && self.peek_at(1).kind == TokenKind::LBrace
+        {
+            self.advance();
+            self.advance();
+            let previous = self.scenario_items()?;
+            self.expect(&TokenKind::RBrace, "'}'")?;
+            self.expect_kw("current")?;
+            self.expect(&TokenKind::LBrace, "'{'")?;
+            let items = self.scenario_items()?;
+            self.expect(&TokenKind::RBrace, "'}'")?;
+            let mut pairs = Vec::new();
+            while self.at_kw("pair") {
+                let start = self.advance().span;
+                let (current, _) = self.expect_ident()?;
+                self.expect_kw("with")?;
+                let (previous, _) = self.expect_ident()?;
+                self.expect_kw("modified")?;
+                let (flag, end) = self.expect_ident()?;
+                let modified = match flag.as_str() {
+                    "true" => true,
+                    "false" => false,
+                    _ => {
+                        return Err(LangError::Parse {
+                            span: end,
+                            message: "pair requires an explicit modified true or modified false"
+                                .into(),
+                        });
+                    }
+                };
+                pairs.push(ScenarioPair {
+                    current,
+                    previous,
+                    modified,
+                    span: start.merge(&end),
+                });
+            }
+            (items, Some(ScenarioHistory { previous, pairs }))
+        } else {
+            (self.scenario_items()?, None)
+        };
         let end = self.expect(&TokenKind::RBrace, "'}'")?;
         Ok(ScenarioDecl {
             name,
             metamodels,
             expect,
             items,
+            temporal,
             span: start.merge(&end),
         })
+    }
+
+    fn scenario_items(&mut self) -> Result<Vec<ScenarioItem>> {
+        let mut items = Vec::new();
+        while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+            items.push(self.parse_scenario_item()?);
+        }
+        Ok(items)
+    }
+
+    fn parse_expected_status(&mut self) -> Result<ExpectedStatus> {
+        let (word, span) = self.expect_ident()?;
+        match word.as_str() {
+            "pass" => Ok(ExpectedStatus::Pass),
+            "fail" => Ok(ExpectedStatus::Fail),
+            other => Err(LangError::Parse {
+                span,
+                message: format!("expected 'pass' or 'fail', found '{other}'"),
+            }),
+        }
     }
 
     fn parse_scenario_item(&mut self) -> Result<ScenarioItem> {

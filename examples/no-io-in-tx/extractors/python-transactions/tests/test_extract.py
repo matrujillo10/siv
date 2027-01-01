@@ -23,7 +23,7 @@ def run(files: dict[str, str], options: dict | None = None):
             paths.append(path)
         payload = {
             "project_root": root,
-            "cache_scope": "directory",
+            "cache_scope": "per_target",
             "options": options or {},
             "targets": [{"scope_key": ".", "path": root, "files": sorted(paths)}],
         }
@@ -293,7 +293,7 @@ class ExtractorTests(unittest.TestCase):
             def extract(keys):
                 payload = {
                     "project_root": root,
-                    "cache_scope": "directory",
+                    "cache_scope": "per_target",
                     "options": {},
                     "targets": [
                         {

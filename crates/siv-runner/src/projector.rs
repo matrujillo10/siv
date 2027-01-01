@@ -5,24 +5,23 @@ use siv_ir::ast::{
 };
 use siv_ir::ir::ResolvedBinder;
 use siv_ir::verdict::{
-    BackendVerdict, DanglingEndpoint, DataQualityGroup, ErrorDetail, ErrorKind, L2Tier, Regime,
-    UnboundRelation, UnclassifiedFinding, VerdictStatus,
+    BackendVerdict, DataQualityGroup, ErrorDetail, ErrorKind, L2Tier, Regime, UnboundRelation,
+    UnclassifiedFinding, VerdictStatus,
 };
 use siv_lang::TypeEnv;
-use siv_lang::typecheck::Ty;
-use siv_store::{FactStore, RawEntity};
+use siv_lang::typecheck::{RelationInfo, Ty};
+use siv_store::{FactStore, RawEntity, RawRelation};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Maximum number of individual entity examples retained per `(canonical_type, field)` data-quality group.
 pub const MAX_DQ_EXAMPLES: usize = 5;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ProjectionResult {
     pub projected_entities: usize,
     pub projected_relations: usize,
     pub unclassified: Vec<UnclassifiedFinding>,
-    pub dangling_endpoints: Vec<DanglingEndpoint>,
     /// Raw relation names that bound to nothing, sorted by name (see [`UnboundRelation`]).
     pub unbound_relations: Vec<UnboundRelation>,
     pub data_quality_errors: Vec<DataQualityGroup>,
@@ -88,6 +87,7 @@ pub fn data_quality_verdict_for_rule(
         status: VerdictStatus::Error,
         blocking_no_evidence: false,
         entities_evaluated: None,
+        coverage_kind: siv_ir::verdict::CoverageKind::Unknown,
         findings: Vec::new(),
         error: Some(ErrorDetail {
             kind: ErrorKind::DataQuality,
@@ -108,7 +108,7 @@ pub fn project_binder_to_sqlite(
     env: &TypeEnv,
     binder: &ResolvedBinder,
 ) -> Result<ProjectionResult> {
-    project_binder(store, env, binder, false)
+    project_binder(store, env, binder, false, None, &mut Default::default())
 }
 
 pub(crate) fn project_binder(
@@ -116,11 +116,29 @@ pub(crate) fn project_binder(
     env: &TypeEnv,
     binder: &ResolvedBinder,
     comparable: bool,
+    project: Option<&siv_pkg::LoadedProject>,
+    timing: &mut crate::profile::Breakdown,
 ) -> Result<ProjectionResult> {
-    let raw_entities = store.load_all_entities()?;
-    let raw_relations = store.load_all_relations()?;
+    let schemas = project
+        .map(|project| crate::sources::Sources::new(project, store))
+        .transpose()?;
+    let raw_entities = store.load_entities_checked(|entity| match &schemas {
+        Some(sources) => sources.check_entity(entity),
+        None => Ok(()),
+    })?;
+    timing.mark("read_entities");
+    let mut raw_relations = store.load_all_relations()?;
+    if let Some(sources) = &schemas {
+        sources.check_relations(&raw_entities, &mut raw_relations)?;
+    }
+    let is_manual =
+        |id: &str, scope: &str| schemas.as_ref().is_some_and(|s| s.is_manual(id, scope));
+    let entity_source =
+        |selector: &str| project.and_then(|p| p.binding_sources.entities.get(selector));
+    timing.mark("read_relations");
 
     let conn = store.connection_mut();
+    crate::temporal::clear_pairs(conn)?;
     let schema = if comparable { "main" } else { "temp" };
     // Projected tables are rebuilt every run. Keep one B-tree per primary key
     // instead of maintaining a second copy indexed by an unused SQLite rowid.
@@ -165,10 +183,10 @@ pub(crate) fn project_binder(
             from_id TEXT NOT NULL,
             to_id TEXT NOT NULL
         );
-        CREATE INDEX {schema}.idx_mm_rels_lookup ON mm_rels (canonical_rel, from_id, to_id);
-        CREATE INDEX {schema}.idx_mm_rels_rev ON mm_rels (canonical_rel, to_id, from_id);
         "#
     ))?;
+
+    timing.mark("schema_and_indexes");
 
     // Every filter must be inside the filter language: fail loudly before touching any entity.
     for b in &binder.bindings {
@@ -199,6 +217,7 @@ pub(crate) fn project_binder(
     struct BindingPlan<'a> {
         bc_id: String,
         binding: &'a siv_ir::ir::ResolvedBinding,
+        producer: Option<&'a siv_pkg::BoundSource>,
         targets: Vec<String>,
         filter_fields: EnumFields,
     }
@@ -219,50 +238,49 @@ pub(crate) fn project_binder(
                 env.resolve_entity_or_subset(&all_mms, &qi).ok()
             })
             .collect();
+        let producer = entity_source(&binding.source_type);
+        let source = producer.map_or(binding.source_type.as_str(), |p| p.name.as_str());
         let mut filter_types = targets.clone();
-        if let Some(Some(ty)) = direct_types.get(binding.source_type.as_str()) {
+        if let Some(Some(ty)) = direct_types.get(source) {
             filter_types.push(ty.clone());
         }
         filter_types.sort();
         filter_types.dedup();
-        by_source
-            .entry(&binding.source_type)
-            .or_default()
-            .push(BindingPlan {
-                bc_id,
-                binding,
-                targets,
-                filter_fields: enum_fields_of(env, &filter_types),
-            });
+        by_source.entry(source).or_default().push(BindingPlan {
+            bc_id,
+            binding,
+            producer,
+            targets,
+            filter_fields: enum_fields_of(env, &filter_types),
+        });
     }
 
     // Detect cross-extractor entity ID collisions before projecting so distinct entities never silently merge
-    let mut seen_entity_owner: HashMap<&str, (&str, &str)> =
-        HashMap::with_capacity(raw_entities.len());
-    for raw in &raw_entities {
-        if let Some((prev_ext, prev_ty)) = seen_entity_owner.get(raw.id.as_str())
-            && *prev_ext != raw.extractor_id.as_str()
-        {
-            return Err(RunnerError::EntityIdCollision(format!(
-                "entity ID '{}' was emitted by both extractor '{}' ({}) and extractor '{}' ({}); prefix entity IDs with a unique namespace per extractor",
-                raw.id, prev_ext, prev_ty, raw.extractor_id, raw.fact_type
-            )));
+    let mut entity_index = HashMap::with_capacity(raw_entities.len());
+    for (index, raw) in raw_entities.iter().enumerate() {
+        if let Some(previous) = entity_index.insert(raw.id.as_str(), index) {
+            let prev = &raw_entities[previous];
+            if prev.extractor_id != raw.extractor_id {
+                return Err(RunnerError::EntityIdCollision(format!(
+                    "entity ID '{}' was emitted by both extractor '{}' ({}) and extractor '{}' ({}); prefix entity IDs with a unique namespace per extractor",
+                    raw.id, prev.extractor_id, prev.fact_type, raw.extractor_id, raw.fact_type
+                )));
+            }
         }
-        seen_entity_owner.insert(
-            raw.id.as_str(),
-            (raw.extractor_id.as_str(), raw.fact_type.as_str()),
-        );
     }
 
-    // Map `entity_id -> set of canonical types` for relation resolution
-    let mut entity_types: HashMap<String, HashSet<String>> = HashMap::new();
-    let mut classified_ids: HashSet<&str> = HashSet::new();
-    // Entities / `(entity_id, target_canonical_type)` explicitly excluded by `override ... exclude where`.
-    let mut excluded_entities: HashSet<String> = HashSet::new();
-    let mut excluded_targets: HashSet<(String, String)> = HashSet::new();
-
+    // One slot per raw entity, including those with no memberships. Reuse
+    // the collision index for endpoint lookup and traverse slots in raw order
+    // for both classification and validation, without copying entity ids.
+    #[derive(Clone, Default)]
+    struct Membership<'a> {
+        types: Vec<&'a str>,
+        classified: bool,
+    }
+    let mut memberships = vec![Membership::default(); raw_entities.len()];
+    // Only consulted when no other binding supplies the required membership.
+    let mut exclusions: HashMap<&str, HashSet<&str>> = HashMap::new();
     let tx = conn.transaction()?;
-    let mut projected_entities = 0usize;
     let mut filter_errors: Vec<FilterEvalFailure> = Vec::new();
 
     let mut insert_entity =
@@ -271,9 +289,8 @@ pub(crate) fn project_binder(
         tx.prepare("INSERT OR IGNORE INTO mm_members (canonical_type, entity_id) VALUES (?1, ?2)")?;
     let mut insert_class =
         tx.prepare("INSERT OR IGNORE INTO mm_bound_classes (bc_id, entity_id) VALUES (?1, ?2)")?;
-    for raw in &raw_entities {
+    for (raw, membership) in raw_entities.iter().zip(&mut memberships) {
         insert_entity.execute(params![raw.id, raw.source_file, raw.line as i64])?;
-        projected_entities += 1;
 
         // 1. Direct canonical or unambiguous short entity/subset name.
         if let Some(Some(canon)) = direct_types.get(raw.fact_type.as_str()) {
@@ -282,9 +299,9 @@ pub(crate) fn project_binder(
                 env,
                 canon,
                 &raw.id,
-                &mut entity_types,
+                &mut membership.types,
             )?;
-            classified_ids.insert(&raw.id);
+            membership.classified = true;
         }
 
         // 2. Preserve declaration order within each source type. Only a matching
@@ -295,10 +312,17 @@ pub(crate) fn project_binder(
         for BindingPlan {
             bc_id,
             binding,
+            producer,
             targets,
             filter_fields,
         } in plans
         {
+            if producer.is_some_and(|p| {
+                p.extractor_id != raw.extractor_id
+                    || p.manual != is_manual(&raw.extractor_id, &raw.scope_key)
+            }) {
+                continue;
+            }
             let filter_attrs = canonicalize_enum_attrs(env, filter_fields, &raw.attrs);
             let (matched, excluded) = match binding_decision(env, binding, &filter_attrs) {
                 Ok(decision) => decision,
@@ -308,7 +332,7 @@ pub(crate) fn project_binder(
                     // data-quality error on the binding's targets (-> `ERROR` on the affected
                     // rules) and is not projected through this binding. It still counts as
                     // classified so the failure is not echoed as an `unclassified` finding.
-                    classified_ids.insert(&raw.id);
+                    membership.classified = true;
                     filter_errors.push(FilterEvalFailure {
                         bc_id: bc_id.clone(),
                         targets: if targets.is_empty() {
@@ -326,12 +350,12 @@ pub(crate) fn project_binder(
             }
 
             // Matching a binding (even if explicitly excluded by an override) counts as classified
-            classified_ids.insert(&raw.id);
+            membership.classified = true;
             if excluded {
-                excluded_entities.insert(raw.id.clone());
-                for t in targets {
-                    excluded_targets.insert((raw.id.clone(), t.clone()));
-                }
+                exclusions
+                    .entry(&raw.id)
+                    .or_default()
+                    .extend(targets.iter().map(String::as_str));
                 continue;
             }
 
@@ -342,7 +366,7 @@ pub(crate) fn project_binder(
                     env,
                     t,
                     &raw.id,
-                    &mut entity_types,
+                    &mut membership.types,
                 )?;
             }
         }
@@ -354,8 +378,16 @@ pub(crate) fn project_binder(
         if pol.policy == UnclassifiedPolicy::Allow {
             continue;
         }
-        for raw in &raw_entities {
-            if raw.fact_type == pol.source_type && !classified_ids.contains(raw.id.as_str()) {
+        let producer = entity_source(&pol.source_type);
+        let source = producer.map_or(pol.source_type.as_str(), |p| p.name.as_str());
+        for (raw, membership) in raw_entities.iter().zip(&memberships) {
+            if raw.fact_type == source
+                && !membership.classified
+                && producer.is_none_or(|p| {
+                    p.extractor_id == raw.extractor_id
+                        && p.manual == is_manual(&raw.extractor_id, &raw.scope_key)
+                })
+            {
                 unclassified.push(UnclassifiedFinding {
                     source_type: raw.fact_type.clone(),
                     entity_id: raw.id.clone(),
@@ -367,22 +399,11 @@ pub(crate) fn project_binder(
         }
     }
 
-    // Snapshot explicit memberships for excluded entities only (O(|excluded_entities|)) so a
-    // legitimate non-excluded binding for the same entity still stands while `bind relation`
-    // never resurrects excluded entities or excluded targets.
-    let mut explicitly_bound_entities: HashSet<String> = HashSet::new();
-    let mut explicitly_bound_targets: HashSet<(String, String)> = HashSet::new();
-    for id in &excluded_entities {
-        if let Some(tys) = entity_types.get(id) {
-            explicitly_bound_entities.insert(id.clone());
-            for ty in tys {
-                explicitly_bound_targets.insert((id.clone(), ty.clone()));
-            }
-        }
-    }
+    timing.mark("entities");
 
     // 4. Pre-resolve relation bindings (both cross-metamodel and raw-extractor -> metamodel, ADR-012)
-    let mut implications: HashMap<String, Vec<siv_lang::typecheck::RelationInfo>> = HashMap::new();
+    let mut implications: HashMap<String, Vec<RelationInfo>> = HashMap::new();
+    let mut raw_targets: HashMap<(&str, bool, &str), Vec<RelationInfo>> = HashMap::new();
     for rb in &binder.relation_bindings {
         let resolve = |name: &str| {
             env.resolve_relation_by_qual(&QualIdent::new(
@@ -397,271 +418,209 @@ pub(crate) fn project_binder(
             .unwrap_or_else(|_| rb.source_relation.clone());
         for target in &rb.targets {
             let info = resolve(target).map_err(|e| RunnerError::Lowering(e.to_string()))?;
-            implications.entry(source.clone()).or_default().push(info);
+            if let Some(p) =
+                project.and_then(|p| p.binding_sources.relations.get(&rb.source_relation))
+            {
+                raw_targets
+                    .entry((&p.extractor_id, p.manual, &p.name))
+                    .or_default()
+                    .push(info);
+            } else {
+                implications.entry(source.clone()).or_default().push(info);
+            }
         }
     }
 
-    // Pre-index declared relations by canonical name so Pass 5 enforces per-edge typing and
-    // implication closure matching the solver's `bind relation` axiom (`smt.rs`):
-    // `(u ∈ Recv(S) ∧ v ∈ Param(S) ∧ S(u, v)) => (u ∈ Recv(T) ∧ v ∈ Param(T) ∧ T(u, v))`.
-    let declared_relations: HashMap<&str, &siv_lang::typecheck::RelationInfo> = env
+    // Membership is final. Each raw relation has a fixed set of canonical
+    // projections, including chained bindings. Validate the complete graph
+    // before writing any edge or dispatching any rule.
+    let declared: HashMap<_, _> = env
         .metamodels
         .values()
         .flat_map(|mm| &mm.relations)
         .map(|rel| (rel.canonical.as_str(), rel))
         .collect();
-
-    // 5a. Per-edge relation binding closure:
-    //   - Raw-extractor sources (names not declared in any metamodel) project each `(from, to)`
-    //     edge into their bound targets atomically: both endpoints must be allowed by
-    //     `should_insert_rel_member` before either endpoint is promoted or the edge is emitted.
-    //   - Declared metamodel sources enter the closure for an edge `(from, to)` only once both
-    //     endpoints belong to the source relation's declared receiver and parameter types, and
-    //     cross-metamodel implications iterate to a fixpoint so the outcome is order-independent.
-    //   - Visited sets stay local per `(raw_relation, to_id)` edge so cycles and diamonds
-    //     terminate while distinct raw facts preserve their edge counts.
-    struct EdgeState<'a> {
-        rel_idx: usize,
-        to_id: &'a str,
-        emitted: BTreeSet<&'a str>,
-        pending: Vec<&'a str>,
-    }
-
-    let mut edges: Vec<EdgeState<'_>> = Vec::new();
-    let mut rel_edge_ranges: Vec<std::ops::Range<usize>> = Vec::with_capacity(raw_relations.len());
-    for (rel_idx, rel) in raw_relations.iter().enumerate() {
-        let start = edges.len();
-        for to_id in &rel.to_ids {
-            edges.push(EdgeState {
-                rel_idx,
-                to_id: to_id.as_str(),
-                emitted: BTreeSet::new(),
-                pending: Vec::new(),
-            });
-        }
-        rel_edge_ranges.push(start..edges.len());
-    }
-
-    // Seed raw-extractor relation bindings (source is not a declared metamodel relation).
-    for (rel_idx, rel) in raw_relations.iter().enumerate() {
-        if declared_relations.contains_key(rel.name.as_str()) {
-            continue;
-        }
-        let Some(targets) = implications.get(rel.name.as_str()) else {
-            continue;
-        };
-        for edge in &mut edges[rel_edge_ranges[rel_idx].clone()] {
-            for target in targets {
-                if edge.emitted.contains(target.canonical.as_str()) {
-                    continue;
-                }
-                let from_ok = should_insert_rel_member(
-                    env,
-                    &seen_entity_owner,
-                    &excluded_entities,
-                    &excluded_targets,
-                    &explicitly_bound_entities,
-                    &explicitly_bound_targets,
-                    &rel.from_id,
-                    &target.receiver,
-                );
-                let to_ok = target.params.first().is_none_or(|param| {
-                    should_insert_rel_member(
-                        env,
-                        &seen_entity_owner,
-                        &excluded_entities,
-                        &excluded_targets,
-                        &explicitly_bound_entities,
-                        &explicitly_bound_targets,
-                        edge.to_id,
-                        param,
-                    )
-                });
-                if !from_ok || !to_ok {
-                    continue;
-                }
-                insert_member_with_ancestors(
-                    &mut insert_member,
-                    env,
-                    &target.receiver,
-                    &rel.from_id,
-                    &mut entity_types,
-                )?;
-                if let Some(param) = target.params.first() {
-                    insert_member_with_ancestors(
-                        &mut insert_member,
-                        env,
-                        param,
-                        edge.to_id,
-                        &mut entity_types,
-                    )?;
-                }
-                edge.emitted.insert(target.canonical.as_str());
-                edge.pending.push(target.canonical.as_str());
-            }
-        }
-    }
-
-    // Fixpoint: resolve declared metamodel relation sources and propagate cross-metamodel
-    // `bind relation` implications per edge once both endpoints of the source relation hold.
-    let mut declared_matched: Vec<Option<&str>> = vec![None; raw_relations.len()];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (rel_idx, rel) in raw_relations.iter().enumerate() {
-            if declared_matched[rel_idx].is_none() {
-                declared_matched[rel_idx] =
-                    resolve_raw_relation_name(env, &rel.name, &rel.from_id, &entity_types)?;
-            }
-            if let Some(canon) = declared_matched[rel_idx] {
-                let info = declared_relations.get(canon).copied();
-                let from_typed = info.is_none_or(|i| {
-                    entity_types
-                        .get(&rel.from_id)
-                        .is_some_and(|tys| tys.contains(&i.receiver))
-                });
-                if from_typed {
-                    let param_ty = info.and_then(|i| i.params.first());
-                    for edge in &mut edges[rel_edge_ranges[rel_idx].clone()] {
-                        let to_typed = param_ty.is_none_or(|param| {
-                            entity_types
-                                .get(edge.to_id)
-                                .is_some_and(|tys| tys.contains(param))
-                        });
-                        if to_typed && edge.emitted.insert(canon) {
-                            edge.pending.push(canon);
-                            changed = true;
-                        }
-                    }
-                }
-            }
-
-            for edge in &mut edges[rel_edge_ranges[rel_idx].clone()] {
-                while let Some(source_canon) = edge.pending.pop() {
-                    let Some(targets) = implications.get(source_canon) else {
-                        continue;
-                    };
-                    for target in targets {
-                        if edge.emitted.contains(target.canonical.as_str()) {
-                            continue;
-                        }
-                        let from_ok = should_insert_rel_member(
-                            env,
-                            &seen_entity_owner,
-                            &excluded_entities,
-                            &excluded_targets,
-                            &explicitly_bound_entities,
-                            &explicitly_bound_targets,
-                            &rel.from_id,
-                            &target.receiver,
-                        );
-                        let to_ok = target.params.first().is_none_or(|param| {
-                            should_insert_rel_member(
-                                env,
-                                &seen_entity_owner,
-                                &excluded_entities,
-                                &excluded_targets,
-                                &explicitly_bound_entities,
-                                &explicitly_bound_targets,
-                                edge.to_id,
-                                param,
-                            )
-                        });
-                        if !from_ok || !to_ok {
-                            continue;
-                        }
-                        insert_member_with_ancestors(
-                            &mut insert_member,
-                            env,
-                            &target.receiver,
-                            &rel.from_id,
-                            &mut entity_types,
-                        )?;
-                        if let Some(param) = target.params.first() {
-                            insert_member_with_ancestors(
-                                &mut insert_member,
-                                env,
-                                param,
-                                edge.to_id,
-                                &mut entity_types,
-                            )?;
-                        }
-                        edge.emitted.insert(target.canonical.as_str());
-                        edge.pending.push(target.canonical.as_str());
-                        changed = true;
-                    }
-                }
-            }
-        }
-    }
-
-    // Collect unbound-relation and dangling-endpoint diagnostics, and materialize valid edges.
-    let mut projected_relations = 0usize;
-    let mut dangling_endpoints = Vec::new();
-    // Raw relation name -> (facts dropped, first location). A fact is dropped when it reaches
-    // no canonical relation and no `bind relation` source.
+    let mut plan_ids = HashMap::new();
+    let mut plans = Vec::new();
+    let mut sources = Vec::with_capacity(raw_relations.len());
+    let mut errors = RelationErrors::default();
     let mut unbound: BTreeMap<&str, (usize, &str, usize)> = BTreeMap::new();
-    for (rel_idx, rel) in raw_relations.iter().enumerate() {
-        let is_bound =
-            declared_matched[rel_idx].is_some() || implications.contains_key(rel.name.as_str());
-        if !is_bound {
-            unbound
-                .entry(rel.name.as_str())
-                .and_modify(|e| e.0 += 1)
-                .or_insert((1, rel.source_file.as_str(), rel.line));
-            continue;
-        }
-        if !seen_entity_owner.contains_key(rel.from_id.as_str()) {
-            dangling_endpoints.push(DanglingEndpoint {
-                relation: rel.name.clone(),
-                endpoint_id: rel.from_id.clone(),
-                role: "from".to_string(),
-                source_file: rel.source_file.clone(),
-                line: rel.line,
-            });
-        }
-        for to_id in &rel.to_ids {
-            if !seen_entity_owner.contains_key(to_id.as_str()) {
-                dangling_endpoints.push(DanglingEndpoint {
-                    relation: rel.name.clone(),
-                    endpoint_id: to_id.clone(),
-                    role: "to".to_string(),
-                    source_file: rel.source_file.clone(),
-                    line: rel.line,
-                });
+    let types_by_id = |id: &str| {
+        entity_index
+            .get(id)
+            .map(|&i| memberships[i].types.as_slice())
+    };
+    for rel in &raw_relations {
+        // Fully qualified producer and model names need no receiver lookup.
+        let source = if project.is_some()
+            || implications.contains_key(&rel.name)
+            || declared.contains_key(rel.name.as_str())
+        {
+            rel.name.as_str()
+        } else {
+            match resolve_raw_relation_name(
+                env,
+                &rel.name,
+                &rel.from_id,
+                types_by_id(&rel.from_id).unwrap_or_default(),
+            ) {
+                Ok(name) => name.unwrap_or(&rel.name),
+                Err(err) => {
+                    errors.add(rel, "ambiguous source", err.to_string());
+                    &rel.name
+                }
             }
+        };
+        // Raw targets are producer-specific. A second producer can emit the
+        // same name without using this binding. The subsequent model
+        // implications, in contrast, apply to every canonical model edge.
+        let key = (
+            rel.extractor_id.as_str(),
+            is_manual(&rel.extractor_id, &rel.scope_key),
+            source,
+        );
+        let index = *plan_ids.entry(key).or_insert_with(|| {
+            let mut pending = vec![source];
+            if let Some(targets) = raw_targets.get(&key) {
+                pending.extend(targets.iter().map(|t| t.canonical.as_str()));
+            }
+            let mut reached = BTreeMap::new();
+            while let Some(name) = pending.pop() {
+                if let Some(info) = declared.get(name)
+                    && reached.insert(name, *info).is_some()
+                {
+                    continue;
+                }
+                if let Some(targets) = implications.get(name) {
+                    pending.extend(targets.iter().map(|t| t.canonical.as_str()));
+                }
+            }
+            let index = plans.len();
+            plans.push(reached.into_values().collect::<Vec<_>>());
+            index
+        });
+        sources.push(index);
+        let plan = &plans[index];
+        if plan.is_empty() {
+            // Raw row order can change when a scope is extracted again. A
+            // fresh projection must pick the same example as a cached one.
+            let (count, file, line) =
+                unbound
+                    .entry(&rel.name)
+                    .or_insert((0, &rel.source_file, rel.line));
+            *count += 1;
+            (*file, *line) = (*file, *line).min((rel.source_file.as_str(), rel.line));
+        }
+        if rel.to_ids.is_empty() {
+            errors.add(
+                rel,
+                "empty target list",
+                format!("from '{}' needs at least one destination", rel.from_id),
+            );
+        }
+        // Every emitted id must resolve, even for unused relations. Only
+        // relations projected into the model require model membership.
+        let mut check = |id: &str, from: bool| {
+            let role = if from { "from" } else { "to" };
+            let types = types_by_id(id);
+            let mut mismatches = Vec::new();
+            for info in plan.iter() {
+                // Binary relation arity is checked by the type checker.
+                let expected = if from {
+                    &info.receiver
+                } else {
+                    &info.params[0]
+                };
+                if types.is_none_or(|ts| ts.binary_search(&expected.as_str()).is_err()) {
+                    mismatches.push((expected.as_str(), info.canonical.as_str()));
+                }
+            }
+            let reason = if id.trim().is_empty() {
+                "empty id"
+            } else if types.is_none() {
+                "missing"
+            } else if !mismatches.is_empty() {
+                if exclusions.get(id).is_some_and(|targets| {
+                    targets.iter().any(|t| {
+                        mismatches
+                            .iter()
+                            .any(|(expected, _)| env.is_subtype(t, expected))
+                    })
+                }) {
+                    "excluded"
+                } else {
+                    "wrong type"
+                }
+            } else {
+                return;
+            };
+            let actual = types.unwrap_or_default().join(", ");
+            let actual = if actual.is_empty() {
+                "no membership"
+            } else {
+                &actual
+            };
+            let requirement = if mismatches.is_empty() {
+                "an existing entity".to_owned()
+            } else {
+                mismatches
+                    .into_iter()
+                    .map(|(ty, name)| format!("{ty} for {name}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            errors.add(
+                rel,
+                reason,
+                format!("{role} '{id}' expected {requirement}, found {actual}"),
+            );
+        };
+        check(&rel.from_id, true);
+        for id in &rel.to_ids {
+            check(id, false);
         }
     }
+    errors.finish()?;
+    timing.mark("resolve_relations");
 
-    // 5b. Project validated per-edge tuples into `mm_rels` (every edge already satisfies both
-    // receiver and parameter type membership by construction in Pass 5a).
+    let mut projected_relations = 0;
     let mut insert_relation =
         tx.prepare("INSERT INTO mm_rels (canonical_rel, from_id, to_id) VALUES (?1, ?2, ?3)")?;
-    for edge in &edges {
-        let rel = &raw_relations[edge.rel_idx];
-        for canon in &edge.emitted {
-            insert_relation.execute(params![canon, rel.from_id, edge.to_id])?;
-            projected_relations += 1;
+    for (rel, index) in raw_relations.iter().zip(sources) {
+        for id in &rel.to_ids {
+            for info in &plans[index] {
+                insert_relation.execute(params![info.canonical, rel.from_id, id])?;
+                projected_relations += 1;
+            }
         }
     }
+
+    drop(insert_relation);
+    // No reads of mm_rels occur during assembly. Let SQLite sort each
+    // index once instead of maintaining two B-trees for every inserted edge.
+    // Both indexes must exist before the projection transaction commits.
+    tx.execute_batch(&format!(
+        r#"
+        CREATE INDEX {schema}.idx_mm_rels_lookup ON mm_rels (canonical_rel, from_id, to_id);
+        CREATE INDEX {schema}.idx_mm_rels_rev ON mm_rels (canonical_rel, to_id, from_id);
+        "#
+    ))?;
 
     let unbound_relations = unbound_relation_diagnostics(env, binder, unbound);
 
-    // 6. Store attributes, now that relations have finished adding types, and validate them:
+    timing.mark("write_relations");
+
+    // Store attributes using the entity bindings' final types, and validate them:
     // strict presence & type checks grouped by `(root_type, field)` with bounded examples.
     let mut insert_attr = tx.prepare(
         "INSERT INTO mm_attrs (entity_id, attr_name, val_text, val_int, val_bool)
          VALUES (?1, ?2, ?3, ?4, ?5)",
     )?;
-    let mut enum_fields_cache: HashMap<Vec<String>, EnumFields> = HashMap::new();
+    let mut enum_fields_cache: HashMap<Vec<&str>, EnumFields> = HashMap::new();
     let mut dq_groups: BTreeMap<(String, String), DataQualityGroup> = BTreeMap::new();
-    for raw in &raw_entities {
-        let mut sorted_types: Vec<String> = entity_types
-            .get(&raw.id)
-            .map(|types| types.iter().cloned().collect())
-            .unwrap_or_default();
-        sorted_types.sort();
-        let enum_fields = match enum_fields_cache.get(&sorted_types) {
+    for (raw, membership) in raw_entities.iter().zip(&memberships) {
+        let sorted_types = &membership.types;
+        let enum_fields = match enum_fields_cache.get(sorted_types) {
             Some(fields) => fields,
             None => enum_fields_cache
                 .entry(sorted_types.clone())
@@ -671,15 +630,15 @@ pub(crate) fn project_binder(
             let (val_text, val_int, val_bool) = json_to_sql_cols(val);
             insert_attr.execute(params![raw.id, attr_name, val_text, val_int, val_bool])?;
         }
-        let conflicts = enum_view_conflicts(env, &sorted_types, enum_fields, &raw.attrs);
+        let conflicts = enum_view_conflicts(env, sorted_types, enum_fields, &raw.attrs);
         let mut checked_fields: HashSet<(&str, &str)> = HashSet::new();
-        for canon_ty in &sorted_types {
+        for &canon_ty in sorted_types {
             let root_ty = env
                 .root_entity
-                .get(canon_ty.as_str())
+                .get(canon_ty)
                 .map(String::as_str)
-                .unwrap_or(canon_ty.as_str());
-            let Some(declared_fields) = env.entity_fields.get(canon_ty.as_str()) else {
+                .unwrap_or(canon_ty);
+            let Some(declared_fields) = env.entity_fields.get(canon_ty) else {
                 continue;
             };
             for (fname, finfo) in declared_fields {
@@ -750,19 +709,14 @@ pub(crate) fn project_binder(
     }
     let data_quality_errors: Vec<DataQualityGroup> = dq_groups.into_values().collect();
 
-    drop((
-        insert_entity,
-        insert_member,
-        insert_class,
-        insert_relation,
-        insert_attr,
-    ));
+    timing.mark("attributes_and_validation");
+    drop((insert_entity, insert_member, insert_class, insert_attr));
     tx.commit()?;
+    timing.mark("commit");
     Ok(ProjectionResult {
-        projected_entities,
+        projected_entities: raw_entities.len(),
         projected_relations,
         unclassified,
-        dangling_endpoints,
         unbound_relations,
         data_quality_errors,
     })
@@ -814,53 +768,58 @@ fn same_relation_other_spelling(a: &str, b: &str) -> bool {
     long.ends_with(&short)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn should_insert_rel_member(
-    env: &TypeEnv,
-    known_entity_ids: &HashMap<&str, (&str, &str)>,
-    excluded_entities: &HashSet<String>,
-    excluded_targets: &HashSet<(String, String)>,
-    explicitly_bound_entities: &HashSet<String>,
-    explicitly_bound_targets: &HashSet<(String, String)>,
-    entity_id: &str,
-    canonical_ty: &str,
-) -> bool {
-    // Never create ghost `mm_members` rows for dangling relation endpoints.
-    if !known_entity_ids.contains_key(entity_id) {
-        return false;
-    }
-    // Never resurrect an entity excluded by `override ... exclude where` if no other binding
-    // (or direct canonical type) bound it.
-    if excluded_entities.contains(entity_id) && !explicitly_bound_entities.contains(entity_id) {
-        return false;
-    }
-    // Never promote an entity into a type (or subset of a type) it was excluded from unless
-    // another binding explicitly bound it there.
-    let mut cur = Some(canonical_ty);
-    while let Some(ty) = cur {
-        let key = (entity_id.to_string(), ty.to_string());
-        if excluded_targets.contains(&key) && !explicitly_bound_targets.contains(&key) {
-            return false;
-        }
-        cur = env.subset_parent.get(ty).map(String::as_str);
-    }
-    true
+/// Group by raw relation and reason, retaining a bounded deterministic
+/// selection of examples even when many edges point to the same missing id.
+#[derive(Default)]
+struct RelationErrors<'a> {
+    groups: BTreeMap<(&'a str, &'static str), (usize, BTreeSet<String>)>,
 }
 
-fn insert_member_with_ancestors(
+impl<'a> RelationErrors<'a> {
+    fn add(&mut self, rel: &'a RawRelation, reason: &'static str, detail: String) {
+        let (count, examples) = self.groups.entry((&rel.name, reason)).or_default();
+        *count += 1;
+        examples.insert(format!(
+            "{} {}:{} {detail}",
+            rel.extractor_id, rel.source_file, rel.line
+        ));
+        if examples.len() > MAX_DQ_EXAMPLES {
+            examples.pop_last();
+        }
+    }
+
+    fn finish(self) -> Result<()> {
+        if self.groups.is_empty() {
+            return Ok(());
+        }
+        let mut message = "invalid relation endpoints".to_owned();
+        for ((name, reason), (count, examples)) in self.groups {
+            use std::fmt::Write;
+            let _ = write!(message, "\n  {name}: {count} {reason}");
+            for example in examples {
+                let _ = write!(message, "\n    {example}");
+            }
+        }
+        Err(RunnerError::DataQuality(message))
+    }
+}
+
+fn insert_member_with_ancestors<'a>(
     insert_member: &mut rusqlite::Statement<'_>,
-    env: &TypeEnv,
-    canonical_ty: &str,
+    env: &'a TypeEnv,
+    canonical_ty: &'a str,
     entity_id: &str,
-    entity_types: &mut HashMap<String, HashSet<String>>,
+    types: &mut Vec<&'a str>,
 ) -> Result<()> {
-    let types = entity_types.entry(entity_id.to_string()).or_default();
     let mut cur = Some(canonical_ty);
     while let Some(ty) = cur {
-        if !types.insert(ty.to_string()) {
+        // Memberships are usually a root and a few subsets. Keep borrowed
+        // names sorted once for endpoint checks, diagnostics and enum views.
+        let Err(position) = types.binary_search(&ty) else {
             // An earlier insertion already recorded this type and every ancestor.
             break;
-        }
+        };
+        types.insert(position, ty);
         insert_member.execute(params![ty, entity_id])?;
         cur = env.subset_parent.get(ty).map(String::as_str);
     }
@@ -871,20 +830,18 @@ fn resolve_raw_relation_name<'a>(
     env: &'a TypeEnv,
     raw_name: &str,
     from_id: &str,
-    entity_types: &HashMap<String, HashSet<String>>,
+    from_tys: &[&str],
 ) -> Result<Option<&'a str>> {
-    let from_tys = entity_types.get(from_id);
     let mut candidates = Vec::new();
     for rel in env.metamodels.values().flat_map(|mm| &mm.relations) {
         if rel.canonical == raw_name {
             return Ok(Some(&rel.canonical));
         }
-        // Only a bare method may be resolved by receiver membership alone.
+        // Receiver membership disambiguates short names. An incompatible
+        // receiver must still be diagnosed for a uniquely named relation.
         if rel.matches_name(raw_name) {
-            let compatible = from_tys.is_some_and(|types| types.contains(&rel.receiver));
-            if compatible || raw_name.contains('.') {
-                candidates.push((rel.canonical.as_str(), compatible));
-            }
+            let compatible = from_tys.binary_search(&rel.receiver.as_str()).is_ok();
+            candidates.push((rel.canonical.as_str(), compatible));
         }
     }
     if candidates.len() > 1 && candidates.iter().any(|(_, compatible)| *compatible) {
@@ -902,11 +859,11 @@ fn resolve_raw_relation_name<'a>(
 /// types the entity may belong to.
 type EnumFields = BTreeMap<String, Vec<String>>;
 
-fn enum_fields_of(env: &TypeEnv, types: &[String]) -> EnumFields {
+fn enum_fields_of(env: &TypeEnv, types: &[impl AsRef<str>]) -> EnumFields {
     let mut out: EnumFields = BTreeMap::new();
     let mut non_enum: BTreeSet<String> = BTreeSet::new();
     for ty in types {
-        let Some(fields) = env.entity_fields.get(ty) else {
+        let Some(fields) = env.entity_fields.get(ty.as_ref()) else {
             continue;
         };
         for (name, info) in fields {
@@ -933,13 +890,13 @@ fn enum_fields_of(env: &TypeEnv, types: &[String]) -> EnumFields {
 /// keeping either form would silently change the result of the other type's rules.
 fn enum_view_conflicts(
     env: &TypeEnv,
-    types: &[String],
+    types: &[&str],
     enum_fields: &EnumFields,
     attrs: &BTreeMap<String, serde_json::Value>,
 ) -> BTreeSet<String> {
     types
         .iter()
-        .filter_map(|ty| env.entity_fields.get(ty))
+        .filter_map(|&ty| env.entity_fields.get(ty))
         .flatten()
         .filter(|(name, info)| {
             let Ty::Enum(canon) = &info.ty else {
@@ -1084,9 +1041,8 @@ fn binding_decision(
 /// checker enforces it at compile time). A filter that does not is an error here, never a silent
 /// `false`.
 ///
-/// Arithmetic is exact over `i64`: an overflowing `+`, `-` or scalar `*` is
-/// [`RunnerError::Filter`] ([`FilterError::IntegerOverflow`]), never a panic, a wrap or a guessed
-/// truth value.
+/// Return [`RunnerError::Filter`] ([`FilterError::IntegerOverflow`]) only
+/// when checked arithmetic leaves the filter undecided for this entity.
 pub fn eval_attr_filter(
     env: &TypeEnv,
     expr: &Expr,
@@ -1104,18 +1060,6 @@ pub fn validate_attr_filter(expr: &Expr) -> Result<()> {
     }
 }
 
-/// Whether `expr` is a boolean formula (as opposed to an attribute, a literal or arithmetic).
-fn is_bool_formula(expr: &Expr) -> bool {
-    matches!(
-        expr.kind,
-        ExprKind::Or(..)
-            | ExprKind::And(..)
-            | ExprKind::Not(_)
-            | ExprKind::Has { .. }
-            | ExprKind::CmpChain { .. }
-    )
-}
-
 /// Evaluates an expression already accepted by [`validate_attr_filter`].
 fn eval_filter(
     env: &TypeEnv,
@@ -1123,24 +1067,60 @@ fn eval_filter(
     attrs: &BTreeMap<String, serde_json::Value>,
 ) -> std::result::Result<bool, FilterError> {
     Ok(match &expr.kind {
-        ExprKind::Or(a, b) => eval_filter(env, a, attrs)? || eval_filter(env, b, attrs)?,
-        ExprKind::And(a, b) => eval_filter(env, a, attrs)? && eval_filter(env, b, attrs)?,
+        ExprKind::Or(a, b) | ExprKind::And(a, b) => {
+            let decisive = matches!(expr.kind, ExprKind::Or(..));
+            return match eval_filter(env, a, attrs) {
+                Ok(v) if v == decisive => Ok(v),
+                Ok(_) => eval_filter(env, b, attrs),
+                Err(err) => match eval_filter(env, b, attrs) {
+                    Ok(v) if v == decisive => Ok(v),
+                    _ => Err(err),
+                },
+            };
+        }
         ExprKind::Not(a) => !eval_filter(env, a, attrs)?,
         ExprKind::Literal(Literal::Bool(b)) => *b,
+        ExprKind::Call { .. } => {
+            let (op, field, pattern) = siv_lang::text_filter(expr).expect("validated text filter");
+            attrs
+                .get(field)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|value| op.matches_text(value, pattern))
+        }
         ExprKind::Has { field, .. } => attrs.get(field).is_some_and(|v| !v.is_null()),
         ExprKind::CmpChain { first, rest } => {
-            let mut prev_expr = first.as_ref();
-            let mut prev = eval_attr_val(env, first, attrs)?;
+            // A comparison chain is a conjunction of adjacent links.
+            // Preserve undecided links until a false link settles the chain.
+            let mut pending = None;
+            let mut eval = |term: &Expr| match eval_attr_val(env, term, attrs) {
+                Ok(value) => Some(value),
+                Err(err) => {
+                    pending.get_or_insert(err);
+                    None
+                }
+            };
+            let mut last_expr = first.as_ref();
+            let mut last = eval(first);
             for (op, rhs) in rest {
-                let rv = eval_attr_val(env, rhs, attrs)?;
+                let prev_expr = last_expr;
+                let left = last;
+                last_expr = rhs;
+                last = eval(rhs);
+                let bool_link = siv_lang::filter_formula_peer(*op, prev_expr, rhs).is_some();
+                // Missing operands settle ordinary comparisons even when
+                // the other side is still undecided.
+                if !bool_link && (matches!(left, Some(None)) || matches!(last, Some(None))) {
+                    return Ok(false);
+                }
+                let (Some(prev), Some(rv)) = (left, last.as_ref()) else {
+                    continue;
+                };
                 // `==` / `!=` with a boolean formula on either side compares two Bool values, and
                 // an absent Bool attribute is `false` there (as in rules: `b` is `b == true`, and
                 // comparisons over an absent attribute are false), so `has(x) == b` is total.
                 // The coercion is local to this link: the next link sees `rhs`'s own value, as in
                 // the pairwise expansion `a == b and b == c`.
-                let (l, r) = if matches!(op, CmpOp::Eq | CmpOp::Ne)
-                    && (is_bool_formula(prev_expr) || is_bool_formula(rhs))
-                {
+                let (l, r) = if bool_link {
                     (
                         prev.clone().or(Some(AttrVal::Bool(false))),
                         rv.clone().or(Some(AttrVal::Bool(false))),
@@ -1165,8 +1145,9 @@ fn eval_filter(
                 if !ok {
                     return Ok(false);
                 }
-                prev = rv;
-                prev_expr = rhs;
+            }
+            if let Some(err) = pending {
+                return Err(err);
             }
             true
         }
@@ -1248,10 +1229,12 @@ fn eval_attr_val(
             items.map(AttrVal::List)
         }
         ExprKind::Arith { op, left, right } => {
-            let (Some(AttrVal::Int(a)), Some(AttrVal::Int(b))) = (
-                eval_attr_val(env, left, attrs)?,
-                eval_attr_val(env, right, attrs)?,
-            ) else {
+            let left = eval_attr_val(env, left, attrs);
+            let right = eval_attr_val(env, right, attrs);
+            if matches!(left, Ok(None)) || matches!(right, Ok(None)) {
+                return Ok(None);
+            }
+            let (Some(AttrVal::Int(a)), Some(AttrVal::Int(b))) = (left?, right?) else {
                 return Ok(None);
             };
             let exact = match op {
@@ -1279,6 +1262,7 @@ fn eval_attr_val(
         | ExprKind::And(..)
         | ExprKind::Not(_)
         | ExprKind::Has { .. }
+        | ExprKind::Call { .. }
         | ExprKind::CmpChain { .. } => Some(AttrVal::Bool(eval_filter(env, expr, attrs)?)),
         other => unreachable!(
             "binder filter operand {other:?} passed validation but has no evaluator; \

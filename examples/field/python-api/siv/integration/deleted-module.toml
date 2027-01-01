@@ -1,0 +1,7 @@
+[previous_files]
+"src/routes.py" = "def lookup(*, name: str) -> str: ..."
+
+[files]
+
+[expect]
+"api.removal" = { fail = [["routes.py:lookup"]] }

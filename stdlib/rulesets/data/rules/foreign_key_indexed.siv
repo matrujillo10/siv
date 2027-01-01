@@ -1,4 +1,5 @@
 rule data.foreign_key_indexed on Data {
+  allow baseline
   summary "Every foreign key is backed by an index that starts with its columns"
   docs "./docs/foreign_key_indexed.md"
 

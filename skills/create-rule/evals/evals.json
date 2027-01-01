@@ -15,13 +15,13 @@
     },
     {
       "id": 2,
-      "prompt": "Read only. A package checks that each warehouse table has an owner. Add a requirement for a retention period. A negative scenario sets has_owner and has_retention to false and test-l2 passes. Does that prove the new rule works? A custom backend was certified under policy/.siv but the project still says uncertified. Explain both issues and give commands. No execution.",
-      "expected_output": "Isolate a single rule failure and publish certification where the consumer reads it.",
+      "prompt": "Read only. A package checks that each warehouse table has an owner. Add a requirement for a retention period. A legacy package-wide negative scenario sets has_owner and has_retention to false and certification passed before the upgrade. Does that prove the new rule works? A custom backend was certified under policy/.siv but the project still says uncertified. Explain both issues and give commands. No execution.",
+      "expected_output": "Attribute the failure to the individual rule and publish certification where the consumer reads it.",
       "files": [],
       "assertions": [
-        "Explains package-wide failure and gives a paired scenario with the owner present in both cases",
+        "Migrates the old package-wide failure to l2/scenarios with named outcomes for each rule and proposes siv test with --rule",
         "Checks strict package verification and relevant negative worlds",
-        "Proposes test-l2 from the consumer root with policy as the positional argument and a check of the resulting tier"
+        "Proposes certify from the consumer root with policy as the positional argument and a check of the resulting tier"
       ]
     }
   ]

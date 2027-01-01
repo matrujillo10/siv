@@ -51,3 +51,11 @@ rule m.count_shadow on M {
       and sum(n.weight for n: Node where count(n: Edge) > 0) >= 0
   }
 }
+
+rule m.limit(rate: Int = 2) on M {
+  summary "Require a node and limit edges per node"
+  docs "d.md"
+  invariant {
+    assert exists(Node) and count(e: Edge) <= rate * count(n: Node)
+  }
+}

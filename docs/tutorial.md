@@ -32,7 +32,7 @@ Run the rest from the **repository root**, the folder containing
 [Cargo.toml](../Cargo.toml). The first build needs network access unless
 the [pinned Rust toolchain](../rust-toolchain.toml) and dependencies are cached.
 The extractor uses Python's standard library. You don't need Django, boto3, a database
-or access to S3. Only step 5 and the optional Golden Set verification need Z3.
+or access to S3. Install [Z3](https://github.com/Z3Prover/z3/releases) on your `PATH` before running SIV. Verify that `z3 --version` works.
 
 ```bash
 python3 --version
@@ -40,7 +40,7 @@ cargo build --locked -p siv-cli
 ./target/debug/siv --version
 ```
 
-The last command prints `siv 0.1.1`. You'll use that local executable below.
+The version starts with `siv 0.1.1` and includes the revision when available. You'll use that local executable below.
 
 ## 2. Find the bug
 
@@ -52,7 +52,7 @@ demo=$(mktemp -d)
 cp -R examples/no-io-in-tx "$demo/"
 project="$demo/no-io-in-tx/quickstart"
 printf '%s\n' "$project/app/checkout.py"
-./target/debug/siv --project "$project" run --strict-coverage
+./target/debug/siv --project "$project" run
 ```
 
 **Expect exit 1.** The extractor marks both `boto3.client` and `put_object`
@@ -62,13 +62,14 @@ external call. Here is an excerpt from the report.
 
 ```text
 Guarantee Report (checkout) — total=1 pass=0 fail=1 error=0 no_evidence=0 skipped=0 unclassified=0
-  L1 consistency: NOT RUN (not computed by `siv run`; pass --l1 to run it here, or run `siv verify`)
+  L1 consistency: PASS, scope=6, rules=1
   Extractors (1):
     - python-transactions 0.3.0 — 5 entities, 4 relations, 8 declared blind spot(s)
-  [FAIL] reliability.no_io_in_tx (L2: declarative_exact, 2 entities)
+      target app (required): 2 matched files
+  [FAIL] reliability.no_io_in_tx (L2: declarative_exact, 2 tuples)
     extractors: python-transactions (8 declared blind spot(s), see Blind spots)
-    - app/checkout.py:6: Code running inside a database transaction must not reach external I/O without crossing a post-commit or async boundary (violating entity: app.checkout.place#tx@6; tuple: app.checkout.place#tx@6, io:app:boto3.client) (docs: ./docs/no_io_in_tx.md)
-    - app/checkout.py:6: Code running inside a database transaction must not reach external I/O without crossing a post-commit or async boundary (violating entity: app.checkout.place#tx@6; tuple: app.checkout.place#tx@6, io:app:boto3.client.put_object) (docs: ./docs/no_io_in_tx.md)
+    - app/checkout.py:6: Code running inside a database transaction must not reach external I/O without crossing a post-commit or async boundary (violating entity: app.checkout.place#tx@6; tuple: app.checkout.place#tx@6, io:app:boto3.client) (docs relative to ruleset no-io-in-tx: ./docs/no_io_in_tx.md)
+    - app/checkout.py:6: Code running inside a database transaction must not reach external I/O without crossing a post-commit or async boundary (violating entity: app.checkout.place#tx@6; tuple: app.checkout.place#tx@6, io:app:boto3.client.put_object) (docs relative to ruleset no-io-in-tx: ./docs/no_io_in_tx.md)
   Blind spots (what a passing verdict does not cover):
     extractor python-transactions (affects: reliability.no_io_in_tx)
       - Each target is analysed on its own ...
@@ -77,12 +78,13 @@ Guarantee Report (checkout) — total=1 pass=0 fail=1 error=0 no_evidence=0 skip
 The full report ends with a `Blind spots` section that lists every limitation the extractor
 declares (here eight). It says what a passing verdict does not cover: for example, calls
 on objects of unknown type are not resolved, so I/O behind them is not seen.
-`L1 consistency: NOT RUN` means this run did not check that the rules are consistent with each
-other (`siv verify` does; `siv run --l1` adds it to the report).
+`L1 consistency: PASS` means the rule is consistent within scope 6.
+The report still fails because the application violates that rule.
 
 The report uses two different starting directories. The location `app/checkout.py:6`
 is relative to your practice project and marks the **start of the transaction**.
-The `docs` path is relative to the rule package, so `./docs/no_io_in_tx.md`
+The `docs` path is relative to the `no-io-in-tx` package listed under `[rulesets]`
+in `siv/deps.toml`. Here `./docs/no_io_in_tx.md`
 points to [the rule guide](../examples/no-io-in-tx/docs/no_io_in_tx.md)
 inside `examples/no-io-in-tx/`.
 
@@ -130,15 +132,16 @@ edit in your editor, run only the last command.
 
 ```bash
 sed -i.bak 's|^    upload(f"audit/{order[.]id}", b"")$|    transaction.on_commit(lambda: upload(f"audit/{order.id}", b""))|' "$project/app/checkout.py"
-./target/debug/siv --project "$project" run --strict-coverage
+./target/debug/siv --project "$project" run
 ```
 
 ```text
 Guarantee Report (checkout) — total=1 pass=1 fail=0 error=0 no_evidence=0 skipped=0 unclassified=0
-  L1 consistency: NOT RUN (not computed by `siv run`; pass --l1 to run it here, or run `siv verify`)
+  L1 consistency: PASS, scope=6, rules=1 (cached)
   Extractors (1):
     - python-transactions 0.3.0 — 6 entities, 5 relations, 8 declared blind spot(s)
-  [PASS] reliability.no_io_in_tx (L2: declarative_exact, 2 entities)
+      target app (required): 2 matched files
+  [PASS] reliability.no_io_in_tx (L2: declarative_exact, 2 tuples)
     extractors: python-transactions (8 declared blind spot(s), see Blind spots)
 ```
 
@@ -149,24 +152,25 @@ This check says nothing about retries or recovery if the upload fails after comm
 
 ## 4. Check the evidence
 
-Repeat extraction from scratch and inspect the updated counts.
+Repeat extraction from scratch and save the new facts so you can inspect the updated counts. Use `--no-cache` for a one-off verification that leaves the stored counts unchanged.
 
 ```bash
-./target/debug/siv --project "$project" run --strict-coverage --no-cache
+./target/debug/siv --project "$project" run --invalidate-cache
 ./target/debug/siv --project "$project" facts --stats
 ```
 
 The check should still pass. The first line of the statistics now includes
 `entities=6 relations=5`. The hook adds a node and replaces one direct call
-with two links. The report's `2 entities` counts the pairs evaluated by the
+with two links. The report's `2 tuples` counts the pairs evaluated by the
 rule, while `facts --stats` counts the whole extracted graph.
 
 **Keep related files in one target.** The [runtime configuration](../examples/no-io-in-tx/quickstart/siv/runtime.toml)
 uses `targets = ["app"]`. With the original bug still present, splitting
 `app/checkout.py` and `app/storage.py` into separate targets produced a
 **PASS with the same two pairs**. The extractor lost the call between them.
-Strict coverage catches an empty or unknown evaluation count, but cannot detect
-every missing edge.
+A nonzero count cannot guarantee that every edge was found.
+
+**Check environment inputs.** If your own extractor needs a variable such as `JOB_MODE`, declare `pass_env = ["JOB_MODE"]` under its extractor table in `siv/runtime.toml`. SIV filters inherited environment variables. Changing a forwarded input can trigger extraction even without a file edit. The [extractor contract](reference/extractor-contract.md#environment-inputs) shows how to inspect names and presence with `--profile`.
 
 Before relying on a check, try a known violation in your own test project.
 Review [the extractor's blind spots](../examples/no-io-in-tx/extractors/python-transactions/README.md#known-blind-spots),
@@ -175,8 +179,7 @@ including implicit transactions, unresolved calls and unrecognized I/O wrappers.
 ### Experiment with an empty check
 
 In a fresh copy, remove the only transaction decorator. The upload code is
-still present, but there are now zero transactions to check. Run each check
-and compare the verdict lines.
+still present, but there are now zero transactions to check. Inspect the verdict and count.
 
 ```bash
 empty=$(mktemp -d)
@@ -184,14 +187,12 @@ cp -R examples/no-io-in-tx "$empty/"
 empty="$empty/no-io-in-tx/quickstart"
 sed -i.bak '/^@transaction.atomic$/d' "$empty/app/checkout.py"
 ./target/debug/siv --project "$empty" run
-./target/debug/siv --project "$empty" run --strict-coverage
 ```
 
-The first run exits 0. The second exits 2. Here are the two verdicts in order.
+The run exits 0 and reports the empty domain.
 
 ```text
-  [PASS (0 entities evaluated)] reliability.no_io_in_tx (L2: declarative_exact, 0 entities)
-  [NO_EVIDENCE] reliability.no_io_in_tx (L2: declarative_exact, 0 entities)
+  [PASS (0 tuples evaluated)] reliability.no_io_in_tx (L2: declarative_exact, 0 tuples)
 ```
 
 This is a *vacuous pass*. With no applicable transaction, the rule cannot find
@@ -201,28 +202,36 @@ before accepting that result.
 
 ## 5. Check the rule with Z3
 
+First, run the package examples from the repository root. The focused test checks
+both permitted and forbidden transaction scenarios without invoking Z3 or
+changing a certificate. A passing test means the rule returned the expected
+answer on each example, including the one that should fail.
+
+```bash
+./target/debug/siv test examples/no-io-in-tx --rule reliability.no_io_in_tx
+```
+
 With [Z3](https://github.com/Z3Prover/z3/releases) on your `PATH`, try both commands against the
 **original, uncorrected** example.
 
 ```bash
-./target/debug/siv --project examples/no-io-in-tx/quickstart verify --strict
-./target/debug/siv --project examples/no-io-in-tx/quickstart run --strict-coverage
+./target/debug/siv --project examples/no-io-in-tx/quickstart check --strict
+./target/debug/siv --project examples/no-io-in-tx/quickstart run
 ```
 
 The first command exits 0.
 
 ```text
-[L1 (Composed) PASS] scope=6 rules=1 bound_classes=2 exceptions=0 opaque=0
+[L1 (Composed) PASS] scope=6 rules=1 bound_classes=2 exceptions_checked=0 opaque=0
 ```
 
 The second still reports `FAIL` at `app/checkout.py:6` and exits 1.
 
-- `verify --strict` checks the composed rule model with Z3. It treats warnings as
+- `check --strict` checks the composed rule model with Z3. It treats warnings as
   failures. The result applies within the reported scope, here 6.
-- `run --strict-coverage` checks the application's extracted facts. It blocks a
-  pass with zero or unknown coverage.
+- `run` checks consistency and evaluates the application's extracted facts. Review the count to see how many pairs were evaluated.
 
-A consistent rule can catch a bug. If `verify` cannot launch `z3`, it exits 3.
+A consistent rule can catch a bug. If `check` cannot launch `z3`, it exits 3.
 You can still run the Python check.
 
 ## Move an external HTTP read out of a database transaction
@@ -241,7 +250,7 @@ The CLI stores extracted facts locally in SQLite.
 stock_demo=$(mktemp -d)
 cp -R examples/no-io-in-tx "$stock_demo/"
 stock="$stock_demo/no-io-in-tx/inventory-sync"
-./target/debug/siv --project "$stock" run --strict-coverage
+./target/debug/siv --project "$stock" run
 ```
 
 Expect **FAIL (exit 1)** at `app/inventory.py:16`, where the transaction begins.
@@ -293,7 +302,7 @@ PYTHON
 Repeat the check with a fresh extraction.
 
 ```bash
-./target/debug/siv --project "$stock" run --strict-coverage --no-cache
+./target/debug/siv --project "$stock" run --invalidate-cache
 ./target/debug/siv --project "$stock" facts --stats
 ```
 
@@ -311,8 +320,8 @@ On SQLite, Django ignores `select_for_update()`.
 
 - **Extraction.** Separate targets can hide the cross-file call. The extractor can
   recognize a module-level `requests.Session()` constructor yet miss `http.get()`
-  on that object inside a function. Strict coverage catches empty or unknown
-  coverage. It cannot guarantee that every edge was found.
+  on that object inside a function. Check a known violating example.
+  Counts alone cannot guarantee that every edge was found.
 - **Transaction scope.** An outer transaction can still enclose the read. An
   implicit transaction such as Django's `ATOMIC_REQUESTS` can escape detection.
 - **Data.** The snapshot can age before the lock is acquired. The guard skips
@@ -334,7 +343,7 @@ shop_demo=$(mktemp -d)
 cp -R examples/no-io-in-tx "$shop_demo/"
 shop="$shop_demo/no-io-in-tx/example-project"
 printf '%s\n' "$shop"
-./target/debug/siv --project "$shop" run --strict-coverage
+./target/debug/siv --project "$shop" run
 ```
 
 Expect exit 1 with **seven findings for one rule**: one per pair of transaction and external call, in three transactions. Try these edits in order,
@@ -356,7 +365,7 @@ policies. With Z3, inspect the resolved bindings and check the composed rules.
 
 ```bash
 ./target/debug/siv --project examples/golden-set/project binder --resolved
-./target/debug/siv --project examples/golden-set/project verify --strict --scope 4
+./target/debug/siv --project examples/golden-set/project check --strict --scope 4
 ./target/debug/siv --project examples/golden-set/project emit-rules --check
 ```
 

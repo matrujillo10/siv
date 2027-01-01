@@ -8,6 +8,24 @@ pub type Result<T> = std::result::Result<T, PkgError>;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum PkgError {
+    #[error("invalid backend '{}': executable backend '{backend}' must target an opaque rule in this package. Rule '{rule}' {reason}",path.display())]
+    BackendTarget {
+        path: PathBuf,
+        backend: String,
+        rule: String,
+        reason: &'static str,
+    },
+
+    #[error(
+        "retired scenario directory '{0}': move author cases into l2/scenarios/, name every failing rule with 'expect {{ rule.name: fail }}', then remove the old directory"
+    )]
+    LegacyScenarioDirectory(PathBuf),
+
+    #[error("{0}")]
+    ProducerBinding(String),
+    #[error("invalid producer schema '{}': {detail}", path.display())]
+    FactSchema { path: PathBuf, detail: String },
+
     #[error("I/O error reading '{path}': {source}")]
     Io {
         path: PathBuf,
@@ -46,6 +64,9 @@ pub enum PkgError {
     #[error("'{0}' must contain exactly one governance declaration")]
     InvalidGovernanceFile(PathBuf),
 
+    #[error("'{0}': move [solver] to siv/runtime.toml. siv/deps.toml only declares dependencies")]
+    MisplacedSolver(PathBuf),
+
     #[error("missing required project file '{0}' (run `siv init` to scaffold a project)")]
     MissingProjectFile(PathBuf),
 
@@ -70,6 +91,11 @@ pub enum PkgError {
         aliases: Vec<String>,
         config_file: &'static str,
     },
+
+    #[error(
+        "extractor '{name}' is declared under [extractors] in siv/deps.toml but has no {table} entry in siv/runtime.toml. Configure targets there or remove the dependency"
+    )]
+    MissingExtractorActivation { name: String, table: String },
 
     #[error(
         "extractor key '{key}' is defined both under [extractors] in siv/deps.toml and as a project-local extractor at '{local_path}'; \
@@ -157,6 +183,9 @@ pub enum PkgError {
 
     #[error("binder import '{0}' escapes its Git snapshot")]
     ImportOutsideSnapshot(PathBuf),
+
+    #[error("{0}")]
+    SnapshotDependency(String),
 
     #[error(
         "preset '{preset}' contains local binder import '{pattern}' at {span}; preset binders may only import other presets"

@@ -73,7 +73,7 @@ version = "0.1.0"
 [extractor]
 dependencies = []
 schema = "schema.siv"
-cache_scope = "directory"
+cache_scope = "per_target"
 file_patterns = ["**/*.jsonl"]
 command = ["python3", "extract.py"]
 "#,
@@ -126,8 +126,13 @@ for target in payload["targets"]:
     }
 
     fn evaluate(&self, verifier: &Path) -> EvaluationRun {
+        self.evaluate_with_l1(verifier, false)
+    }
+
+    fn evaluate_with_l1(&self, verifier: &Path, l1: bool) -> EvaluationRun {
         let project = siv_pkg::load_project(verifier).unwrap();
         let mut options = EvaluationOptions::new(verifier, &self.candidate);
+        options.l1 = l1;
         options.temp_dir = Some(self.root.join("temporary"));
         if verifier.join("tools").is_dir() {
             let inherited = std::env::var_os("PATH").unwrap();
@@ -156,7 +161,7 @@ fn rule(project: &Path, invariant: &str) {
         project,
         "package/rule.siv",
         &format!(
-            "rule sample.check on M {{ summary \"Check\" docs \"d\" invariant {{ {invariant} }} }}"
+            "rule sample.check on M {{ allow baseline summary \"Check\" docs \"d\" invariant {{ {invariant} }} }}"
         ),
     );
 }
@@ -244,7 +249,7 @@ fn comparison_uses_the_same_system_and_keeps_complete_ordered_tuple_differences(
 }
 
 #[test]
-fn named_exceptions_keep_raw_matches_visible_and_can_make_baselines_stale() {
+fn named_exceptions_keep_raw_matches_visible_and_preserve_baselines() {
     let pair = ProjectPair::new("exceptions");
     pair.facts(&[("legacy", "legacy"), ("good", "good")]);
     let violation = fingerprint("sample.check", &["legacy"]);
@@ -283,13 +288,14 @@ exceptions sample {{
     let ordinary = run_project(&RunOptions::new(&pair.candidate)).unwrap();
     assert_eq!(ordinary.exit_code, ExitCode::Fail);
     assert_eq!(ordinary.stale_exceptions[0].name, "stale");
-    assert_eq!(ordinary.stale_baseline_entries, 1);
+    assert_eq!(ordinary.stale_baseline_entries, 0);
+    assert_eq!(ordinary.exempted_violations, 1);
     let exemptions = &ordinary.exempted_findings;
     assert_eq!(exemptions.len(), 1);
     assert_eq!(exemptions[0].exceptions, ["exact", "scope_a", "scope_b"]);
     assert_eq!(exemptions[0].finding.fingerprint, violation);
     let base = pair.evaluate(&pair.base);
-    let candidate = pair.evaluate(&pair.candidate);
+    let candidate = pair.evaluate_with_l1(&pair.candidate, true);
     assert_eq!(candidate.report, ordinary);
     let comparison = compare_evaluations(&base, &candidate).unwrap();
     let backend = &comparison.backends[0];
@@ -316,6 +322,7 @@ exceptions sample {{
         .map(|exception| exception.name.as_str())
         .collect();
     assert_eq!(stale, ["exact"]);
+    assert_eq!(empty_domain.report.stale_baseline_entries, 1);
 }
 
 #[test]
@@ -342,11 +349,39 @@ test "$(pwd -P)" = "$(cd "$(dirname "$0")/.." && pwd -P)"
         );
         fs::set_permissions(project.join(marker), fs::Permissions::from_mode(0o755)).unwrap();
         formal(project, "sample.check", emits);
+        write(
+            project,
+            "package/rule.siv",
+            r#"opaque rule sample.check on M {summary "check" docs "d" reason "external"}"#,
+        );
+        let native =
+            fs::read_to_string(project.join("package/backends/native/backend.toml")).unwrap();
+        write(
+            project,
+            "package/backends/alternate/backend.toml",
+            &format!(
+                "{}cacheable = true\n",
+                native.replace("native", "alternate")
+            ),
+        );
+        write(project, "package/backends/alternate/check.sh", emits);
     }
-    rule(&pair.base, "for t: T assert false");
-    rule(&pair.candidate, "for t: T assert true");
+    write(
+        &pair.candidate,
+        "package/backends/alternate/check.sh",
+        r#"cat >/dev/null
+echo '{"kind":"done","status":"pass"}'
+"#,
+    );
     let base = pair.evaluate(&pair.base);
     let candidate = pair.evaluate(&pair.candidate);
+    // Opt-in on the alternate backend never enables replay for a separate
+    // verifier/system pair with its own cwd, scratch directory and toolchain.
+    let repeated = pair.evaluate(&pair.candidate);
+    assert!(!repeated.report.projection_skipped);
+    let backends = &repeated.report.verdicts[0].backends;
+    assert_eq!(backends.len(), 2);
+    assert!(backends.iter().all(|backend| !backend.cache_hit));
     assert_eq!(candidate.report.exit_code, ExitCode::Fail);
     let comparison = compare_evaluations(&base, &candidate).unwrap();
     assert_eq!(comparison.backends.len(), 2);
@@ -359,17 +394,23 @@ test "$(pwd -P)" = "$(cd "$(dirname "$0")/.." && pwd -P)"
 
     write(
         &pair.candidate,
-        "package/rule.siv",
-        r#"opaque rule sample.check on M { summary "s" reason "r" docs "d" }"#,
-    );
-    write(
-        &pair.candidate,
         "siv/exceptions.siv",
         &format!(
             "exceptions sample {{ except exact on sample.check fingerprint \"{}\" because \"Tracked\" }}",
             fingerprint("sample.check", &["legacy"])
         ),
     );
+    // Both independent backends observed the same violation.
+    write(
+        &pair.candidate,
+        "package/backends/alternate/check.sh",
+        emits,
+    );
+    let both = pair.evaluate(&pair.candidate);
+    assert_eq!(both.report.exempted_findings.len(), 2);
+    assert_eq!(both.report.exempted_violations, 1);
+    assert_eq!(both.report.exception_usage[0].matched_violations, 1);
+    fs::remove_dir_all(pair.candidate.join("package/backends/alternate")).unwrap();
     let opaque = pair.evaluate(&pair.candidate);
     assert_eq!(opaque.report.exit_code, ExitCode::Pass);
     let comparison = compare_evaluations(&base, &opaque).unwrap();
@@ -455,10 +496,14 @@ binder sample {
         })
     ));
     write(&pair.candidate, location, &data);
-    let candidate = pair.evaluate(&pair.candidate);
-    let comparison = compare_evaluations(&base, &candidate).unwrap();
-    assert_eq!(comparison.backends[0].state, EvidenceState::Inconclusive);
-    assert_eq!(comparison.diagnostics.len(), 1);
+    for verifier in [&pair.base, &pair.candidate] {
+        let project = siv_pkg::load_project(verifier).unwrap();
+        let err = evaluate_project(&project, &EvaluationOptions::new(verifier, &pair.candidate))
+            .err()
+            .expect("neither side may evaluate an invalid graph");
+        assert_eq!(err.phase, "binding");
+        assert!(err.message.contains("to 'missing'"), "{err}");
+    }
 }
 
 #[test]
@@ -557,4 +602,82 @@ fn automatic_extractors_reject_undeclared_fact_names_even_with_a_legacy_cache() 
         let report = run_project(&RunOptions::new(&pair.candidate)).unwrap();
         assert_eq!(report.exit_code, ExitCode::Pass);
     }
+}
+
+#[test]
+fn decisive_overflowing_guards_stay_comparable_in_governance() {
+    let pair = ProjectPair::new("decisive_guard");
+    for project in [&pair.base, &pair.candidate] {
+        write(
+            project,
+            "extractor/schema.siv",
+            "metamodel raw { entity Thing { n: Int } }",
+        );
+        write(
+            project,
+            "package/meta.siv",
+            "metamodel M { entity T { n: Int } }",
+        );
+    }
+    write(
+        &pair.candidate,
+        "data/facts.jsonl",
+        &format!(
+            "{}\n",
+            serde_json::json!({
+                "kind":"entity","id":"a","type":"raw.Thing","attrs":{"n":i64::MAX},
+                "source_file":"data/facts.jsonl","line":1
+            })
+        ),
+    );
+    rule(
+        &pair.base,
+        "for a: T when a.n + 1 > 0 or a.n > 0 assert a.n > 0",
+    );
+    rule(&pair.candidate, "for a: T when a.n < 0 assert a.n > 0");
+    let base = pair.evaluate(&pair.base);
+    let candidate = pair.evaluate(&pair.candidate);
+    for (before, after, counts) in [
+        (&base, &base, (1, 1)),
+        (&base, &candidate, (1, 0)),
+        (&candidate, &base, (0, 1)),
+    ] {
+        let report = compare_evaluations(before, after).unwrap();
+        let backend = &report.backends[0];
+        assert_eq!(backend.state, EvidenceState::Known, "{backend:?}");
+        let coverage = backend.coverage.as_ref().unwrap();
+        assert_eq!((coverage.before, coverage.after), counts);
+        assert_eq!(coverage.lost.count, usize::from(counts == (1, 0)));
+        assert_eq!(coverage.gained.count, usize::from(counts == (0, 1)));
+    }
+}
+
+#[test]
+fn governance_solver_uses_the_verifier_root_or_its_search_path() {
+    use siv_ir::verdict::L1State;
+    let pair = ProjectPair::new("solver-resolution");
+    pair.facts(&[("a", "valid")]);
+    rule(&pair.base, r#"for a: T assert a.name != "invalid""#);
+    let wrapper = |root: &Path, name: &str, text: &str| {
+        write(root, name, text);
+        fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let check = |binary: &str| {
+        write(
+            &pair.base,
+            "siv/runtime.toml",
+            &format!("[solver]\nbinary='{binary}'\n[extractors.sample]\ntargets=['data']\n"),
+        );
+        let run = pair.evaluate_with_l1(&pair.base, true);
+        assert_eq!(run.report.l1.status, L1State::Pass, "{:?}", run.report.l1);
+    };
+    let valid = "#!/bin/sh\nexec z3 \"$@\"\n";
+    let invalid = "#!/bin/sh\nexit 9\n";
+    wrapper(&pair.candidate, "solver", invalid);
+    wrapper(&pair.base, "solver", valid);
+    check("./solver");
+    // A same-name file in the verifier must not shadow the configured PATH.
+    wrapper(&pair.base, "solver", invalid);
+    wrapper(&pair.base, "tools/solver", valid);
+    check("solver");
 }

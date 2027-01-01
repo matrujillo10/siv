@@ -1,0 +1,3 @@
+scenario ordinary on Web expect pass {
+  Wrapper app { async_call: true, positional: "self,scope,receive,send", required_keywords: 0 }
+}

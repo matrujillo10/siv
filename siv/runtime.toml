@@ -1,0 +1,7 @@
+[solver]
+binary = "z3"
+default_scope = 6
+timeout_ms = 10000
+
+[extractors.cargo-members]
+targets = ["."]

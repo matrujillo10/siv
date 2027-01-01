@@ -1,0 +1,6 @@
+metamodel GoSource {
+  entity ImportSpec {
+    owner: String
+    path: String
+  }
+}

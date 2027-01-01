@@ -159,11 +159,11 @@ class BuildTest(unittest.TestCase):
             offsets = [example.index(f'<h2 id="{step}">') for step in sections]
             self.assertEqual(offsets, sorted(offsets))
             visible = re.sub(r"</?span[^>]*>", "", example)  # Syntax highlighting splits SQL tokens.
-            for text in (rule, fix, "Before ·", "After ·", "--strict-coverage"):
+            for text in (rule, fix, "Before ·", "After ·", "siv --project"):
                 self.assertIn(text, visible)
         overview = (docs / "overview.html").read_text()
         self.assertIn("How SIV works</h1>", overview)
-        self.assertIn("siv run --strict-coverage", overview)
+        self.assertIn("siv run", overview)
         sections = ["invariants", "evaluation", "coverage", "fixture", "simulation", "shop"]
         positions = [overview.index(f'<h2 id="{anchor}">') for anchor in sections]
         self.assertEqual(positions, sorted(positions))
@@ -188,6 +188,9 @@ class BuildTest(unittest.TestCase):
                 self.assertIn(f'id="{anchor}"', guide.read_text())
         short = (docs / "language.html").read_text()
         apply = (docs / "apply-a-rule.html").read_text()
+        commands = html.unescape(re.sub(r"</?span[^>]*>", "", apply))
+        self.assertIn('export PATH="$PWD/target/debug:$PATH"\ncd examples/python-layers', commands)
+        self.assertIn("Z3", apply)
         cli = (docs / "cli.html").read_text()
         baselines = (docs / "baselines.html").read_text()
         for page, dest in ((apply, "cli"), (cli, "baselines"), (baselines, "rules-code")):
@@ -240,9 +243,9 @@ class BuildTest(unittest.TestCase):
             self.assertIn(f"docs/architecture.html#{level}", targets)
         visible = html.unescape(re.sub(r"</?span[^>]*>", "", architecture))
         for term in ("app/users/service.py:5", "arch.queries_in_db", "arch.module_imports",
-                     "siv --project policy verify --strict", "siv verify --strict",
-                     "siv run --l1 --strict-coverage", "siv test-l2 policy", "siv test-l2 extractor",
-                     "L2 CERTIFIED · policy", "L2 FAILED · extractor"):
+                     "siv --project policy check --strict", "siv check --strict",
+                     "siv run --profile", "siv test policy --rule arch.queries_in_db", "siv certify policy", "siv certify extractor",
+                     "L2 CERTIFIED · policy", "L2 CERTIFIED · extractor", "L2 FAILED · extractor"):
             self.assertIn(term, visible)
         fixture = visible.split('data-lang="jsonl"', 1)[1].split("<code>", 1)[1].split("</code>", 1)[0]
         header, dependency, query = map(json.loads, fixture.splitlines())
@@ -331,14 +334,29 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn("installs nothing", pages)
         self.assertNotIn("simulated flow", pages.lower())
         links = re.findall(r'href="https://github[.]com/matrujillo10/siv/(blob|tree)/main/([^"]+)"', pages)
-        self.assertEqual((len(links), len(set(links))), (110, 80))
-        self.assertEqual(sum(kind == "tree" for kind, _ in links), 19)
+        self.assertEqual((len(links), len(set(links))), (128, 93))
+        self.assertIn(("blob", "skills/discover-rules/SKILL.md"), links)
+        self.assertIn(("blob", "siv/README.md"), links)
+        self.assertIn("skills/discover-rules/SKILL.md", (self.dist / "index.html").read_text())
+        self.assertIn("examples/field/python-complexity/README.md", (self.dist / "docs/baselines.html").read_text())
+        self.assertIn(("blob", "examples/python-layers/siv/integration/inline-query.toml"), links)
+        self.assertIn(("tree", "examples/python-layers/siv/integration"), links)
+        for case in ("required-keyword", "deleted-module"):
+            self.assertIn(("blob", f"examples/field/python-api/siv/integration/{case}.toml"), links)
+        for folder in ("", "go/", "go-api/", "javascript/", "python/", "python-api/", "python-complexity/"):
+            self.assertIn(("blob", f"examples/field/{folder}README.md"), links)
+        self.assertIn('href="examples/index.html#field"', (self.dist / "index.html").read_text())
+        self.assertEqual(sum(kind == "tree" for kind, _ in links), 20)
         self.assertIn(("tree", "examples/governance"), links)
         self.assertIn('href="docs/cli.html#verifier-governance"', (self.dist / "index.html").read_text())
         self.assertIn("validation_exit_code", (self.dist / "docs/cli.html").read_text())
         examples = (self.dist / "examples/index.html").read_text()
         self.assertIn("examples/governance/compare.py", examples)
         self.assertIn("packaged SIV 0.1.1", examples)
+        field = examples.split('id="field"', 1)[1].split('</article>', 1)[0]
+        self.assertLess(field.index("examples/field/README.md"), field.index("examples/field/go/README.md"))
+        self.assertIn("./target/debug/siv --project examples/python-layers run",
+                      re.sub(r"</?span[^>]*>", "", examples))
         self.assertIn("00b169201fac10c0a8cfafe3546e4729f9a58c81/examples/python-layers", examples)
         self.assertIn(("blob", ".github/workflows/ci.yml"), links)
         for kind, path in links:

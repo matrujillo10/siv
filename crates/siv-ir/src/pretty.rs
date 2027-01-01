@@ -124,11 +124,12 @@ fn precedence(kind: &ExprKind) -> u8 {
         ExprKind::Implies(..) => PREC_IMPLIES,
         ExprKind::Or(..) => PREC_OR,
         ExprKind::And(..) => PREC_AND,
-        ExprKind::Not(_) | ExprKind::Quant { .. } => PREC_NOT,
+        ExprKind::Not(_) | ExprKind::Quant { .. } | ExprKind::ExistsType(_) => PREC_NOT,
         ExprKind::CmpChain { .. } => PREC_CMP,
         ExprKind::Arith { .. } => PREC_ARITH,
-        ExprKind::Scale { .. } => PREC_SCALE,
+        ExprKind::Scale { .. } | ExprKind::ParamScale { .. } => PREC_SCALE,
         ExprKind::Acyclic(_)
+        | ExprKind::HasPrevious { .. }
         | ExprKind::Has { .. }
         | ExprKind::Count { .. }
         | ExprKind::Aggregate { .. }
@@ -148,8 +149,8 @@ impl fmt::Display for Expr {
 }
 
 /// Writes `e`, parenthesizing it when its precedence is below `min_prec`, or when it is a
-/// quantifier that is not in tail position. A quantifier body extends as far right as possible
-/// (`parse_expr`), so an unparenthesized quantifier would swallow any operator printed after it.
+/// quantifier that is not in tail position. A following connective would
+/// leave the quantifier's scope ambiguous.
 /// `tail` is true when nothing but a closing delimiter or keyword follows `e` in the output.
 fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, min_prec: u8, tail: bool) -> fmt::Result {
     let greedy = matches!(e.kind, ExprKind::Quant { .. });
@@ -189,7 +190,7 @@ fn write_expr_inner(f: &mut fmt::Formatter<'_>, e: &Expr, tail: bool) -> fmt::Re
             write!(f, "{kind} ")?;
             write_comma_separated(f, vars)?;
             f.write_str(" where ")?;
-            write_expr(f, body, PREC_LOWEST, true)
+            write_expr(f, body, PREC_NOT, true)
         }
         ExprKind::CmpChain { first, rest } => {
             write_expr(f, first, PREC_ARITH, false)?;
@@ -208,7 +209,13 @@ fn write_expr_inner(f: &mut fmt::Formatter<'_>, e: &Expr, tail: bool) -> fmt::Re
             write!(f, "{coeff} * ")?;
             write_expr(f, expr, PREC_PRIMARY, false)
         }
+        ExprKind::ParamScale { param, expr } => {
+            write!(f, "{param} * ")?;
+            write_expr(f, expr, PREC_PRIMARY, false)
+        }
+        ExprKind::ExistsType(ty) => write!(f, "exists({ty})"),
         ExprKind::Acyclic(qi) => write!(f, "acyclic({})", qi.as_dotted()),
+        ExprKind::HasPrevious { target, field } => write!(f, "has(previous.{target}.{field})"),
         ExprKind::Has { target, field } => write!(f, "has({target}.{field})"),
         ExprKind::Count { var, filter } => {
             write!(f, "count({var}")?;
@@ -348,7 +355,20 @@ fn write_formula(f: &mut fmt::Formatter<'_>, c: &CoreFormula, operand: bool) -> 
             }
             f.write_char(')')
         }
+        CoreFormula::Temporal { var, check } => match check {
+            crate::ir::TemporalCheck::HasCurrent => write!(f, "exists({var})"),
+            crate::ir::TemporalCheck::HasPrevious => write!(f, "exists(previous.{var})"),
+            crate::ir::TemporalCheck::Modified => write!(f, "modified({var})"),
+        },
+        CoreFormula::HasPrevious { var, field } => write!(f, "has(previous.{var}.{field})"),
         CoreFormula::Has { var, field } => write!(f, "has({var}.{field})"),
+        CoreFormula::Cmp { op, left, right } if op.is_text() => {
+            write!(f, "{op}(")?;
+            write_term(f, left, false)?;
+            f.write_str(", ")?;
+            write_term(f, right, false)?;
+            f.write_char(')')
+        }
         CoreFormula::Cmp { op, left, right } => {
             f.write_char('(')?;
             write_term(f, left, false)?;
@@ -401,6 +421,7 @@ fn write_nary(f: &mut fmt::Formatter<'_>, word: &str, items: &[CoreFormula]) -> 
 /// `scale_operand` is true for the operand of `INT * <term>`, where a nested scale needs parens.
 fn write_term(f: &mut fmt::Formatter<'_>, t: &CoreTerm, scale_operand: bool) -> fmt::Result {
     match t {
+        CoreTerm::PreviousAttr { var, field } => write!(f, "previous.{var}.{field}"),
         CoreTerm::Attr { var, field } => write!(f, "{var}.{field}"),
         CoreTerm::Var(v) => f.write_str(v),
         CoreTerm::Literal(lit) => write!(f, "{lit}"),

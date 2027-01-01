@@ -13,3 +13,7 @@ rule m.arith_scale
 rule m.count_shadow
   core: forall n: M.Node. ((count(n__1: M.Node where (n__1.weight > 0)) > 0) and (sum(n__2.weight for n__2: M.Node where (count(n__3: M.Edge) > 0)) >= 0))
 
+rule m.limit
+  params: rate = 2
+  core: ((exists witness: M.Node. true) and (count(e: M.Edge) <= 2 * count(n: M.Node)))
+

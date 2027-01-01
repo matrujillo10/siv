@@ -218,7 +218,7 @@ impl<'a> FlattenState<'a> {
                     if let Some(prev_span) = self.selector_index.get(&sel_key) {
                         return Err(PkgError::BinderConflict {
                             message: format!(
-                                "conflicting binding for '{source_type}' (use an explicit `override` instead of redefining)"
+                                "conflicting binding for '{source_type}'. Remove the duplicate or combine distinct targets with `as A, B`. Check references to named bindings before combining"
                             ),
                             first: prev_span.clone(),
                             second: b.span.clone(),

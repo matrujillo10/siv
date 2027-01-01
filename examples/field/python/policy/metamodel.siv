@@ -1,0 +1,7 @@
+metamodel Web {
+  entity Wrapper {
+    async_call: Bool
+    positional: String
+    required_keywords: Int
+  }
+}

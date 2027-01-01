@@ -17,10 +17,7 @@ use std::{
 };
 
 #[derive(Debug, Args, Default)]
-pub struct EvaluateArgs {
-    /// Protected Git revision. Defaults to the merge base with the default branch.
-    #[arg(long)]
-    against: Option<String>,
+pub struct RunArgs {
     /// Persist the portable JSON evaluation report.
     #[arg(long)]
     report: Option<PathBuf>,
@@ -30,13 +27,19 @@ pub struct EvaluateArgs {
     /// Use an independent executable search path for the proposed verifier.
     #[arg(long)]
     proposed_path: Option<OsString>,
-    /// Bypass the ordinary cache. Governance always uses fresh, independent stores.
+    /// Skip automatic extraction, verification and L1 cache reads and writes. Governance always uses independent stores.
     #[arg(long)]
     pub no_cache: bool,
-    /// Treat zero or unknown coverage and dangling relation endpoints as blocking NO_EVIDENCE.
+}
+
+#[derive(Debug, Args, Default)]
+struct EvaluateArgs {
+    /// Exact protected revision. Locally defaults to the merge base with the default branch.
     #[arg(long)]
-    pub strict_coverage: bool,
-    /// Include the project's L1 consistency analysis (Z3) in the application verdict.
+    against: Option<String>,
+    #[command(flatten)]
+    run: RunArgs,
+    /// Accepted for existing protected workflows. Candidate consistency is always required.
     #[arg(long)]
     pub l1: bool,
 }
@@ -172,16 +175,48 @@ pub fn cmd(project: &Path, fmt: CliFormat, args: Govern) -> Result<ExitCode> {
         }
     }
 }
-pub fn combined(project: &Path, fmt: CliFormat, args: EvaluateArgs, allow_stale: bool) -> ExitCode {
-    finish(
-        local(project, fmt, args, Invocation::Run { allow_stale }),
+pub fn combined(
+    project: &Path,
+    fmt: CliFormat,
+    run: RunArgs,
+    against: Option<String>,
+    allow_stale: bool,
+    explain: bool,
+) -> ExitCode {
+    let args = EvaluateArgs {
+        run,
+        against,
+        l1: true,
+    };
+    match local(
+        project,
         fmt,
-    )
+        args,
+        Invocation::Run {
+            allow_stale,
+            explain,
+        },
+    ) {
+        Err(error) if matches!(fmt, CliFormat::Json) => {
+            let message = format!("{error:#}");
+            println!(
+                "{}",
+                json!({
+                    "status": "ERROR",
+                    "error": message,
+                    "exit_code": ExitCode::Error,
+                    "validation": super::report::json::aborted(ExitCode::Error, "governance", &[], &message),
+                })
+            );
+            ExitCode::Error
+        }
+        result => finish(result, fmt),
+    }
 }
 
 enum Invocation {
     Evaluate,
-    Run { allow_stale: bool },
+    Run { allow_stale: bool, explain: bool },
 }
 
 fn local(
@@ -198,12 +233,18 @@ fn local(
         project: project.into(),
         against: args.against,
         pull_request: pr_event()?,
-        reference_path: args.reference_path,
-        proposed_path: args.proposed_path,
+        reference_path: args.run.reference_path,
+        proposed_path: args.run.proposed_path,
+        explain: matches!(invocation, Invocation::Run { explain: true, .. }),
         validation_options: ValidationOptions {
-            strict_coverage: args.strict_coverage,
-            l1: args.l1,
-            allow_stale: matches!(invocation, Invocation::Run { allow_stale: true }),
+            l1: true,
+            allow_stale: matches!(
+                invocation,
+                Invocation::Run {
+                    allow_stale: true,
+                    ..
+                }
+            ),
         },
     })?;
     let mut data = json!(result.report);
@@ -224,33 +265,48 @@ fn local(
         ("PASSED", ExitCode::Pass)
     };
     data["status"] = json!(status);
-    save(args.report.as_deref(), &data)?;
-    let mut validation = ExitCode::Pass;
-    if matches!(invocation, Invocation::Run { .. })
-        && let Some(report) = &result.validation
-    {
-        validation = report.exit_code;
+    save(args.run.report.as_deref(), &data)?;
+    let mut exit = ExitCode::Pass;
+    let mut validation = result.report.validation_exit_code;
+    if matches!(invocation, Invocation::Run { .. }) {
+        if let Some(Err(err)) = &result.validation {
+            validation = Some(err.exit_code);
+        }
+        exit = combined_exit(validation.unwrap_or(ExitCode::NoEvidence), code);
+        data["exit_code"] = json!(exit);
         if matches!(fmt, CliFormat::Json) {
-            data["validation"] = json!(report);
-        } else {
+            data["validation"] = match &result.validation {
+                Some(Ok(report)) => json!(super::report::json::completed(report)),
+                Some(Err(err)) => super::report::json::aborted(
+                    err.exit_code,
+                    err.phase,
+                    &err.diagnostics,
+                    &err.message,
+                ),
+                None => super::report::json::aborted(
+                    ExitCode::NoEvidence,
+                    "governance",
+                    &[],
+                    &result.report.diagnostics.join("\n"),
+                ),
+            };
+        } else if let Some(Ok(report)) = &result.validation {
             print!("{}", super::report::human::render(report));
         }
     }
-    render(
-        fmt,
-        &data,
-        "Evaluation",
-        status,
-        result.report.validation_exit_code,
-    );
-    if matches!(invocation, Invocation::Evaluate) {
-        return Ok(ExitCode::Pass);
+    render(fmt, &data, "Evaluation", status, validation);
+    Ok(exit)
+}
+
+// Numeric exit codes are an external protocol, not a severity ordering.
+fn combined_exit(validation: ExitCode, governance: ExitCode) -> ExitCode {
+    use ExitCode::*;
+    match (validation, governance) {
+        (Error, _) | (_, Error) => Error,
+        (Fail, _) | (_, Fail) => Fail,
+        (NoEvidence, _) | (_, NoEvidence) => NoEvidence,
+        (Pass, Pass) => Pass,
     }
-    Ok(if validation.as_i32() > code.as_i32() {
-        validation
-    } else {
-        code
-    })
 }
 
 fn save(path: Option<&Path>, data: &Value) -> Result<()> {
@@ -279,11 +335,24 @@ fn render(fmt: CliFormat, data: &Value, phase: &str, status: &str, validation: O
     println!("Candidate validation · {validation}");
     let options = &data["validation_options"];
     println!(
-        "Strict coverage: {} · L1: {} · Allow stale baselines: {}\n",
-        options["strict_coverage"], options["l1"], options["allow_stale"]
+        "L1: {} · Allow stale baselines: {}\n",
+        options["l1"], options["allow_stale"]
     );
     for d in data["diagnostics"].as_array().into_iter().flatten() {
         println!("- {}", d.as_str().unwrap_or_default());
+    }
+    for row in data["affected"].as_array().into_iter().flatten() {
+        let rule = row["rule"].as_str().unwrap_or_default();
+        let backend = row["backend"].as_str().unwrap_or_default();
+        if row["rule_edit_without_observed_loss"] == true {
+            println!(
+                "- {rule} / {backend} · rule changed with no observed coverage or violation loss · protection {}",
+                row["protection"]
+            );
+        }
+        for example in row["lost_examples"].as_array().into_iter().flatten() {
+            println!("  - {rule} / {backend} · lost violation in reference · {example}");
+        }
     }
     for req in data["requests"].as_array().into_iter().flatten() {
         let decision = req["status"]
@@ -337,11 +406,19 @@ fn render(fmt: CliFormat, data: &Value, phase: &str, status: &str, validation: O
     }
 }
 
-impl EvaluateArgs {
+impl RunArgs {
     pub fn governance_only(&self) -> bool {
-        self.against.is_some()
-            || self.report.is_some()
-            || self.reference_path.is_some()
-            || self.proposed_path.is_some()
+        self.report.is_some() || self.reference_path.is_some() || self.proposed_path.is_some()
+    }
+}
+
+#[test]
+fn combined_run_uses_verdict_precedence_in_both_directions() {
+    use ExitCode::*;
+    let states = [Pass, NoEvidence, Fail, Error];
+    for (i, validation) in states.iter().enumerate() {
+        for (j, governance) in states.iter().enumerate() {
+            assert_eq!(combined_exit(*validation, *governance), states[i.max(j)]);
+        }
     }
 }

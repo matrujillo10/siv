@@ -36,7 +36,7 @@
 </dl>
 <h2 id="limits">Understand the limits of a check</h2>
 <dl>
-<dt>Coverage</dt><dd>The inputs a check can evaluate. With only the original controller in scope, the extractor finds one import and zero queries. Strict coverage reports <code>NO_EVIDENCE</code> for the query rule.</dd>
+<dt>Coverage</dt><dd>The inputs a check can evaluate. With only the original controller in scope, the extractor finds one import and zero queries. The query rule passes with zero subjects. An opaque rule without a backend instead reports <code>NO_EVIDENCE</code>.</dd>
 <dt>Blind spot</dt><dd>A limit of the observation method. A custom SQL wrapper may go unnoticed if the extractor cannot see a recognized method call. An unrelated method named <code>execute</code> can also look like a query.</dd>
 </dl>
 <p>See <a href="cli.html#3-semantic-exit-codes">how these outcomes affect the exit code</a> or use the <a href="glossary-reference.html">full glossary</a> for consistency checks, certification and planned features.</p>

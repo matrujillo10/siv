@@ -16,29 +16,35 @@ Synthetic adapter fixtures: [`fixtures/README.md`](fixtures/README.md).
 
 ## `siv_extractor.py`
 
+For a single snapshot, this handler inventories the files selected by the host.
+Declare `entity File { path: String }` in the `demo` metamodel. Save the script beside
+`siv_extractor.py` and try either stdin payload below.
+
 ```python
 import sys
 from siv_extractor import ExtractionError, run_extractor
 
 def handle_file(ctx, abs_path, rel_path):
-    with open(abs_path, encoding="utf-8") as fh:
-        ...                                   # parse with a REAL parser
-    if cannot_parse:
-        raise ExtractionError("unsupported construct", file=rel_path, line=12)
-    ctx.entity(id="...", type="demo.Thing", attrs={"n": ctx.options.get("n", 1)},
+    if ctx.options:
+        raise ExtractionError("Inventory accepts no options", file=rel_path)
+    ctx.entity(id=f"file:{rel_path}", type="demo.File", attrs={"path": rel_path},
                source_file=rel_path, line=1)
-    ctx.relation(name="demo.Thing.uses", from_id="a", to_id=["b", "c"], source_file=rel_path, line=1)
 
 if __name__ == "__main__":
-    sys.exit(run_extractor(handle_file))      # the exit code matters: do not drop it
+    sys.exit(run_extractor(handle_file))
 ```
+
+`read_payload` reads an ordinary input. `run_extractor` emits a header before
+the facts. A temporal producer needs the [paired protocol](../../docs/reference/extractor-contract.md#temporal-inputs)
+to read both file lists and label each output row with its snapshot. Omit the
+ordinary header in that protocol.
 
 ### Extractor stdin payload v1
 
-The host writes ONE JSON object to stdin. For `cache_scope = "directory"`, each target is a directory scope with all matched files in `files`; for `cache_scope = "per_file"`, each target is a single file with `files: [path]`:
+The host writes ONE JSON object to stdin. For `cache_scope = "per_target"`, each target is a per_target scope with all matched files in `files`; for `cache_scope = "per_file"`, each target is a single file with `files: [path]`:
 
 ```json
-{"project_root": "/abs/project", "cache_scope": "directory", "options": {},
+{"project_root": "/abs/project", "cache_scope": "per_target", "options": {},
  "targets": [{"scope_key": "db/migrations", "path": "/abs/project/db/migrations",
               "files": ["/abs/project/db/migrations/001_init.sql", "/abs/project/db/migrations/002_add.sql"]}]}
 ```
@@ -53,14 +59,14 @@ The host writes ONE JSON object to stdin. For `cache_scope = "directory"`, each 
   absent), part of the cache key. Available as `ctx.options` (a private deep copy).
 - `targets[].files`: sorted absolute paths of exactly the files of the scope (the ones hashed for
   the cache key: `per_file` honours `.gitignore` and skips `.git`, `.siv`, `target` below the
-  target root; `directory` ignores `.gitignore` and skips only `.siv` below the target root unless
+  target root; `per_target` ignores `.gitignore` and skips only `.siv` below the target root unless
   explicitly targeted, preserving `v1` historical selection and single-scope grouping). Read **only**
   these files; do not walk `path` or read sidecar files yourself — `v1` CLI extractors have no
   filesystem sandbox, so reading outside `targets[].files` breaks cache invalidation (edits to
   unlisted files will not bust the cache).
 - `read_payload(stream=None) -> Payload` validates strictly and raises `PayloadError` naming the
   field (`invalid payload: targets[0].files[2] must be a string, got int`): bad JSON, trailing data,
-  non-object, missing/ill-typed `project_root` (absolute), `cache_scope` (`per_file`|`directory`),
+  non-object, missing/ill-typed `project_root` (absolute), `cache_scope` (`per_file`|`per_target`),
   `options` (object), `targets` (array of objects with `scope_key`, absolute `path`, `files` = list
   of absolute path strings). Unknown top-level keys are ignored (forward compatibility). Windows
   paths (`C:\proj\a.py`) are accepted.

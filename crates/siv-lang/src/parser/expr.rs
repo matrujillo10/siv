@@ -1,11 +1,11 @@
 use super::Parser;
-use crate::error::Result;
+use crate::error::{LangError, Result};
 use crate::lexer::TokenKind;
 use siv_ir::Span;
 use siv_ir::ast::*;
 
 impl Parser {
-    // --- Precedence ladder: implies < or < and < not/quant < cmp < arith (+/-) < term (INT * x) < primary ---
+    // --- Precedence ladder: implies < or < and < not/quant < cmp < arith (+/-) < term (constant * x) < primary ---
 
     pub(super) fn parse_expr(&mut self) -> Result<Expr> {
         self.parse_implies_expr()
@@ -62,14 +62,24 @@ impl Parser {
             });
         }
         if self.at_kw("exists") || self.at_kw("forall") {
-            return self.parse_quant_expr();
+            return self.parse_quant_expr(false);
         }
         self.parse_cmp_expr()
     }
 
-    fn parse_quant_expr(&mut self) -> Result<Expr> {
+    fn parse_quant_expr(&mut self, grouped: bool) -> Result<Expr> {
         let start = self.peek().span.clone();
         let kind = if self.eat_kw("exists") {
+            // Keep `exists` contextual: an existing predicate named exists
+            // can still appear as a comparison operand.
+            if self.eat(&TokenKind::LParen) {
+                let ty = self.parse_qual_ident()?;
+                let end = self.expect(&TokenKind::RParen, "')'")?;
+                return Ok(Expr {
+                    kind: ExprKind::ExistsType(ty),
+                    span: start.merge(&end),
+                });
+            }
             QuantKind::Exists
         } else {
             self.expect_kw("forall")?;
@@ -80,7 +90,21 @@ impl Parser {
             vars.push(self.parse_var_decl()?);
         }
         self.expect_kw("where")?;
-        let body = self.parse_expr()?;
+        // Bare quantifiers require an explicit boundary before a binary connective.
+        // A grouped quantifier already has a closing delimiter for the whole body.
+        let body = if grouped {
+            self.parse_expr()?
+        } else {
+            let body = self.parse_not_expr()?;
+            if let TokenKind::Ident(op) = &self.peek().kind
+                && matches!(op.as_str(), "and" | "or" | "implies")
+            {
+                return Err(self.error_here(format!(
+                    "ambiguous scope of '{kind}' at '{op}'. Write '{kind} x: T where (P {op} Q)' for a compound body or '({kind} x: T where P) {op} Q' to combine the result"
+                )));
+            }
+            body
+        };
         let span = start.merge(&body.span);
         Ok(Expr {
             kind: ExprKind::Quant {
@@ -155,53 +179,29 @@ impl Parser {
     }
 
     fn parse_term(&mut self) -> Result<Expr> {
-        // Linear arithmetic only: [ ["-"] INT "*" ] primary
-        let negative_scale = self.peek().kind == TokenKind::Minus
-            && matches!(self.peek_at(1).kind, TokenKind::IntLit(_))
-            && self.peek_at(2).kind == TokenKind::Star;
-        if negative_scale {
-            let start = self.advance().span; // '-'
-            let TokenKind::IntLit(n) = self.advance().kind else {
-                unreachable!()
-            };
-            self.advance(); // consume '*'
-            return self.finish_linear_scale(start, -n);
+        let left = self.parse_primary()?;
+        if self.peek().kind != TokenKind::Star {
+            return Ok(left);
         }
-
-        if let TokenKind::IntLit(coeff) = self.peek().kind
-            && self.peek_at(1).kind == TokenKind::Star
-        {
-            let start = self.advance().span;
-            self.advance(); // consume '*'
-            return self.finish_linear_scale(start, coeff);
-        }
-
-        let expr = self.parse_primary()?;
+        let nonlinear = "nonlinear multiplication is forbidden in .siv (write an integer literal or Int rule parameter on the left)";
+        let operator = self.advance();
+        let expr = Box::new(self.parse_primary()?);
         if self.peek().kind == TokenKind::Star {
-            return Err(self.error_here(
-                "nonlinear multiplication is forbidden in .siv (write constant coefficient on the left, e.g. '2 * x')"
-                    .to_string(),
-            ));
+            return Err(self.error_here(nonlinear.into()));
         }
-        Ok(expr)
-    }
-
-    fn finish_linear_scale(&mut self, start: Span, coeff: i64) -> Result<Expr> {
-        let expr = self.parse_primary()?;
-        let span = start.merge(&expr.span);
-        if self.peek().kind == TokenKind::Star {
-            return Err(self.error_here(
-                "nonlinear multiplication is forbidden in .siv (only 'INT * expr' is allowed)"
-                    .to_string(),
-            ));
-        }
-        Ok(Expr {
-            kind: ExprKind::Scale {
-                coeff,
-                expr: Box::new(expr),
-            },
-            span,
-        })
+        let span = left.span.merge(&expr.span);
+        let kind = match left.kind {
+            ExprKind::Literal(Literal::Int(coeff)) => ExprKind::Scale { coeff, expr },
+            // Name resolution must prove this is an Int rule parameter.
+            ExprKind::Var(param) => ExprKind::ParamScale { param, expr },
+            _ => {
+                return Err(LangError::Parse {
+                    span: operator.span,
+                    message: nonlinear.into(),
+                });
+            }
+        };
+        Ok(Expr { kind, span })
     }
 
     // --- Primary expressions ---
@@ -235,7 +235,15 @@ impl Parser {
 
     fn parse_paren_expr(&mut self) -> Result<Expr> {
         let start = self.advance().span;
-        let inner = self.parse_expr()?;
+        // Only parentheses directly enclosing the quantifier count. Parentheses
+        // in a call, or around a larger expression, do not delimit its scope.
+        let inner = if self.at_kw("forall")
+            || (self.at_kw("exists") && !matches!(self.peek_at(1).kind, TokenKind::LParen))
+        {
+            self.parse_quant_expr(true)?
+        } else {
+            self.parse_expr()?
+        };
         let end = self.expect(&TokenKind::RParen, "')'")?;
         Ok(Expr {
             kind: inner.kind,
@@ -325,9 +333,17 @@ impl Parser {
         let (target, _) = self.expect_ident()?;
         self.expect(&TokenKind::Dot, "'.'")?;
         let (field, _) = self.expect_ident()?;
+        let kind = if target == "previous" && self.eat(&TokenKind::Dot) {
+            ExprKind::HasPrevious {
+                target: field,
+                field: self.expect_ident()?.0,
+            }
+        } else {
+            ExprKind::Has { target, field }
+        };
         let end = self.expect(&TokenKind::RParen, "')'")?;
         Ok(Expr {
-            kind: ExprKind::Has { target, field },
+            kind,
             span: start.merge(&end),
         })
     }

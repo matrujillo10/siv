@@ -1,0 +1,6 @@
+metamodel Python {
+  entity Function {
+    required: Int
+    return_hint?: String
+  }
+}

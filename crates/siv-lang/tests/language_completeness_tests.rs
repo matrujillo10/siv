@@ -89,14 +89,63 @@ fn implies_is_right_associative_and_parentheses_override() {
 }
 
 #[test]
+fn quantifier_scope_errors_point_at_the_connective_and_show_both_readings() {
+    for kind in ["exists", "forall"] {
+        for op in ["and", "or", "implies"] {
+            let src = format!("predicate test() = not {kind} a: T, b: U where a.f(b)\n  {op} true");
+            let LangError::Parse { span, message } = parse_file("q.siv", &src).unwrap_err() else {
+                panic!("expected a parse error for {src}");
+            };
+            assert_eq!((span.line, span.col), (2, 3));
+            assert_has(
+                &message,
+                &[
+                    "ambiguous scope",
+                    &format!("{kind} x: T where (P {op} Q)"),
+                    &format!("({kind} x: T where P) {op} Q"),
+                ],
+            );
+            let inside = body_key(&format!("{kind} x: T where (a {op} b)"));
+            assert_eq!(inside, body_key(&format!("({kind} x: T where a {op} b)")));
+            assert_ne!(inside, body_key(&format!("({kind} x: T where a) {op} b")));
+        }
+    }
+}
+
+#[test]
+fn outer_delimiters_do_not_resolve_the_scope_of_a_nested_quantifier() {
+    for expr in [
+        "(not exists x: T where a and b)",
+        "(a or forall x: T where b implies c)",
+        "(exists x: T where a and exists y: T where b or c)",
+        "forall x: T where (a or b) implies c",
+        "p(exists x: T where a and b)",
+        "count(y: T where exists x: T where a and b) > 0",
+    ] {
+        let src = format!("predicate test() = {expr}");
+        let err = parse_file("q.siv", &src).unwrap_err();
+        assert_has(&err.to_string(), &["ambiguous scope"]);
+    }
+    // The short form and a tail quantifier have unambiguous boundaries.
+    for expr in [
+        "(exists(T) and a)",
+        "a and not exists x: T where b",
+        "exists x: T where (a and exists y: T where (b or c))",
+        "count(y: T where (exists x: T where a) and b) > 0",
+    ] {
+        body_key(expr);
+    }
+}
+
+#[test]
 fn implies_in_quantifier_body_binds_loosest_so_where_is_the_body() {
-    // `forall x: T where cond implies prop`: the whole `cond implies prop` is the body.
+    // `forall x: T where (cond implies prop)`: the whole `cond implies prop` is the body.
     let src = r#"
 metamodel M { entity T { x: Int  y: Int } }
 rule r on M {
   summary "s"
   docs "d"
-  invariant { assert forall t: T where t.x > 0 implies t.y > 0 }
+  invariant { assert forall t: T where (t.x > 0 implies t.y > 0) }
 }
 "#;
     let file = parse_file("q.siv", src).unwrap();
@@ -149,7 +198,7 @@ rule direct on M {
 rule nested on M {
   summary "s"
   docs "d"
-  invariant { assert forall t: T where t.x > 0 implies t.y > 0 }
+  invariant { assert forall t: T where (t.x > 0 implies t.y > 0) }
 }
 rule chained on M {
   summary "s"
@@ -204,7 +253,7 @@ rule chained on M {
 fn predicate_recursion_through_implies_is_still_detected() {
     let src = r#"
 metamodel M { entity N { name: String } relation N.next(N) }
-predicate p(x: N) = exists y: N where x.next(y) implies p(y)
+predicate p(x: N) = exists y: N where (x.next(y) implies p(y))
 "#;
     assert_has(&type_error(src), &["recursive predicate 'p'"]);
 }
@@ -770,7 +819,10 @@ fn exception_when_is_typechecked_in_the_scope_of_the_excepted_object() {
     };
 
     // bare field names and explicit `rec.field` both resolve against the bound type
-    composition(&when("state == Lifecycle.Expired and size > 3")).expect("bare fields");
+    composition(&when(
+        "state == Lifecycle.Expired and has(rec.size) and size > 3",
+    ))
+    .expect("bare fields");
     composition(&when("rec.state == Lifecycle.Expired")).expect("qualified field");
 
     assert_has(
@@ -783,12 +835,16 @@ fn exception_when_is_typechecked_in_the_scope_of_the_excepted_object() {
     );
     assert_has(&composition_error(&when("state == 3")), &["cannot compare"]);
     assert_has(
-        &composition_error(&when("size + 1")),
+        &composition_error(&when("size > 0")),
+        &["explicit has(rec.size)"],
+    );
+    assert_has(
+        &composition_error(&when("1 + 1")),
         &["exception 'when' guard must be Bool, found Int"],
     );
     // Rule parameters are not part of the exception scope (the merger lowers with none).
     assert_has(
-        &composition_error(&when("size > limit")),
+        &composition_error(&when("has(rec.size) and size > limit")),
         &["unknown variable 'limit'"],
     );
 }
@@ -796,12 +852,12 @@ fn exception_when_is_typechecked_in_the_scope_of_the_excepted_object() {
 #[test]
 fn exception_when_accepts_implies_and_qualifies_bare_fields_on_both_sides() {
     composition(
-        "exceptions app { except data.no_delete for pdfs when size > 1 implies size > 0 because \"x\" }",
+        "exceptions app { except data.no_delete for pdfs when has(rec.size) and (size > 1 implies size > 0) because \"x\" }",
     )
     .expect("`implies` in an exception `when` guard is supported");
     assert_has(
         &composition_error(
-            "exceptions app { except data.no_delete for pdfs when size > 1 implies nope > 0 because \"x\" }",
+            "exceptions app { except data.no_delete for pdfs when has(rec.size) and (size > 1 implies nope > 0) because \"x\" }",
         ),
         &["nope"],
     );
@@ -945,7 +1001,7 @@ rule data.physical_delete_requires_archive on DataModel {
 
   invariant {
     assert forall t: Table
-      where t.delete_policy == DeletePolicy.Physical implies t.schema == "archive"
+      where (t.delete_policy == DeletePolicy.Physical implies t.schema == "archive")
   }
 }
 "#;
@@ -1026,4 +1082,29 @@ fn exception_guards_still_reject_arguments_no_target_type_fits() {
     .expect_err("a C parameter must not accept an A/B variable")
     .to_string();
     assert_has(&err, &["only_c", "expects 'M.C'"]);
+}
+
+#[test]
+fn allow_baseline_is_optional_rule_author_metadata() {
+    let src = r#"
+        metamodel M { entity T { n: Int } }
+        rule ordinary on M { summary "s" docs "d" invariant { for x: T assert x.n > 0 } }
+        prohibition rule ban on M { allow baseline summary "s" docs "d" invariant { for x: T } }
+        opaque rule external on M { summary "s" docs "d" reason "r" allow baseline }
+    "#;
+    let file = parse_file("policy.siv", src).unwrap();
+    let env = typecheck_files(&[file]).unwrap();
+    assert!(!env.rules["ordinary"].allow_baseline);
+    assert!(env.rules["ban"].allow_baseline);
+    assert!(env.rules["external"].allow_baseline);
+    for duplicate in [
+        src.replacen("allow baseline", "allow baseline allow baseline", 1),
+        src.replace("allow baseline }", "allow baseline allow baseline }"),
+    ] {
+        let err = parse_file("duplicate.siv", &duplicate)
+            .unwrap_err()
+            .to_string();
+        assert_has(&err, &["duplicate 'allow baseline'"]);
+    }
+    assert!(parse_file("consumer.siv", "ruleset p { use ordinary allow baseline }").is_err());
 }

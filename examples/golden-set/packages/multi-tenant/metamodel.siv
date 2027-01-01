@@ -21,6 +21,7 @@ metamodel DataModel {
   }
 
   subset TenantScoped of Table
+  subset PurgeEligible of DataRecord
 
   relation Table.has(Column)
   relation Operation.deletes(DataRecord)

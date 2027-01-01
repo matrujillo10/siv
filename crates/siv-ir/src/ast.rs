@@ -167,13 +167,34 @@ pub struct VarDecl {
 
 // --- Rules ---
 
+/// A per-finding ceiling on one required integer of a top-level subject.
+/// This policy is evaluated after the ordinary invariant on current facts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaselineLimit {
+    pub variable: String,
+    pub field: String,
+}
+
+impl BaselineLimit {
+    pub fn path(&self) -> String {
+        format!("{}.{}", self.variable, self.field)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleDecl {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub temporal: bool,
     pub name: QualIdent,
     pub params: Vec<ParamDecl>,
     pub metamodels: Vec<QualIdent>,
     pub summary: String,
     pub docs: String,
+    /// Only the author of a rule can make its violations eligible for a project baseline.
+    #[serde(default)]
+    pub allow_baseline: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_limit: Option<BaselineLimit>,
     pub invariant: InvariantBlock,
     pub span: Span,
 }
@@ -185,6 +206,9 @@ pub struct OpaqueRuleDecl {
     pub summary: String,
     pub reason: String,
     pub docs: String,
+    /// Only the author of a rule can make its violations eligible for a project baseline.
+    #[serde(default)]
+    pub allow_baseline: bool,
     pub span: Span,
 }
 
@@ -200,6 +224,8 @@ pub struct ParamDecl {
 pub enum InvariantKind {
     Assert,
     Forbid,
+    /// An explicitly one-sided rule. Every matching tuple violates.
+    Prohibition,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -393,13 +419,29 @@ fn write_expr_key(expr: &Expr, out: &mut String) {
             write_expr_key(expr, out);
             out.push(')');
         }
+        ExprKind::ParamScale { param, expr } => {
+            out.push_str("ParamScale(");
+            out.push_str(param);
+            out.push(',');
+            write_expr_key(expr, out);
+            out.push(')');
+        }
+        ExprKind::ExistsType(qi) => {
+            out.push_str("ExistsType(");
+            out.push_str(&qi.as_dotted());
+            out.push(')');
+        }
         ExprKind::Acyclic(qi) => {
             out.push_str("Acyclic(");
             out.push_str(&qi.as_dotted());
             out.push(')');
         }
-        ExprKind::Has { target, field } => {
-            out.push_str("Has(");
+        ExprKind::HasPrevious { target, field } | ExprKind::Has { target, field } => {
+            out.push_str(if matches!(expr.kind, ExprKind::HasPrevious { .. }) {
+                "HasPrevious("
+            } else {
+                "Has("
+            });
             out.push_str(target);
             out.push('.');
             out.push_str(field);
@@ -521,7 +563,18 @@ pub enum ExprKind {
         coeff: i64,
         expr: Box<Expr>,
     },
+    /// A rule's Int parameter is a constant once instantiated.
+    ParamScale {
+        param: String,
+        expr: Box<Expr>,
+    },
+    /// `exists(T)` has no user-visible bound variable.
+    ExistsType(QualIdent),
     Acyclic(QualIdent),
+    HasPrevious {
+        target: String,
+        field: String,
+    },
     Has {
         target: String,
         field: String,
@@ -676,9 +729,16 @@ pub struct ExceptItem {
 // --- L2 Test Scenario ---
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExpectedStatus {
+    Pass,
+    Fail,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScenarioExpect {
     Pass,
     Fail,
+    Rules(Vec<(QualIdent, ExpectedStatus)>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -686,7 +746,25 @@ pub struct ScenarioDecl {
     pub name: String,
     pub metamodels: Vec<QualIdent>,
     pub expect: ScenarioExpect,
+    /// Current projection. A single-snapshot fixture cannot silently stand
+    /// in for a temporal scenario with an empty predecessor.
     pub items: Vec<ScenarioItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temporal: Option<ScenarioHistory>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScenarioHistory {
+    pub previous: Vec<ScenarioItem>,
+    pub pairs: Vec<ScenarioPair>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScenarioPair {
+    pub current: String,
+    pub previous: String,
+    pub modified: bool,
     pub span: Span,
 }
 

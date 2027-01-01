@@ -12,16 +12,27 @@ pub struct MergedModel {
     pub bound_classes: Vec<BoundClass>,
     pub bound_relations: Vec<BoundRelation>,
     pub exceptions: Vec<AppliedException>,
+    /// All statically checked declarations, including fingerprints and inactive rules.
+    pub exception_count: usize,
     /// Exceptions whose rule exists but is not enabled by the project's `ruleset`. They have no
-    /// effect on the model; the analyzer reports each one as a warning so a stale exception is
-    /// visible instead of silently ignored.
+    /// effect on the model. Report them without evaluating their guards.
     pub inactive_exceptions: Vec<InactiveException>,
     pub opaque_rules: Vec<String>,
+}
+
+impl MergedModel {
+    pub fn has_temporal_rules(&self) -> bool {
+        self.rules
+            .iter()
+            .any(|r| self.env.rules.get(&r.name).is_some_and(|sig| sig.temporal))
+    }
 }
 
 /// An `except` item that targets a rule the project's `ruleset` does not enable.
 #[derive(Debug, Clone)]
 pub struct InactiveException {
+    pub fingerprint: bool,
+    pub line: usize,
     pub id: String,
     pub rule_name: String,
     pub because: String,
@@ -32,6 +43,7 @@ pub struct MergedRule {
     pub name: String,
     pub metamodels: Vec<String>,
     pub formula: CoreFormula,
+    pub is_prohibition: bool,
     /// Top-level `for` variables `(var_name, canonical_type)`.
     pub for_vars: Vec<(String, String)>,
     /// Optional lowered `when` guard for dead-antecedent / vacuous-truth checks.
@@ -42,11 +54,15 @@ pub struct MergedRule {
     pub params: BTreeMap<String, serde_json::Value>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct BoundClass {
     pub id: String,
     pub source_type: String,
     pub targets: Vec<String>, // Canonical entity/subset names
+    /// An active temporal extractor can supply this binding on both sides.
+    /// A raw solver model has no producer catalog, so treats bindings as two-sided
+    /// in temporal compositions. Project analysis narrows this during supply checks.
+    pub temporal: bool,
 }
 
 /// A field name shared by two or more targets of one bound class (same type in every target).
@@ -116,7 +132,7 @@ pub fn bound_class_shared_fields(env: &TypeEnv, bc: &BoundClass) -> Result<Vec<S
     Ok(out)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct BoundRelation {
     pub id: String,
     pub source_canonical: String,
@@ -130,6 +146,8 @@ pub struct BoundRelation {
 #[derive(Debug, Clone)]
 pub struct AppliedException {
     pub id: String,
+    /// Declaration line in the project's exceptions.siv, including anonymous declarations.
+    pub line: usize,
     pub rule_name: String,
     pub bound_class_id: String,
     /// The variable name in the target rule to which this exception binds.
@@ -221,6 +239,7 @@ pub fn merge_l0_package_with_params(
         bound_classes: Vec::new(),
         bound_relations: Vec::new(),
         exceptions: Vec::new(),
+        exception_count: 0,
         inactive_exceptions: Vec::new(),
         opaque_rules,
     })
@@ -291,6 +310,7 @@ pub fn merge_l1_project(
             id,
             source_type: b.source_type.clone(),
             targets: canon_targets,
+            temporal: true,
         };
         // Fail closed on shared field names with incompatible types (also re-checked by the encoder).
         bound_class_shared_fields(env, &bc)?;
@@ -309,7 +329,7 @@ pub fn merge_l1_project(
         // and not part of the rule metamodels, so it implies no L1 constraint.
         let src_info = match env.resolve_relation_by_qual(&src_qi) {
             Ok(info) => info,
-            Err(e) if env.metamodels.contains_key(&src_qi.parts[0]) => {
+            Err(e) if src_qi.parts.len() <= 3 && env.metamodels.contains_key(&src_qi.parts[0]) => {
                 return Err(SolverError::MergeError(format!(
                     "relation binding source '{}' names metamodel '{}' but does not resolve to a declared relation ({e})",
                     rb.source_relation, src_qi.parts[0]
@@ -393,17 +413,23 @@ pub fn merge_l1_project(
     let mut inactive_exceptions = Vec::new();
     if let Some(excs) = exceptions_decl {
         for (eidx, item) in excs.items.iter().enumerate() {
-            // Only the runtime can match fingerprints, including opaque backend findings.
-            if item.fingerprint.is_some() {
+            let rname = item.rule.as_dotted();
+            let rule_pos = rules.iter().position(|r| r.name == rname);
+            // An active fingerprint needs no guard. Inactive fingerprints still need
+            // a diagnostic, including those declared on disabled opaque rules.
+            let fingerprint = item.fingerprint.is_some();
+            if fingerprint && (rule_pos.is_some() || opaque_rules.contains(&rname)) {
                 continue;
             }
-            let rname = item.rule.as_dotted();
-            let Some(rule_pos) = rules.iter().position(|r| r.name == rname) else {
-                if rule_map.contains_key(&rname) {
+            let Some(rule_pos) = rule_pos else {
+                if rule_map.contains_key(&rname) || (fingerprint && opaque_map.contains_key(&rname))
+                {
                     // The rule exists but the `ruleset` does not enable it: the exception has no
                     // effect. It stays accepted (the typechecker already validated it) and is
-                    // surfaced as a warning by the analyzer.
+                    // reported by the authoring check and the runtime usage summary.
                     inactive_exceptions.push(InactiveException {
+                        fingerprint,
+                        line: item.span.line,
                         id: item
                             .name
                             .clone()
@@ -511,6 +537,7 @@ pub fn merge_l1_project(
 
             let exc_idx = applied_exceptions.len();
             applied_exceptions.push(AppliedException {
+                line: item.span.line,
                 id: item
                     .name
                     .clone()
@@ -531,6 +558,7 @@ pub fn merge_l1_project(
         bound_classes,
         bound_relations,
         exceptions: applied_exceptions,
+        exception_count: exceptions_decl.map_or(0, |e| e.items.len()),
         inactive_exceptions,
         opaque_rules,
     })
@@ -553,6 +581,7 @@ fn build_merged_rule(
         name: lowered.name.clone(),
         metamodels: lowered.metamodels.clone(),
         formula: lowered.formula(),
+        is_prohibition: lowered.kind == InvariantKind::Prohibition,
         for_vars: lowered.vars.clone(),
         when_guard: lowered.guard.clone(),
         exception_indices: Vec::new(),
@@ -571,51 +600,72 @@ fn literal_to_json(lit: &Literal) -> serde_json::Value {
 
 /// Helper used by `smt.rs` to find every string literal referenced inside a `CoreFormula`.
 pub fn collect_formula_strings(f: &CoreFormula, out: &mut Vec<String>) {
+    collect_formula_text(f, out, &mut Default::default(), &mut Vec::new());
+}
+
+pub(crate) fn collect_formula_text<'a>(
+    f: &'a CoreFormula,
+    out: &mut Vec<String>,
+    text: &mut crate::smt::text::TextDomain,
+    vars: &mut Vec<(&'a str, &'a str)>,
+) {
     match f {
         CoreFormula::BoolLit(_)
         | CoreFormula::Rel { .. }
         | CoreFormula::Reaches { .. }
+        | CoreFormula::Temporal { .. }
+        | CoreFormula::HasPrevious { .. }
         | CoreFormula::Has { .. } => {}
-        CoreFormula::Not(a) => collect_formula_strings(a, out),
+        CoreFormula::Not(a) => collect_formula_text(a, out, text, vars),
         CoreFormula::And(v) | CoreFormula::Or(v) => {
             for x in v {
-                collect_formula_strings(x, out);
+                collect_formula_text(x, out, text, vars);
             }
         }
         CoreFormula::Implies(a, b) => {
-            collect_formula_strings(a, out);
-            collect_formula_strings(b, out);
+            collect_formula_text(a, out, text, vars);
+            collect_formula_text(b, out, text, vars);
         }
-        CoreFormula::Forall { body, .. } | CoreFormula::Exists { body, .. } => {
-            collect_formula_strings(body, out);
+        CoreFormula::Forall { var, ty, body } | CoreFormula::Exists { var, ty, body } => {
+            vars.push((var, ty));
+            collect_formula_text(body, out, text, vars);
+            vars.pop();
         }
-        CoreFormula::Cmp { left, right, .. } => {
-            collect_term_strings(left, out);
-            collect_term_strings(right, out);
+        CoreFormula::Cmp { op, left, right } => {
+            text.collect(*op, left, right, vars);
+            collect_term_strings(left, out, text, vars);
+            collect_term_strings(right, out, text, vars);
         }
     }
 }
 
-fn collect_term_strings(t: &CoreTerm, out: &mut Vec<String>) {
+fn collect_term_strings<'a>(
+    t: &'a CoreTerm,
+    out: &mut Vec<String>,
+    text: &mut crate::smt::text::TextDomain,
+    vars: &mut Vec<(&'a str, &'a str)>,
+) {
     match t {
         CoreTerm::Literal(CoreLit::String(s)) if !out.contains(s) => {
             out.push(s.clone());
         }
         CoreTerm::Arith { left, right, .. } => {
-            collect_term_strings(left, out);
-            collect_term_strings(right, out);
+            collect_term_strings(left, out, text, vars);
+            collect_term_strings(right, out, text, vars);
         }
-        CoreTerm::Scale { term, .. } => collect_term_strings(term, out),
-        CoreTerm::Count {
-            filter: Some(f), ..
+        CoreTerm::Scale { term, .. } => collect_term_strings(term, out, text, vars),
+        CoreTerm::Count { var, ty, filter }
+        | CoreTerm::Aggregate {
+            var, ty, filter, ..
         } => {
-            collect_formula_strings(f, out);
-        }
-        CoreTerm::Aggregate { value, filter, .. } => {
-            collect_term_strings(value, out);
-            if let Some(f) = filter {
-                collect_formula_strings(f, out);
+            vars.push((var, ty));
+            if let CoreTerm::Aggregate { value, .. } = t {
+                collect_term_strings(value, out, text, vars);
             }
+            if let Some(f) = filter {
+                collect_formula_text(f, out, text, vars);
+            }
+            vars.pop();
         }
         _ => {}
     }

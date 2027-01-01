@@ -10,8 +10,10 @@ use siv_ir::{
     manifest::BackendExecution,
 };
 use siv_pkg::LoadedProject;
+use siv_process::VerifierPart;
 use siv_runner::InputScope;
 use siv_runner::formal::FormalEnvironment;
+use siv_store::fingerprint::CommandFile;
 use siv_store::{dependency_fingerprint, fingerprint_package_dir, sha256_hex};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -88,8 +90,23 @@ pub fn catalog(p: &LoadedProject) -> PolicyCatalog {
     catalog
 }
 
-pub fn gate_changes(a: &LoadedProject, b: &LoadedProject) -> Value {
+pub fn gate_changes(a: &LoadedProject, b: &LoadedProject) -> Result<Value> {
     let mut out = BTreeMap::new();
+    // Both packages are already contained by the snapshot loader. Hash the
+    // local solver bytes without including the random checkout location.
+    let solver = |project: &LoadedProject| {
+        project
+            .runtime
+            .solver
+            .project_relative_binary()
+            .map(|path| siv_store::hash_file_streaming(&project.root.join(path)))
+            .transpose()
+    };
+    let old = solver(a).context("base solver")?;
+    let new = solver(b).context("candidate solver")?;
+    if old != new {
+        out.insert("solver_executable".to_owned(), json!([old, new]));
+    }
     if a.runtime.solver != b.runtime.solver {
         out.insert(
             "solver".to_owned(),
@@ -101,16 +118,26 @@ pub fn gate_changes(a: &LoadedProject, b: &LoadedProject) -> Value {
         UnclassifiedPolicy::Warn => 1,
         UnclassifiedPolicy::Allow => 0,
     };
+    // Resolution covers every gate, including pins on a preset's unqualified
+    // selector. Compare the same producer identity that projection uses. A
+    // spelling change alone does not relax a gate.
     for gate in &a.resolved_binder.unclassified_policies {
-        let next = b
-            .resolved_binder
-            .unclassified_policies
-            .iter()
-            .find(|g| g.source_type == gate.source_type);
+        let source = &a.binding_sources.entities[&gate.source_type];
+        let next = b.resolved_binder.unclassified_policies.iter().find(|g| {
+            let candidate = &b.binding_sources.entities[&g.source_type];
+            candidate.extractor_id == source.extractor_id
+                && candidate.manual == source.manual
+                && candidate.name == source.name
+        });
         if next.is_none_or(|g| rank(&g.policy) < rank(&gate.policy)) {
             out.insert(
                 format!("unclassified:{}", gate.source_type),
-                json!([gate.policy, next.map(|g| g.policy)]),
+                json!({
+                    "source": source,
+                    "before": gate.policy,
+                    "after": next.map(|g| g.policy),
+                    "candidate_selector_source": b.binding_sources.entities.get(&gate.source_type),
+                }),
             );
         }
     }
@@ -124,7 +151,7 @@ pub fn gate_changes(a: &LoadedProject, b: &LoadedProject) -> Value {
             out.insert(format!("trusted:backend:{id}"), json!(true));
         }
     }
-    json!(out)
+    Ok(json!(out))
 }
 
 pub fn exception_changes(a: &LoadedProject, b: &LoadedProject) -> BTreeMap<String, Vec<Value>> {
@@ -218,16 +245,20 @@ fn command_inputs(
         );
         Ok(())
     };
-    if Path::new(name).components().count() > 1
-        || (extractor.is_none() && env.verifier_file(package, name).is_some())
-    {
+    if Path::new(name).components().count() > 1 {
         local(&program)?;
     }
-    let mut digests = vec![siv_store::hash_file_streaming(&program)?];
-    for arg in args {
-        if let Some(file) = env.verifier_file(package, arg) {
-            local(&file)?;
-            digests.push(siv_store::hash_file_streaming(&file)?);
+    let mut digests = vec![CommandFile::resolved(package, 0, name, &program)?.fingerprint()?];
+    let argument = if extractor.is_some() {
+        VerifierPart::ExtractorArg(package)
+    } else {
+        VerifierPart::FormalArg(package)
+    };
+    for (position, arg) in args.iter().enumerate() {
+        let part = argument.resolve(env.verification_root, arg);
+        if let Some(file) = CommandFile::from_arg(package, position + 1, arg, part)? {
+            local(&file.path)?;
+            digests.push(file.fingerprint()?);
         } else if Path::new(arg).is_absolute()
             || Path::new(arg)
                 .components()
@@ -250,7 +281,7 @@ pub fn graph(
     let env = FormalEnvironment {
         verification_root: &p.root,
         system_root: &p.root,
-        scratch: cache,
+        scratch: Some(cache),
         path,
     };
     let mut rules = vec![];
@@ -309,21 +340,27 @@ pub fn graph(
         for (id, entries) in groups {
             edges.insert(format!("fixture:{alias}:{id}"), hash(&entries));
         }
-        let schema = e
-            .schema_file
-            .as_ref()
-            .map(siv_store::ExtractorSchema::from_file);
-        let types: BTreeSet<String> = schema
+        let schema = siv_store::ExtractorSchema::new(e.schema.clone());
+        let mut types: BTreeSet<String> = schema.names().map(str::to_owned).collect();
+        // The dependency graph below retains each selector as written (including
+        // any producer prefix). Link those spellings to the selected producer
+        // even when it emitted no facts in this snapshot.
+        for (selector, source) in p
+            .binding_sources
+            .entities
             .iter()
-            .flat_map(|s| s.names())
-            .map(str::to_owned)
-            .collect();
+            .chain(&p.binding_sources.relations)
+        {
+            if !source.manual && source.alias == *alias {
+                types.insert(selector.clone());
+            }
+        }
         extractor_inputs.insert(alias, (types, edges));
     }
     let mut suites = BTreeMap::new();
     for (alias, rs) in &p.rulesets {
         let mut scenario_files = Edges::new();
-        for bucket in ["negative", "mutants"] {
+        for bucket in ["negative", "mutants", "scenarios"] {
             files(
                 &rs.root,
                 &rs.root.join("l2").join(bucket),
@@ -378,6 +415,13 @@ pub fn graph(
         for (file, digest) in &suites[alias] {
             edges.insert(format!("scenario:{alias}:{file}"), digest.clone());
         }
+        // Permission to freeze future debt is a structural change, even
+        // before there is a file. A grant of actual debt is governed separately.
+        let signature = &p.type_env.rules[&name];
+        edges.insert(
+            "baseline_permission".into(),
+            hash(&(signature.allow_baseline, &signature.baseline_limit)),
+        );
         let scope = if let Some(rule) = merged.rules.iter().find(|r| r.name == name) {
             // The core formula contains all transitive predicate bodies after resolution.
             let ast = rules
@@ -468,21 +512,6 @@ pub fn graph(
         // The solver omits raw sources. Follow the same relation implications
         // as the runtime projector, in reverse from every relation read by the rule.
         let mut pending = scope.relations().clone();
-        // The projector also assigns both endpoints to their target types and
-        // ancestors. A rule can read those members without reading the relation.
-        for target in bindings.keys() {
-            if let Some(info) = relations.get(target)
-                && scope.types().iter().any(|ty| {
-                    p.type_env.is_subtype(&info.receiver, ty)
-                        || info
-                            .params
-                            .iter()
-                            .any(|param| p.type_env.is_subtype(param, ty))
-                })
-            {
-                pending.insert(target.clone());
-            }
-        }
         let mut seen = BTreeSet::new();
         while let Some(target) = pending.pop_first() {
             if !seen.insert(target.clone()) {
@@ -505,6 +534,11 @@ pub fn graph(
                     hash(&(source, &target)),
                 );
                 pending.insert(source.clone());
+            }
+        }
+        for selector in &sources {
+            if let Some(alias) = p.runtime.binding_sources.get(selector) {
+                edges.insert(format!("binding:producer:{selector}"), hash(alias));
             }
         }
         for ty in scope.types() {

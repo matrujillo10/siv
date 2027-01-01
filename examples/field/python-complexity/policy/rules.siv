@@ -1,0 +1,16 @@
+rule code.limit on Code {
+  summary "Keep complexity at or below ten"
+  docs "contract.md"
+  allow baseline when f.complexity <= baseline.f.complexity
+  invariant { for f: Function assert f.complexity <= 10 }
+}
+
+temporal rule code.progress on Code {
+  summary "Keep any remaining complexity debt from increasing"
+  docs "contract.md"
+  invariant {
+    for f: Function
+    when exists(previous.f)
+    assert f.complexity <= 10 or f.complexity <= previous.f.complexity
+  }
+}

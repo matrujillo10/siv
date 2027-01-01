@@ -20,7 +20,6 @@ pub struct RevisionContext {
 /// Application checks selected for the candidate run, separate from governance policy.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct ValidationOptions {
-    pub strict_coverage: bool,
     pub l1: bool,
     pub allow_stale: bool,
 }
@@ -53,6 +52,17 @@ impl EvaluationReport {
             diagnostics: Vec::new(),
             requests: Vec::new(),
         }
+    }
+
+    /// Even a complete comparison cannot support votes without conclusive validation.
+    /// A known application failure separately denies the merge.
+    pub(crate) fn supports_votes(&self) -> bool {
+        self.complete
+            && self.validation_options.l1
+            && matches!(
+                self.validation_exit_code,
+                Some(ExitCode::Pass | ExitCode::Fail)
+            )
     }
 
     /// Validate the wire contract independently of live context and provider access.

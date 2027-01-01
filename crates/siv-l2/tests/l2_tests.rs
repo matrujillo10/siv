@@ -44,7 +44,7 @@ fn write_wat_fixture(wat: &str, out_path: &Path) {
 }
 
 #[test]
-fn certifies_golden_set_timeout_chain_in_configured_mode() {
+fn certifies_golden_set_timeout_chain_with_the_builtin_engine() {
     if !require_z3() {
         return;
     }
@@ -59,60 +59,15 @@ fn certifies_golden_set_timeout_chain_in_configured_mode() {
     assert_eq!(report.scenarios.len(), 2);
     assert!(report.scenarios.iter().all(|s| s.passed));
 
-    let dir = pkg_path("timeout-chain").join("backends/wasm-timeout-checker");
-    assert!(dir.join("backend.template.toml").is_file());
     assert_eq!(report.backends.len(), 1);
-    if !dir.join("backend.toml").is_file() {
-        let decl = &report.backends[0];
-        assert_eq!(decl.backend_id, "declarative:timeout_chain.ordered");
-        assert_eq!(decl.tier, L2Tier::DeclarativeExact);
-        assert!(decl.certified && decl.artifact_key.is_none());
-        assert_eq!(decl.semantics_mismatches, 0);
-        assert!(decl.positive_worlds_tested > 0 && decl.negative_worlds_tested > 0);
-        return;
-    }
-    assert!(dir.join("checker.wasm").is_file());
-    let wasm = report
-        .backends
-        .iter()
-        .find(|b| b.backend_id == "wasm-timeout-checker")
-        .expect("wasm-timeout-checker summary should be present");
-    assert_eq!(wasm.tier, L2Tier::Differential);
-    assert!(wasm.differential_worlds_tested >= 10);
-    assert_eq!(wasm.false_positives, 0);
-    assert_eq!(wasm.false_negatives, 0);
-    assert_eq!(wasm.technical_errors, 0);
-    assert_eq!(wasm.semantics_mismatches, 0);
-    assert!(wasm.certified);
-    // Every positive world exercises the rule's `when` guard (the old synthesis produced worlds
-    // without a single Worker) and the counts only include worlds that were really compared.
-    assert_eq!(wasm.positive_worlds_tested, 5);
-    assert_eq!(wasm.positive_worlds_exercising_guard, 5);
-    assert_eq!(wasm.negative_worlds_tested, 5);
-    assert!(wasm.differential_worlds_tested > 10);
-
-    // Certified package -> the Back-end is entitled to a deterministic artifact bound to its inputs
-    let key = wasm
-        .artifact_key
-        .clone()
-        .expect("artifact key for certified backend");
-    assert_eq!(key.len(), 64);
-    let artifact = wasm.artifact().unwrap().expect("artifact");
-    assert_eq!(artifact.key, key);
-    assert_eq!(artifact.tier, L2Tier::Differential);
-    assert_eq!(artifact.inputs.rule, "timeout_chain.ordered");
-    assert_eq!(artifact.inputs.backend_id, "wasm-timeout-checker");
-    let again = certify_ruleset_package(&pkg_path("timeout-chain"), &cfg, 5).unwrap();
-    assert_eq!(
-        again
-            .backends
-            .iter()
-            .find(|b| b.backend_id == "wasm-timeout-checker")
-            .unwrap()
-            .artifact_key,
-        Some(key),
-        "artifact key must be deterministic across certification runs"
-    );
+    let decl = &report.backends[0];
+    assert_eq!(decl.backend_id, "declarative:timeout_chain.ordered");
+    assert_eq!(decl.tier, L2Tier::DeclarativeExact);
+    assert!(decl.certified && decl.artifact_key.is_none());
+    assert_eq!(decl.semantics_mismatches, 0);
+    assert_eq!(decl.positive_worlds_tested, 5);
+    assert_eq!(decl.positive_worlds_exercising_guard, 5);
+    assert_eq!(decl.negative_worlds_tested, 5);
 }
 
 #[test]
@@ -127,7 +82,7 @@ fn certifies_golden_set_multi_tenant_declarative_exact() {
     let report = certify_ruleset_package(&pkg_path("multi-tenant"), &cfg, 4)
         .expect("L2 certification should succeed");
     assert!(report.certified, "report: {report:#?}");
-    assert_eq!(report.scenarios.len(), 2);
+    assert_eq!(report.scenarios.len(), 4);
     assert!(
         report
             .backends
@@ -138,8 +93,28 @@ fn certifies_golden_set_multi_tenant_declarative_exact() {
     assert!(report.backends.iter().all(|b| b.artifact_key.is_none()));
 }
 
+fn opaque_timeout_pkg(tmp: &Path) {
+    std::fs::create_dir_all(tmp.join("rules")).unwrap();
+    std::fs::create_dir_all(tmp.join("l2/scenarios")).unwrap();
+    for rel in [
+        "siv.ruleset.toml",
+        "metamodel.siv",
+        "l2/scenarios/valid_timeouts.siv",
+        "l2/scenarios/inverted_timeouts.siv",
+    ] {
+        std::fs::copy(pkg_path("timeout-chain").join(rel), tmp.join(rel)).unwrap();
+    }
+    std::fs::write(
+        tmp.join("rules/ordered.siv"),
+        r#"opaque rule timeout_chain.ordered on ServiceBoundary {
+        summary "Timeout ordering" docs "d.md" reason "External checker"
+    }"#,
+    )
+    .unwrap();
+}
+
 #[test]
-fn differential_testing_catches_buggy_wasm_backend_as_fn() {
+fn authored_failure_catches_buggy_opaque_wasm_backend_as_fn() {
     if !require_z3() {
         return;
     }
@@ -149,10 +124,7 @@ fn differential_testing_catches_buggy_wasm_backend_as_fn() {
     std::fs::create_dir_all(&backend_dir).unwrap();
     std::fs::create_dir_all(tmp.join("rules")).unwrap();
 
-    // Copy timeout-chain metamodel & rule (no author scenarios — pure Z3 differential test!)
-    for rel in ["siv.ruleset.toml", "metamodel.siv", "rules/ordered.siv"] {
-        std::fs::copy(pkg_path("timeout-chain").join(rel), tmp.join(rel)).unwrap();
-    }
+    opaque_timeout_pkg(&tmp);
 
     // Buggy Back-end: well-formed protocol, but always claims `done`/`pass` without ever
     // reporting a finding — classic False Negative! (A module that emitted *nothing* would
@@ -207,7 +179,7 @@ timeout_ms = 2000
     assert!(
         b.discrepancies
             .iter()
-            .any(|d| d.kind == DiscrepancyKind::Fn && d.source.starts_with("z3:negative"))
+            .any(|d| d.kind == DiscrepancyKind::Fn && d.source == "scenario:inverted_timeouts")
     );
 
     let _ = std::fs::remove_dir_all(&tmp);
@@ -223,9 +195,7 @@ fn l2_reports_silent_wasm_backend_as_technical_error_not_false_negative() {
     let backend_dir = tmp.join("backends/silent");
     std::fs::create_dir_all(&backend_dir).unwrap();
     std::fs::create_dir_all(tmp.join("rules")).unwrap();
-    for rel in ["siv.ruleset.toml", "metamodel.siv", "rules/ordered.siv"] {
-        std::fs::copy(pkg_path("timeout-chain").join(rel), tmp.join(rel)).unwrap();
-    }
+    opaque_timeout_pkg(&tmp);
 
     // Exits 0 with empty stdout (e.g. a backend that swallowed its own crash).
     // ADR-005 Amendment 1: this is ERROR/invalid_output, never a PASS (hence never an "FN").
@@ -297,6 +267,7 @@ fn wasm_sandbox_enforces_timeout_and_blocks_filesystem() {
         &tmp.join("hang.wat"),
     );
     let hang_manifest = BackendManifest {
+        cacheable: false,
         id: "hang-test".into(),
         rule: "test.rule".into(),
         execution: BackendExecution::Programmatic {
@@ -304,7 +275,6 @@ fn wasm_sandbox_enforces_timeout_and_blocks_filesystem() {
         },
         regime: Regime::ExactStatic,
         blind_spots: vec![],
-        error_direction: None,
         timeout_ms: 150,
         memory_limit_mb: None,
     };
@@ -343,6 +313,7 @@ fn wasm_sandbox_enforces_timeout_and_blocks_filesystem() {
         &tmp.join("escape.wat"),
     );
     let esc_manifest = BackendManifest {
+        cacheable: false,
         id: "escape-test".into(),
         rule: "test.rule".into(),
         execution: BackendExecution::Programmatic {
@@ -350,7 +321,6 @@ fn wasm_sandbox_enforces_timeout_and_blocks_filesystem() {
         },
         regime: Regime::ExactStatic,
         blind_spots: vec![],
-        error_direction: None,
         timeout_ms: 2000,
         memory_limit_mb: None,
     };
@@ -390,6 +360,7 @@ fn wasm_sandbox_enforces_timeout_and_blocks_filesystem() {
         &tmp.join("escape_positive_control.wat"),
     );
     let ctrl_manifest = BackendManifest {
+        cacheable: false,
         id: "escape-positive-control".into(),
         rule: "test.rule".into(),
         execution: BackendExecution::Programmatic {
@@ -397,7 +368,6 @@ fn wasm_sandbox_enforces_timeout_and_blocks_filesystem() {
         },
         regime: Regime::ExactStatic,
         blind_spots: vec![],
-        error_direction: None,
         timeout_ms: 2000,
         memory_limit_mb: None,
     };
@@ -421,6 +391,7 @@ fn formal_subprocess_backend_returns_trace_and_enforces_timeout() {
 
     // 1. Counterexample trace propagation
     let m_trace = BackendManifest {
+        cacheable: false,
         id: "mock-quint".into(),
         rule: "proto.no_deadlock".into(),
         execution: BackendExecution::Formal {
@@ -432,7 +403,6 @@ fn formal_subprocess_backend_returns_trace_and_enforces_timeout() {
         },
         regime: Regime::ExactStatic,
         blind_spots: vec![],
-        error_direction: None,
         timeout_ms: 2000,
         memory_limit_mb: None,
     };
@@ -447,6 +417,7 @@ fn formal_subprocess_backend_returns_trace_and_enforces_timeout() {
 
     // 2. Timeout enforcement on hung formal tool
     let m_slow = BackendManifest {
+        cacheable: false,
         id: "slow-formal".into(),
         rule: "proto.no_deadlock".into(),
         execution: BackendExecution::Formal {
@@ -454,7 +425,6 @@ fn formal_subprocess_backend_returns_trace_and_enforces_timeout() {
         },
         regime: Regime::ExactStatic,
         blind_spots: vec![],
-        error_direction: None,
         timeout_ms: 100,
         memory_limit_mb: None,
     };
@@ -546,6 +516,7 @@ fn single_rule_model(pkg: &Path, rule: &str) -> MergedModel {
         bound_classes: Vec::new(),
         bound_relations: Vec::new(),
         exceptions: Vec::new(),
+        exception_count: 0,
         inactive_exceptions: Vec::new(),
         opaque_rules: Vec::new(),
     }
@@ -575,7 +546,7 @@ fn timeout_chain_positive_worlds_exercise_the_guard_and_are_distinct() {
         assert!(models.len() >= 2, "scope {scope}: {} worlds", models.len());
         let mut seen = std::collections::BTreeSet::new();
         for m in &models {
-            let facts = z3_model_to_facts(&model, scope, m);
+            let facts = z3_model_to_facts(&model, scope, m).unwrap().records;
             let has_ty = |suffix: &str| {
                 facts.iter().any(
                     |f| matches!(f, FactRecord::Entity { fact_type, .. } if fact_type.ends_with(suffix)),
@@ -617,7 +588,7 @@ fn timeout_chain_negative_worlds_violate_the_rule_and_are_distinct() {
     assert_eq!(models.len(), 6);
     let sigs: std::collections::BTreeSet<String> = models
         .iter()
-        .map(|m| world_signature(&z3_model_to_facts(&model, 3, m)))
+        .map(|m| world_signature(&z3_model_to_facts(&model, 3, m).unwrap().records))
         .collect();
     assert_eq!(sigs.len(), 6, "negative worlds must be observably distinct");
 }
@@ -808,30 +779,21 @@ fn discrepancy_samples_are_capped_but_counters_are_not() {
     if !require_z3() {
         return;
     }
-    // Always-pass Back-end on timeout-chain: every negative world and failing scenario is an FN.
-    let tmp = std::env::temp_dir().join(format!("siv_l2_cap_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    let backend_dir = tmp.join("backends/buggy");
-    std::fs::create_dir_all(&backend_dir).unwrap();
-    std::fs::create_dir_all(tmp.join("rules")).unwrap();
-    for rel in ["siv.ruleset.toml", "metamodel.siv", "rules/ordered.siv"] {
-        std::fs::copy(pkg_path("timeout-chain").join(rel), tmp.join(rel)).unwrap();
-    }
-    std::fs::write(
-        backend_dir.join("check.py"),
-        "import json\nprint(json.dumps({'kind': 'done', 'status': 'pass'}))\n",
-    )
-    .unwrap();
-    std::fs::write(
-        backend_dir.join("backend.toml"),
-        "id = \"always-pass\"\nrule = \"timeout_chain.ordered\"\nkind = \"formal\"\nregime = \"exact_static\"\ncommand = [\"python3\", \"check.py\"]\ntimeout_ms = 10000\n",
-    )
-    .unwrap();
+    // Deliberately invert every negative SQL answer. The cross-check must
+    // exercise all supported scopes, cap examples and retain the exact count.
+    let tamper = |src: &str, mut verdict: BackendVerdict| {
+        if src.starts_with("z3:negative") {
+            verdict.status = VerdictStatus::Pass;
+        }
+        verdict
+    };
     let cfg = SolverConfig {
         scope: 5,
         ..Default::default()
     };
-    let report = certify_ruleset_package(&tmp, &cfg, 14).unwrap();
+    let report =
+        certify_ruleset_package_with_oracle_tamper(&pkg_path("timeout-chain"), &cfg, 14, &tamper)
+            .unwrap();
     let b = &report.backends[0];
     assert!(!b.certified);
     // Worlds are drawn round-robin from every scope 2..=5 (ADR-007), so the capped samples span
@@ -849,12 +811,11 @@ fn discrepancy_samples_are_capped_but_counters_are_not() {
         );
     }
     assert!(
-        b.false_negatives > MAX_DISCREPANCY_SAMPLES,
+        b.semantics_mismatches > MAX_DISCREPANCY_SAMPLES,
         "need more discrepancies than the cap: {}",
-        b.false_negatives
+        b.semantics_mismatches
     );
     assert_eq!(b.discrepancies.len(), MAX_DISCREPANCY_SAMPLES);
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -881,8 +842,7 @@ fn write_two_rule_package(dir: &Path, v_backend_src: &str) {
     let _ = std::fs::remove_dir_all(dir);
     let backend_dir = dir.join("backends/v-checker");
     std::fs::create_dir_all(dir.join("rules")).unwrap();
-    std::fs::create_dir_all(dir.join("l2/positive")).unwrap();
-    std::fs::create_dir_all(dir.join("l2/negative")).unwrap();
+    std::fs::create_dir_all(dir.join("l2/scenarios")).unwrap();
     std::fs::create_dir_all(&backend_dir).unwrap();
     std::fs::write(
         dir.join("siv.ruleset.toml"),
@@ -904,19 +864,19 @@ fn write_two_rule_package(dir: &Path, v_backend_src: &str) {
         .unwrap();
     }
     std::fs::write(
-        dir.join("l2/positive/ok.siv"),
+        dir.join("l2/scenarios/ok.siv"),
         "scenario ok on M expect pass {\n  Item a { v: 1, w: 1 }\n}\n",
     )
     .unwrap();
     // Violates only `w_positive`: the package expectation is FAIL, the v-rule's is PASS
     std::fs::write(
-        dir.join("l2/negative/only_w_bad.siv"),
-        "scenario only_w_bad on M expect fail {\n  Item a { v: 1, w: -1 }\n}\n",
+        dir.join("l2/scenarios/only_w_bad.siv"),
+        "scenario only_w_bad on M expect { m.v_positive: pass, m.w_positive: fail } {\n  Item a { v: 1, w: -1 }\n}\n",
     )
     .unwrap();
     std::fs::write(
-        dir.join("l2/negative/only_v_bad.siv"),
-        "scenario only_v_bad on M expect fail {\n  Item a { v: -1, w: 1 }\n}\n",
+        dir.join("l2/scenarios/only_v_bad.siv"),
+        "scenario only_v_bad on M expect { m.v_positive: fail, m.w_positive: pass } {\n  Item a { v: -1, w: 1 }\n}\n",
     )
     .unwrap();
     std::fs::write(
@@ -927,6 +887,16 @@ fn write_two_rule_package(dir: &Path, v_backend_src: &str) {
     std::fs::write(backend_dir.join("check.py"), v_backend_src).unwrap();
 }
 
+fn make_v_opaque(dir: &Path) {
+    std::fs::write(
+        dir.join("rules/v.siv"),
+        r#"opaque rule m.v_positive on M {
+        summary "v > 0" docs "d.md" reason "Python checker"
+    }"#,
+    )
+    .unwrap();
+}
+
 #[test]
 fn tier1_judges_a_backend_by_its_own_rule_in_multi_rule_packages() {
     if !require_z3() {
@@ -934,6 +904,7 @@ fn tier1_judges_a_backend_by_its_own_rule_in_multi_rule_packages() {
     }
     let tmp = std::env::temp_dir().join(format!("siv_l2_two_rules_{}", std::process::id()));
     write_two_rule_package(&tmp, POSITIVE_V_PY);
+    make_v_opaque(&tmp);
     let cfg = SolverConfig {
         scope: 3,
         ..Default::default()
@@ -943,6 +914,37 @@ fn tier1_judges_a_backend_by_its_own_rule_in_multi_rule_packages() {
     // The package expectation holds for the oracle (all three scenarios), as before
     assert_eq!(report.scenarios.len(), 3);
     assert!(report.scenarios.iter().all(|s| s.passed), "{report:#?}");
+    let shared = report
+        .scenarios
+        .iter()
+        .find(|s| s.name == "only_w_bad")
+        .unwrap();
+    assert_eq!(shared.observations.len(), 2);
+    let by_rule = |name: &str| {
+        shared
+            .observations
+            .iter()
+            .filter(|o| o.rule == name)
+            .count()
+    };
+    assert_eq!(by_rule("m.v_positive"), 1);
+    assert_eq!(by_rule("m.w_positive"), 1);
+    for o in &shared.observations {
+        let failed = o.rule == "m.w_positive";
+        assert_eq!(o.status == siv_ir::verdict::VerdictStatus::Fail, failed);
+        assert_eq!(o.findings, usize::from(failed));
+        if o.backend_id != "v-checker" {
+            assert_eq!(o.entities_evaluated, Some(1));
+        }
+    }
+    let mut legacy = serde_json::to_value(shared).unwrap();
+    legacy.as_object_mut().unwrap().remove("observations");
+    assert!(
+        serde_json::from_value::<siv_l2::ScenarioOutcome>(legacy)
+            .unwrap()
+            .observations
+            .is_empty()
+    );
     // The correct v-Back-end passes `only_w_bad` (package expect FAIL, but the v-rule PASSES it)
     let v = report
         .backends
@@ -964,6 +966,7 @@ fn tier1_still_catches_a_backend_that_misses_a_violation_of_its_own_rule() {
     }
     let tmp = std::env::temp_dir().join(format!("siv_l2_two_rules_bad_{}", std::process::id()));
     write_two_rule_package(&tmp, ALWAYS_PASS_PY);
+    make_v_opaque(&tmp);
     let cfg = SolverConfig {
         scope: 3,
         ..Default::default()
@@ -1132,23 +1135,23 @@ fn extractor_identity_determinism_is_root_order_and_cache_independent() {
     for root in [&root_a, &root_b] {
         let manifest_path = root.join("siv.extractor.toml");
         let manifest = std::fs::read_to_string(&manifest_path).unwrap();
-        std::fs::write(&manifest_path, manifest.replace("per_file", "directory")).unwrap();
+        std::fs::write(&manifest_path, manifest.replace("per_file", "per_target")).unwrap();
     }
-    let directory_clean_a = run(&root_a, true);
-    let directory_clean_b = run(&root_b, true);
+    let per_target_clean_a = run(&root_a, true);
+    let per_target_clean_b = run(&root_b, true);
     assert_eq!(
-        directory_clean_a, directory_clean_b,
-        "directory extractors must be independent of clean root and file-creation order"
+        per_target_clean_a, per_target_clean_b,
+        "per_target extractors must be independent of clean root and file-creation order"
     );
     assert_eq!(
-        directory_clean_a,
+        per_target_clean_a,
         run(&root_a, false),
-        "cached directory execution must equal uncached execution"
+        "cached per_target execution must equal uncached execution"
     );
     assert_eq!(
-        directory_clean_a,
+        per_target_clean_a,
         run(&root_a, false),
-        "cached directory repeat must preserve facts"
+        "cached per_target repeat must preserve facts"
     );
     let _ = std::fs::remove_dir_all(root_a);
     let _ = std::fs::remove_dir_all(root_b);
@@ -1157,16 +1160,15 @@ fn extractor_identity_determinism_is_root_order_and_cache_independent() {
 #[test]
 fn extractor_determinism_rejects_nondeterminism_invisible_to_ids_and_types() {
     let tmp = std::env::temp_dir().join(format!("siv_l2_toy_nondet_{}", std::process::id()));
-    // Fixtures only compare id/type/attributes, so a time-dependent `line` passes them; the
-    // previous determinism check compared only ids and types and could not see it either.
+    // A time-dependent line must fail both the fixture and the clean replay check.
     write_toy_extractor(
         &tmp,
         "{\"n\": len(name)}",
-        "time.time_ns() % 1000003",
+        "2 + time.time_ns() % 1000003",
         &expected_widgets(5, 5),
     );
     let report = certify_extractor_package(&tmp).unwrap();
-    assert!(report.fixtures.iter().all(|f| f.passed), "{report:#?}");
+    assert!(!report.fixtures[0].passed && report.fixtures[0].detail.contains("location:"));
     assert_eq!(
         report.incremental_determinism_passed,
         Some(false),
@@ -1319,22 +1321,12 @@ fn backend_referencing_unknown_rule_fails_certification() {
         scope: 2,
         ..Default::default()
     };
-    let report = certify_ruleset_package(&tmp, &cfg, 0).unwrap();
-    assert!(!report.certified, "{report:#?}");
-    let b = report
-        .backends
-        .iter()
-        .find(|b| b.backend_id == "orphan-backend")
-        .expect("orphan backend summary");
-    assert!(!b.certified, "{b:#?}");
-    assert_eq!(b.tier, L2Tier::Uncertified);
-    assert_eq!(b.technical_errors, 1);
-    assert!(b.artifact_key.is_none());
+    let err = certify_ruleset_package(&tmp, &cfg, 0)
+        .unwrap_err()
+        .to_string();
     assert!(
-        b.discrepancies
-            .iter()
-            .any(|d| d.detail.contains("does_not_exist") && d.detail.contains("does not exist")),
-        "{b:#?}"
+        err.contains("does_not_exist") && err.contains("does not exist"),
+        "{err}"
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -1343,7 +1335,7 @@ fn write_multi_opaque_package(
     dir: &Path,
     backend_a_py: &str,
     backend_b_py: &str,
-    scenarios: &[(&str, &str, &str)],
+    scenarios: &[(&str, &str)],
 ) {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir.join("rules")).unwrap();
@@ -1366,8 +1358,8 @@ fn write_multi_opaque_package(
         )
         .unwrap();
     }
-    for (bucket, name, body) in scenarios {
-        let bucket_dir = dir.join("l2").join(bucket);
+    for (name, body) in scenarios {
+        let bucket_dir = dir.join("l2/scenarios");
         std::fs::create_dir_all(&bucket_dir).unwrap();
         std::fs::write(bucket_dir.join(format!("{name}.siv")), body).unwrap();
     }
@@ -1403,7 +1395,7 @@ print(json.dumps({{"kind": "done", "status": "fail" if failed else "pass"}}))
 }
 
 #[test]
-fn multi_opaque_package_with_expect_fail_scenarios_certifies_without_deadlock() {
+fn multi_opaque_package_requires_independent_passing_and_failing_scenarios() {
     if !require_z3() {
         return;
     }
@@ -1422,19 +1414,16 @@ fn multi_opaque_package_with_expect_fail_scenarios_certifies_without_deadlock() 
         &check_b,
         &[
             (
-                "positive",
                 "ok",
                 "scenario ok on M expect pass {\n  Item x { a: 1, b: 1 }\n}\n",
             ),
             (
-                "negative",
                 "bad_a",
-                "scenario bad_a on M expect fail {\n  Item x { a: -1, b: 1 }\n}\n",
+                "scenario bad_a on M expect { m.op_a: fail } {\n  Item x { a: -1, b: 1 }\n}\n",
             ),
             (
-                "negative",
                 "bad_b",
-                "scenario bad_b on M expect fail {\n  Item x { a: 1, b: -1 }\n}\n",
+                "scenario bad_b on M expect { m.op_b: fail } {\n  Item x { a: 1, b: -1 }\n}\n",
             ),
         ],
     );
@@ -1456,9 +1445,8 @@ fn multi_opaque_package_with_expect_fail_scenarios_certifies_without_deadlock() 
         ALWAYS_PASS_PY,
         ALWAYS_PASS_PY,
         &[(
-            "negative",
             "bad_a",
-            "scenario bad_a on M expect fail {\n  Item x { a: -1, b: 1 }\n}\n",
+            "scenario bad_a on M expect { m.op_a: fail } {\n  Item x { a: -1, b: 1 }\n}\n",
         )],
     );
     let report = certify_ruleset_package(&tmp_uncaught, &cfg, 0).unwrap();
@@ -1467,18 +1455,23 @@ fn multi_opaque_package_with_expect_fail_scenarios_certifies_without_deadlock() 
     assert!(!report.scenarios[0].passed);
     let _ = std::fs::remove_dir_all(&tmp_uncaught);
 
-    // 3. Only `op_a` has evidence (`bad_a` only, no `ok`, no `bad_b`) -> `op_b` lacks evidence.
+    // 3. Only `op_a` has evidence. Unlisted passes cannot certify `op_b`.
     let tmp_partial =
         std::env::temp_dir().join(format!("siv_l2_multi_op_partial_{}", std::process::id()));
     write_multi_opaque_package(
         &tmp_partial,
         &check_a,
         ALWAYS_PASS_PY,
-        &[(
-            "negative",
-            "bad_a",
-            "scenario bad_a on M expect fail {\n  Item x { a: -1, b: 1 }\n}\n",
-        )],
+        &[
+            (
+                "ok_a",
+                "scenario ok_a on M expect { m.op_a: pass } { Item x { a: 1, b: 1 } }",
+            ),
+            (
+                "bad_a",
+                "scenario bad_a on M expect { m.op_a: fail } {\n  Item x { a: -1, b: 1 }\n}\n",
+            ),
+        ],
     );
     let report = certify_ruleset_package(&tmp_partial, &cfg, 0).unwrap();
     assert!(!report.certified, "{report:#?}");
@@ -1499,7 +1492,7 @@ fn multi_opaque_package_with_expect_fail_scenarios_certifies_without_deadlock() 
 }
 
 #[test]
-fn synth_decodes_deepest_child_subset_regardless_of_alphabetical_order() {
+fn synth_preserves_sibling_memberships_and_their_relations_without_duplicating_slots() {
     use siv_lang::parse_file;
     use siv_solver::SynthesisModel;
     use siv_solver::smt::in_sym;
@@ -1512,6 +1505,7 @@ metamodel M {
   subset ASibling of Node
   subset BParent of Node
   subset BChild of BParent
+  relation ASibling.links(BChild)
 }
 "#;
     let file = parse_file("subsets.siv", src).expect("parse subsets");
@@ -1522,6 +1516,7 @@ metamodel M {
         bound_classes: Vec::new(),
         bound_relations: Vec::new(),
         exceptions: Vec::new(),
+        exception_count: 0,
         inactive_exceptions: Vec::new(),
         opaque_rules: Vec::new(),
     };
@@ -1531,7 +1526,9 @@ metamodel M {
     for ty in ["M.Node", "M.AParent", "M.ZChild"] {
         assignments.insert(in_sym(ty, 0), "true".to_string());
     }
-    let facts = z3_model_to_facts(&model, 1, &SynthesisModel { assignments });
+    let facts = z3_model_to_facts(&model, 1, &SynthesisModel { assignments })
+        .unwrap()
+        .records;
     assert_eq!(facts.len(), 1, "{facts:#?}");
     assert!(
         matches!(&facts[0], FactRecord::Entity { fact_type, .. } if fact_type == "M.ZChild"),
@@ -1543,10 +1540,687 @@ metamodel M {
     for ty in ["M.Node", "M.ASibling", "M.BParent", "M.BChild"] {
         assignments.insert(in_sym(ty, 0), "true".to_string());
     }
-    let facts = z3_model_to_facts(&model, 1, &SynthesisModel { assignments });
-    assert_eq!(facts.len(), 1, "{facts:#?}");
-    assert!(
-        matches!(&facts[0], FactRecord::Entity { fact_type, .. } if fact_type == "M.BChild"),
-        "expected deepest subset M.BChild, got {facts:#?}"
+    // A second slot has just the deeper branch. Membership must not leak
+    // across slots, and the edge requires the shallower type on slot zero.
+    for ty in ["M.Node", "M.BParent", "M.BChild"] {
+        assignments.insert(in_sym(ty, 1), "true".to_string());
+    }
+    assignments.insert(
+        siv_solver::smt::rel_sym("M.ASibling.links", &[0, 1]),
+        "true".into(),
     );
+    let decoded = z3_model_to_facts(&model, 2, &SynthesisModel { assignments }).unwrap();
+    assert_eq!(decoded.records.len(), 3);
+    let mut store = siv_store::FactStore::open_in_memory().unwrap();
+    store
+        .replace_scope_facts("l2", "0", "world", "h", &decoded.records)
+        .unwrap();
+    let projection =
+        siv_runner::project_binder_to_sqlite(&mut store, &model.env, &decoded.binder).unwrap();
+    assert!(projection.data_quality_errors.is_empty());
+    let members: Vec<(String, i64)> = store.connection()
+        .prepare("SELECT canonical_type, count(*) FROM mm_members GROUP BY canonical_type ORDER BY canonical_type")
+        .unwrap().query_map([], |row| Ok((row.get(0)?,row.get(1)?))).unwrap().collect::<Result<_,_>>().unwrap();
+    assert_eq!(
+        members,
+        vec![
+            ("M.ASibling".into(), 1),
+            ("M.BChild".into(), 2),
+            ("M.BParent".into(), 2),
+            ("M.Node".into(), 2)
+        ]
+    );
+    let count: i64 = store.connection().query_row("SELECT count(*) FROM mm_rels WHERE canonical_rel = 'M.ASibling.links' AND from_id != to_id", [], |row| row.get(0)).unwrap();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn tier1_expected_failure_cannot_hide_overflow_in_any_rule_order() {
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_l2_order_{}", std::process::id()));
+    write_two_rule_package(&tmp, POSITIVE_V_PY);
+    std::fs::remove_dir_all(tmp.join("backends")).unwrap();
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    std::fs::remove_file(tmp.join("l2/scenarios/only_w_bad.siv")).unwrap();
+    let predicates = ["i.v > 0", "i.w > 0", "i.w + 1 > 0"];
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut rules = String::new();
+        for (index, predicate) in order.iter().enumerate() {
+            rules.push_str(&format!(
+                r#"rule m.r{index} on M {{ summary "check" docs "d.md" invariant {{ for i: Item assert {} }} }}
+"#, predicates[*predicate]));
+        }
+        std::fs::write(tmp.join("rules/v.siv"), rules).unwrap();
+        std::fs::write(tmp.join("rules/w.siv"), "").unwrap();
+        let path = tmp.join("l2/scenarios/only_v_bad.siv");
+        let v_rule = order.iter().position(|&index| index == 0).unwrap();
+        let write_case = |w: i64| {
+            std::fs::write(
+                &path,
+                format!("scenario boundary on M expect {{ m.r{v_rule}: fail }} {{ Item x {{ v: -1, w: {w} }} }}"),
+            )
+            .unwrap()
+        };
+        write_case(i64::MAX);
+        let result = certify_ruleset_package(&tmp, &cfg, 0);
+        assert!(
+            matches!(
+                result,
+                Err(siv_l2::L2Error::Runner(
+                    siv_runner::RunnerError::IntegerOverflow(_)
+                ))
+            ),
+            "{order:?}: {result:?}"
+        );
+        // Same violation, representable addition.
+        write_case(i64::MAX - 1);
+        let report = certify_ruleset_package(&tmp, &cfg, 0).unwrap();
+        assert!(
+            report.scenarios.iter().all(|s| s.passed),
+            "{order:?}: {report:?}"
+        );
+    }
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn tier1_declarative_failure_does_not_mask_an_opaque_crash_or_grant_credit() {
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_l2_mixed_{}", std::process::id()));
+    write_multi_opaque_package(
+        &tmp,
+        "raise RuntimeError('broken')",
+        ALWAYS_PASS_PY,
+        &[(
+            "bad",
+            "scenario bad on M expect { m.b: fail } { Item x { a: -1, b: 1 } }",
+        )],
+    );
+    std::fs::remove_dir_all(tmp.join("backends/op_b")).unwrap();
+    std::fs::write(
+        tmp.join("rules/b.siv"),
+        r#"rule m.b on M { summary "b" docs "d.md" invariant { for i: Item assert i.a > 0 } }"#,
+    )
+    .unwrap();
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    let report = certify_ruleset_package(&tmp, &cfg, 0).unwrap();
+    assert!(!report.certified);
+    assert_eq!(report.scenarios[0].actual, VerdictStatus::Error);
+    let backend = report
+        .backends
+        .iter()
+        .find(|b| b.backend_id == "checker-a")
+        .unwrap();
+    assert_eq!(backend.technical_errors, 1);
+    std::fs::write(
+        tmp.join("backends/op_a/check.py"),
+        opaque_field_checker_py("a"),
+    )
+    .unwrap();
+    let report = certify_ruleset_package(&tmp, &cfg, 0).unwrap();
+    let backend = report
+        .backends
+        .iter()
+        .find(|b| b.backend_id == "checker-a")
+        .unwrap();
+    // An unlisted opaque failure cannot hide behind the named declarative one.
+    assert_eq!(backend.scenarios_failed, 1);
+    assert!(!report.scenarios[0].passed);
+    assert!(!backend.certified);
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn prohibition_certifies_absence_and_detects_matching_subjects_in_sql_and_smt() {
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_l2_prohibition_{}", std::process::id()));
+    write_two_rule_package(&tmp, POSITIVE_V_PY);
+    std::fs::remove_dir_all(tmp.join("backends")).unwrap();
+    std::fs::write(tmp.join("rules/w.siv"), "").unwrap();
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    for (file, v, w) in [("only_v_bad", -1, 1), ("only_w_bad", 1, -1)] {
+        std::fs::write(tmp.join(format!("l2/scenarios/{file}.siv")),
+            format!("scenario {file} on M expect {{ m.invalid: fail }} {{ Item a {{ v: {v}, w: {w} }} }}")).unwrap();
+    }
+    for (guard, passing) in [
+        ("", ""),
+        ("when i.v < 0 or i.w < 0", "Item a { v: 1, w: 1 }"),
+    ] {
+        std::fs::write(tmp.join("rules/v.siv"),format!(
+            r#"prohibition rule m.invalid on M {{ summary "invalid" docs "d" invariant {{ for i: Item {guard} }} }}"#)).unwrap();
+        std::fs::write(
+            tmp.join("l2/scenarios/ok.siv"),
+            format!("scenario ok on M expect pass {{ {passing} }}"),
+        )
+        .unwrap();
+        let report = certify_ruleset_package(&tmp, &cfg, 3).unwrap();
+        assert!(report.certified, "{report:#?}");
+        assert_eq!(report.scenarios.len(), 3);
+        let row = &report.backends[0];
+        assert!(row.positive_worlds_tested > 0, "{row:#?}");
+        assert_eq!(row.positive_worlds_exercising_guard, 0);
+        assert!(row.negative_worlds_tested > 0, "{row:#?}");
+    }
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn executable_backend_without_comparisons_is_uncertified() {
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_l2_empty_{}", std::process::id()));
+    write_two_rule_package(&tmp, ALWAYS_PASS_PY);
+    make_v_opaque(&tmp);
+    std::fs::remove_dir_all(tmp.join("l2")).unwrap();
+    let report = certify_ruleset_package(
+        &tmp,
+        &SolverConfig {
+            scope: 2,
+            ..Default::default()
+        },
+        0,
+    )
+    .unwrap();
+    let backend = report
+        .backends
+        .iter()
+        .find(|b| b.backend_id == "v-checker")
+        .unwrap();
+    assert_eq!(backend.tier, L2Tier::Uncertified);
+    assert!(!backend.certified && !report.certified);
+    assert!(backend.artifact_key.is_none());
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn extractor_certification_checks_suite_coverage_and_replay_locations() {
+    use std::fs;
+    let tmp = std::env::temp_dir().join(format!("siv_l2_suite_{}", std::process::id()));
+    write_toy_extractor(&tmp, OPTIONS_ATTRS, "1", &expected_widgets(7, 7));
+    let fixtures = tmp.join("l2/fixtures");
+    fs::rename(fixtures.join("small"), fixtures.join("widgets")).unwrap();
+    let empty = fixtures.join("empty");
+    fs::create_dir_all(empty.join("input")).unwrap();
+    fs::write(empty.join("input/ignored.py"), "").unwrap();
+    fs::write(empty.join("expected.facts.jsonl"), "").unwrap();
+
+    fs::write(tmp.join("schema.siv"), "metamodel Demo { entity Widget { n: Int } entity Link {} entity External {} relation Link.points_to(External) }").unwrap();
+    let manifest = tmp.join("siv.extractor.toml");
+    let contents = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        &manifest,
+        format!("{contents}\nreference_types = [\"Demo.External\"]\n"),
+    )
+    .unwrap();
+    let report = certify_extractor_package(&tmp).unwrap();
+    assert!(!report.certified && report.fixtures.iter().all(|f| f.passed));
+    assert_eq!(
+        report.coverage_gaps,
+        [
+            "no matching fixture demonstrates entity type 'Demo.Link'",
+            "no matching fixture demonstrates relation 'Demo.Link.points_to'",
+        ]
+    );
+
+    // An independent fixture supplies the missing evidence. The target entity
+    // belongs to another producer and its absence here must not block certification.
+    let links = fixtures.join("links");
+    fs::create_dir_all(links.join("input")).unwrap();
+    fs::write(links.join("input/link.txt"), "external").unwrap();
+    let facts = r#"{"kind":"entity","id":"l","type":"Demo.Link","source_file":"link.txt","line":1}
+{"kind":"relation","name":"Link.points_to","from":"l","to":"ext","source_file":"link.txt","line":2}"#;
+    let script = tmp.join("src/extract.py");
+    let contents = fs::read_to_string(&script).unwrap();
+    fs::write(&script, contents.replace("    size =", &format!("    if name == 'link.txt':\n        print('''{facts}''')\n        continue\n    size ="))).unwrap();
+    let canonical = facts.replace("Link.points_to", "Demo.Link.points_to");
+    let expected = links.join("expected.facts.jsonl");
+    fs::write(&expected, &canonical).unwrap();
+    let report = certify_extractor_package(&tmp).unwrap();
+    assert!(report.certified, "{report:#?}");
+    assert_eq!(report.selected_files, 3);
+    assert_eq!(
+        report
+            .fixtures
+            .iter()
+            .map(|f| f.size.as_str())
+            .collect::<Vec<_>>(),
+        ["empty", "links", "widgets"]
+    );
+    assert!(
+        siv_l2::replay_extractor_fixtures(&tmp, &tmp, None)
+            .unwrap()
+            .expected_matches["links"]
+    );
+
+    fs::write(&expected, canonical.replace("\"line\":2", "\"line\":99")).unwrap();
+    let report = certify_extractor_package(&tmp).unwrap();
+    assert!(!report.certified);
+    let detail = &report.fixtures[1].detail;
+    assert!(
+        detail.contains("Demo.Link.points_to")
+            && detail.contains("link.txt:99")
+            && detail.contains("link.txt:2"),
+        "{detail}"
+    );
+    assert!(
+        !siv_l2::replay_extractor_fixtures(&tmp, &tmp, None)
+            .unwrap()
+            .expected_matches["links"]
+    );
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn empty_flat_fixture_metadata_cannot_satisfy_selection() {
+    use std::fs;
+    let tmp = std::env::temp_dir().join(format!("siv_l2_empty_suite_{}", std::process::id()));
+    write_toy_extractor(&tmp, OPTIONS_ATTRS, "1", "");
+    let fixture = tmp.join("l2/fixtures/small");
+    fs::remove_dir_all(fixture.join("input")).unwrap();
+    fs::write(fixture.join("options.json"), "{}").unwrap();
+    fs::write(tmp.join("src/extract.py"), "print('')").unwrap();
+    let manifest = tmp.join("siv.extractor.toml");
+    let contents = fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("**/*.txt", "**/*");
+    for scope in ["per_target", "per_file"] {
+        fs::write(&manifest, contents.replace("per_file", scope)).unwrap();
+        let report = certify_extractor_package(&tmp).unwrap();
+        assert!(
+            !report.certified && report.fixtures[0].passed,
+            "{report:#?}"
+        );
+        assert_eq!(report.selected_files, 0);
+        assert!(report.coverage_gaps[0].contains("no input files matched"));
+        assert_eq!(report.incremental_determinism_passed, None);
+    }
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn repeated_entity_in_different_file_scopes_fails_even_when_identical() {
+    use std::fs;
+    let tmp = std::env::temp_dir().join(format!("siv_l2_dup_suite_{}", std::process::id()));
+    let fact = r#"{"kind":"entity","id":"same","type":"Demo.Widget","attrs":{"n":1}}"#;
+    write_toy_extractor(&tmp, OPTIONS_ATTRS, "1", fact);
+    for script in [
+        format!(
+            "import json\nfor _ in range(2): print(json.dumps(dict({fact}, source_file='a.txt')))"
+        ),
+        format!(
+            "import json\nfor path in ['a.txt','b.txt']:\n    print(json.dumps(dict({fact}, source_file=path)))"
+        ),
+    ] {
+        fs::write(tmp.join("src/extract.py"), script).unwrap();
+        let report = certify_extractor_package(&tmp).unwrap();
+        assert!(!report.certified);
+        let fixture = &report.fixtures[0];
+        assert!(
+            !fixture.passed && fixture.detail.contains("duplicate entity ID 'same'"),
+            "{fixture:?}"
+        );
+        let replay = siv_l2::governance::replay_extractor_fixtures(&tmp, &tmp, None).unwrap();
+        assert!(!replay.expected_matches["small"]);
+        assert!(!replay.fixtures["small"].is_empty());
+    }
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn certification_warns_only_about_missing_local_rule_docs() {
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_l2_docs_{}", std::process::id()));
+    write_two_rule_package(&tmp, POSITIVE_V_PY);
+    make_v_opaque(&tmp);
+    for (name, docs) in [
+        ("v", "./docs/v.md#rule"),
+        ("w", "https://example.invalid/remote.md"),
+    ] {
+        let path = tmp.join(format!("rules/{name}.siv"));
+        std::fs::write(
+            &path,
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .replace("d.md", docs),
+        )
+        .unwrap();
+    }
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    let report = certify_ruleset_package(&tmp, &cfg, 0).unwrap();
+    assert!(report.certified, "{report:#?}");
+    assert_eq!(report.warnings.len(), 1);
+    assert!(
+        report.warnings[0].contains("m.v_positive") && report.warnings[0].contains("./docs/v.md")
+    );
+    std::fs::create_dir(tmp.join("docs")).unwrap();
+    std::fs::write(tmp.join("docs/v.md"), "# Rule").unwrap();
+    let report = certify_ruleset_package(&tmp, &cfg, 0).unwrap();
+    assert!(report.warnings.is_empty() && report.certified);
+    let rule_path = tmp.join("rules/w.siv");
+    let text = std::fs::read_to_string(&rule_path).unwrap();
+    std::fs::write(
+        &rule_path,
+        text.replace(
+            "https://example.invalid/remote.md",
+            "mailto:team@example.org",
+        ),
+    )
+    .unwrap();
+    let report = certify_ruleset_package(&tmp, &cfg, 0).unwrap();
+    assert!(report.warnings.is_empty() && report.certified);
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn shared_scenarios_require_the_named_witnesses_and_reject_collateral_failures() {
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_shared_{}", std::process::id()));
+    write_two_rule_package(&tmp, ALWAYS_PASS_PY);
+    std::fs::remove_dir_all(tmp.join("backends")).unwrap();
+    std::fs::remove_dir_all(tmp.join("l2")).unwrap();
+    std::fs::create_dir_all(tmp.join("l2/scenarios")).unwrap();
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    let run = |body: &str| {
+        std::fs::write(tmp.join("l2/scenarios/shared.siv"), body).unwrap();
+        certify_ruleset_package(&tmp, &cfg, 0).unwrap()
+    };
+    let shared = r#"
+        scenario mixed on M expect { m.v_positive: fail, m.w_positive: pass } { Item x { v: -1, w: 1 } }
+        scenario both on M expect { m.w_positive: fail, m.v_positive: fail } { Item x { v: -1, w: -1 } }
+        scenario one on M expect { m.w_positive: fail } { Item x { v: 1, w: -1 } }
+        scenario ok on M expect pass { Item x { v: 1, w: 1 } }
+    "#;
+    let report = run(shared);
+    assert!(report.certified, "{report:#?}");
+    assert_eq!(report.scenarios.len(), 4);
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(
+        json["scenarios"][0]["expected_rules"]["m.v_positive"],
+        serde_json::json!(VerdictStatus::Fail)
+    );
+    let b = report
+        .backends
+        .iter()
+        .find(|b| b.rule == "m.v_positive")
+        .unwrap();
+    assert_eq!((b.scenarios_run, b.scenarios_skipped), (3, 1));
+
+    // The aggregate verdict still matches in every variant. Changing which rule fires,
+    // dropping an expected failure, and an unexpected extra violation must all block.
+    for case in [
+        "scenario wrong on M expect { m.v_positive: fail, m.w_positive: pass } { Item x { v: 1, w: -1 } }",
+        "scenario missed on M expect { m.v_positive: fail, m.w_positive: fail } { Item x { v: 1, w: -1 } }",
+        "scenario extra on M expect { m.v_positive: fail } { Item x { v: -1, w: -1 } }",
+    ] {
+        let report = run(case);
+        let outcome = &report.scenarios[0];
+        assert_eq!(outcome.expected, outcome.actual.to_string());
+        assert!(!outcome.passed && !report.certified, "{report:#?}");
+        let replay = siv_l2::replay_ruleset_scenarios(&tmp, &tmp).unwrap();
+        assert!(!replay.scenarios[0].passed, "{replay:#?}");
+    }
+    let report =
+        run("scenario partial on M expect { m.v_positive: fail } { Item x { v: -1, w: 1 } }");
+    assert!(report.scenarios[0].passed);
+    let missing = report
+        .backends
+        .iter()
+        .find(|b| b.rule == "m.w_positive")
+        .unwrap();
+    assert_eq!((missing.scenarios_run, missing.scenarios_skipped), (0, 1));
+    assert!(!missing.certified && !report.certified);
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn shared_opaque_rules_need_independent_expectations_and_errors_always_block() {
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_shared_opaque_{}", std::process::id()));
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    let checker_a = opaque_field_checker_py("a");
+    let checker_b = opaque_field_checker_py("b");
+    let run = |b: &str, expect: &str| {
+        let scenario =
+            format!("scenario bad on M expect {{ {expect} }} {{ Item x {{ a: -1, b: -1 }} }}");
+        write_multi_opaque_package(
+            &tmp,
+            &checker_a,
+            b,
+            &[
+                ("bad", &scenario),
+                (
+                    "ok",
+                    "scenario ok on M expect pass { Item x { a: 1, b: 1 } }",
+                ),
+            ],
+        );
+        certify_ruleset_package(&tmp, &cfg, 0).unwrap()
+    };
+    let both = "m.op_a: fail, m.op_b: fail";
+    let valid = run(&checker_b, both);
+    assert!(valid.certified, "{valid:#?}");
+    assert!(valid.backends.iter().all(|b| b.scenarios_run == 2));
+    let missing = run(ALWAYS_PASS_PY, both);
+    assert!(!missing.certified && !missing.scenarios[0].passed);
+    let extra = run(&checker_b, "m.op_a: fail");
+    assert!(!extra.certified && !extra.scenarios[0].passed);
+    let broken = run("raise RuntimeError('broken')", "m.op_a: fail");
+    assert!(!broken.certified);
+    assert_eq!(broken.scenarios[0].actual, VerdictStatus::Error);
+    assert!(broken.backends.iter().all(|b| b.artifact_key.is_none()));
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn shared_suite_requires_an_exercised_pass_only_for_ordinary_subject_rules() {
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_coverage_{}", std::process::id()));
+    write_two_rule_package(&tmp, ALWAYS_PASS_PY);
+    std::fs::remove_dir_all(tmp.join("backends")).unwrap();
+    std::fs::remove_dir_all(tmp.join("l2")).unwrap();
+    std::fs::create_dir_all(tmp.join("l2/scenarios")).unwrap();
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    // Generated worlds cannot substitute for an absent or empty author suite.
+    for empty_directory in [true, false] {
+        if !empty_directory {
+            std::fs::remove_dir_all(tmp.join("l2")).unwrap();
+        }
+        let report = certify_ruleset_package(&tmp, &cfg, 1).unwrap();
+        assert!(!report.certified);
+        assert!(
+            report
+                .backends
+                .iter()
+                .all(|b| !b.certified && b.positive_worlds_tested > 0)
+        );
+        assert!(
+            report
+                .missing_expectations
+                .iter()
+                .any(|m| m.contains("no applicable"))
+        );
+    }
+    std::fs::create_dir_all(tmp.join("l2/scenarios")).unwrap();
+    let path = tmp.join("l2/scenarios/shared.siv");
+    let both = r#"
+      scenario absent on M expect pass {}
+      scenario both on M expect { m.v_positive: fail, m.w_positive: fail } { Item i { v: -2, w: -1 } }
+    "#;
+    std::fs::write(&path, both).unwrap();
+    let report = certify_ruleset_package(&tmp, &cfg, 0).unwrap();
+    assert!(!report.certified);
+    assert_eq!(report.missing_expectations.len(), 2);
+    assert!(
+        report
+            .missing_expectations
+            .iter()
+            .all(|m| m.contains("subject"))
+    );
+    std::fs::write(tmp.join("rules/v.siv"), r#"prohibition rule m.v_positive on M { summary "ban" docs "v.md" invariant { for x: Item when x.v < 0 } }"#).unwrap();
+    std::fs::write(tmp.join("rules/w.siv"), r#"rule m.w_positive on M { summary "count" docs "w.md" invariant { assert count(x: Item where x.w < 0) == 0 } }"#).unwrap();
+    let report = certify_ruleset_package(&tmp, &cfg, 0).unwrap();
+    assert!(report.certified, "{report:#?}");
+    std::fs::write(&path, "scenario empty on M expect pass {}").unwrap();
+    let report = certify_ruleset_package(&tmp, &cfg, 0).unwrap();
+    assert!(!report.certified);
+    assert_eq!(report.missing_expectations.len(), 2);
+    assert!(
+        report
+            .missing_expectations
+            .iter()
+            .all(|m| m.ends_with("needs a FAIL"))
+    );
+    std::fs::write(&path, "scenario ambiguous on M expect fail {}").unwrap();
+    let replay = siv_l2::replay_ruleset_scenarios(&tmp, &tmp).unwrap_err();
+    assert!(
+        replay.to_string().contains("name the failing rules"),
+        "{replay}"
+    );
+    let error = certify_ruleset_package(&tmp, &cfg, 0).unwrap_err();
+    assert!(
+        error.to_string().contains("name the failing rules"),
+        "{error}"
+    );
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn governance_replays_surviving_rules_after_removing_a_named_rule() {
+    use siv_l2::{
+        ReplayCompatibility, compare_ruleset_replays_with_active, replay_ruleset_scenarios,
+    };
+    use std::collections::BTreeSet;
+
+    let root = std::env::temp_dir().join(format!("siv_surviving_{}", std::process::id()));
+    let original = root.join("original");
+    let candidate = root.join("candidate");
+    for dir in [&original, &candidate] {
+        write_two_rule_package(dir, ALWAYS_PASS_PY);
+        std::fs::remove_dir_all(dir.join("backends")).unwrap();
+        std::fs::remove_dir_all(dir.join("l2")).unwrap();
+    }
+    std::fs::create_dir_all(original.join("l2/scenarios")).unwrap();
+    let suite = original.join("l2/scenarios/shared.siv");
+    let cases = r#"
+        scenario both on M expect { m.v_positive: fail, m.w_positive: fail } { Item x { v: -1, w: -1 } }
+        scenario only_w on M expect { m.w_positive: fail } { Item x { v: 1, w: -1 } }
+    "#;
+    std::fs::write(&suite, cases).unwrap();
+    std::fs::write(candidate.join("rules/w.siv"), "").unwrap();
+    let before = replay_ruleset_scenarios(&original, &original).unwrap();
+    let after = replay_ruleset_scenarios(&original, &candidate).unwrap();
+    assert_eq!(after.compatibility, ReplayCompatibility::Compatible);
+    assert_eq!(after.scenarios.len(), 2);
+    assert!(
+        after
+            .scenarios
+            .iter()
+            .all(|s| s.passed && s.evidence.len() == 1)
+    );
+    assert_eq!(after.scenarios[1].expected, VerdictStatus::Pass);
+    assert_eq!(after.scenarios[1].evidence[0].expected, None);
+
+    let active = BTreeSet::from([("m.v_positive".into(), "declarative".into())]);
+    let delta = compare_ruleset_replays_with_active(&before, &after, Some(&active));
+    assert!(!delta.inconclusive);
+    let surviving = delta
+        .scenarios
+        .iter()
+        .find(|s| s.identity == "both" && s.rule == "m.v_positive")
+        .unwrap();
+    assert!(surviving.original_failed);
+    assert_eq!(surviving.candidate_status, Some(VerdictStatus::Fail));
+    assert!(surviving.lost_fingerprints.is_empty());
+
+    // Broken facts still report a genuinely incompatible metamodel.
+    std::fs::write(
+        candidate.join("metamodel.siv"),
+        "metamodel M { entity Item { v: Int } }",
+    )
+    .unwrap();
+    let incompatible = replay_ruleset_scenarios(&original, &candidate).unwrap();
+    assert_eq!(
+        incompatible.compatibility,
+        ReplayCompatibility::IncompatibleMetamodel
+    );
+
+    // Original spelling errors must never become silently ignored expectations.
+    std::fs::write(&suite, cases.replace("m.w_positive", "m.typo")).unwrap();
+    let error = replay_ruleset_scenarios(&original, &candidate).unwrap_err();
+    assert!(
+        error.to_string().contains("unknown rule 'm.typo'"),
+        "{error}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn incomplete_synthesized_text_must_not_fall_back_to_a_placeholder() {
+    use siv_solver::SynthesisModel;
+    use siv_solver::smt::{attr_sym, in_sym};
+    let file = siv_lang::parse_file(
+        "value.siv",
+        r#"
+      metamodel M { entity Item { name: String } }
+      rule m.name on M {
+        summary "Required suffix" docs "d.md"
+        invariant { for x: Item assert ends_with(x.name, "_test") }
+      }
+    "#,
+    )
+    .unwrap();
+    let env = siv_lang::typecheck_files(std::slice::from_ref(&file)).unwrap();
+    let model = merge_l0_package(&env, &[file]).unwrap();
+    for raw in [None, Some("invalid"), Some("-1"), Some("1"), Some("2")] {
+        let mut assignments = BTreeMap::from([(in_sym("M.Item", 0), "true".to_string())]);
+        if let Some(code) = raw {
+            assignments.insert(attr_sym("M.Item", "name", 0), code.to_owned());
+        }
+        // 0 is the pinned literal. ID 1 requires a signature, and ID 2 is outside the domain.
+        let err = z3_model_to_facts(&model, 1, &SynthesisModel { assignments }).unwrap_err();
+        assert!(matches!(err, siv_solver::SolverError::Encoding(_)), "{err}");
+    }
 }

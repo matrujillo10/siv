@@ -1,0 +1,4 @@
+metamodel Workspace {
+  entity Crate { name: String }
+  relation Crate.depends(Crate)
+}

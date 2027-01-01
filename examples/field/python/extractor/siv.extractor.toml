@@ -1,0 +1,16 @@
+[package]
+name = "python-wrappers"
+version = "0.1.0"
+description = "Read class declarations and __call__ signatures with the Python AST"
+license = "Apache-2.0"
+
+[extractor]
+dependencies = []
+schema = "schema.siv"
+cache_scope = "per_file"
+file_patterns = ["**/*.py"]
+command = ["python3", "-I", "-B", "extract.py"]
+blind_spots = [
+  "Module-level classes only. Local and nested classes are outside this scope.",
+  "Only direct method definitions are visible. Inheritance, decorators, runtime assignments and typing behavior are not resolved."
+]

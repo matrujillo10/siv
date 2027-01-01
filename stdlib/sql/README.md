@@ -29,7 +29,7 @@ An unknown dialect, an unknown option key or a wrongly typed option is a payload
 
 ## Replay semantics
 
-- `cache_scope = "directory"`: each target (a migration directory) is replayed on its own, in order, to the **final** schema; nothing is emitted for intermediate states. A table (`sql:<schema>.<table>`) defined by two targets is an error.
+- `cache_scope = "per_target"`: each target (a migration directory) is replayed on its own, in order, to the **final** schema; nothing is emitted for intermediate states. A table (`sql:<schema>.<table>`) defined by two targets is an error.
 - **File order.** The host lists a scope's files already sorted byte-wise on the project-relative path, and the extractor replays them in exactly that order: zero-padded prefixes (`001_`, `002_`, timestamps of equal width) work. With `file_order = "natural"` digit runs compare as numbers instead, so Flyway-style `V1__`, `V2__`, `V10__` replay in version order. Within a file statements run top to bottom.
 - Facts carry the `file:line` of the statement that last defined the entity (below). Lines are the real first-token line of each statement, taken from the sqlparser token spans (column lines from the column's identifier span); nothing is estimated.
 - Session state: `search_path` starts at `default_schema` at the beginning of **every file** (each migration file is treated as its own session).
@@ -116,7 +116,7 @@ A 1000-statement history (100 tables; create, index, 6 alters, policy, insert an
 ```bash
 cargo test -p siv-extract-sql                       # unit tests per statement kind + binary integration tests
 cargo build -p siv-extract-sql && cp -r stdlib/sql /tmp/siv-sql-l2 \
-  && PATH=target/debug:$PATH cargo run -p siv-cli -- test-l2 /tmp/siv-sql-l2   # L2 certification (run on a copy)
+  && PATH=target/debug:$PATH cargo run -p siv-cli -- certify /tmp/siv-sql-l2   # L2 certification (run on a copy)
 ```
 
-The three fixtures are multi-file migration histories: `small` (one file), `medium` (create, evolve, RLS and a rename) and `large` (multi-schema, `set_config`/`SET search_path`, quoted identifiers, partial/expression/composite indexes, composite FKs, `DROP SCHEMA CASCADE`, opaque function/`DO` bodies, a temporary table, and `options.json` with `file_order = "natural"` for `V1`/`V2`/`V10` files). The host's incremental-determinism check only applies to `per_file` extractors, so it does not run for this `directory` extractor; determinism is covered by the integration tests (identical bytes for identical input; IDs independent of formatting, file names and lines).
+The three fixtures are multi-file migration histories: `small` (one file), `medium` (create, evolve, RLS and a rename) and `large` (multi-schema, `set_config`/`SET search_path`, quoted identifiers, partial/expression/composite indexes, composite FKs, `DROP SCHEMA CASCADE`, opaque function/`DO` bodies, a temporary table, and `options.json` with `file_order = "natural"` for `V1`/`V2`/`V10` files). The host's incremental-determinism check only applies to `per_file` extractors, so it does not run for this `per_target` extractor; determinism is covered by the integration tests (identical bytes for identical input; IDs independent of formatting, file names and lines).

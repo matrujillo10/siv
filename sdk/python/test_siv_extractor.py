@@ -56,9 +56,9 @@ def run(handler, doc) -> tuple[int, str, str]:
 
 class TestReadPayload(unittest.TestCase):
     def test_valid_payload(self) -> None:
-        p = read(make_payload(options={"a": {"b": [1, 2.5, True, "x"]}}, cache_scope="directory"))
+        p = read(make_payload(options={"a": {"b": [1, 2.5, True, "x"]}}, cache_scope="per_target"))
         self.assertEqual(p.project_root, ROOT)
-        self.assertEqual(p.cache_scope, "directory")
+        self.assertEqual(p.cache_scope, "per_target")
         self.assertEqual(p.options, {"a": {"b": [1, 2.5, True, "x"]}})
         self.assertEqual(len(p.targets), 1)
         t = p.targets[0]
@@ -240,6 +240,70 @@ class TestExtractorContext(unittest.TestCase):
         ctx.flush(out)
         self.assertEqual(json.loads(out.getvalue().splitlines()[1])["attrs"], {"xs": [1]})
 
+    def test_wire_order_breaks_ties_on_serialized_attrs_and_targets(self) -> None:
+        ctx = ExtractorContext(ROOT)
+        # Lines sort numerically. Only equal locations compare serialized attrs.
+        for line, value in [(11, 0), (2, 2), (2, 10)]:
+            ctx.entity(id="a", type="T", attrs={"n": value}, source_file="f", line=line)
+        # Targets sort before locations, even when one is a list.
+        for target, line in [(["x"], 1), ("z", 2), ("a", 11)]:
+            ctx.relation(name="r", from_id="a", to_id=target, source_file="f", line=line)
+        out = io.StringIO()
+        ctx.flush(out)
+        self.assertEqual(
+            out.getvalue(),
+            '{"kind": "header", "schema_version": 1}\n'
+            '{"attrs": {"n": 10}, "id": "a", "kind": "entity", "line": 2, "source_file": "f", "type": "T"}\n'
+            '{"attrs": {"n": 2}, "id": "a", "kind": "entity", "line": 2, "source_file": "f", "type": "T"}\n'
+            '{"attrs": {"n": 0}, "id": "a", "kind": "entity", "line": 11, "source_file": "f", "type": "T"}\n'
+            '{"from": "a", "kind": "relation", "line": 11, "name": "r", "source_file": "f", "to": "a"}\n'
+            '{"from": "a", "kind": "relation", "line": 2, "name": "r", "source_file": "f", "to": "z"}\n'
+            '{"from": "a", "kind": "relation", "line": 1, "name": "r", "source_file": "f", "to": ["x"]}\n',
+        )
+
+    def test_unicode_identifiers_sort_raw_but_nested_attrs_and_targets_sort_as_json(self) -> None:
+        ctx = ExtractorContext(ROOT)
+        for values in (["z"], ["é"], ["é", "x"]):
+            for name in ("é", "z"):
+                ctx.entity(id=name, type="T", attrs={"v": [values]}, source_file="f", line=1)
+                ctx.relation(name="r", from_id=name, to_id=values, source_file="f", line=1)
+        out = io.StringIO()
+        ctx.flush(out)
+        # In JSON, \u00e9 starts with a backslash (before z) and a comma sorts before ].
+        expected = [(name, v) for name in ("z", "é") for v in (["é", "x"], ["é"], ["z"])]
+        rows = [json.loads(line) for line in out.getvalue().splitlines()[1:]]
+        self.assertEqual([(r["id"], r["attrs"]["v"][0]) for r in rows[:6]], expected)
+        self.assertEqual([(r["from"], r["to"]) for r in rows[6:]], expected)
+        self.assertIn(r"\u00e9", out.getvalue())
+
+    def test_flush_retains_snapshots_and_accepts_more_records(self) -> None:
+        ctx = ExtractorContext(ROOT)
+        targets = ["z"]
+        attrs = {"nested": [{"items": targets}]}
+
+        def emit(path):
+            ctx.entity(id="a", type="T", attrs=attrs, source_file=path, line=1)
+            ctx.relation(name="r", from_id="a", to_id=targets, source_file=path, line=2)
+
+        def flush():
+            out = io.StringIO()
+            ctx.flush(out)
+            return out.getvalue()
+
+        emit("./f")
+        targets[0] = "a"
+        first = flush()
+        self.assertEqual(flush(), first)
+        self.assertEqual(json.loads(first.splitlines()[2])["to"], ["z"])
+        emit("f")
+        targets[0] = "z"
+        emit(f"{ROOT}/f")  # Same normalized facts as before the first flush.
+        targets.clear()
+        rows = [json.loads(line) for line in flush().splitlines()[1:]]
+        self.assertEqual(len(rows), 4)
+        self.assertEqual([r["attrs"]["nested"][0]["items"] for r in rows[:2]], [["a"], ["z"]])
+        self.assertEqual([r["to"] for r in rows[2:]], [["a"], ["z"]])
+
     def test_deterministic_ordering_regardless_of_insertion(self) -> None:
         def build(order):
             ctx = ExtractorContext(ROOT)
@@ -399,6 +463,30 @@ class TestFactValidation(unittest.TestCase):
 
 
 class TestRunExtractor(unittest.TestCase):
+    def test_writes_once_after_all_files_succeed(self) -> None:
+        class Sink:
+            def __init__(self):
+                self.writes = []
+
+            def write(self, value):
+                self.writes.append(value)
+
+        def handler(ctx, absolute, relative):
+            self.assertEqual(out.writes, [])
+            ctx.entity(id=relative, type="T", source_file=relative, line=1)
+            if fail and relative.endswith("002_add.sql"):
+                raise ExtractionError("invalid second file")
+
+        for fail in (True, False):
+            out, err = Sink(), io.StringIO()
+            rc = run_extractor(handler, io.StringIO(json.dumps(make_payload())), out, err)
+            if fail:
+                self.assertEqual((rc, out.writes), (1, []))
+                self.assertEqual(err.getvalue(), "error: db/migrations/002_add.sql: invalid second file\n")
+            else:
+                self.assertEqual((rc, err.getvalue(), len(out.writes)), (0, "", 1))
+                self.assertEqual(len(out.writes[0].splitlines()), 3)
+
     def test_dispatches_once_per_file_sorted_with_rel_paths(self) -> None:
         doc = make_payload(
             targets=[
@@ -430,7 +518,7 @@ class TestRunExtractor(unittest.TestCase):
     def test_directory_scope_uses_files_not_a_walk(self) -> None:
         # the directory does not exist on disk: only payload files are used
         doc = make_payload(
-            cache_scope="directory",
+            cache_scope="per_target",
             targets=[{"scope_key": "d", "path": f"{ROOT}/d", "files": [f"{ROOT}/d/only.sql"]}],
         )
         seen: list[str] = []

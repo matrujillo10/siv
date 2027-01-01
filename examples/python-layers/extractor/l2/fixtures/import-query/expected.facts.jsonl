@@ -1,0 +1,3 @@
+{"kind": "header", "schema_version": 1}
+{"kind": "entity", "type": "py.Dependency", "id": "app/catalog/db/items.py:Dependency:app.catalog.db.tables.items:1", "source_file": "app/catalog/db/items.py", "line": 1, "attrs": {"layer": "db", "target": "tables", "same_module": true}}
+{"kind": "entity", "type": "py.Query", "id": "app/catalog/db/items.py:Query:execute:1", "source_file": "app/catalog/db/items.py", "line": 5, "attrs": {"layer": "db", "method": "execute"}}

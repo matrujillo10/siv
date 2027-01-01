@@ -8,7 +8,7 @@
 //! [`LangError::Internal`]; there are no silent fallbacks.
 
 use crate::error::{LangError, Result};
-use crate::resolved::{RBinding, RFormula, RTerm, RVar, ResolvedRule, VarId};
+use crate::resolved::{Coefficient, RBinding, RFormula, RTerm, RVar, ResolvedRule, VarId};
 use crate::typecheck::{TypeEnv, resolve_exception_guard};
 use siv_ir::ast::*;
 use siv_ir::ir::{CoreCmpOp, CoreFormula, CoreLit, CoreTerm};
@@ -27,7 +27,7 @@ pub struct LoweredRule {
     /// The `when` guard, if any.
     pub guard: Option<CoreFormula>,
     pub kind: InvariantKind,
-    /// The invariant body as written (not negated for `forbid`).
+    /// The invariant body before negation. Prohibitions supply an implicit `true`.
     pub body: CoreFormula,
     /// The parameter values the rule was lowered with (defaults and overrides).
     pub params: BTreeMap<String, Literal>,
@@ -37,7 +37,10 @@ impl LoweredRule {
     /// The rule as one closed formula: `forall vars. guard -> (body | not body)`.
     pub fn formula(&self) -> CoreFormula {
         let mut body = self.body.clone();
-        if self.kind == InvariantKind::Forbid {
+        if matches!(
+            self.kind,
+            InvariantKind::Forbid | InvariantKind::Prohibition
+        ) {
             body = CoreFormula::Not(Box::new(body));
         }
         let mut formula = match &self.guard {
@@ -323,6 +326,14 @@ impl Lowerer<'_> {
                     }))),
                 }
             }
+            RFormula::Temporal { var, check } => CoreFormula::Temporal {
+                var: names.get(*var)?,
+                check: *check,
+            },
+            RFormula::HasPrevious { var, field } => CoreFormula::HasPrevious {
+                var: names.get(*var)?,
+                field: field.clone(),
+            },
             RFormula::Has { var, field } => CoreFormula::Has {
                 var: names.get(*var)?,
                 field: field.clone(),
@@ -359,6 +370,10 @@ impl Lowerer<'_> {
 
     fn term(&self, names: &Names, t: &RTerm) -> Result<CoreTerm> {
         Ok(match t {
+            RTerm::PreviousAttr { var, field } => CoreTerm::PreviousAttr {
+                var: names.get(*var)?,
+                field: field.clone(),
+            },
             RTerm::Attr { var, field } => CoreTerm::Attr {
                 var: names.get(*var)?,
                 field: field.clone(),
@@ -383,7 +398,19 @@ impl Lowerer<'_> {
                 right: Box::new(self.term(names, right)?),
             },
             RTerm::Scale { coeff, term } => CoreTerm::Scale {
-                coeff: *coeff,
+                coeff: match coeff {
+                    Coefficient::Literal(value) => *value,
+                    Coefficient::Param(name) => match self.param(name)? {
+                        Literal::Int(value) => *value,
+                        other => {
+                            return Err(LangError::Internal {
+                                message: format!(
+                                    "Int coefficient '{name}' has a non-Int value {other}"
+                                ),
+                            });
+                        }
+                    },
+                },
                 term: Box::new(self.term(names, term)?),
             },
             RTerm::Count { var, filter } => {

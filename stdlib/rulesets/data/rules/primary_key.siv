@@ -1,4 +1,5 @@
 rule data.primary_key on Data {
+  allow baseline
   summary "Every table has a primary key"
   docs "./docs/primary_key.md"
 

@@ -36,12 +36,12 @@ exclude = ["charts/**/templates/**"]
 environment keeps `PATH`): install the binary (`cargo install --path stdlib/k8s`) or put its
 directory first on `PATH`. A missing binary is a spawn error naming it.
 
-## Scope: `cache_scope = "directory"`, one target per environment
+## Scope: `cache_scope = "per_target"`, one target per environment
 
 Service selectors, Ingress backends, RoleBinding subjects, HPA and PDB targets and the like are
 resolved **across the files** of a target. With `per_file` a cached Service file would keep stale
 relations when only a Deployment file changed (and a `per_file` extractor may not read files the
-host did not list for that scope). With `directory` the host hashes
+host did not list for that scope). With `per_target` the host hashes
 every matching file of the target, hands over the whole list, and re-extracts the target when any
 file changes. The cost is re-parsing the target's manifests, which is milliseconds.
 
@@ -156,9 +156,9 @@ merge their namespaced and cluster-scoped forms the same way (`cluster_scoped`, 
 
 ### Relations (named `k8s.<Receiver>.<name>`)
 
-Relation names in the facts are the qualified `metamodel.Receiver.name` that a binder's `bind
-relation` source spells (`bind relation k8s.Workload.has_container as ...`); a bare
-`Workload.has_container` would never bind.
+The extractor emits canonical names such as `k8s.Workload.has_container`.
+Use that name as the source of `bind relation`. A short source name such as
+`Workload.has_container` works when it resolves unambiguously.
 
 | Relation | Meaning |
 |---|---|
@@ -176,8 +176,8 @@ relation` source spells (`bind relation k8s.Workload.has_container as ...`); a b
 | `HorizontalPodAutoscaler.scales(Workload)` | `scaleTargetRef` (kind and name; the apiVersion is not compared) |
 | `PodDisruptionBudget.protects(Workload)` | `selector`, same namespace |
 
-**References to objects that are not in the target emit no relation.** The host reports a
-`DANGLING ENDPOINT` for every relation endpoint without an entity, which would fire for the
+**References to objects that are not in the target emit no relation.** The host aborts binding
+if a relation endpoint has no entity, which would fire for the
 `default` ServiceAccount, built-in roles such as `cluster-admin`, and Secrets managed outside Git.
 The count of unresolved references is the `unresolved_refs` attribute instead, and the name that
 was referenced stays available as an attribute (`service_account_name`, `role_ref_name`,
@@ -207,10 +207,10 @@ modelled.
 cargo test -p siv-extract-k8s                 # unit + per-kind + fail-closed + binary tests
 cargo test -p siv-cli --test stdlib_k8s       # L2 certification and a consumer project through `siv run`
 # manually, on a copy outside the repository:
-PATH=target/debug:$PATH siv test-l2 <copy of stdlib/k8s>
+PATH=target/debug:$PATH siv certify <copy of stdlib/k8s>
 ```
 
 Fixtures: `l2/fixtures/small` (Deployment + Service), `medium` (a full application with RBAC,
 Ingress, NetworkPolicy, HPA, PDB, Secret), `large` (multi-namespace, `List`, CRDs and CRs with
 cluster scope, anchors and merge keys, kustomize / Chart / CI YAML skipped, an excluded Helm
-template, `options.json`).
+template, `options.json`) and `labels` (metadata label edges for the remaining resource kinds).

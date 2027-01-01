@@ -19,10 +19,10 @@ use siv_extractor_sdk::{CacheScope, Emitter, ExtractionError, Payload};
 /// The extractor: one scope per target, all of a target's indexes resolved together.
 pub fn extract(payload: &Payload, emitter: &mut Emitter) -> Result<(), ExtractionError> {
     let opts = Options::parse(&payload.options)?;
-    if payload.cache_scope != CacheScope::Directory {
+    if payload.cache_scope != CacheScope::PerTarget {
         return Err(ExtractionError::new(
-            "this extractor needs cache_scope = \"directory\": it attributes facts to the \
-             indexed source files, which only a directory scope can contain",
+            "this extractor needs cache_scope = \"per_target\": it attributes facts to the \
+             indexed source files, which only a per_target scope can contain",
         ));
     }
     for target in &payload.targets {
@@ -30,7 +30,7 @@ pub fn extract(payload: &Payload, emitter: &mut Emitter) -> Result<(), Extractio
             paths::project_relative_dir(payload, &target.path).map_err(ExtractionError::new)?;
         if !target.path.is_dir() {
             return Err(ExtractionError::new(format!(
-                "target {:?} must be a directory (directory scope), not a file",
+                "target {:?} must be a directory (per_target scope), not a file",
                 target.scope_key
             )));
         }

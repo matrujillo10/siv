@@ -1,0 +1,6 @@
+[package]
+name = "driver"
+version = "1.0.0"
+
+[target.'cfg(unix)'.build-dependencies]
+contract.workspace = true

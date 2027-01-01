@@ -16,6 +16,10 @@ use std::path::Path;
 /// The siv repository, from the workspace `repository` field; used only for the source-tree fallback.
 pub const REPOSITORY_URL: &str = env!("CARGO_PKG_REPOSITORY");
 
+// Pin reviewed manifests that declare dependencies and use the per_target scope.
+// Refresh this alongside incompatible extractor contract changes.
+const STDLIB_REVISION: &str = "17d42d7805ea604e715dcceae3e671fc2adc6602";
+
 /// Targets listed per recommendation; more are reported as a note, never silently dropped.
 const MAX_TARGETS: usize = 8;
 
@@ -472,7 +476,7 @@ fn finish(
         // Source builds can point at the reviewed metadata, never a moving branch.
         (
             format!(
-                "[extractors]\n{} = {{ git = \"{REPOSITORY_URL}\", rev = \"7d41069b83088aaa2e79d982f7b320c6c9892f4a\", subdir = \"{}\" }}\n",
+                "[extractors]\n{} = {{ git = \"{REPOSITORY_URL}\", rev = \"{STDLIB_REVISION}\", subdir = \"{}\" }}\n",
                 s.package, s.dir
             ),
             true,
@@ -593,7 +597,7 @@ mod tests {
         assert_eq!(r.starter_ruleset.path, "stdlib/rulesets/data");
         assert!(r.trusted_required);
         assert!(r.deps_toml.contains(&format!(
-            "siv-extract-sql = {{ git = \"{REPOSITORY_URL}\", rev = \"7d41069b83088aaa2e79d982f7b320c6c9892f4a\", subdir = \"stdlib/sql\" }}"
+            "siv-extract-sql = {{ git = \"{REPOSITORY_URL}\", rev = \"{STDLIB_REVISION}\", subdir = \"stdlib/sql\" }}"
         )));
         assert!(
             r.runtime_toml
@@ -637,7 +641,12 @@ mod tests {
                 });
             let cfg = &rt.extractors[&r.extractor];
             assert_eq!(cfg.trusted, r.trusted_required);
-            assert_eq!(cfg.targets, r.targets);
+            assert!(
+                cfg.targets
+                    .iter()
+                    .map(|target| target.path())
+                    .eq(r.targets.iter())
+            );
         }
         let _ = fs::remove_dir_all(&root);
     }

@@ -1,0 +1,2 @@
+[extractors.commonjs]
+targets = ["source"]

@@ -1,0 +1,10 @@
+rule web.entry on Web {
+  summary "Define async __call__(self, scope, receive, send) without required keyword-only arguments"
+  docs "./docs/entry.md"
+  invariant {
+    for wrapper: Wrapper
+    assert wrapper.async_call
+       and wrapper.positional == "self,scope,receive,send"
+       and wrapper.required_keywords == 0
+  }
+}

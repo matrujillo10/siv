@@ -36,8 +36,8 @@ Every part of `siv` fits into five plain concepts:
 
 1. **The Laws (`Metamodel`, `Rule`, `L2`; `System Template` in `v2`):**
    - A **Metamodel** defines an abstract vocabulary for a domain (e.g., `Table`, `Column`, `OutboundCall`, `Timeout`).
-   - A **Rule** separates its **Front-end** (human-readable, self-contained, formally analyzable interface declaring the invariant) from one or more **Back-ends** (deterministic static, dynamic, or formal verifiers, each declaring its own verification regime and blind spots).
-   - **L2 (Fidelity Evidence)** proves that each Back-end faithfully implements its Front-end.
+   - A declarative **Rule** runs on the built-in SQLite evaluator. An **opaque rule** delegates to one or more executable backends in its own package. Each backend declares its regime and blind spots.
+   - **L2 (Fidelity Evidence)** checks each rule against authored examples. It also compares SQLite and Z3 on generated models for declarative rules. For opaque rules, an empirical certificate records agreement on the tested scenarios.
    - *(`v2`)* A **System Template** bundles multiple metamodels and already **L0-consistent** rules into a reusable cross-layer archetype.
 
 2. **The Plug (`Binder`):**
@@ -46,8 +46,8 @@ Every part of `siv` fits into five plain concepts:
    - **Modular & importable:** teams import reusable stack presets and split local overrides by layer or service.
 
 3. **The Law Judge (`Composer & L1 Engine`):**
-   - Merges imported metamodels via the project's Binder and checks **L0** (intrinsic consistency inside a package) and **L1** (composed consistency across packages after binding) *before* inspecting project code.
-   - Detects contradictions, redundancies, dead rules, and derived obligations—surfacing gaps in the engineer's model so they explicitly resolve them (adjust bindings, drop a rule, or add a typed exception).
+   - Merges imported metamodels via the project's Binder and checks **L0** (intrinsic consistency inside a package) and **L1** (composed consistency across packages after binding). Use `siv check` to analyze the model without running extractors. Ordinary verification also requires a successful L1 result.
+   - Detects contradictions, redundancies, dead rules, and derived obligations—surfacing gaps in the engineer's model so they explicitly resolve them (adjust bindings or refine a conflicting rule).
 
 4. **The Eyes & Judgment (`Extractors`, `Probes`, `Fact Store`, `Runner`):**
    - **Extractors** (static) read declared artifacts (code, SQL, IaC, manifests); **Probes** (`v2`) observe test executions (*dynamic*) or existing production telemetry (*live*). Both are shareable per technology stack and form the system's **Trusted Computing Base (TCB)**.

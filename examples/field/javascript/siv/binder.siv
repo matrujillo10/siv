@@ -1,0 +1,4 @@
+binder app {
+  bind imports: Js.RequireSite as Packages.RuntimeLoad
+  bind dependencies: Js.Dependency as Packages.ProductionDependency
+}

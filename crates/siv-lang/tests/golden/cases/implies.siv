@@ -9,7 +9,7 @@ rule m.physical_only_in_archive on M {
   summary "Physical delete only in the archive schema"
   docs "d.md"
   invariant {
-    assert forall t: Table where t.policy == Policy.Physical implies t.schema == "archive"
+    assert forall t: Table where (t.policy == Policy.Physical implies t.schema == "archive")
   }
 }
 

@@ -2303,6 +2303,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "siv-ir",
+ "siv-lang",
  "siv-process",
  "thiserror 2.0.21",
 ]

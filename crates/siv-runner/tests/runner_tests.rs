@@ -1,5 +1,7 @@
 use siv_ir::ast::{Declaration, Expr, OpaqueRuleDecl, RuleDecl};
-use siv_ir::verdict::{BackendVerdict, DisagreementKind, ExitCode, L2Tier, Regime, VerdictStatus};
+use siv_ir::verdict::{
+    BackendVerdict, CoverageKind, DisagreementKind, ExitCode, L2Tier, Regime, VerdictStatus,
+};
 use siv_runner::{
     InvariantMeta, aggregate_verdicts, build_guarantee_report, eval_declarative_rule,
     project_binder_to_sqlite,
@@ -29,6 +31,7 @@ fn run_golden_on_jsonl(jsonl: &str) -> (siv_ir::verdict::GuaranteeReport, ExitCo
                                 rule: name,
                                 summary: r.summary.clone(),
                                 docs: r.docs.clone(),
+                                docs_package: None,
                                 opaque: false,
                             },
                         );
@@ -68,7 +71,7 @@ fn run_golden_on_jsonl(jsonl: &str) -> (siv_ir::verdict::GuaranteeReport, ExitCo
 }
 
 #[test]
-fn golden_set_compliant_facts_pass_including_overrides_and_exceptions() {
+fn golden_set_compliant_facts_pass_including_overrides_and_explicit_purge_eligibility() {
     let jsonl = r#"
 {"kind":"entity","id":"tbl:invoices","type":"sql.Table","attrs":{"name":"invoices","schema":"public","rls_enabled":false,"rls_forced":false,"has_primary_key":true},"source_file":"db/001.sql","line":3}
 {"kind":"entity","id":"col:invoices.org_id","type":"sql.Column","attrs":{"name":"org_id","data_type":"text","nullable":false,"has_default":false,"primary_key":false,"unique":false,"indexed":true},"source_file":"db/001.sql","line":4}
@@ -115,6 +118,40 @@ fn golden_set_catches_missing_org_id_active_delete_and_inverted_timeout() {
     assert!(failed_rules.contains(&"multi_tenant.require_column"));
     assert!(failed_rules.contains(&"multi_tenant.no_physical_delete"));
     assert!(failed_rules.contains(&"timeout_chain.ordered"));
+}
+
+#[test]
+fn golden_set_eligibility_applies_only_to_expired_records_and_purge_is_still_required() {
+    let records = r#"
+{"kind":"entity","id":"expired","type":"storage.BucketObject","attrs":{"prefix":"invoices/","path":"invoices/a.pdf","status":"ExpiredRetention"},"source_file":"objects.json","line":1}
+{"kind":"entity","id":"active","type":"storage.BucketObject","attrs":{"prefix":"invoices/","path":"invoices/b.pdf","status":"Active"},"source_file":"objects.json","line":2}
+{"kind":"entity","id":"job","type":"StorageAsset.PurgeJob","attrs":{"name":"purge"},"source_file":"jobs.py","line":3}
+"#;
+    let (report, code) = run_golden_on_jsonl(records);
+    assert_eq!(code, ExitCode::Fail, "{report:#?}");
+    assert_eq!(report.failed, 1);
+    assert!(
+        report
+            .verdicts
+            .iter()
+            .any(|v| v.rule == "retention.purge_expired" && v.status == VerdictStatus::Fail)
+    );
+
+    let edges = r#"
+{"kind":"relation","name":"StorageAsset.PurgeJob.purges","from":"job","to":"expired","source_file":"jobs.py","line":4}
+{"kind":"relation","name":"StorageAsset.PurgeJob.purges","from":"job","to":"active","source_file":"jobs.py","line":5}
+"#;
+    let (report, code) = run_golden_on_jsonl(&format!("{records}{edges}"));
+    assert_eq!(code, ExitCode::Fail, "{report:#?}");
+    assert_eq!(report.failed, 1);
+    let failed = report
+        .verdicts
+        .iter()
+        .find(|v| v.status == VerdictStatus::Fail)
+        .unwrap();
+    assert_eq!(failed.rule, "multi_tenant.no_physical_delete");
+    assert_eq!(failed.findings.len(), 1);
+    assert_eq!(failed.findings[0].tuple, ["job", "active"]);
 }
 
 #[test]
@@ -190,12 +227,14 @@ fn aggregator_detects_static_blind_spot_and_blocking_no_evidence() {
             rule: "r.n_plus_one".into(),
             summary: "No N+1".into(),
             docs: "d.md".into(),
+            docs_package: None,
             opaque: false,
         },
         InvariantMeta {
             rule: "r.tx_atomic".into(),
             summary: "Atomic tx".into(),
             docs: "d2.md".into(),
+            docs_package: None,
             opaque: false,
         },
     ];
@@ -211,6 +250,7 @@ fn aggregator_detects_static_blind_spot_and_blocking_no_evidence() {
             error: None,
             blind_spots: vec!["dynamic ORM queries".into()],
             entities_evaluated: Some(1),
+            coverage_kind: CoverageKind::Entities,
         },
         BackendVerdict {
             backend_id: "dynamic".into(),
@@ -223,6 +263,7 @@ fn aggregator_detects_static_blind_spot_and_blocking_no_evidence() {
             error: None,
             blind_spots: vec![],
             entities_evaluated: Some(1),
+            coverage_kind: CoverageKind::Entities,
         },
         BackendVerdict {
             backend_id: "dyn_tx".into(),
@@ -235,6 +276,7 @@ fn aggregator_detects_static_blind_spot_and_blocking_no_evidence() {
             error: None,
             blind_spots: vec![],
             entities_evaluated: Some(0),
+            coverage_kind: CoverageKind::Entities,
         },
     ];
 
@@ -261,12 +303,14 @@ fn aggregator_records_per_backend_tiers_and_the_opaque_flag() {
             rule: "r.formal".into(),
             summary: "s".into(),
             docs: "d.md".into(),
+            docs_package: None,
             opaque: false,
         },
         InvariantMeta {
             rule: "r.opaque_idle".into(),
             summary: "s".into(),
             docs: "d.md".into(),
+            docs_package: None,
             opaque: true,
         },
     ];
@@ -281,6 +325,11 @@ fn aggregator_records_per_backend_tiers_and_the_opaque_flag() {
         error: None,
         blind_spots: spots,
         entities_evaluated: n,
+        coverage_kind: if n.is_some() {
+            CoverageKind::Entities
+        } else {
+            CoverageKind::Unknown
+        },
     };
     let consolidated = aggregate_verdicts(
         &metas,
@@ -325,7 +374,45 @@ fn aggregator_records_per_backend_tiers_and_the_opaque_flag() {
 }
 
 #[test]
-fn strict_coverage_counts_tuple_domain_and_when_guard_not_type_union() {
+fn coverage_counts_only_explicit_subjects_before_a_universal_assertion() {
+    let src = r#"
+metamodel M {
+  entity Job { cost: Int }
+  entity Limit { cap: Int }
+}
+rule job.limited on M {
+  summary "Respect all limits" docs "limits.md"
+  invariant { for j: Job assert forall l: Limit where j.cost <= l.cap }
+}
+"#;
+    let file = siv_lang::parse_file("job.siv", src).unwrap();
+    let env = siv_lang::typecheck_files(std::slice::from_ref(&file)).unwrap();
+    let merged = merge_l0_package(&env, &[file]).unwrap();
+    for limits in [0, 1, 3] {
+        let mut jsonl = String::from(
+            r#"{"kind":"entity","id":"j","type":"M.Job","attrs":{"cost":12},"source_file":"job.json","line":1}"#,
+        );
+        for i in 0..limits {
+            jsonl.push('\n');
+            jsonl.push_str(&format!(
+                r#"{{"kind":"entity","id":"l{i}","type":"M.Limit","attrs":{{"cap":10}},"source_file":"limits.json","line":1}}"#
+            ));
+        }
+        let mut store = FactStore::open_in_memory().unwrap();
+        ingest_jsonl(&mut store, Cursor::new(jsonl), "test", "f").unwrap();
+        project_binder_to_sqlite(&mut store, &env, &empty_binder()).unwrap();
+        let v = eval_declarative_rule(store.connection(), &merged, &merged.rules[0], "s").unwrap();
+        assert_eq!(v.entities_evaluated, Some(1), "{limits} limits");
+        assert_eq!(v.coverage_kind, CoverageKind::Entities);
+        assert_eq!(v.findings.len(), usize::from(limits > 0));
+        if limits > 0 {
+            assert_eq!(v.findings[0].tuple, ["j"]);
+        }
+    }
+}
+
+#[test]
+fn coverage_counts_tuple_domain_and_when_guard_not_type_union() {
     let src = r#"
 metamodel Sys {
   enum State { Active, Expired }
@@ -369,7 +456,7 @@ rule sys.has_active on Sys {
     let env = siv_lang::typecheck_files(std::slice::from_ref(&file)).unwrap();
     let merged = merge_l0_package(&env, &[file]).unwrap();
 
-    // 2 Active Recs, 0 Ops, 0 Expired Recs -> first 3 fail closed under --strict-coverage;
+    // 2 Active Recs, 0 Ops, 0 Expired Recs -> the first 3 have zero or no counts.
     // top-level existential `sys.has_active` has 2 witnesses and stays PASS!
     let jsonl = concat!(
         "{\"kind\":\"entity\",\"id\":\"r1\",\"type\":\"Sys.Rec\",\"attrs\":{\"state\":\"Active\"},\"source_file\":\"a.py\",\"line\":1}\n",
@@ -418,36 +505,37 @@ rule sys.has_active on Sys {
             rule: merged.rules[0].name.clone(),
             summary: "s".into(),
             docs: "d".into(),
+            docs_package: None,
             opaque: false,
         },
         InvariantMeta {
             rule: merged.rules[1].name.clone(),
             summary: "s".into(),
             docs: "d".into(),
+            docs_package: None,
             opaque: false,
         },
         InvariantMeta {
             rule: merged.rules[2].name.clone(),
             summary: "s".into(),
             docs: "d".into(),
+            docs_package: None,
             opaque: false,
         },
         InvariantMeta {
             rule: merged.rules[3].name.clone(),
             summary: "s".into(),
             docs: "d".into(),
+            docs_package: None,
             opaque: false,
         },
     ];
-    let mut verdicts = aggregate_verdicts(&metas, &[v_multi, v_when, v_bare, v_exists]);
-    siv_runner::apply_strict_coverage(&mut verdicts);
-    assert_eq!(verdicts[0].status, VerdictStatus::NoEvidence);
-    assert!(verdicts[0].blocking_no_evidence);
-    assert_eq!(verdicts[1].status, VerdictStatus::NoEvidence);
-    assert!(verdicts[1].blocking_no_evidence);
-    assert_eq!(verdicts[2].status, VerdictStatus::NoEvidence);
-    assert!(verdicts[2].blocking_no_evidence);
-    assert_eq!(verdicts[3].status, VerdictStatus::Pass);
+    let verdicts = aggregate_verdicts(&metas, &[v_multi, v_when, v_bare, v_exists]);
+    assert!(
+        verdicts
+            .iter()
+            .all(|v| v.status == VerdictStatus::Pass && !v.blocking_no_evidence)
+    );
 }
 
 fn empty_binder() -> siv_ir::ir::ResolvedBinder {
@@ -468,15 +556,21 @@ metamodel M {
 }
 "#;
     let cases = [
-        ("for t: T assert t.x > 0", VerdictStatus::Fail),
-        ("for t: T assert t.x != 0", VerdictStatus::Fail),
-        ("for t: T assert not (t.x == 0)", VerdictStatus::Pass),
-        ("for t: T forbid t.x <= 0", VerdictStatus::Pass),
+        ("for t: T assert has(t.x) and t.x > 0", VerdictStatus::Fail),
+        ("for t: T assert has(t.x) and t.x != 0", VerdictStatus::Fail),
         (
-            "for t: T assert forall c: C where t.x < c.y",
+            "for t: T assert not (has(t.x) and t.x == 0)",
+            VerdictStatus::Pass,
+        ),
+        ("for t: T forbid has(t.x) and t.x <= 0", VerdictStatus::Pass),
+        (
+            "for t: T assert forall c: C where (has(t.x) and t.x < c.y)",
             VerdictStatus::Fail,
         ),
-        ("assert forall t: T where t.x > 0", VerdictStatus::Fail),
+        (
+            "assert forall t: T where (has(t.x) and t.x > 0)",
+            VerdictStatus::Fail,
+        ),
     ];
 
     // Verify identically for BOTH omitted attribute and explicit JSON `null`
@@ -626,7 +720,7 @@ metamodel Other { enum Color { Red, Blue } entity Thing { color: Color } }
 }
 
 /// `implies` end to end through the SQL back-end: `cond implies prop` is a guarded implication
-/// (vacuously true when `cond` is false), unlike `forall x: T where P and Q` where `where` is the
+/// (vacuously true when `cond` is false), unlike `forall x: T where (P and Q)` where `where` is the
 /// whole body. Chains are right-associative.
 #[test]
 fn implies_evaluates_as_guarded_implication_in_sql() {
@@ -638,24 +732,24 @@ metamodel M {
     // (invariant, [(public, auth, replicas)], expected)
     type Svc = (bool, bool, i64);
     let cases: Vec<(&str, &[Svc], VerdictStatus)> = vec![
-        // forall ... where cond implies prop
+        // forall ... where (cond implies prop)
         (
-            "assert forall s: Svc where s.public implies s.auth",
+            "assert forall s: Svc where (s.public implies s.auth)",
             &[(false, false, 0)],
             VerdictStatus::Pass,
         ),
         (
-            "assert forall s: Svc where s.public implies s.auth",
+            "assert forall s: Svc where (s.public implies s.auth)",
             &[(true, true, 0)],
             VerdictStatus::Pass,
         ),
         (
-            "assert forall s: Svc where s.public implies s.auth",
+            "assert forall s: Svc where (s.public implies s.auth)",
             &[(true, false, 0)],
             VerdictStatus::Fail,
         ),
         (
-            "assert forall s: Svc where s.public implies s.auth",
+            "assert forall s: Svc where (s.public implies s.auth)",
             &[(false, false, 0), (true, false, 0)],
             VerdictStatus::Fail,
         ),
@@ -670,10 +764,10 @@ metamodel M {
             &[(true, false, 0)],
             VerdictStatus::Fail,
         ),
-        // `forall ... where P and Q` (no implies) treats the whole condition as the body, so a
+        // `forall ... where (P and Q)` (no implies) treats the whole condition as the body, so a
         // non-public service is a violation: the very misuse `implies` replaces.
         (
-            "assert forall s: Svc where s.public and s.auth",
+            "assert forall s: Svc where (s.public and s.auth)",
             &[(false, false, 0)],
             VerdictStatus::Fail,
         ),
@@ -970,11 +1064,6 @@ rule net.chain on Net {
 "#;
     let file = siv_lang::parse_file("net.siv", src).unwrap();
     let env = siv_lang::typecheck_files(std::slice::from_ref(&file)).unwrap();
-    let merged = merge_l0_package(&env, &[file]).unwrap();
-
-    // Relation `k8s.Service.fronts -> Net.Gateway.fronts` references `ghost-worker`, which has
-    // no entity record in `mm_entities`. Decision #7a: diagnose it in `dangling_endpoints`, never
-    // synthesize a ghost `mm_members` row or fabricate findings with `source_file = "", line = 0`.
     let binder = siv_ir::ir::ResolvedBinder {
         name: "b".into(),
         bindings: vec![],
@@ -992,11 +1081,17 @@ rule net.chain on Net {
     );
     let mut store = FactStore::open_in_memory().unwrap();
     ingest_jsonl(&mut store, Cursor::new(jsonl), "k8s", "gw.yaml").unwrap();
-    let proj = project_binder_to_sqlite(&mut store, &env, &binder).unwrap();
-
-    assert_eq!(proj.dangling_endpoints.len(), 1);
-    assert_eq!(proj.dangling_endpoints[0].endpoint_id, "ghost-worker");
-    assert_eq!(proj.dangling_endpoints[0].role, "to");
+    let err = project_binder_to_sqlite(&mut store, &env, &binder)
+        .unwrap_err()
+        .to_string();
+    for part in [
+        "k8s.Service.fronts: 1 missing",
+        "gw.yaml:4",
+        "to 'ghost-worker'",
+        "Net.Worker",
+    ] {
+        assert!(err.contains(part), "{err}");
+    }
 
     let ghost_rows: i64 = store
         .connection()
@@ -1011,14 +1106,142 @@ rule net.chain on Net {
         "dangling endpoint must not create a ghost mm_members row"
     );
 
-    // Neither single-var nor multi-var rules fabricate findings on the non-existent entity.
-    let v1 = eval_declarative_rule(store.connection(), &merged, &merged.rules[0], "pos").unwrap();
-    assert_eq!(v1.status, VerdictStatus::Pass);
-    assert!(v1.findings.is_empty());
+    let rows: i64 = store
+        .connection()
+        .query_row("SELECT COUNT(*) FROM mm_members", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "failing projection rolls back valid members too");
 
-    let v2 = eval_declarative_rule(store.connection(), &merged, &merged.rules[1], "chain").unwrap();
-    assert_eq!(v2.status, VerdictStatus::Pass);
-    assert!(v2.findings.is_empty());
+    // Resolution runs after assembly. A different extractor can supply the
+    // target in another file, even when the edge was ingested first.
+    let worker = r#"{"kind":"entity","id":"ghost-worker","type":"Net.Worker","attrs":{"timeout_ms":500},"source_file":"worker.toml","line":2}"#;
+    ingest_jsonl(&mut store, Cursor::new(worker), "service", "worker.toml").unwrap();
+    let projection = project_binder_to_sqlite(&mut store, &env, &binder).unwrap();
+    assert_eq!(projection.projected_relations, 1);
+    assert_eq!(projection.projected_entities, 2);
+
+    // A retry after a failed projection and a subsequent complete rebuild
+    // must both publish the same relation through both covering indexes.
+    for pass in 0..2 {
+        if pass == 1 {
+            project_binder_to_sqlite(&mut store, &env, &binder).unwrap();
+        }
+        for index in ["idx_mm_rels_lookup", "idx_mm_rels_rev"] {
+            let count: i64 = store.connection().query_row(
+                &format!("SELECT COUNT(*) FROM mm_rels INDEXED BY {index}
+                WHERE canonical_rel='Net.Gateway.fronts' AND from_id='gw1' AND to_id='ghost-worker'"),
+                [],
+                |row| row.get(0),
+            ).unwrap();
+            assert_eq!(count, 1, "{index} after rebuild {pass}");
+        }
+    }
+}
+
+#[test]
+fn filters_constrain_relation_types_without_changing_membership() {
+    let file = siv_lang::parse_file(
+        "m.siv",
+        r#"
+metamodel M {
+  entity Function { visible: Bool }
+  subset PublicFunction of Function
+  relation Function.calls(Function)
+  relation PublicFunction.calls_public(PublicFunction)
+}
+"#,
+    )
+    .unwrap();
+    let env = siv_lang::typecheck_files(&[file]).unwrap();
+    let config = r#"binder b {
+       bind all_functions: raw.F as M.Function
+       bind public_f: raw.F where visible == true as M.PublicFunction
+       bind relation raw.F.calls as M.Function.calls
+    }"#;
+    let facts = [
+        entity_line("public", "raw.F", serde_json::json!({"visible":true})),
+        entity_line("private", "raw.F", serde_json::json!({"visible":false})),
+        r#"{"kind":"relation","name":"raw.F.calls","from":"public","to":"private","source_file":"f","line":8}"#.to_owned()
+    ];
+    let (store, projection) = project_with(&env, config, &facts);
+    assert_eq!(projection.projected_relations, 1);
+    let members: i64 = store
+        .connection()
+        .query_row(
+            "SELECT count(*) FROM mm_members WHERE canonical_type='M.PublicFunction'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(members, 1);
+    let narrow = config.replace("M.Function.calls", "M.PublicFunction.calls_public");
+    let err = projection_error(&env, &narrow, &facts);
+    for part in [
+        "raw.F.calls: 1 wrong type",
+        "f:8",
+        "to 'private'",
+        "expected M.PublicFunction",
+        "found M.Function",
+    ] {
+        assert!(err.contains(part), "{err}");
+    }
+}
+
+#[test]
+fn membership_index_distinguishes_absent_unbound_and_overlapping_endpoints() {
+    let file = siv_lang::parse_file(
+        "m.siv",
+        "metamodel M { entity Root {} subset Z of Root subset A of Root subset B of Root relation Root.calls(B) }",
+    )
+    .unwrap();
+    let env = siv_lang::typecheck_files(&[file]).unwrap();
+    let mut facts = vec![
+        entity_line("from", "M.Root", serde_json::json!({})),
+        entity_line("other", "raw.Other", serde_json::json!({})),
+        entity_line("both", "raw.Both", serde_json::json!({})),
+        r#"{"kind":"relation","name":"M.Root.calls","from":"from","to":["both","other","gone"]}"#
+            .to_owned(),
+    ];
+    let config = "binder b { bind both: raw.Both as M.Z, M.A }";
+    let err = projection_error(&env, config, &facts);
+    for part in [
+        "M.Root.calls: 1 missing",
+        "M.Root.calls: 2 wrong type",
+        "to 'other' expected M.B for M.Root.calls, found no membership",
+        "to 'both' expected M.B for M.Root.calls, found M.A, M.Root, M.Z",
+    ] {
+        assert!(err.contains(part), "{err}");
+    }
+    facts.reverse();
+    let reversed = config.replace("M.Z, M.A", "M.A, M.Z");
+    assert_eq!(err, projection_error(&env, &reversed, &facts));
+}
+
+#[test]
+fn empty_and_missing_endpoints_are_grouped_with_bounded_examples() {
+    let file =
+        siv_lang::parse_file("m.siv", "metamodel M { entity T {} relation T.calls(T) }").unwrap();
+    let env = siv_lang::typecheck_files(&[file]).unwrap();
+    let mut facts = vec![
+        entity_line("x", "M.T", serde_json::json!({})),
+        r#"{"kind":"relation","name":"M.T.calls","from":"x","to":[]}"#.to_owned(),
+        r#"{"kind":"relation","name":"M.T.calls","from":"x","to":["x","absent-8"]}"#.to_owned(),
+        r#"{"kind":"relation","name":"unused.raw","from":"x","to":"missing"}"#.to_owned(),
+    ];
+    for i in 0..8 {
+        facts.push(serde_json::json!({"kind":"relation","name":"M.T.calls","from":"x","to":format!("absent-{i}")}).to_string());
+    }
+    let err = projection_error(&env, "binder b {}", &facts);
+    for part in [
+        "M.T.calls: 1 empty target list",
+        "M.T.calls: 9 missing",
+        "unused.raw: 1 missing",
+    ] {
+        assert!(err.contains(part), "{err}");
+    }
+    assert_eq!(err.matches("absent-").count(), siv_runner::MAX_DQ_EXAMPLES);
+    facts.reverse();
+    assert_eq!(err, projection_error(&env, "binder b {}", &facts));
 }
 
 #[test]
@@ -1068,8 +1291,21 @@ binder b {
         serde_json::json!({"kind":"relation","name":"raw.rel_sub2","from":"e_split","to":"e_other","source_file":"f.json","line":13}).to_string(),
     ];
 
-    let (store, proj) = project_with(&env, binder_src, &facts);
-    assert!(proj.dangling_endpoints.is_empty());
+    let err = projection_error(&env, binder_src, &facts);
+    for part in [
+        "raw.rel_base: 1 excluded",
+        "raw.rel_sub1: 2 excluded",
+        "e_excl",
+        "e_split",
+    ] {
+        assert!(err.contains(part), "{err}");
+    }
+    let valid: Vec<_> = facts
+        .into_iter()
+        .filter(|s| !s.contains("raw.rel_base") && !s.contains("raw.rel_sub1"))
+        .collect();
+    let (store, proj) = project_with(&env, binder_src, &valid);
+    assert_eq!(proj.projected_relations, 1);
 
     let members_of = |ty: &str| -> Vec<String> {
         store
@@ -1109,6 +1345,7 @@ metamodel G {
   relation Sub1.sub1_calls(Sub1)
   relation Sub2.sub2_calls(Sub2)
 }
+opaque rule g.inspect on G { summary "s" reason "r" docs "d" }
 rule g.no_base_reach on G {
   summary "start must not reach sink over Base.calls"
   docs "d1.md"
@@ -1142,11 +1379,6 @@ rule g.no_sub1_reach on G {
         .rules
         .iter()
         .find(|r| r.name == "g.no_base_reach")
-        .unwrap();
-    let r_base_acyclic = merged
-        .rules
-        .iter()
-        .find(|r| r.name == "g.acyclic_base")
         .unwrap();
     let r_sub1_reach = merged
         .rules
@@ -1210,8 +1442,7 @@ binder b {
 }
 "#;
 
-    // 1. Path A -> B_excl -> C: B_excl is excluded everywhere; neither declarative SQL nor
-    //    BackendInput sees edges through B_excl.
+    // A filtered bridge must abort projection before reaches can report a false pass.
     let facts_path = vec![
         entity_line("A", "raw.Node", serde_json::json!({"name": "A", "role": "start"})),
         entity_line("B_excl", "raw.Node", serde_json::json!({"name": "B_excl", "role": "mid"})),
@@ -1219,49 +1450,20 @@ binder b {
         serde_json::json!({"kind":"relation","name":"raw.calls","from":"A","to":"B_excl","source_file":"f","line":4}).to_string(),
         serde_json::json!({"kind":"relation","name":"raw.calls","from":"B_excl","to":"C","source_file":"f","line":5}).to_string(),
     ];
-    let (store, proj) = project_with(&env, binder_src, &facts_path);
-    assert!(proj.dangling_endpoints.is_empty());
-    assert_eq!(proj.projected_relations, 0);
-    let v_reach = eval_declarative_rule(store.connection(), &merged, r_base_reach, "s").unwrap();
-    let bi_reach = build_least_privilege_input(
-        store.connection(),
-        RuleSubject::Formal(r_base_reach),
-        &env,
-        BTreeMap::new(),
-    )
-    .unwrap();
-    assert_eq!(v_reach.status, VerdictStatus::Pass);
-    assert_eq!(v_reach.entities_evaluated, Some(1), "pair (A, C) evaluated");
-    assert_eq!(bi_reach.entities.len(), 2, "only A and C are projected");
-    assert!(bi_reach.relations.is_empty());
-    assert!(!backend_start_reaches_sink(&bi_reach, "G.Base.calls"));
+    let err = projection_error(&env, binder_src, &facts_path);
+    for text in ["raw.calls: 2 excluded", "from 'B_excl'", "to 'B_excl'"] {
+        assert!(err.contains(text), "{err}");
+    }
 
-    // 2. Cycle A -> B_excl -> A: B_excl is excluded everywhere; declarative `acyclic` is PASS
-    //    and BackendInput has zero edges.
     let facts_cycle = vec![
         entity_line("A", "raw.Node", serde_json::json!({"name": "A", "role": "start"})),
         entity_line("B_excl", "raw.Node", serde_json::json!({"name": "B_excl", "role": "mid"})),
         serde_json::json!({"kind":"relation","name":"raw.calls","from":"A","to":"B_excl","source_file":"f","line":4}).to_string(),
         serde_json::json!({"kind":"relation","name":"raw.calls","from":"B_excl","to":"A","source_file":"f","line":5}).to_string(),
     ];
-    let (store, proj) = project_with(&env, binder_src, &facts_cycle);
-    assert_eq!(proj.projected_relations, 0);
-    let v_cyc = eval_declarative_rule(store.connection(), &merged, r_base_acyclic, "s").unwrap();
-    let bi_cyc = build_least_privilege_input(
-        store.connection(),
-        RuleSubject::Formal(r_base_acyclic),
-        &env,
-        BTreeMap::new(),
-    )
-    .unwrap();
-    assert_eq!(v_cyc.status, VerdictStatus::Pass);
-    assert_eq!(v_cyc.entities_evaluated, Some(1), "only A is a Base member");
-    assert_eq!(bi_cyc.entities.len(), 1);
-    assert!(bi_cyc.relations.is_empty());
+    let err = projection_error(&env, binder_src, &facts_cycle);
+    assert!(err.contains("raw.calls: 2 excluded"), "{err}");
 
-    // 3. Dangling endpoint A -> ghost -> C and ghost -> A: no edges enter mm_rels, declarative
-    //    `reaches` and `acyclic` both PASS, BackendInput has zero edges, AND `dangling_endpoints`
-    //    still diagnoses every missing `ghost` endpoint!
     let facts_dangling = vec![
         entity_line("A", "raw.Node", serde_json::json!({"name": "A", "role": "start"})),
         entity_line("C", "raw.Node", serde_json::json!({"name": "C", "role": "sink"})),
@@ -1269,39 +1471,10 @@ binder b {
         serde_json::json!({"kind":"relation","name":"raw.calls","from":"ghost","to":"C","source_file":"f","line":5}).to_string(),
         serde_json::json!({"kind":"relation","name":"raw.calls","from":"ghost","to":"A","source_file":"f","line":6}).to_string(),
     ];
-    let (store, proj) = project_with(&env, binder_src, &facts_dangling);
-    assert_eq!(proj.projected_relations, 0);
-    assert_eq!(proj.dangling_endpoints.len(), 3);
-    assert!(
-        proj.dangling_endpoints
-            .iter()
-            .all(|d| d.endpoint_id == "ghost")
-    );
-    let v_reach = eval_declarative_rule(store.connection(), &merged, r_base_reach, "s").unwrap();
-    let v_cyc = eval_declarative_rule(store.connection(), &merged, r_base_acyclic, "s").unwrap();
-    let bi_reach = build_least_privilege_input(
-        store.connection(),
-        RuleSubject::Formal(r_base_reach),
-        &env,
-        BTreeMap::new(),
-    )
-    .unwrap();
-    assert_eq!(v_reach.status, VerdictStatus::Pass);
-    assert_eq!(v_reach.entities_evaluated, Some(1), "pair (A, C) evaluated");
-    assert_eq!(v_cyc.status, VerdictStatus::Pass);
-    assert_eq!(
-        v_cyc.entities_evaluated,
-        Some(2),
-        "A and C are Base members"
-    );
-    assert_eq!(bi_reach.entities.len(), 2);
-    assert!(bi_reach.relations.is_empty());
-    assert!(!backend_start_reaches_sink(&bi_reach, "G.Base.calls"));
+    let err = projection_error(&env, binder_src, &facts_dangling);
+    assert!(err.contains("raw.calls: 3 missing"), "{err}");
 
-    // 4. Decision 7a sibling binding preservation: B_split is excluded from Sub1 by b1, BUT
-    //    legitimately bound to Sub2 (which is a subset of Base) by b2.
-    //    - Over Base.calls: A -> B_split -> C MUST FAIL in both declarative SQL and BackendInput!
-    //    - Over Sub1.sub1_calls: A -> B_split -> C MUST PASS in both declarative SQL and BackendInput!
+    // B_split remains a valid Base through its sibling Sub2 membership.
     let facts_split = vec![
         entity_line("A", "raw.Node", serde_json::json!({"name": "A", "role": "start"})),
         entity_line("B_split", "raw.Node", serde_json::json!({"name": "B_split", "role": "mid"})),
@@ -1311,44 +1484,48 @@ binder b {
         serde_json::json!({"kind":"relation","name":"raw.sub1_calls","from":"A","to":"B_split","source_file":"f","line":6}).to_string(),
         serde_json::json!({"kind":"relation","name":"raw.sub1_calls","from":"B_split","to":"C","source_file":"f","line":7}).to_string(),
     ];
-    let (store, proj) = project_with(&env, binder_src, &facts_split);
-    assert!(proj.dangling_endpoints.is_empty());
-    assert_eq!(
-        proj.projected_relations, 2,
-        "only the two Base.calls edges survive"
-    );
+    let err = projection_error(&env, binder_src, &facts_split);
+    assert!(err.contains("raw.sub1_calls: 2 excluded"), "{err}");
+    let (store, proj) = project_with(&env, binder_src, &facts_split[..5]);
+    assert_eq!(proj.projected_relations, 2);
 
     let v_base = eval_declarative_rule(store.connection(), &merged, r_base_reach, "s").unwrap();
-    let bi_base = build_least_privilege_input(
-        store.connection(),
-        RuleSubject::Formal(r_base_reach),
-        &env,
-        BTreeMap::new(),
-    )
-    .unwrap();
+    let subject = RuleSubject::opaque(&env, "g.inspect").unwrap();
+    let input = build_least_privilege_input(store.connection(), subject).unwrap();
     assert_eq!(v_base.status, VerdictStatus::Fail);
     assert_eq!(v_base.entities_evaluated, Some(1), "pair (A, C) evaluated");
     assert_eq!(
-        bi_base.entities.len(),
+        input.entities.len(),
         3,
         "A, B_split, and C are Base members"
     );
-    assert_eq!(bi_base.relations.len(), 2);
-    assert!(backend_start_reaches_sink(&bi_base, "G.Base.calls"));
+    assert!(
+        input
+            .entities
+            .iter()
+            .all(|e| e.types.iter().any(|ty| ty == "G.Base"))
+    );
+    assert_eq!(input.relations.len(), 2);
+    assert!(backend_start_reaches_sink(&input, "G.Base.calls"));
 
     let v_sub1 = eval_declarative_rule(store.connection(), &merged, r_sub1_reach, "s").unwrap();
-    let bi_sub1 = build_least_privilege_input(
-        store.connection(),
-        RuleSubject::Formal(r_sub1_reach),
-        &env,
-        BTreeMap::new(),
-    )
-    .unwrap();
     assert_eq!(v_sub1.status, VerdictStatus::Pass);
     assert_eq!(v_sub1.entities_evaluated, Some(1), "pair (A, C) evaluated");
-    assert_eq!(bi_sub1.entities.len(), 2, "only A and C are Sub1 members");
-    assert!(bi_sub1.relations.is_empty());
-    assert!(!backend_start_reaches_sink(&bi_sub1, "G.Sub1.sub1_calls"));
+    // The opaque input contains all of G, including both sibling subsets.
+    let sub1: Vec<_> = input
+        .entities
+        .iter()
+        .filter(|e| e.types.iter().any(|ty| ty == "G.Sub1"))
+        .map(|e| e.id.as_str())
+        .collect();
+    assert_eq!(sub1, ["A", "C"]);
+    assert!(
+        !input
+            .relations
+            .iter()
+            .any(|r| r.name == "G.Sub1.sub1_calls")
+    );
+    assert!(!backend_start_reaches_sink(&input, "G.Sub1.sub1_calls"));
 }
 
 #[test]
@@ -1394,14 +1571,7 @@ binder b {
 }
 "#;
 
-    // 1. Multi-target raw fact (`to: ["ok", "split"]`) with chained `raw.edge -> M1.Sub1.r1 -> M1.Base.r2`:
-    //    Only the valid edge `(a, ok)` satisfies `M1.Sub1.r1` and chains into `M1.Base.r2` / `M2.Peer.links`.
-    //    `(a, split)` does NOT satisfy `M1.Sub1.r1`, so it must NOT leak into `M1.Base.r2` or `M2.Peer.links`
-    //    even though `split` is a member of `M1.Base` via `b2`.
-    // 2. Declared-source fact `M1.Sub1.r1` from `a` to `excl`: `excl` is not in `M1.Sub1`, so
-    //    neither `M1.Sub1.r1` nor cross-metamodel `M2.Peer.links` may fire.
-    // 3. Unbound source entity `raw.Other` linked to excluded `excl`: dropped edge must NOT
-    //    spuriously promote `other_u` into `M1.Sub1`.
+    // An invalid entry in a multi-target fact invalidates the whole projection.
     let facts = vec![
         entity_line("a", "raw.Node", serde_json::json!({"name": "a"})),
         entity_line("ok", "raw.Node", serde_json::json!({"name": "ok"})),
@@ -1413,8 +1583,22 @@ binder b {
         serde_json::json!({"kind":"relation","name":"raw.edge","from":"other_u","to":"excl","source_file":"f","line":12}).to_string(),
     ];
 
-    let (store, proj) = project_with(&env, binder_src, &facts);
-    assert!(proj.dangling_endpoints.is_empty());
+    let err = projection_error(&env, binder_src, &facts);
+    for part in ["from 'other_u'", "to 'split'", "to 'excl'", "M2.Peer"] {
+        assert!(err.contains(part), "{err}");
+    }
+    let mut valid = facts[..5].to_vec();
+    valid.push(
+        serde_json::json!({"kind":"relation","name":"raw.edge","from":"a","to":"ok"}).to_string(),
+    );
+    // Even an otherwise valid edge needs independent membership for each
+    // transitive destination. Cycles and diamonds must not duplicate edges.
+    let err = projection_error(&env, binder_src, &valid);
+    assert!(err.contains("M2.Peer for M2.Peer.links"), "{err}");
+    let explicit = binder_src.replace("bind b1: raw.Node as M1.Sub1", "bind b1: raw.Node as M1.Sub1, M2.Peer")
+        .replace("bind relation raw.edge as M1.Sub1.r1",
+            "bind relation raw.edge as M1.Sub1.r1, M1.Base.r2\n  bind relation M1.Base.r2 as M1.Sub1.r1");
+    let (store, proj) = project_with(&env, &explicit, &valid);
 
     let edges_of = |rel: &str| -> Vec<(String, String)> {
         store
@@ -1442,8 +1626,7 @@ binder b {
     assert_eq!(edges_of("M2.Peer.links"), vec![("a".into(), "ok".into())]);
     assert_eq!(proj.projected_relations, 3);
 
-    // `other_u` was never promoted by the dropped edge `(other_u, excl)`, and `split` stays in
-    // `M1.Base` / `M1.Sub2` without leaking into `M1.Sub1` or `M2.Peer`.
+    // The relation does not change any membership.
     assert_eq!(members_of("M1.Sub1"), vec!["a", "ok"]);
     assert_eq!(members_of("M1.Base"), vec!["a", "ok", "split"]);
     assert_eq!(members_of("M2.Peer"), vec!["a", "ok"]);
@@ -1473,8 +1656,8 @@ fn unbound_raw_relations_are_counted_per_name_and_near_misses_get_a_suggestion()
             defined_in: Default::default(),
         });
     let input = concat!(
-        "{\"kind\":\"entity\",\"id\":\"w\",\"type\":\"toy.W\"}\n",
-        "{\"kind\":\"entity\",\"id\":\"c\",\"type\":\"toy.C\"}\n",
+        "{\"kind\":\"entity\",\"id\":\"w\",\"type\":\"M.W\"}\n",
+        "{\"kind\":\"entity\",\"id\":\"c\",\"type\":\"M.C\"}\n",
         "{\"kind\":\"relation\",\"name\":\"W.has_c\",\"from\":\"w\",\"to\":\"c\",\"source_file\":\"a.txt\",\"line\":3}\n",
         "{\"kind\":\"relation\",\"name\":\"W.has_c\",\"from\":\"w\",\"to\":\"c\",\"source_file\":\"a.txt\",\"line\":4}\n",
         "{\"kind\":\"relation\",\"name\":\"toy.W.has_c\",\"from\":\"w\",\"to\":\"c\",\"source_file\":\"a.txt\",\"line\":5}\n",
@@ -1519,7 +1702,7 @@ fn relations_that_resolve_to_a_declared_relation_or_a_binding_are_not_unbound() 
             defined_in: Default::default(),
         });
     let mut input = String::from(
-        "{\"kind\":\"entity\",\"id\":\"w\",\"type\":\"toy.W\"}\n{\"kind\":\"entity\",\"id\":\"c\",\"type\":\"toy.C\"}\n",
+        "{\"kind\":\"entity\",\"id\":\"w\",\"type\":\"M.W\"}\n{\"kind\":\"entity\",\"id\":\"c\",\"type\":\"M.C\"}\n",
     );
     for name in ["M.W.has_c", "W.has_c", "toy.W.runs"] {
         input.push_str(&format!(
@@ -1534,7 +1717,7 @@ fn relations_that_resolve_to_a_declared_relation_or_a_binding_are_not_unbound() 
 }
 
 #[test]
-fn data_quality_error_survives_strict_coverage_as_error_not_no_evidence() {
+fn data_quality_error_is_blocking_even_without_a_count() {
     let src = r#"
 metamodel Net {
   entity Worker { timeout_ms: Int }
@@ -1569,16 +1752,11 @@ rule net.worker_pos on Net {
         rule: merged.rules[0].name.clone(),
         summary: "s".into(),
         docs: "d1.md".into(),
+        docs_package: None,
         opaque: false,
     }];
-    let mut consolidated = aggregate_verdicts(&metas, &[dq_verdict]);
-    siv_runner::apply_strict_coverage(&mut consolidated);
-
-    assert_eq!(
-        consolidated[0].status,
-        VerdictStatus::Error,
-        "apply_strict_coverage must preserve DataQuality ERROR instead of turning it into NO_EVIDENCE"
-    );
+    let consolidated = aggregate_verdicts(&metas, &[dq_verdict]);
+    assert_eq!(consolidated[0].status, VerdictStatus::Error);
     let (_report, exit) = build_guarantee_report("demo".into(), consolidated, vec![], vec![]);
     assert_eq!(exit, ExitCode::Error);
 }
@@ -1952,6 +2130,7 @@ fn tier_verdict(rule: &str, backend: &str, tier: L2Tier, status: VerdictStatus) 
         error: None,
         blind_spots: vec![],
         entities_evaluated: Some(1),
+        coverage_kind: CoverageKind::Entities,
     }
 }
 
@@ -1960,7 +2139,53 @@ fn meta(rule: &str, opaque: bool) -> InvariantMeta {
         rule: rule.into(),
         summary: "s".into(),
         docs: "d.md".into(),
+        docs_package: None,
         opaque,
+    }
+}
+
+#[test]
+fn aggregator_keeps_the_unit_of_the_backend_that_supplied_the_count() {
+    let metas = [meta("r.mixed", false)];
+    let mut custom = tier_verdict(
+        "r.mixed",
+        "formal",
+        L2Tier::Differential,
+        VerdictStatus::Pass,
+    );
+    custom.entities_evaluated = Some(12);
+    let mut declarative = tier_verdict(
+        "r.mixed",
+        "decl",
+        L2Tier::DeclarativeExact,
+        VerdictStatus::Pass,
+    );
+
+    for (domain, count, expected) in [
+        (
+            CoverageKind::Tuples,
+            Some(2),
+            (Some(2), CoverageKind::Tuples),
+        ),
+        (
+            CoverageKind::Global,
+            None,
+            (Some(12), CoverageKind::Entities),
+        ),
+    ] {
+        declarative.entities_evaluated = count;
+        declarative.coverage_kind = domain;
+        let mut backends = [custom.clone(), declarative.clone()];
+        for _ in 0..2 {
+            let result = aggregate_verdicts(&metas, &backends);
+            let v = &result[0];
+            assert_eq!((v.entities_evaluated, v.coverage_kind), expected);
+            for (b, summary) in backends.iter().zip(&v.backends) {
+                assert_eq!(summary.coverage_kind, b.coverage_kind);
+                assert_eq!(summary.entities_evaluated, b.entities_evaluated);
+            }
+            backends.reverse();
+        }
     }
 }
 
@@ -2028,6 +2253,10 @@ fn aggregator_reports_minimum_tier_over_non_skipped_backends() {
 fn opaque_rule_without_backend_is_blocking_no_evidence_exit_2() {
     let metas = vec![meta("r.opaque", true), meta("r.plain", false)];
     let out = aggregate_verdicts(&metas, &[]);
+    for verdict in &out {
+        assert_eq!(verdict.entities_evaluated, None);
+        assert_eq!(verdict.coverage_kind, CoverageKind::Unknown);
+    }
 
     assert_eq!(out[0].status, VerdictStatus::NoEvidence);
     assert!(
@@ -2103,6 +2332,111 @@ fn attrs_of(pairs: &[(&str, serde_json::Value)]) -> BTreeMap<String, serde_json:
         .iter()
         .map(|(k, v)| (k.to_string(), v.clone()))
         .collect()
+}
+
+#[test]
+fn text_filters_and_sql_agree_on_utf8_empty_needles_and_absent_values() {
+    use serde_json::json;
+    let words = [
+        "",
+        "x",
+        "xy",
+        "xyx",
+        "ž🐋",
+        "🐋",
+        "x🐋z",
+        "a\0x",
+        "\0",
+        "\u{10ffff}",
+        "é",
+        "e\u{301}",
+        "A'B",
+        "a%b",
+        "a_b",
+        "a*b",
+        "yX",
+    ];
+    let mut store = FactStore::open_in_memory().unwrap();
+    let mut input = String::new();
+    for (i, word) in words.iter().enumerate() {
+        input += &format!(
+            "{}\n",
+            json!({"kind":"entity","id":format!("id{i:02}"),"type":"M.T","attrs":{"tag":word},"source_file":"sample","line":i+1})
+        );
+    }
+    for (id, attrs) in [("missing", json!({})), ("null", json!({"tag":null}))] {
+        input += &format!(
+            "{}\n",
+            json!({"kind":"entity","id":id,"type":"M.T","attrs":attrs,"source_file":"sample","line":1})
+        );
+    }
+    ingest_jsonl(&mut store, Cursor::new(input), "test", "f").unwrap();
+    let model = "metamodel M { entity T { tag?: String } }";
+    let mm = siv_lang::parse_file("m.siv", model).unwrap();
+    let env = siv_lang::typecheck_files(&[mm]).unwrap();
+    project_binder_to_sqlite(&mut store, &env, &empty_binder()).unwrap();
+
+    for op in ["starts_with", "ends_with", "contains"] {
+        for needle in words {
+            let sql = format!(
+                r#"{model}
+            rule check_tag on M {{ summary "s" docs "d" invariant {{
+                for t: T when has(t.tag) forbid {op}(t.tag, "{needle}")
+            }} }}"#
+            );
+            let file = siv_lang::parse_file("match.siv", &sql).unwrap();
+            let checked = siv_lang::typecheck_files(std::slice::from_ref(&file)).unwrap();
+            let merged = merge_l0_package(&checked, &[file]).unwrap();
+            let verdict =
+                eval_declarative_rule(store.connection(), &merged, &merged.rules[0], "s").unwrap();
+            let filter = parse_filter_expr(&format!(r#"{op}(tag, "{needle}")"#));
+            let mut expected = Vec::new();
+            for (i, word) in words.iter().enumerate() {
+                let matched = match op {
+                    "starts_with" => word.starts_with(needle),
+                    "ends_with" => word.ends_with(needle),
+                    _ => word.contains(needle),
+                };
+                if matched {
+                    expected.push(format!("id{i:02}"));
+                }
+                let attrs = attrs_of(&[("tag", json!(word))]);
+                assert_eq!(
+                    siv_runner::eval_attr_filter(&env, &filter, &attrs).unwrap(),
+                    matched,
+                    "{op}({word:?}, {needle:?})"
+                );
+            }
+            for absent in [attrs_of(&[]), attrs_of(&[("tag", json!(null))])] {
+                assert!(!siv_runner::eval_attr_filter(&env, &filter, &absent).unwrap());
+            }
+            let found: Vec<_> = verdict
+                .findings
+                .iter()
+                .map(|f| f.entity_id.clone())
+                .collect();
+            assert_eq!(found, expected, "{op} {needle:?}");
+            assert_eq!(verdict.status, VerdictStatus::Fail);
+        }
+    }
+    let attrs = attrs_of(&[("tag", json!("abc"))]);
+    for valid in [
+        r#"not starts_with(tag,"b")"#,
+        r#"contains(t.tag,"b") == true"#,
+    ] {
+        assert!(siv_runner::eval_attr_filter(&env, &parse_filter_expr(valid), &attrs).unwrap());
+    }
+    for bad in [
+        r#"starts_with(tag)"#,
+        r#"contains(tag, tag)"#,
+        r#"ends_with(4, "x")"#,
+        r#"contains(tag, 1)"#,
+    ] {
+        assert!(
+            siv_runner::eval_attr_filter(&env, &parse_filter_expr(bad), &attrs).is_err(),
+            "{bad}"
+        );
+    }
 }
 
 #[test]
@@ -2209,6 +2543,20 @@ fn project_with(
     binder_src: &str,
     facts: &[String],
 ) -> (FactStore, siv_runner::ProjectionResult) {
+    let (store, projection) = try_project_with(env, binder_src, facts);
+    (store, projection.unwrap())
+}
+
+fn projection_error(env: &siv_lang::TypeEnv, binder_src: &str, facts: &[String]) -> String {
+    let (_, projection) = try_project_with(env, binder_src, facts);
+    projection.unwrap_err().to_string()
+}
+
+fn try_project_with(
+    env: &siv_lang::TypeEnv,
+    binder_src: &str,
+    facts: &[String],
+) -> (FactStore, siv_runner::Result<siv_runner::ProjectionResult>) {
     let file = siv_lang::parse_file("b.siv", binder_src).unwrap();
     let Declaration::Binder(decl) = &file.declarations[0] else {
         unreachable!();
@@ -2222,7 +2570,7 @@ fn project_with(
     .unwrap();
     let mut store = FactStore::open_in_memory().unwrap();
     ingest_jsonl(&mut store, Cursor::new(facts.join("\n")), "ext", "f.json").unwrap();
-    let proj = project_binder_to_sqlite(&mut store, env, &binder).unwrap();
+    let proj = project_binder_to_sqlite(&mut store, env, &binder);
     (store, proj)
 }
 
@@ -2277,7 +2625,7 @@ fn enum_attribute_equality_holds_across_spellings_in_rules_and_filters() {
 rule m.eq on M {
   summary "s"
   docs "d"
-  invariant { for t: T assert t.e == t.e2 }
+  invariant { for t: T assert has(t.e) and has(t.e2) and t.e == t.e2 }
 }
 "#;
     let file = siv_lang::parse_file("r.siv", &format!("{FILTER_MM}\n{rule_src}")).unwrap();
@@ -2515,8 +2863,8 @@ rule check.block on M {
     }
     for source in ["raw.Graph.edge", "M.Node.start", "Node.start", "start"] {
         let mut store = FactStore::open_in_memory().unwrap();
-        let input = r#"{"kind":"entity","id":"a","type":"M.Node"}
-{"kind":"entity","id":"b","type":"M.Node"}
+        let input = r#"{"kind":"entity","id":"a","type":"M.Special"}
+{"kind":"entity","id":"b","type":"M.Special"}
 {"kind":"relation","name":"SOURCE","from":"a","to":"b"}"#
             .replace("SOURCE", source);
         ingest_jsonl(&mut store, Cursor::new(input), "graph", "file").unwrap();
@@ -2597,6 +2945,11 @@ fn write_demo_alias_project(tmp: &std::path::Path) -> PathBuf {
 
     // Minimal zero-dependency Python extractor reading payload v1 `targets[].files`.
     std::fs::write(
+        ext.join("schema.siv"),
+        "metamodel raw { entity Item { v: Int } }",
+    )
+    .unwrap();
+    std::fs::write(
         ext.join("siv.extractor.toml"),
         "[package]\nname = \"demo-ext\"\nversion = \"0.1.0\"\n\n[extractor]\ndependencies = []\ncache_scope = \"per_file\"\nfile_patterns = [\"**/*.txt\"]\ncommand = [\"python3\", \"extract.py\"]\n",
     )
@@ -2660,6 +3013,13 @@ fn duplicate_extractor_alias_fails_closed_without_mutating_or_pruning_fact_store
     assert_eq!(report.exit_code, ExitCode::Pass, "{report:#?}");
     assert_eq!(report.verdicts[0].entities_evaluated, Some(2));
 
+    // The independent manual producer supplies the model type directly.
+    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
+    std::fs::write(
+        proj.join("siv/ingest/manual-ext.siv"),
+        "metamodel M { entity Item { v: Int } }",
+    )
+    .unwrap();
     // Add a manual scope too and snapshot exact store state before the bad config.
     let db_path = FactStore::default_db_path(&proj);
     let snapshot = {
@@ -2667,7 +3027,7 @@ fn duplicate_extractor_alias_fails_closed_without_mutating_or_pruning_fact_store
         ingest_jsonl(
             &mut store,
             Cursor::new(
-                r#"{"kind":"entity","id":"item:manual","type":"raw.Item","attrs":{"v":5},"source_file":"manual.txt","line":1}"#,
+                r#"{"kind":"entity","id":"item:manual","type":"M.Item","attrs":{"v":5},"source_file":"manual.txt","line":1}"#,
             ),
             "manual-ext",
             "manual.txt",
@@ -2775,10 +3135,7 @@ fn run_project_fails_closed_on_missing_or_broken_intermediate_target_preserving_
     let proj = write_demo_alias_project(&tmp);
 
     // 1. Valid two-target run populates `.siv/cache/facts.db`.
-    let opts = siv_runner::RunOptions {
-        strict_coverage: true,
-        ..siv_runner::RunOptions::new(&proj)
-    };
+    let opts = siv_runner::RunOptions::new(&proj);
     let report = siv_runner::run_project(&opts).expect("valid targets must pass");
     assert_eq!(report.exit_code, ExitCode::Pass);
     assert_eq!(report.verdicts[0].entities_evaluated, Some(2));
@@ -2813,4 +3170,39 @@ fn run_project_fails_closed_on_missing_or_broken_intermediate_target_preserving_
     assert_eq!(after_remove.verdicts[0].entities_evaluated, Some(1));
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn exists_type_and_parameter_scale_match_expanded_rules_in_sql() {
+    let src = r#"
+metamodel M { entity Task { cost: Int } }
+rule m.compact(rate: Int = 2) on M {
+  summary "bounded tasks" docs "d"
+  invariant { assert exists(M.Task) and rate * count(t: Task) <= 3 }
+}
+rule m.expanded on M {
+  summary "bounded tasks" docs "d"
+  invariant { assert (exists t: Task where true) and 2 * count(t: Task) <= 3 }
+}
+"#;
+    let file = siv_lang::parse_file("linear.siv", src).unwrap();
+    let env = siv_lang::typecheck_files(std::slice::from_ref(&file)).unwrap();
+    let merged = merge_l0_package(&env, &[file]).unwrap();
+    assert_eq!(merged.rules.len(), 2);
+    for (count, expected) in [
+        (0, VerdictStatus::Fail),
+        (1, VerdictStatus::Pass),
+        (2, VerdictStatus::Fail),
+    ] {
+        let mut store = FactStore::open_in_memory().unwrap();
+        let facts: String = (0..count)
+            .map(|index| format!("{{\"kind\":\"entity\",\"id\":\"t{index}\",\"type\":\"M.Task\",\"attrs\":{{\"cost\":1}},\"source_file\":\"a\",\"line\":1}}\n"))
+            .collect();
+        ingest_jsonl(&mut store, Cursor::new(facts), "test", "facts.jsonl").unwrap();
+        project_binder_to_sqlite(&mut store, &env, &empty_binder()).unwrap();
+        for rule in &merged.rules {
+            let verdict = eval_declarative_rule(store.connection(), &merged, rule, "s").unwrap();
+            assert_eq!(verdict.status, expected, "{} with {count} tasks", rule.name);
+        }
+    }
 }

@@ -1,4 +1,5 @@
 rule data.rls_enabled(require_force: Bool = false) on Data {
+  allow baseline
   summary "Row-level security is enabled (and, on request, forced) on every tenant-scoped table"
   docs "./docs/rls_enabled.md"
 

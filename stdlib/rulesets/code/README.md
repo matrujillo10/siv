@@ -13,9 +13,10 @@ Starter architecture rules over source-code structure, read from SCIP indexes by
 | [`arch.ports_have_implementations`](docs/ports_have_implementations.md) | an interface of the ports layer that nothing implements | `ports` |
 
 A **layer** is a *namespace*: a module-name prefix ending at a segment boundary (`orderdesk.domain` for Python,
-`src/domain` for TypeScript, `example.com/shop/domain` for Go). Rules and binder filters have no string
-operation, so the extractor materialises every prefix as a `Namespace` with `Namespace.contains(Module)` and the
-rules quantify over it. A `use` appears once per rule in a ruleset, hence the four `forbidden_*` slots (an unused
+`src/domain` for TypeScript, `example.com/shop/domain` for Go). The extractor represents those prefixes
+as `Namespace` entities with `Namespace.contains(Module)` links. The rules use these links so that
+`orderdesk.domain` includes `orderdesk.domain.orders` and excludes `orderdesk.domainExtra`.
+A bare `starts_with` test would select both. A `use` appears once per rule in a ruleset, hence the four `forbidden_*` slots (an unused
 slot is `""`, which is explicitly guarded as inactive).
 
 `layer`, `forbidden_1` and `ports` are **required** parameters (no placeholder defaults, so a project cannot
@@ -63,10 +64,10 @@ blind spots, which the report lists under every rule: indexes must be fresh (sta
 **`calls` over-approximates** (a SCIP reference is not a call site). Only `arch.layer_calls` reads `calls`; its
 page says what that means for a finding. `arch.ports_have_implementations` depends on what the indexer records as
 an implementation (its page lists it per language). A layer name that matches nothing makes a rule evaluate zero
-tuples: `siv run` shows `PASS (0 entities evaluated)` and `--strict-coverage` turns it into `NO_EVIDENCE`.
+tuples: `siv run` shows `PASS (0 tuples evaluated)`. Check the count and test a known violation.
 
 ## Certification
 
-`siv test-l2 stdlib/rulesets/code` (on a copy outside the repository: it writes artifacts) certifies the package:
-`l2/positive` and `l2/negative` scenarios plus Z3-synthesised worlds cross-checked against the SQL oracle.
-`siv verify --strict` over a project that uses it passes L0/L1.
+`siv certify stdlib/rulesets/code` (on a copy outside the repository: it writes artifacts) certifies the package:
+`l2/scenarios/` scenarios plus Z3-synthesised worlds cross-checked against the SQL oracle.
+`siv check --strict` over a project that uses it passes L0/L1.

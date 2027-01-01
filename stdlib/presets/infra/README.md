@@ -20,16 +20,15 @@ binder myapp { import preset "siv-stdlib-infra-k8s" }
 | `k8s.Workload.has_container` | `Infra.Workload.has_container` |
 | `k8s.Service.selects` | `Infra.Service.selects` |
 
-**Relation sources are the qualified raw names.** The extractor emits relations as
-`<metamodel>.<Receiver>.<relation>`; a `bind relation Workload.has_container as ...` would not match
-any fact and would silently leave the relation empty (the readiness rule would pass vacuously, every
-selector would look dangling). `siv run --strict-coverage` turns a rule that evaluated nothing
-into a failure.
+The preset uses the canonical relation names emitted by the extractor.
+SIV also resolves an unambiguous short spelling such as `Workload.has_container`
+against producer schemas. Qualify the source with its producer alias if several
+producers declare it.
 
 The preset binds no `unclassified` policy: the extractor also emits Ingress, ConfigMap, Secret,
 RBAC and other types that no rule of this ruleset reads. Add `unclassified k8s.<Type> => fail` in
 your own binder to require a decision for them.
 
-To exclude a workload kind or a namespace from every rule, add an `override` in your binder, for
-example `override infra_k8s.workloads { exclude where kind == "Pod" because "..." }`. To waive one
-rule for one container, use an exception (see the ruleset README).
+Keep endpoints of `has_container` and `selects` in the graph. Excluding a referenced
+workload from its only binding aborts projection. Use a subset for a narrower rule
+domain or a rule exception for a specific container (see the ruleset README).

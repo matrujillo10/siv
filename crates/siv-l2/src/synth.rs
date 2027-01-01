@@ -1,19 +1,76 @@
+use crate::scenario::PreviousFacts;
 use siv_ir::ast::PrimType;
 use siv_ir::fact::FactRecord;
+use siv_ir::ir::{ResolvedBinder, ResolvedBinding, previous_type};
 use siv_lang::typecheck::Ty;
 use siv_solver::SynthesisModel;
 use siv_solver::merger::MergedModel;
 use siv_solver::smt::{SmtEncoder, attr_sym, cartesian_slots, has_sym, in_sym, rel_sym, sanitize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Decodes a Z3 `SynthesisModel` (from blocking-clause enumeration) back into concrete
-/// `FactRecord`s that can be ingested into SQLite and fed to any Back-end (ADR-007).
+/// Replay input for a synthesized world. Use the binder together with the records:
+/// one solver slot may inhabit multiple incomparable subsets of the same root.
+#[derive(Clone, Debug)]
+pub struct SynthesizedFacts {
+    pub records: Vec<FactRecord>,
+    pub previous: Option<PreviousFacts>,
+    pub binder: ResolvedBinder,
+}
+
+/// Decode a Z3 world for the SQL oracle and external backends (ADR-007).
 pub fn z3_model_to_facts(
     model: &MergedModel,
     scope: usize,
     synth: &SynthesisModel,
-) -> Vec<FactRecord> {
+) -> siv_solver::Result<SynthesizedFacts> {
     let enc = SmtEncoder::new(model, scope);
+    let (records, binder) = decode_snapshot(&enc, synth, false)?;
+    let previous = if model.has_temporal_rules() {
+        let (previous_records, prior_binder) = decode_snapshot(&enc, synth, true)?;
+        let mut pairs = BTreeMap::new();
+        let yes = |name: &str| synth.assignments.get(name).is_some_and(|s| s == "true");
+        for mm in model.env.metamodels.values() {
+            for ent in mm.entities.values() {
+                for slot in 0..scope {
+                    if yes(&in_sym(&ent.canonical, slot))
+                        && yes(&in_sym(&previous_type(&ent.canonical), slot))
+                    {
+                        let id = format!("slot_{slot}__{}", sanitize(&ent.canonical));
+                        pairs.insert(id.clone(), (id, yes(&format!("modified_{slot}"))));
+                    }
+                }
+            }
+        }
+        Some(PreviousFacts {
+            records: previous_records,
+            binder: prior_binder,
+            pairs,
+        })
+    } else {
+        None
+    };
+    Ok(SynthesizedFacts {
+        records,
+        binder,
+        previous,
+    })
+}
+
+fn decode_snapshot(
+    enc: &SmtEncoder<'_>,
+    synth: &SynthesisModel,
+    old: bool,
+) -> siv_solver::Result<(Vec<FactRecord>, ResolvedBinder)> {
+    let model = enc.model;
+    let scope = enc.scope;
+    let version = |ty: &str| {
+        if old {
+            previous_type(ty)
+        } else {
+            ty.to_owned()
+        }
+    };
+    let mut memberships = BTreeMap::new();
     let mut records = Vec::new();
     let mut emitted_slots: BTreeMap<(usize, String), BTreeSet<String>> = BTreeMap::new();
 
@@ -21,7 +78,7 @@ pub fn z3_model_to_facts(
     for mm in model.env.metamodels.values() {
         for ent in mm.entities.values() {
             for slot in 0..scope {
-                let sym = in_sym(&ent.canonical, slot);
+                let sym = in_sym(&version(&ent.canonical), slot);
                 if synth.assignments.get(&sym).map(String::as_str) == Some("true") {
                     emitted_slots
                         .entry((slot, ent.canonical.clone()))
@@ -38,7 +95,7 @@ pub fn z3_model_to_facts(
                 .cloned()
                 .unwrap_or_else(|| sub.canonical.clone());
             for slot in 0..scope {
-                let sym = in_sym(&sub.canonical, slot);
+                let sym = in_sym(&version(&sub.canonical), slot);
                 if synth.assignments.get(&sym).map(String::as_str) == Some("true") {
                     emitted_slots
                         .entry((slot, root.clone()))
@@ -51,20 +108,34 @@ pub fn z3_model_to_facts(
 
     // 2. Emit Entity FactRecords with decoded Int/Bool/String/Enum attributes
     for ((slot, root_canon), types) in &emitted_slots {
-        // Pick the most specific active subset (maximal under `is_subtype`, deepest chain)
-        // rather than the first non-root entry in alphabetical order.
-        let chosen_type = most_specific_type(&model.env, root_canon, types);
+        // Projection adds ancestors. Preserve *every* maximal type, even when
+        // another branch is deeper. A relation can require either branch.
+        let targets: Vec<_> = types
+            .iter()
+            .filter(|ty| {
+                !types
+                    .iter()
+                    .any(|other| other != *ty && model.env.is_subtype(other, ty))
+            })
+            .cloned()
+            .collect();
+        // '+' cannot occur in a canonical type. This deterministic, world-local
+        // source name keeps distinct membership sets distinct in world_key.
+        let chosen_type = targets.join("+");
+        if targets.len() > 1 {
+            memberships.entry(chosen_type.clone()).or_insert(targets);
+        }
 
         let mut attrs = BTreeMap::new();
         if let Some(fields) = model.env.entity_fields.get(root_canon) {
             for (fname, finfo) in fields {
                 if finfo.optional {
-                    let hsym = has_sym(root_canon, fname, *slot);
+                    let hsym = has_sym(&version(root_canon), fname, *slot);
                     if synth.assignments.get(&hsym).map(String::as_str) != Some("true") {
                         continue;
                     }
                 }
-                let asym = attr_sym(root_canon, fname, *slot);
+                let asym = attr_sym(&version(root_canon), fname, *slot);
                 let raw = synth.assignments.get(&asym).map(String::as_str);
                 let val = match &finfo.ty {
                     Ty::Prim(PrimType::Int) => {
@@ -76,13 +147,17 @@ pub fn z3_model_to_facts(
                         serde_json::Value::Bool(b)
                     }
                     Ty::Prim(PrimType::String) => {
-                        // Literal codes decode to the literal; every other code decodes to a string
-                        // unique to that code, so distinct solver values stay distinct strings.
-                        let s = match raw.and_then(|s| s.parse::<i64>().ok()) {
-                            Some(code) => enc.strings.decode(code),
-                            None => format!("str_{slot}_{fname}"),
-                        };
-                        serde_json::Value::String(s)
+                        let code = raw.and_then(|s| s.parse::<i64>().ok()).ok_or_else(|| {
+                            siv_solver::SolverError::Encoding(format!(
+                                "invalid or missing string ID for {asym}"
+                            ))
+                        })?;
+                        serde_json::Value::String(enc.decode_string(
+                            root_canon,
+                            fname,
+                            code,
+                            &synth.assignments,
+                        )?)
                     }
                     Ty::Enum(enum_canon) => {
                         let idx = raw.and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
@@ -110,84 +185,67 @@ pub fn z3_model_to_facts(
         });
     }
 
-    // 3. Emit Relation FactRecords for active binary relations
-    for mm in model.env.metamodels.values() {
-        for rel in &mm.relations {
-            let arity = 1 + rel.params.len();
-            if arity != 2 {
-                continue;
-            }
-            let recv_root = model
-                .env
-                .root_entity
-                .get(&rel.receiver)
-                .cloned()
-                .unwrap_or_else(|| rel.receiver.clone());
-            let param_root = model
-                .env
-                .root_entity
-                .get(&rel.params[0])
-                .cloned()
-                .unwrap_or_else(|| rel.params[0].clone());
-            for tuple in cartesian_slots(scope, 2) {
-                let rsym = rel_sym(&rel.canonical, &tuple);
-                if synth.assignments.get(&rsym).map(String::as_str) == Some("true") {
-                    let from_in = in_sym(&rel.receiver, tuple[0]);
-                    let to_in = in_sym(&rel.params[0], tuple[1]);
-                    if synth.assignments.get(&from_in).map(String::as_str) == Some("true")
-                        && synth.assignments.get(&to_in).map(String::as_str) == Some("true")
-                    {
-                        records.push(FactRecord::Relation {
-                            name: rel.canonical.clone(),
-                            from: format!("slot_{}__{}", tuple[0], sanitize(&recv_root)),
-                            to: vec![format!("slot_{}__{}", tuple[1], sanitize(&param_root))],
-                            source_file: "<z3-synth>".to_string(),
-                            line: 0,
-                        });
+    // The supported temporal expressions query previous scalar data only.
+    // Current relations have no implied historical counterparts.
+    if !old {
+        // 3. Emit Relation FactRecords for active binary relations
+        for mm in model.env.metamodels.values() {
+            for rel in &mm.relations {
+                let arity = 1 + rel.params.len();
+                if arity != 2 {
+                    continue;
+                }
+                let recv_root = model
+                    .env
+                    .root_entity
+                    .get(&rel.receiver)
+                    .cloned()
+                    .unwrap_or_else(|| rel.receiver.clone());
+                let param_root = model
+                    .env
+                    .root_entity
+                    .get(&rel.params[0])
+                    .cloned()
+                    .unwrap_or_else(|| rel.params[0].clone());
+                for tuple in cartesian_slots(scope, 2) {
+                    let rsym = rel_sym(&rel.canonical, &tuple);
+                    if synth.assignments.get(&rsym).map(String::as_str) == Some("true") {
+                        let from_in = in_sym(&rel.receiver, tuple[0]);
+                        let to_in = in_sym(&rel.params[0], tuple[1]);
+                        if synth.assignments.get(&from_in).map(String::as_str) == Some("true")
+                            && synth.assignments.get(&to_in).map(String::as_str) == Some("true")
+                        {
+                            records.push(FactRecord::Relation {
+                                name: rel.canonical.clone(),
+                                from: format!("slot_{}__{}", tuple[0], sanitize(&recv_root)),
+                                to: vec![format!("slot_{}__{}", tuple[1], sanitize(&param_root))],
+                                source_file: "<z3-synth>".to_string(),
+                                line: 0,
+                            });
+                        }
                     }
                 }
             }
         }
     }
-
-    records
-}
-
-fn subset_depth(env: &siv_lang::TypeEnv, ty: &str) -> usize {
-    let mut depth = 0;
-    let mut cur = ty;
-    let mut visited = BTreeSet::new();
-    visited.insert(cur);
-    while let Some(parent) = env.subset_parent.get(cur) {
-        if !visited.insert(parent.as_str()) {
-            break;
-        }
-        depth += 1;
-        cur = parent;
-    }
-    depth
-}
-
-fn most_specific_type(
-    env: &siv_lang::TypeEnv,
-    root_canon: &str,
-    types: &BTreeSet<String>,
-) -> String {
-    let maximal: Vec<&String> = types
-        .iter()
-        .filter(|t| {
-            !types
-                .iter()
-                .any(|other| other.as_str() != t.as_str() && env.is_subtype(other, t))
+    let bindings = memberships
+        .into_iter()
+        .map(|(source_type, targets)| ResolvedBinding {
+            qualified_name: None,
+            source_type,
+            targets,
+            filter: None,
+            exclusions: Vec::new(),
+            defined_in: siv_ir::Span::default(),
         })
         .collect();
-    let candidates: Box<dyn Iterator<Item = &String>> = if maximal.is_empty() {
-        Box::new(types.iter())
-    } else {
-        Box::new(maximal.into_iter())
-    };
-    candidates
-        .min_by_key(|t| (std::cmp::Reverse(subset_depth(env, t)), t.as_str()))
-        .cloned()
-        .unwrap_or_else(|| root_canon.to_string())
+    Ok((
+        records,
+        ResolvedBinder {
+            name: "l2_synth".into(),
+            bindings,
+            relation_bindings: Vec::new(),
+            unclassified_policies: Vec::new(),
+        },
+    ))
 }

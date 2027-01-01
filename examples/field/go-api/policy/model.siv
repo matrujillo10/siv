@@ -1,0 +1,1 @@
+metamodel PublicAPI { entity Method { arity: Int signature: String } }

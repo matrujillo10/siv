@@ -197,12 +197,14 @@ async function check() {
     assert.deepEqual(await search(query), [glossary, "../docs/cli-reference.html#verdicts-and-coverage"], query);
   }
   assert.deepEqual(await search("put_object"), ["../docs/overview.html#fixture", "../docs/overview.html#shop"]);
+  assert.ok((await search("quantifier witnesses")).includes("../docs/cli-reference.html#explaining-quantifier-witnesses"));
   assert.deepEqual(await search("FAIL"), [
     glossary,
     "../docs/extract-python-reference.html#failure-behaviour",
     "../docs/extract-sql-reference.html#fails-closed-exit-1-error-fileline-message-on-stderr-nothing-on-stdout",
     "../docs/extract-k8s-reference.html#fail-closed",
     "../docs/extract-scip-reference.html#fail-closed",
+    "../docs/cli-reference.html#extraction-failures",
     "../docs/cli-reference.html#verdicts-and-coverage",
   ]);
   for (const query of ["no", "evidence", "fail closed"]) {
@@ -268,6 +270,7 @@ async function check() {
   for (const [term, level] of [["intrinsic", "l0"], ["binder", "l1"], ["fixture", "l2"]]) {
     assert.ok((await search("python " + term)).includes("../docs/architecture.html#" + level), term);
   }
+  assert.ok((await search("using source builds")).includes("../docs/roadmap.html#using-source-builds"));
   const solver = await search("smt");
   assert.ok(solver.length && !solver.includes(page));
   assert.ok((await search("simulation")).includes("../docs/overview.html#simulation"));

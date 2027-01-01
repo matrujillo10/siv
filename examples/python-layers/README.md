@@ -2,10 +2,14 @@
 
 Each feature has an HTTP controller, a service and a db package. The example uses PostgreSQL-style queries. SIV parses the source with Python's standard library without importing the application or connecting to Postgres.
 
-From the SIV repository root, use an installed SIV 0.1.1 and Python 3.10 or later. Review the local extractor before running it. This example is in the source tree and is separate from the prebuilt 0.1.1 downloads.
+Use Python 3.10 or later and review the local extractor before running it. If you installed the packaged SIV 0.1.1 CLI, use the [compatible example](https://github.com/matrujillo10/siv/tree/00b169201fac10c0a8cfafe3546e4729f9a58c81/examples/python-layers).
+
+For this checkout, install Z3 on your `PATH` and build from the SIV repository root. Put the matching CLI first on `PATH` so the Python test driver uses it too.
 
 ```bash
-siv --project examples/python-layers run --strict-coverage
+cargo build --locked -p siv-cli
+export PATH="$PWD/target/debug:$PATH"
+siv --project examples/python-layers run
 ```
 
 The initial result is exit 1. The service in app/users/service.py calls conn.execute directly on line 5. The import rule passes. The queries rule reports that line. In a working copy, replace app/users/service.py with fixed/service.py. The service now imports find_user from its own db package. Repeating the check returns exit 0.
@@ -15,6 +19,14 @@ Run both versions and additional boundary cases in a temporary copy without edit
 ```bash
 python3 examples/python-layers/test_example.py
 ```
+
+## Check the binding from source
+
+With a current source build, run `siv --project examples/python-layers test --integration`.
+The [compliant case](siv/integration/database-query.toml) keeps the query in the database layer.
+The [violating case](siv/integration/inline-query.toml) also issues one in a service. It checks
+the identity of the offending call. Changing the binding to select only database-layer calls
+makes this test fail even though the rule and extractor each work independently.
 
 ## Scope
 

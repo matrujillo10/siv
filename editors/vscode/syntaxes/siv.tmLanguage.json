@@ -54,11 +54,11 @@
       "patterns": [
         {
           "name": "storage.type.siv",
-          "match": "\\b(metamodel|enum|entity|subset|relation|predicate|rule|opaque|ruleset|binder|exceptions|scenario)\\b"
+          "match": "\\b(metamodel|enum|entity|subset|relation|predicate|temporal|rule|prohibition|opaque|ruleset|binder|exceptions|scenario|governance)\\b"
         },
         {
           "name": "keyword.other.metadata.siv",
-          "match": "\\b(summary|docs|reason|because|invariant)\\b"
+          "match": "\\b(summary|docs|reason|because|invariant|baseline)\\b"
         }
       ]
     },
@@ -66,7 +66,7 @@
       "patterns": [
         {
           "name": "keyword.control.siv",
-          "match": "\\b(for|when|where|assert|forbid|exists|forall|on|of|as|use|import|preset|override|exclude|bind|unclassified|except|expect|pass|fail|warn|allow)\\b"
+          "match": "\\b(for|when|where|assert|forbid|exists|forall|on|of|as|use|import|preset|override|exclude|bind|unclassified|except|previous|current|pair|with|modified|expect|pass|fail|warn|allow)\\b"
         },
         {
           "name": "keyword.operator.logical.siv",
@@ -78,7 +78,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.siv",
-          "match": "\\b(acyclic|reaches|count|sum|min|max)\\b(?=\\s*\\()"
+          "match": "\\b(acyclic|reaches|has|starts_with|ends_with|contains|added|deleted|count|sum|min|max)\\b(?=\\s*\\()"
         }
       ]
     },

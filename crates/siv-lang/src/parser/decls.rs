@@ -191,8 +191,49 @@ impl Parser {
 
     // --- Rules ---
 
+    fn parse_allow_baseline(&mut self, enabled: &mut bool) -> Result<()> {
+        let span = self.expect_kw("allow")?;
+        self.expect_kw("baseline")?;
+        if *enabled {
+            return Err(LangError::Parse {
+                span,
+                message: "duplicate 'allow baseline' in rule".to_string(),
+            });
+        }
+        *enabled = true;
+        Ok(())
+    }
+
+    fn parse_baseline_limit(&mut self) -> Result<BaselineLimit> {
+        let current = self.parse_qual_ident()?;
+        let [variable, field] = current.parts.as_slice() else {
+            return Err(LangError::Parse {
+                span: current.span,
+                message: "expected a top-level subject and field, for example `f.complexity`"
+                    .into(),
+            });
+        };
+        self.expect(&TokenKind::Le, "`<=` in a baseline condition")?;
+        let frozen = self.parse_qual_ident()?;
+        if frozen.parts != ["baseline", variable, field] {
+            return Err(LangError::Parse {
+                span: frozen.span,
+                message: format!(
+                    "expected `baseline.{variable}.{field}` to compare the same field"
+                ),
+            });
+        }
+        Ok(BaselineLimit {
+            variable: variable.clone(),
+            field: field.clone(),
+        })
+    }
+
     pub(super) fn parse_rule(&mut self) -> Result<RuleDecl> {
-        let start = self.expect_kw("rule")?;
+        let start = self.peek().span.clone();
+        let temporal = self.eat_kw("temporal");
+        let prohibition = self.eat_kw("prohibition");
+        self.expect_kw("rule")?;
         let name = self.parse_qual_ident()?;
         let params = if self.eat(&TokenKind::LParen) {
             let mut ps = Vec::new();
@@ -231,10 +272,17 @@ impl Parser {
         self.expect(&TokenKind::LBrace, "'{'")?;
 
         let mut summary = None;
+        let mut allow_baseline = false;
+        let mut baseline_limit = None;
         let mut docs = None;
         let mut invariant = None;
         while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
-            if self.at_kw("summary") {
+            if self.at_kw("allow") {
+                self.parse_allow_baseline(&mut allow_baseline)?;
+                if self.eat_kw("when") {
+                    baseline_limit = Some(self.parse_baseline_limit()?);
+                }
+            } else if self.at_kw("summary") {
                 let kw_span = self.advance().span;
                 if summary.is_some() {
                     return Err(LangError::Parse {
@@ -258,10 +306,11 @@ impl Parser {
                 if invariant.is_some() {
                     return Err(self.error_here("duplicate 'invariant' block in rule".to_string()));
                 }
-                invariant = Some(self.parse_invariant_block()?);
+                invariant = Some(self.parse_invariant_block(prohibition)?);
             } else {
                 return Err(self.error_here(
-                    "expected 'summary', 'docs', or 'invariant' inside rule body".to_string(),
+                    "expected 'allow baseline', 'summary', 'docs', or 'invariant' inside rule body"
+                        .to_string(),
                 ));
             }
         }
@@ -269,7 +318,10 @@ impl Parser {
         let span = start.merge(&end);
 
         Ok(RuleDecl {
+            temporal,
             name,
+            allow_baseline,
+            baseline_limit,
             params,
             metamodels,
             summary: summary.ok_or_else(|| LangError::Parse {
@@ -300,10 +352,13 @@ impl Parser {
         self.expect(&TokenKind::LBrace, "'{'")?;
 
         let mut summary = None;
+        let mut allow_baseline = false;
         let mut reason = None;
         let mut docs = None;
         while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
-            if self.at_kw("summary") {
+            if self.at_kw("allow") {
+                self.parse_allow_baseline(&mut allow_baseline)?;
+            } else if self.at_kw("summary") {
                 let kw_span = self.advance().span;
                 if summary.is_some() {
                     return Err(LangError::Parse {
@@ -335,7 +390,7 @@ impl Parser {
                 docs = Some(d);
             } else {
                 return Err(self.error_here(
-                    "expected 'summary', 'reason', or 'docs' inside opaque rule body".to_string(),
+                    "expected 'allow baseline', 'summary', 'reason', or 'docs' inside opaque rule body".to_string(),
                 ));
             }
         }
@@ -344,6 +399,7 @@ impl Parser {
 
         Ok(OpaqueRuleDecl {
             name,
+            allow_baseline,
             metamodels,
             summary: summary.ok_or_else(|| LangError::Parse {
                 span: span.clone(),
@@ -361,7 +417,7 @@ impl Parser {
         })
     }
 
-    fn parse_invariant_block(&mut self) -> Result<InvariantBlock> {
+    fn parse_invariant_block(&mut self, prohibition: bool) -> Result<InvariantBlock> {
         let start = self.expect_kw("invariant")?;
         self.expect(&TokenKind::LBrace, "'{'")?;
 
@@ -381,7 +437,15 @@ impl Parser {
             None
         };
 
-        let kind = if self.eat_kw("assert") {
+        let kind = if prohibition {
+            if vars.is_empty() {
+                return Err(self.error_here("a prohibition rule requires a 'for' domain".into()));
+            }
+            if !matches!(self.peek().kind, TokenKind::RBrace) {
+                return Err(self.error_here("a prohibition rule ends after its 'for' domain and optional 'when' guard, without 'assert' or 'forbid'".into()));
+            }
+            InvariantKind::Prohibition
+        } else if self.eat_kw("assert") {
             InvariantKind::Assert
         } else if self.eat_kw("forbid") {
             InvariantKind::Forbid
@@ -389,7 +453,22 @@ impl Parser {
             return Err(self.error_here("expected 'assert' or 'forbid'".to_string()));
         };
 
-        let body = self.parse_expr()?;
+        let body = if prohibition {
+            Expr {
+                kind: ExprKind::Literal(Literal::Bool(true)),
+                span: start.clone(),
+            }
+        } else {
+            self.parse_expr()?
+        };
+        if kind == InvariantKind::Forbid
+            && matches!(body.kind, ExprKind::Literal(Literal::Bool(true)))
+        {
+            return Err(LangError::Parse {
+                span: body.span,
+                message: "replace 'rule' with 'prohibition rule' and remove 'forbid true'".into(),
+            });
+        }
         let end = self.expect(&TokenKind::RBrace, "'}'")?;
         Ok(InvariantBlock {
             vars,

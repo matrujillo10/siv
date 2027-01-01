@@ -1,0 +1,213 @@
+# Multi-agent pull request review. See .github/review/README.md.
+# The reviewers and their prompts come from the default branch, so a pull request cannot rewrite them.
+# A PR is reviewed once when it opens. The `claude-review` label also reviews it now and on every push.
+# Only `publish` can write to the pull request, and it runs no model.
+name: Claude review
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize, labeled]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Number of the pull request to review again
+        required: true
+        type: number
+
+permissions: {}
+
+concurrency:
+  # An event that starts no review gets its own group, so it cannot cancel a review in progress.
+  # The condition must match `if` of `prepare`. A test compares them.
+  group: >-
+    claude-review-${{
+      (github.event_name == 'workflow_dispatch' ||
+       (!github.event.pull_request.draft &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.user.type != 'Bot' &&
+        (github.event.action != 'labeled' || github.event.label.name == 'claude-review') &&
+        (github.event.action != 'synchronize' ||
+         contains(github.event.pull_request.labels.*.name, 'claude-review'))))
+      && (github.event.pull_request.number || inputs.pr) || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    # Forks and bots get no secrets, so they are skipped.
+    if: >-
+      github.repository == 'matrujillo10/siv' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (!github.event.pull_request.draft &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.user.type != 'Bot' &&
+        (github.event.action != 'labeled' || github.event.label.name == 'claude-review') &&
+        (github.event.action != 'synchronize' ||
+         contains(github.event.pull_request.labels.*.name, 'claude-review'))))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      installed: ${{ steps.installed.outputs.installed }}
+      head_sha: ${{ steps.pr.outputs.head_sha }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number || inputs.pr }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Check that the default branch has the reviewers
+        id: installed
+        run: |
+          if [ -f .github/review/review.py ]; then
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::The default branch has no reviewers yet. Nothing to run."
+          fi
+      - name: Resolve the pull request
+        id: pr
+        if: steps.installed.outputs.installed
+        run: python3 -IB .github/review/review.py resolve --repo "$GITHUB_REPOSITORY" --pr "$PR"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.installed.outputs.installed
+        with:
+          ref: ${{ steps.pr.outputs.head_sha }}
+          path: pr
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Collect the description, linked issues and diff
+        if: steps.installed.outputs.installed
+        env:
+          BASE: ${{ steps.pr.outputs.base_sha }}
+          HEAD: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          python3 -IB .github/review/review.py context --repo "$GITHUB_REPOSITORY" --pr "$PR" \
+            --base "$BASE" --head "$HEAD" --tree pr
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.installed.outputs.installed
+        with:
+          name: review-context
+          path: review-context
+          include-hidden-files: true
+          overwrite: true
+
+  risk:
+    needs: prepare
+    if: needs.prepare.outputs.installed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: &read
+      contents: read
+      pull-requests: read
+    outputs:
+      lenses: ${{ steps.plan.outputs.lenses }}
+      architecture: ${{ steps.plan.outputs.architecture }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: ./.github/actions/review-agent
+        continue-on-error: true # without a classification, the plan assumes high risk
+        with:
+          name: risk
+          head_sha: ${{ needs.prepare.outputs.head_sha }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      - name: Choose the reviewers
+        id: plan
+        run: mkdir -p results && python3 -IB .github/review/review.py plan
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: review-result-plan
+          path: results/plan.json
+          overwrite: true
+
+  bugs:
+    name: bugs (${{ matrix.lens }})
+    needs: [prepare, risk]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions: *read
+    strategy:
+      fail-fast: false
+      matrix:
+        lens: ${{ fromJSON(needs.risk.outputs.lenses) }}
+    steps:
+      - *checkout
+      - uses: ./.github/actions/review-agent
+        with:
+          name: ${{ matrix.lens }}
+          head_sha: ${{ needs.prepare.outputs.head_sha }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  architecture:
+    needs: [prepare, risk]
+    if: needs.risk.outputs.architecture == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions: *read
+    steps:
+      - *checkout
+      - uses: ./.github/actions/review-agent
+        with:
+          name: architecture
+          head_sha: ${{ needs.prepare.outputs.head_sha }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  product:
+    needs: prepare
+    if: needs.prepare.outputs.installed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions: *read
+    steps:
+      - *checkout
+      - uses: ./.github/actions/review-agent
+        with:
+          name: product
+          head_sha: ${{ needs.prepare.outputs.head_sha }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  verify:
+    needs: [prepare, risk, bugs, architecture]
+    # Verify what there is, even if a reviewer failed. `publish` reports the gap.
+    if: ${{ !cancelled() && needs.risk.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions: *read
+    steps:
+      - *checkout
+      - uses: ./.github/actions/review-agent
+        with:
+          name: verify
+          head_sha: ${{ needs.prepare.outputs.head_sha }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  publish:
+    needs: [prepare, risk, product, verify]
+    if: ${{ !cancelled() && needs.risk.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: review-context
+          path: review-context
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: review-result-*
+          path: results
+          merge-multiple: true
+      - name: Post the review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB .github/review/review.py publish --repo "$GITHUB_REPOSITORY"

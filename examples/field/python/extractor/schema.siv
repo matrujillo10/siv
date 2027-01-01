@@ -1,0 +1,8 @@
+metamodel py {
+  entity Class {
+    name: String
+    async_call: Bool
+    positional: String
+    required_keywords: Int
+  }
+}

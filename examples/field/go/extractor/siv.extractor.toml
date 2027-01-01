@@ -1,0 +1,14 @@
+[package]
+name = "go-imports"
+version = "0.1.0"
+
+[extractor]
+dependencies = []
+schema = "schema.siv"
+command = ["siv-go-imports"]
+cache_scope = "per_file"
+file_patterns = ["**/*.go"]
+blind_spots = [
+    "Counts direct imports in the selected source, including blank imports and all build tags. No type checking or transitive resolution.",
+    "The owner is the declared Go package name. Two packages named alike are indistinguishable by owner.",
+]

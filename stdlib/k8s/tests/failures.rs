@@ -444,5 +444,5 @@ fn non_directory_cache_scope_is_rejected() {
         "targets": [p.target("m.yaml", &["m.yaml"])],
     })
     .to_string();
-    run_payload(&payload).fails_with(&["cache_scope = \"directory\""]);
+    run_payload(&payload).fails_with(&["cache_scope = \"per_target\""]);
 }

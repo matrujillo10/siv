@@ -54,8 +54,8 @@ pub struct RulesetManifest {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RulesetL2Config {
-    /// Map of `<rule_name> -> { <param_name>: <literal> }` used by `siv verify` (L0) and
-    /// `siv test-l2` when certifying a standalone ruleset package whose rules omit defaults.
+    /// Map of `<rule_name> -> { <param_name>: <literal> }` used by `siv check` (L0) and
+    /// `siv certify` when certifying a standalone ruleset package whose rules omit defaults.
     #[serde(default)]
     pub params: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
 }
@@ -86,7 +86,7 @@ fn default_metamodel_path() -> String {
 #[serde(rename_all = "snake_case")]
 pub enum CacheScope {
     PerFile,
-    Directory,
+    PerTarget,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,11 +99,17 @@ pub struct ExtractorManifest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExtractorConfig {
+    /// Compare two file sets in one invocation and return explicitly paired facts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub temporal: bool,
     /// Helper files, directories and lockfiles relative to the extractor package.
     pub dependencies: Vec<String>,
-    /// Optional `.siv` metamodel file declaring emitted Fact IR entities, attributes, and relations (ADR-012).
+    /// Path override for the required schema.siv producer contract (ADR-012).
     #[serde(default)]
     pub schema: Option<String>,
+    /// Canonical entity types used for relation endpoints supplied by other producers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_types: Vec<String>,
     pub cache_scope: CacheScope,
     /// Optional glob patterns (e.g. `["**/*.sql"]`) scoping discovery and cache hashing (ADR-012).
     #[serde(default)]
@@ -173,12 +179,37 @@ pub struct DepSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeManifest {
+    /// Project default PR comparison revision. Read from the candidate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temporal: Option<TemporalConfig>,
+    /// Select a producer for unqualified raw selectors in imported binders and presets.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub binding_sources: BTreeMap<String, String>,
+    /// Manual producer IDs need not be portable filenames.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ingest: BTreeMap<String, IngestConfig>,
     #[serde(default)]
     pub solver: SolverRuntimeConfig,
     #[serde(default)]
     pub extractors: BTreeMap<String, ExtractorRuntimeConfig>,
     #[serde(default)]
     pub backends: BTreeMap<String, BackendRuntimeConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemporalConfig {
+    pub against: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IngestConfig {
+    /// Declared relation endpoints supplied by other producers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_types: Vec<String>,
+    /// Relative to the project root.
+    pub schema: String,
 }
 
 /// Runtime trust configuration for a Back-end (`[backends."<ruleset>/<backend_id>"]` in `siv/runtime.toml`).
@@ -200,6 +231,16 @@ pub struct SolverRuntimeConfig {
     pub default_scope: usize,
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
+}
+
+impl SolverRuntimeConfig {
+    /// Explicit relative paths select files in the verifier checkout. Bare
+    /// names use PATH and absolute paths belong to the provisioned toolchain.
+    pub fn project_relative_binary(&self) -> Option<&std::path::Path> {
+        let path = std::path::Path::new(&self.binary);
+        (path.is_relative() && path.parent().is_some_and(|p| !p.as_os_str().is_empty()))
+            .then_some(path)
+    }
 }
 
 impl Default for SolverRuntimeConfig {
@@ -226,13 +267,57 @@ fn default_extractor_timeout_ms() -> u64 {
     60_000
 }
 
+/// An ordinary path requires at least one match. An explicit optional
+/// target still has to be accessible and inside the project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum ExtractorTarget {
+    Path(String),
+    Config {
+        path: String,
+        #[serde(default)]
+        optional: bool,
+    },
+}
+
+impl ExtractorTarget {
+    pub fn path(&self) -> &str {
+        match self {
+            Self::Path(path) | Self::Config { path, .. } => path,
+        }
+    }
+
+    pub fn optional(path: impl Into<String>) -> Self {
+        Self::Config {
+            path: path.into(),
+            optional: true,
+        }
+    }
+
+    pub fn is_optional(&self) -> bool {
+        matches!(self, Self::Config { optional: true, .. })
+    }
+}
+
+impl From<&str> for ExtractorTarget {
+    fn from(path: &str) -> Self {
+        Self::Path(path.into())
+    }
+}
+
+impl From<String> for ExtractorTarget {
+    fn from(path: String) -> Self {
+        Self::Path(path)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExtractorRuntimeConfig {
     #[serde(default)]
-    pub targets: Vec<String>,
-    /// Required (`true`) for **external** extractors (git dependencies, `path` dependencies
-    /// outside the project root, and extractors bundled in such rulesets); ADR-012 amendment 3.
+    pub targets: Vec<ExtractorTarget>,
+    /// Required for Git packages, packages resolving outside the project or into its
+    /// Git cache, and extractors bundled by external rulesets (ADR-012 amendment 3).
     #[serde(default)]
     pub trusted: bool,
     #[serde(default = "default_extractor_timeout_ms")]
@@ -273,12 +358,13 @@ pub struct BackendManifest {
     pub rule: String,
     #[serde(flatten)]
     pub execution: BackendExecution,
+    /// Opaque backend promises a pure function of the projected input, package
+    /// bytes and explicit invocation. Omitted by default, so the backend always runs.
+    #[serde(default)]
+    pub cacheable: bool,
     pub regime: Regime,
     #[serde(default)]
     pub blind_spots: Vec<String>,
-    /// For `soundy_static` Back-ends: expected direction of approximation (`fn` or `fp`, ADR-007).
-    #[serde(default)]
-    pub error_direction: Option<ErrorDirection>,
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
     /// Linear-memory budget, in MiB, of a `programmatic` (WASM) Back-end instance. Exceeding it
@@ -301,13 +387,4 @@ pub enum BackendExecution {
         /// Subprocess command.
         command: Vec<String>,
     },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ErrorDirection {
-    /// May miss true violations (false negatives), must have zero false positives.
-    Fn,
-    /// May over-report (false positives), must have zero false negatives.
-    Fp,
 }

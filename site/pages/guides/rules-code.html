@@ -58,7 +58,7 @@
 <h2 id="run-layers">Running the Python example</h2>
 <p>Use the <a href="apply-a-rule.html#applying-it-to-your-project">Python layers example</a> from the matching source tree, an installed SIV CLI and Python 3.10 or later. Review the example’s local extractor before running it. The check requires neither a running database nor a Python web framework.</p>
 {{code:bash}}
-siv --project examples/python-layers run --strict-coverage
+siv --project examples/python-layers run
 {{/code}}
 <p>The original returns exit 1. The following script checks the original, the correction and additional boundary cases in a temporary copy. It returns exit 0 if all expected outcomes match.</p>
 {{code:bash}}
@@ -101,7 +101,7 @@ ruleset orderdesk {
 <h2 id="project">Run the Orderdesk example</h2>
 <p>From the SIV source tree with the CLI and SCIP extractor installed together, run the bundled rules against the supplied Python index. The application and database do not need to be running.</p>
 {{code:bash}}
-siv --project stdlib/examples/code run --static --strict-coverage
+siv --project stdlib/examples/code run --static
 {{/code}}
 <p><strong>Expected exit 1.</strong> The default project has six intentional findings across five rules. Besides the two imports and the factory reference, it reports both modules in an import cycle and one interface without an implementation. Module findings point to line 1 of the importing file. Function findings point to the definition.</p>
 <p>To reproduce either alternative, use a separate copy of the example alongside the original. Replace its ruleset with one complete block above and use <code>exceptions orderdesk {}</code> in its exceptions file. The original exceptions refer to rules absent from the alternatives. Use the copy’s project path in the command.</p>

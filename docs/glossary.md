@@ -39,7 +39,7 @@ The examples follow the original query in `app/users/service.py:5`, the correcti
 
 ## 3. Consistency & Fidelity (L0, L1 & L2)
 
-The default run reports L1 as `NOT RUN`. The examples below explain the scope of each check. The Architecture guide runs the solver separately and shows why the original extractor needs a fixture for certification.
+The default run requires L1 consistency. The Architecture guide shows how consistent rules can still catch bugs and why an extractor needs a certification fixture.
 
 | Term | Meaning | Python example |
 |---|---|---|
@@ -66,7 +66,7 @@ The default run reports L1 as `NOT RUN`. The examples below explain the scope of
 | **Verdict** | The result of one rule for a run. | The query rule reports `FAIL`. The import rule reports `PASS` because access from one service to another is allowed and all other observed imports comply. |
 | **Verdict Aggregator** | Combines back-end results for each invariant and accounts for errors and missing evidence. | Each sample rule has one declarative implementation. The passing import check cannot cancel the query violation. |
 | **Coverage** | The scope of evidence available to a check. | The original run checks four queries. Restricting the input to the original users controller leaves one dependency and zero queries. |
-| **`NO_EVIDENCE` vs. `SKIPPED`** | A requested check lacks required evidence, or a check was intentionally left out. | The controller-only run with strict coverage reports `NO_EVIDENCE` for queries. Neither rule was skipped. |
+| **`NO_EVIDENCE` vs. `SKIPPED`** | A requested check lacks required evidence, or a check was intentionally left out. | An active opaque rule with no configured back-end reports blocking `NO_EVIDENCE`. An empty domain can pass an ordinary rule. |
 | **Baseline / `BASELINED`** | A record of accepted violations. A matching finding can remain visible without blocking the run. | Freezing the original service query lets the run exit with 0. Adding a query in the controller still blocks it. |
 | **Fingerprint** | A match key derived from the rule name and ordered entity identifiers. | The service query has ID `app/users/service.py:Query:execute:1`. Its line number is a location hint. A query on line 5 of the controller has a different ID. |
 | **Stale entry** | An accepted violation that no longer occurs. | After the service delegates to `find_user()`, the obsolete entry blocks the default run until the team prunes it. |
@@ -80,7 +80,7 @@ The default run reports L1 as `NOT RUN`. The examples below explain the scope of
 |---|---|---|
 | **`rules.siv.md` Projection** | A project guide generated from the active rules and resolved binder. | `siv emit-rules` lists both architecture rules and the mappings for queries and dependencies. |
 | **Guarantee Report** | A summary of rule results, evidence, coverage and declared limitations. | The original run reports one passing rule, one failing rule and three declared blind spots for `python-access`. |
-| **Exit code** | A single status for the process. | The original check exits with 1. The corrected project exits with 0. A controller-only strict check exits with 2, and a Python syntax error stops extraction with 3. |
+| **Exit code** | A single status for the process. | The original check exits with 1. The corrected project exits with 0. An opaque rule with no configured backend exits with 2, and a Python syntax error stops extraction with 3. |
 | **Soundiness** | An approach that makes the assumptions and limits of approximate analysis explicit. | The report discloses that identifying methods by name can miss calls. A clean report covers the observations the extractor can make. |
 | **Meta-Rules** (planned) | Policies governing changes to checks or their configuration. | A team could require review before anyone expands the baseline to accept controller queries. |
 | **Reward Hacking** | Improving a measured result while violating the underlying goal. | Renaming a database wrapper just to hide a service query would leave SQL in the wrong layer. Calling `find_user()` moves the responsibility to the database package. |

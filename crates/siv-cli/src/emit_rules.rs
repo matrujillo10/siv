@@ -143,6 +143,31 @@ pub fn render_rules_markdown(project: &LoadedProject) -> String {
         }
     }
 
+    // The same selector can resolve differently without any binder text
+    // changing. Render the resolved map so --check catches producer changes.
+    let sources = &project.binding_sources;
+    if !sources.entities.is_empty() || !sources.relations.is_empty() {
+        out.push_str("\n### Fact Producers\n\n");
+        for (kind, map) in [
+            ("entity", &sources.entities),
+            ("relation", &sources.relations),
+        ] {
+            for (selector, source) in map {
+                let origin = if source.manual { "ingest" } else { "extractor" };
+                // Indented code and quoted names keep punctuation in producer
+                // IDs distinct from Markdown and from the canonical fact name.
+                out.push_str(&format!(
+                    "    {kind} {selector:?} uses {origin} {:?} for {}",
+                    source.alias, source.name
+                ));
+                if source.alias != source.extractor_id {
+                    out.push_str(&format!(" (package {:?})", source.extractor_id));
+                }
+                out.push('\n');
+            }
+        }
+    }
+
     // Section 3: Active Typed Exceptions
     if let Some(excs) = &project.exceptions
         && !excs.items.is_empty()

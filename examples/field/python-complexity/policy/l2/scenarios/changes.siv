@@ -1,0 +1,22 @@
+scenario within_budget on Code expect pass {
+  previous { Function before { complexity: 8 } }
+  current { Function after { complexity: 10 } }
+  pair after with before modified true
+}
+
+scenario improved on Code expect { code.limit: fail, code.progress: pass } {
+  previous { Function before { complexity: 15 } }
+  current { Function after { complexity: 12 } }
+  pair after with before modified true
+}
+
+scenario regression on Code expect { code.limit: fail, code.progress: fail } {
+  previous { Function before { complexity: 12 } }
+  current { Function after { complexity: 13 } }
+  pair after with before modified true
+}
+
+scenario new_function on Code expect { code.limit: fail, code.progress: pass } {
+  previous {}
+  current { Function added_fn { complexity: 11 } }
+}

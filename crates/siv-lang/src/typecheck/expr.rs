@@ -7,18 +7,19 @@
 use super::env::{Ty, TypeEnv};
 use super::names::declare_once;
 use crate::error::{LangError, Result};
-use crate::resolved::{RBinding, RFormula, RTerm, RVar, VarId};
+use crate::resolved::{Coefficient, RBinding, RFormula, RTerm, RVar, VarId};
 use siv_ir::Span;
 use siv_ir::ast::*;
-use siv_ir::ir::{CoreCmpOp, CoreLit};
+use siv_ir::ir::{CoreCmpOp, CoreLit, TemporalCheck, previous_base, previous_type};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 
 /// What a name in scope stands for.
 #[derive(Clone, Debug)]
 enum Binding {
-    /// A rule parameter (substituted when the rule is lowered).
-    Param(PrimType),
+    /// Rule parameters are symbolic until lowering. A predicate parameter
+    /// holds the caller's already resolved argument, with its original IDs.
+    Param(Box<Typed>),
     /// A bound entity variable.
     Var {
         id: VarId,
@@ -30,6 +31,24 @@ enum Binding {
     },
 }
 
+pub(super) fn is_temporal_predicate(name: &str) -> bool {
+    matches!(name, "modified" | "added" | "deleted")
+}
+
+/// Predicate declarations share the variable grammar. Only unqualified
+/// primitive names denote scalar parameters.
+pub(super) fn predicate_scalar(ty: &QualIdent) -> Option<PrimType> {
+    match ty.parts.as_slice() {
+        [name] => match name.as_str() {
+            "Bool" => Some(PrimType::Bool),
+            "Int" => Some(PrimType::Int),
+            "String" => Some(PrimType::String),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The names visible at one point of an expression, and the metamodels they resolve in.
 #[derive(Clone)]
 pub(super) struct Scope<'a> {
@@ -39,6 +58,16 @@ pub(super) struct Scope<'a> {
     /// Variable whose fields may be written bare (`status` for `rec.status`), used by
     /// exception guards.
     implicit_receiver: Option<String>,
+    /// Track both the binding ID (shadowing) and the local parameter name.
+    /// Two formal parameters can alias the same argument after inlining.
+    present: BTreeSet<(VarId, String, String)>,
+    previous_present: BTreeSet<(VarId, String)>,
+    pub(super) temporal: bool,
+    previous: BTreeSet<VarId>,
+    historical: BTreeSet<VarId>,
+    current: BTreeSet<VarId>,
+    /// The innermost aggregate row may lack a value. Other reads still need guards.
+    aggregate_row: Option<VarId>,
 }
 
 impl<'a> Scope<'a> {
@@ -47,11 +76,106 @@ impl<'a> Scope<'a> {
             active,
             names: HashMap::new(),
             implicit_receiver: None,
+            present: BTreeSet::new(),
+            previous_present: BTreeSet::new(),
+            temporal: false,
+            previous: BTreeSet::new(),
+            historical: BTreeSet::new(),
+            current: BTreeSet::new(),
+            aggregate_row: None,
         }
     }
 
     pub(super) fn bind_param(&mut self, name: &str, ty: PrimType) {
-        self.names.insert(name.to_string(), Binding::Param(ty));
+        self.bind_value(
+            name,
+            Typed::term(Ty::Prim(ty), RTerm::Param(name.to_owned())),
+        );
+    }
+
+    fn bind_value(&mut self, name: &str, value: Typed) {
+        self.names
+            .insert(name.to_string(), Binding::Param(Box::new(value)));
+    }
+
+    /// Only explicit, positive has() tests grant access. In particular,
+    /// neither side of an OR or implication establishes presence here.
+    pub(super) fn assume_presence(&mut self, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::ExistsType(qi) if self.temporal => {
+                if let [side, target] = qi.parts.as_slice()
+                    && side == "previous"
+                    && let Some(Binding::Var { id, .. }) = self.names.get(target)
+                {
+                    self.previous.insert(*id);
+                } else if let [target] = qi.parts.as_slice()
+                    && let Some(Binding::Var { id, .. }) = self.names.get(target)
+                {
+                    self.current.insert(*id);
+                }
+            }
+            ExprKind::HasPrevious { target, field } => {
+                if let Some(Binding::Var { id, .. }) = self.names.get(target) {
+                    self.previous_present.insert((*id, field.clone()));
+                }
+            }
+            ExprKind::Has { target, field } => {
+                if let Some(Binding::Var { id, .. }) = self.names.get(target) {
+                    self.present.insert((*id, target.clone(), field.clone()));
+                }
+            }
+            ExprKind::And(a, b) => {
+                self.assume_presence(a);
+                self.assume_presence(b);
+            }
+            _ => {}
+        }
+    }
+
+    fn check_presence(&self, id: VarId, target: &str, field: &str, span: &Span) -> Result<()> {
+        if self.aggregate_row != Some(id)
+            && !self
+                .present
+                .contains(&(id, target.to_owned(), field.to_owned()))
+        {
+            return Err(LangError::Type {
+                span: span.clone(),
+                message: format!(
+                    "optional field '{target}.{field}' needs an explicit has({target}.{field}) in 'when' or to the left of 'and'"
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn domain(&self, env: &TypeEnv, ty: &QualIdent) -> Result<String> {
+        if self.temporal && ty.parts.len() >= 2 && ty.parts[0] == "previous" {
+            let prior = QualIdent::new(ty.parts[1..].to_vec(), ty.span.clone());
+            return Ok(previous_type(
+                &env.resolve_entity_or_subset(self.active, &prior)?,
+            ));
+        }
+        env.resolve_entity_or_subset(self.active, ty)
+    }
+    pub(super) fn bind_domain(&mut self, name: &str, id: VarId, domain: &str) {
+        if let Some(base) = previous_base(domain) {
+            self.historical.insert(id);
+            self.previous.insert(id);
+            self.bind_var(name, id, base.into());
+        } else {
+            self.bind_var(name, id, domain.into());
+        }
+    }
+    fn check_current(&self, id: VarId, target: &str, span: &Span) -> Result<()> {
+        if self.historical.contains(&id) && !self.current.contains(&id) {
+            return Err(LangError::Type {
+                span: span.clone(),
+                message: format!(
+                    "guard a current field of '{target}' with exists({target}) or read previous.{target}"
+                ),
+            });
+        }
+        Ok(())
     }
 
     pub(super) fn bind_var(&mut self, name: &str, id: VarId, ty: String) {
@@ -94,9 +218,6 @@ impl<'a> Scope<'a> {
 pub(super) struct Typed {
     pub(super) ty: Ty,
     node: Node,
-    /// When this expression is a direct optional `Bool` attribute (`x.opt_b`, or bare `opt_b`
-    /// in an exception guard), its `(receiver_name, field_name)` for diagnostics.
-    opt_bool_attr: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -111,7 +232,6 @@ impl Typed {
         Self {
             ty: Ty::Prim(PrimType::Bool),
             node: Node::Formula(f),
-            opt_bool_attr: None,
         }
     }
 
@@ -119,7 +239,6 @@ impl Typed {
         Self {
             ty,
             node: Node::Term(t),
-            opt_bool_attr: None,
         }
     }
 
@@ -183,6 +302,23 @@ impl<'e> Resolver<'e> {
         }
     }
 
+    fn scale(&self, scope: &Scope<'_>, coeff: Coefficient, inner: &Expr) -> Result<Typed> {
+        let (ty, term) = self.int_term(scope, inner)?;
+        if ty != Ty::Prim(PrimType::Int) {
+            return Err(LangError::Type {
+                span: inner.span.clone(),
+                message: format!("linear scaling requires Int operand, found {ty}"),
+            });
+        }
+        Ok(Typed::term(
+            ty,
+            RTerm::Scale {
+                coeff,
+                term: Box::new(term),
+            },
+        ))
+    }
+
     pub(super) fn expr(&self, scope: &Scope<'_>, expr: &Expr) -> Result<Typed> {
         let env = self.env;
         match &expr.kind {
@@ -190,10 +326,15 @@ impl<'e> Resolver<'e> {
                 self.formula(scope, a)?,
                 self.formula(scope, b)?,
             ]))),
-            ExprKind::And(a, b) => Ok(Typed::formula(RFormula::And(vec![
-                self.formula(scope, a)?,
-                self.formula(scope, b)?,
-            ]))),
+            ExprKind::And(a, b) => {
+                let left = self.formula(scope, a)?;
+                let mut right = scope.clone();
+                right.assume_presence(a);
+                Ok(Typed::formula(RFormula::And(vec![
+                    left,
+                    self.formula(&right, b)?,
+                ])))
+            }
             ExprKind::Implies(a, b) => Ok(Typed::formula(RFormula::Implies(
                 Box::new(self.formula(scope, a)?),
                 Box::new(self.formula(scope, b)?),
@@ -201,6 +342,47 @@ impl<'e> Resolver<'e> {
             ExprKind::Not(inner) => Ok(Typed::formula(RFormula::Not(Box::new(
                 self.formula(scope, inner)?,
             )))),
+            ExprKind::ExistsType(ty) => {
+                if scope.temporal {
+                    match ty.parts.as_slice() {
+                        [side, target]
+                            if side == "previous" && scope.names.contains_key(target) =>
+                        {
+                            return self.temporal_test(
+                                scope,
+                                target,
+                                TemporalCheck::HasPrevious,
+                                &expr.span,
+                            );
+                        }
+                        [target]
+                            if matches!(scope.names.get(target), Some(Binding::Var { .. })) =>
+                        {
+                            return self.temporal_test(
+                                scope,
+                                target,
+                                TemporalCheck::HasCurrent,
+                                &expr.span,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                // No name enters source scope. Lowering alpha-renames the fresh
+                // binding if an enclosing variable has the same display name.
+                let binding = RBinding {
+                    var: RVar {
+                        id: self.fresh_var(),
+                        name: "witness".into(),
+                    },
+                    ty: scope.domain(env, ty)?,
+                };
+                Ok(Typed::formula(RFormula::Quant {
+                    kind: QuantKind::Exists,
+                    vars: vec![binding],
+                    body: Box::new(RFormula::BoolLit(true)),
+                }))
+            }
             ExprKind::Quant {
                 kind,
                 vars: qvars,
@@ -249,20 +431,23 @@ impl<'e> Resolver<'e> {
                 ))
             }
             ExprKind::Scale { coeff, expr: inner } => {
-                let (it, t) = self.int_term(scope, inner)?;
-                if it != Ty::Prim(PrimType::Int) {
-                    return Err(LangError::Type {
-                        span: expr.span.clone(),
-                        message: format!("linear scaling requires Int operand, found {it}"),
-                    });
-                }
-                Ok(Typed::term(
-                    Ty::Prim(PrimType::Int),
-                    RTerm::Scale {
-                        coeff: *coeff,
-                        term: Box::new(t),
+                self.scale(scope, Coefficient::Literal(*coeff), inner)
+            }
+            ExprKind::ParamScale { param, expr: inner } => {
+                let coeff = match scope.names.get(param) {
+                    Some(Binding::Param(p)) if p.ty == Ty::Prim(PrimType::Int) => match &p.node {
+                        Node::Term(RTerm::Param(name)) => Some(Coefficient::Param(name.clone())),
+                        Node::Term(RTerm::Lit(CoreLit::Int(n))) => Some(Coefficient::Literal(*n)),
+                        _ => None,
                     },
-                ))
+                    _ => None,
+                }.ok_or_else(|| LangError::Type {
+                    span: expr.span.clone(),
+                    message: format!(
+                        "linear scaling requires an integer literal or Int rule parameter as coefficient, found '{param}'"
+                    ),
+                })?;
+                self.scale(scope, coeff, inner)
             }
             ExprKind::Acyclic(rel_qi) => {
                 let rel = env.find_binary_relation_in_scope(scope.active, rel_qi)?;
@@ -282,6 +467,27 @@ impl<'e> Resolver<'e> {
                     receiver: rel.receiver,
                 }))
             }
+            ExprKind::HasPrevious { target, field } => {
+                if !scope.temporal {
+                    return Err(LangError::Type {
+                        span: expr.span.clone(),
+                        message: "has(previous...) requires a temporal rule".into(),
+                    });
+                }
+                let (id, info) = self.previous_field(scope, target, field, &expr.span)?;
+                if !info.optional {
+                    return Err(LangError::Type {
+                        span: expr.span.clone(),
+                        message: format!(
+                            "has(previous.{target}.{field}) is only valid on optional fields"
+                        ),
+                    });
+                }
+                Ok(Typed::formula(RFormula::HasPrevious {
+                    var: id,
+                    field: field.clone(),
+                }))
+            }
             ExprKind::Has { target, field } => {
                 let binding = scope
                     .names
@@ -293,6 +499,7 @@ impl<'e> Resolver<'e> {
                         ty,
                         extra_owners,
                     } => {
+                        scope.check_current(*id, target, &expr.span)?;
                         if !env.entity_fields.contains_key(ty) {
                             return Err(LangError::Type {
                                 span: expr.span.clone(),
@@ -320,16 +527,14 @@ impl<'e> Resolver<'e> {
                     }
                     Binding::Param(p) => Err(LangError::Type {
                         span: expr.span.clone(),
-                        message: format!(
-                            "has() requires an entity variable, found {}",
-                            Ty::Prim(*p)
-                        ),
+                        message: format!("has() requires an entity variable, found {}", p.ty),
                     }),
                 }
             }
             ExprKind::Count { var, filter } => {
                 let mut inner = scope.clone();
                 let binding = self.bind_quantified(scope, &mut inner, var)?;
+                inner.aggregate_row = None;
                 let filter = match filter {
                     Some(f) => Some(Box::new(self.formula(&inner, f)?)),
                     None => None,
@@ -350,10 +555,14 @@ impl<'e> Resolver<'e> {
             } => {
                 let mut inner = scope.clone();
                 let binding = self.bind_quantified(scope, &mut inner, var)?;
+                inner.aggregate_row = None;
                 let filter = match filter {
                     Some(f) => Some(Box::new(self.formula(&inner, f)?)),
                     None => None,
                 };
+                // Skip a missing contribution only for the aggregate's row.
+                // An unguarded outer operand could silently omit every row.
+                inner.aggregate_row = Some(binding.var.id);
                 let (vt, value_term) = self.int_term(&inner, value)?;
                 if vt != Ty::Prim(PrimType::Int) {
                     return Err(LangError::Type {
@@ -379,6 +588,7 @@ impl<'e> Resolver<'e> {
                             ty,
                             extra_owners,
                         } => {
+                            scope.check_current(*id, target, &expr.span)?;
                             if !env.entity_fields.contains_key(ty) {
                                 return Err(LangError::Type {
                                     span: expr.span.clone(),
@@ -392,23 +602,23 @@ impl<'e> Resolver<'e> {
                                         message: format!("type '{ty}' has no field '{field}'"),
                                     }
                                 })?;
-                            let opt_bool_attr = (finfo.optional
-                                && finfo.ty == Ty::Prim(PrimType::Bool))
-                            .then(|| (target.clone(), field.clone()));
+                            if finfo.optional {
+                                scope.check_presence(*id, target, field, &expr.span)?;
+                            }
+
                             Ok(Typed {
                                 ty: finfo.ty.clone(),
                                 node: Node::Term(RTerm::Attr {
                                     var: *id,
                                     field: field.clone(),
                                 }),
-                                opt_bool_attr,
                             })
                         }
                         Binding::Param(p) => Err(LangError::Type {
                             span: expr.span.clone(),
                             message: format!(
                                 "cannot access field '{field}' on non-entity type {}",
-                                Ty::Prim(*p)
+                                p.ty
                             ),
                         }),
                     }
@@ -434,17 +644,43 @@ impl<'e> Resolver<'e> {
                 method,
                 args,
             } => self.method_call(scope, receiver, method, args, &expr.span),
+            ExprKind::Call { callee, args }
+                if scope.temporal && is_temporal_predicate(&callee.as_dotted()) =>
+            {
+                if let [arg] = args.as_slice()
+                    && arg.name.is_none()
+                    && let ExprKind::Var(target) = &arg.value.kind
+                {
+                    let test = match callee.last() {
+                        "added" => TemporalCheck::HasPrevious,
+                        "deleted" => TemporalCheck::HasCurrent,
+                        _ => TemporalCheck::Modified,
+                    };
+                    let t = self.temporal_test(scope, target, test, &expr.span)?;
+                    return Ok(if test == TemporalCheck::Modified {
+                        t
+                    } else {
+                        Typed::formula(RFormula::Not(Box::new(t.into_formula())))
+                    });
+                }
+                Err(LangError::Type {
+                    span: expr.span.clone(),
+                    message: format!("{}() requires one bound entity", callee.last()),
+                })
+            }
             ExprKind::Call { callee, args } => self.predicate_call(scope, callee, args, &expr.span),
             ExprKind::Var(name) => match scope.names.get(name) {
                 Some(Binding::Var { id, ty, .. }) => {
+                    if scope.historical.contains(id) {
+                        return Err(LangError::Type {
+                            span: expr.span.clone(),
+                            message: "use explicit fields of a previous-domain variable".into(),
+                        });
+                    }
                     Ok(Typed::term(Ty::Entity(ty.clone()), RTerm::Var(*id)))
                 }
-                Some(Binding::Param(p)) => {
-                    Ok(Typed::term(Ty::Prim(*p), RTerm::Param(name.clone())))
-                }
-                None => self
-                    .implicit_field(scope, name)
-                    .ok_or_else(|| unknown_variable(&expr.span, name, scope)),
+                Some(Binding::Param(p)) => Ok(*p.clone()),
+                None => self.implicit_field(scope, name, &expr.span),
             },
             ExprKind::List(lits) => {
                 if lits.is_empty() {
@@ -470,14 +706,104 @@ impl<'e> Resolver<'e> {
                 Ok(Typed {
                     ty: Ty::List(Box::new(first_ty)),
                     node: Node::List(core),
-                    opt_bool_attr: None,
                 })
             }
             ExprKind::Literal(lit) => {
+                // Three-component names also denote qualified enum variants.
+                // Reserve previous.<variable> only in a temporal rule.
+                if scope.temporal
+                    && let Literal::EnumRef(qi) = lit
+                    && let [side, target, field] = qi.parts.as_slice()
+                    && side == "previous"
+                    && scope.names.contains_key(target)
+                {
+                    return self.previous_attr(scope, target, field, &expr.span);
+                }
                 let (ty, core) = resolve_literal(env, scope.active, lit)?;
                 Ok(Typed::term(ty, RTerm::Lit(core)))
             }
         }
+    }
+
+    fn temporal_test(
+        &self,
+        scope: &Scope<'_>,
+        target: &str,
+        check: TemporalCheck,
+        span: &Span,
+    ) -> Result<Typed> {
+        let Some(Binding::Var { id, .. }) = scope.names.get(target) else {
+            return Err(LangError::Type {
+                span: span.clone(),
+                message: format!("expected a bound temporal entity, found '{target}'"),
+            });
+        };
+        let old = scope.historical.contains(id);
+        if (old && check == TemporalCheck::HasPrevious)
+            || (!old && check == TemporalCheck::HasCurrent)
+        {
+            return Ok(Typed::formula(RFormula::BoolLit(true)));
+        }
+        Ok(Typed::formula(RFormula::Temporal { var: *id, check }))
+    }
+
+    fn previous_field(
+        &self,
+        scope: &Scope<'_>,
+        target: &str,
+        field: &str,
+        span: &Span,
+    ) -> Result<(VarId, &super::FieldInfo)> {
+        let Some(Binding::Var { id, ty, .. }) = scope.names.get(target) else {
+            return Err(LangError::Type {
+                span: span.clone(),
+                message: format!("previous.{target} requires an entity variable"),
+            });
+        };
+        if !scope.previous.contains(id) {
+            return Err(LangError::Type {
+                span: span.clone(),
+                message: format!(
+                    "guard previous.{target}.{field} with exists(previous.{target}) in 'when' or to the left of 'and'"
+                ),
+            });
+        }
+        let info = self
+            .env
+            .field_info(ty, field)
+            .ok_or_else(|| LangError::Type {
+                span: span.clone(),
+                message: format!("type '{ty}' has no field '{field}'"),
+            })?;
+        Ok((*id, info))
+    }
+
+    fn previous_attr(
+        &self,
+        scope: &Scope<'_>,
+        target: &str,
+        field: &str,
+        span: &Span,
+    ) -> Result<Typed> {
+        let (id, info) = self.previous_field(scope, target, field, span)?;
+        if info.optional
+            && scope.aggregate_row != Some(id)
+            && !scope.previous_present.contains(&(id, field.to_owned()))
+        {
+            return Err(LangError::Type {
+                span: span.clone(),
+                message: format!(
+                    "optional previous.{target}.{field} requires an explicit has(previous.{target}.{field}) in 'when' or to the left of 'and'"
+                ),
+            });
+        }
+        Ok(Typed::term(
+            info.ty.clone(),
+            RTerm::PreviousAttr {
+                var: id,
+                field: field.into(),
+            },
+        ))
     }
 
     /// Binds the variable of a `forall`/`exists`/`count`/aggregate into `inner`.
@@ -496,9 +822,9 @@ impl<'e> Resolver<'e> {
                 ),
             });
         }
-        let canon = self.env.resolve_entity_or_subset(outer.active, &v.ty)?;
+        let canon = outer.domain(self.env, &v.ty)?;
         let id = self.fresh_var();
-        inner.bind_var(&v.name, id, canon.clone());
+        inner.bind_domain(&v.name, id, &canon);
         Ok(RBinding {
             var: RVar {
                 id,
@@ -509,26 +835,28 @@ impl<'e> Resolver<'e> {
     }
 
     /// A bare name that is a field of the scope's implicit receiver (exception guards).
-    fn implicit_field(&self, scope: &Scope<'_>, name: &str) -> Option<Typed> {
-        let recv = scope.implicit_receiver.as_ref()?;
+    fn implicit_field(&self, scope: &Scope<'_>, name: &str, span: &Span) -> Result<Typed> {
+        let unknown = || unknown_variable(span, name, scope);
+        let recv = scope.implicit_receiver.as_ref().ok_or_else(unknown)?;
         let Some(Binding::Var {
             id,
             ty,
             extra_owners,
         }) = scope.names.get(recv)
         else {
-            return None;
+            return Err(unknown());
         };
-        let finfo = field_of(self.env, ty, extra_owners, name)?;
-        let opt_bool_attr = (finfo.optional && finfo.ty == Ty::Prim(PrimType::Bool))
-            .then(|| (recv.clone(), name.to_string()));
-        Some(Typed {
+        let finfo = field_of(self.env, ty, extra_owners, name).ok_or_else(unknown)?;
+        if finfo.optional {
+            scope.check_presence(*id, recv, name, span)?;
+        }
+
+        Ok(Typed {
             ty: finfo.ty.clone(),
             node: Node::Term(RTerm::Attr {
                 var: *id,
                 field: name.to_string(),
             }),
-            opt_bool_attr,
         })
     }
 
@@ -556,32 +884,7 @@ impl<'e> Resolver<'e> {
                     } else {
                         CoreCmpOp::Ne
                     };
-                    if prev.is_formula() || rhs_t.is_formula() {
-                        if let Some((var, field)) = prev
-                            .opt_bool_attr
-                            .as_ref()
-                            .filter(|_| rhs_t.is_formula())
-                            .or_else(|| rhs_t.opt_bool_attr.as_ref().filter(|_| prev.is_formula()))
-                        {
-                            return Err(LangError::Type {
-                                span,
-                                message: format!(
-                                    "cannot compare optional Bool field '{var}.{field}' directly with a boolean expression; guard with 'has({var}.{field})' or compare against a Bool literal or parameter"
-                                ),
-                            });
-                        }
-                        RFormula::BoolCmp {
-                            op: core_op,
-                            left: Box::new(into_formula(prev.clone())),
-                            right: Box::new(into_formula(rhs_t.clone())),
-                        }
-                    } else {
-                        RFormula::Cmp {
-                            op: core_op,
-                            left: into_term(&prev, &prev_span)?,
-                            right: into_term(&rhs_t, &rhs.span)?,
-                        }
-                    }
+                    equality(core_op, &prev, &prev_span, &rhs_t, &rhs.span)?
                 }
                 CmpOp::Lt | CmpOp::Le | CmpOp::Gt | CmpOp::Ge => {
                     if prev.ty != Ty::Prim(PrimType::Int) || rhs_t.ty != Ty::Prim(PrimType::Int) {
@@ -616,16 +919,21 @@ impl<'e> Resolver<'e> {
                                 ),
                             });
                         }
-                        let left = into_term(&prev, &prev_span)?;
-                        RFormula::Or(
-                            lits.iter()
-                                .map(|lit| RFormula::Cmp {
-                                    op: CoreCmpOp::Eq,
-                                    left: left.clone(),
-                                    right: RTerm::Lit(lit.clone()),
-                                })
-                                .collect(),
-                        )
+                        // Membership is a disjunction of ordinary equalities,
+                        // including when an inlined Bool argument is a formula.
+                        let mut choices = Vec::with_capacity(lits.len());
+                        for lit in lits {
+                            let right =
+                                Typed::term(elem_ty.as_ref().clone(), RTerm::Lit(lit.clone()));
+                            choices.push(equality(
+                                CoreCmpOp::Eq,
+                                &prev,
+                                &prev_span,
+                                &right,
+                                &rhs.span,
+                            )?);
+                        }
+                        RFormula::Or(choices)
                     }
                     _ => {
                         return Err(LangError::Type {
@@ -671,12 +979,18 @@ impl<'e> Resolver<'e> {
                     span: span.clone(),
                     message: format!(
                         "cannot invoke relation '{method}' on non-entity type {}",
-                        Ty::Prim(*p)
+                        p.ty
                     ),
                 });
             }
         };
 
+        if scope.historical.contains(&recv_id) {
+            return Err(LangError::Type {
+                span: span.clone(),
+                message: "previous-domain relations are not supported".into(),
+            });
+        }
         if method == "reaches" {
             return self.reaches_call(scope, recv_id, &recv_canon, &recv_extra, args, span);
         }
@@ -781,6 +1095,43 @@ impl<'e> Resolver<'e> {
     ) -> Result<Typed> {
         let env = self.env;
         let pname = callee.as_dotted();
+        if let Some(op) = CoreCmpOp::text_predicate(&pname) {
+            let [text, pattern] = args else {
+                return Err(LangError::Type {
+                    span: span.clone(),
+                    message: format!("{pname} expects two positional String arguments"),
+                });
+            };
+            if text.name.is_some() || pattern.name.is_some() {
+                return Err(LangError::Type {
+                    span: span.clone(),
+                    message: format!("{pname} expects two positional String arguments"),
+                });
+            }
+            let string = |arg: &Arg| {
+                let value = self.expr(scope, &arg.value)?;
+                if value.ty != Ty::Prim(PrimType::String) {
+                    return Err(LangError::Type {
+                        span: arg.span.clone(),
+                        message: format!("{pname} expects String, found {}", value.ty),
+                    });
+                }
+                into_term(&value, &arg.span)
+            };
+            let left = string(text)?;
+            let right = string(pattern)?;
+            // Preserve the finite string domain. Predicate expansion has
+            // already resolved the supplied argument in the caller's scope.
+            if !matches!(right, RTerm::Lit(CoreLit::String(_)) | RTerm::Param(_)) {
+                return Err(LangError::Type {
+                    span: pattern.span.clone(),
+                    message: format!(
+                        "{pname} pattern must be a String literal or a fixed rule parameter"
+                    ),
+                });
+            }
+            return Ok(Typed::formula(RFormula::Cmp { op, left, right }));
+        }
         let pred = env.predicates.get(&pname).ok_or_else(|| LangError::Type {
             span: callee.span.clone(),
             message: format!("unknown predicate '{pname}'"),
@@ -795,6 +1146,8 @@ impl<'e> Resolver<'e> {
                 ),
             });
         }
+        // Check arguments in the caller, then require the predicate to guard
+        // its own field reads even when all known callers check presence.
         let mut inner = Scope::new(scope.active);
         for (arg, param) in args.iter().zip(pred.params.iter()) {
             if arg.name.is_some() {
@@ -802,6 +1155,20 @@ impl<'e> Resolver<'e> {
                     span: arg.span.clone(),
                     message: format!("predicate '{pname}' does not accept named arguments"),
                 });
+            }
+            if let Some(ty) = predicate_scalar(&param.ty) {
+                let actual = self.expr(scope, &arg.value)?;
+                if actual.ty != Ty::Prim(ty) {
+                    return Err(LangError::Type {
+                        span: arg.span.clone(),
+                        message: format!(
+                            "predicate '{pname}' parameter '{}' expects '{ty}', found {}",
+                            param.name, actual.ty
+                        ),
+                    });
+                }
+                inner.bind_value(&param.name, actual);
+                continue;
             }
             let expected = env
                 .resolve_entity_or_subset(scope.active, &param.ty)
@@ -1022,6 +1389,29 @@ fn field_of<'a>(
 ) -> Option<&'a super::env::FieldInfo> {
     env.field_info(ty, field)
         .or_else(|| extra_owners.iter().find_map(|o| env.field_info(o, field)))
+}
+
+/// Lower two operands after the caller checks their types for equality.
+fn equality(
+    op: CoreCmpOp,
+    left: &Typed,
+    left_span: &Span,
+    right: &Typed,
+    right_span: &Span,
+) -> Result<RFormula> {
+    if left.is_formula() || right.is_formula() {
+        Ok(RFormula::BoolCmp {
+            op,
+            left: Box::new(into_formula(left.clone())),
+            right: Box::new(into_formula(right.clone())),
+        })
+    } else {
+        Ok(RFormula::Cmp {
+            op,
+            left: into_term(left, left_span)?,
+            right: into_term(right, right_span)?,
+        })
+    }
 }
 
 fn into_formula(t: Typed) -> RFormula {

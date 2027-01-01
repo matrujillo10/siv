@@ -1,0 +1,15 @@
+[package]
+name = "cargo-members"
+version = "0.1.0"
+license = "Apache-2.0"
+
+[extractor]
+schema = "schema.siv"
+dependencies = []
+cache_scope = "per_target"
+command = ["python3", "-I", "-B", "extract.py"]
+file_patterns = ["Cargo.toml"]
+blind_spots = [
+  "Direct normal and build dependencies in this workspace's explicit member list. Excludes dev dependencies and registry transitive edges.",
+  "Union of all optional features and target configurations. Does not resolve patches, replacements or generated manifests."
+]

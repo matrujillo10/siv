@@ -11,7 +11,7 @@ Turn your architectural decisions into rules you and your agents can check as yo
 
 SIV is a verification engine. Its core is independent of your programming language, architecture, and domain. You define your own model in [`.siv`](docs/spec/siv-language.md) by describing what exists in your system, how the parts relate, and what must always hold.
 
-[Extractors](sdk/python/README.md) turn code, schemas, and configuration into facts. A binder maps those facts to your model. SIV evaluates your rules against the mapped facts. With Z3, it can also detect conflicting rules within a bounded scope.
+[Extractors](sdk/python/README.md) turn code, schemas, and configuration into facts. A binder maps those facts to your model. SIV evaluates your rules against the mapped facts. In this source checkout, `siv run` also requires Z3 to check that the active rules can hold together within a bounded scope.
 
 [Install](#install-siv-011) · [Try the example](#try-it) · [Documentation](https://sivlang.com/docs/index.html) · [Releases](https://github.com/matrujillo10/siv/releases)
 
@@ -74,12 +74,16 @@ Tested on Debian 12.15 under amd64 emulation. [Build from source](docs/tutorial.
 
 ## Try it
 
-For the packaged 0.1.1 CLI, use the [compatible example snapshot](https://github.com/matrujillo10/siv/tree/00b169201fac10c0a8cfafe3546e4729f9a58c81/examples/python-layers). The manifests on this branch declare extractor dependencies and require a matching source build.
+For the packaged 0.1.1 CLI, use the [compatible example snapshot](https://github.com/matrujillo10/siv/tree/00b169201fac10c0a8cfafe3546e4729f9a58c81/examples/python-layers).
 
-With SIV and Python 3.10+ installed, review the [local extractor](examples/python-layers/extractor/extract.py) and run from the repository root. No database or app server required.
+To try this checkout, install Z3 and Python 3.10+ and review the [local extractor](examples/python-layers/extractor/extract.py).
+From the repository root, build SIV and put it first on PATH. The Python tests also look up `siv` by name.
+No database or app server required.
 
 ```sh
-siv --project examples/python-layers run --strict-coverage
+cargo build --locked -p siv-cli
+export PATH="$PWD/target/debug:$PATH"
+siv --project examples/python-layers run
 ```
 
 **Exit 1 is expected.** The query rule flags `app/users/service.py:5`. Run the [example tests](examples/python-layers/test_example.py) to check both versions in a temporary copy.
@@ -90,11 +94,44 @@ python3 examples/python-layers/test_example.py
 
 **Exit 0** means all expected outcomes matched. The extractor recognizes method names, so it can [miss custom wrappers](examples/python-layers/README.md#scope).
 
+## Test a rule from source
+
+With the CLI built from this checkout, try a focused test before running the
+whole policy. The first two commands run without Z3. Install Z3 for the last two.
+
+```sh
+./target/debug/siv test examples/python-layers/policy --rule arch.queries_in_db
+./target/debug/siv test examples/python-layers/policy
+./target/debug/siv --project examples/python-layers/policy check --strict
+./target/debug/siv certify examples/python-layers/policy
+```
+
+The focused test checks two authored examples. It passes when the rule
+accepts SQL in the database layer and rejects SQL in the service layer.
+Only a whole-package certification can grant custom backend tiers.
+See the [CLI migration guide](docs/reference/cli.md#test-a-rule-and-certify-its-package).
+
+## Check SIV itself
+
+The [workspace policy](siv/README.md) checks that `siv-ir` stays independent
+of the engines, first-party extractors depend on the SDK, and Cargo dependencies stay acyclic.
+Run `./target/debug/siv run` from a source build with Python 3.11+ and Z3.
+
+## Keep improvements after adopting a rule
+
+A function with a frozen complexity ceiling of 15 improves to 12. Can a later change raise it to 13? The [Python complexity example](examples/field/python-complexity/README.md) combines an ordinary limit with a temporal rule. The first rule accepts the old debt. The second catches the regression against the pull request base, including in a staged checkout.
+
 ## Use SIV in your project
+
+Start with [Discover rules](skills/discover-rules/SKILL.md) to find one to three decisions your team already enforces. The guide links the [extractor](skills/create-extractor/SKILL.md), [rule](skills/create-rule/SKILL.md) and [adoption](skills/apply-rule/SKILL.md) workflows. Test a small change that should fail before adding the rule to CI.
 
 Run `siv doctor` to identify starter rules and extractors. Once configured, use `siv run` while you code or ask your agent to run it after each change.
 
-Add [`siv run --strict-coverage`](docs/reference/cli.md) to your pre-commit hook and CI workflow to catch gaps in coverage. A [baseline](docs/reference/baselines.md) lets you block new violations while fixing existing ones.
+Add [`siv run`](docs/reference/cli.md) to your pre-commit hook and CI workflow and check the reported counts against the subjects you expect. A [baseline](docs/reference/baselines.md) lets you block new violations while fixing existing ones.
+
+### Check a real project
+
+[Run SIV against chi, HttpRouter, Express, Starlette or Flask](examples/field/README.md). Each walkthrough tests a pinned snapshot and plants violations in a disposable copy. The Go API example confirms a callback signature break with the Go compiler. The temporal Python example catches a staged API regression even when the working tree contains a fix. Start with the local fixtures to explore the rules without cloning an application.
 
 ### Review changes to the verifier
 

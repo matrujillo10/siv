@@ -1,0 +1,9 @@
+rule packages.declare_runtime_loads on Packages {
+  summary "Declare each runtime package in package.json dependencies"
+  docs "./docs/declare_runtime_loads.md"
+
+  invariant {
+    for site: RuntimeLoad
+    assert exists dep: ProductionDependency where dep.name == site.name
+  }
+}

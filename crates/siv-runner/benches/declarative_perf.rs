@@ -48,7 +48,7 @@ rule b.acyclic on B {
 rule b.exists on B {
   summary "Every probe calls a heavy node"
   docs "d.md"
-  invariant { for a: Probe assert exists b: Node where a.calls(b) and b.w > 5 }
+  invariant { for a: Probe assert exists b: Node where (a.calls(b) and b.w > 5) }
 }
 "#;
 

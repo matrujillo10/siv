@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Used only by the CLI integration matrix to exercise both SQL plans.
+test-sql-plans = []
+
 [dependencies]
 rusqlite.workspace = true
 serde.workspace = true

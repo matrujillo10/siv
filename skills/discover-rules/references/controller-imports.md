@@ -2,7 +2,7 @@
 
 Assume the project requires controllers to import only their own service
 among the dependencies observed here. Copy only `app/` and the reviewed
-`extractor/` from the [Python layers example](https://github.com/matrujillo10/siv/tree/55c2719219f2519340eb66d61aea9e49b8a44128/examples/python-layers)
+`extractor/` from the [Python layers example](../../../examples/python-layers)
 into a **scratch project**. Use a source build with `siv govern` and run
 `siv init` there. Keep `dependencies = []` in this extractor's manifest.
 The `python-access` extractor supplies one
@@ -18,8 +18,9 @@ to `policy/` in the scratch project. The package already includes a metamodel,
 manifest, repair guide and four L2 scenarios. Run from the scratch project.
 
 ```bash
-siv --project policy verify --strict
-siv test-l2 policy
+siv test policy --rule arch.controller_imports
+siv --project policy check --strict
+siv certify policy
 ```
 
 Expect two permitted cases (own service, service to database) and two
@@ -71,8 +72,8 @@ ruleset starter {
 With SIV, Python 3.10+ and Z3 available, run from the scratch root.
 
 ```bash
-siv verify --strict
-siv run --static --strict-coverage
+siv check --strict
+siv run --static
 siv facts --stats
 siv binder --resolved
 ```
@@ -102,23 +103,39 @@ encode that decision explicitly before enabling the rule.
 
 In the scratch copy, rename both `app/sites/controller.py` and
 `app/users/controller.py` to `handlers.py` in their respective directories.
-The extractor now labels them `handlers`. Expect `NO_EVIDENCE` (exit 2)
-with strict coverage, even though other imports still exist. Restore both
+The extractor now labels them `handlers`. Expect `PASS` with zero matching subjects, even though other imports still exist. Restore both
 files. A partial rename can still leave a nonempty domain, so check the
 expected count and locations too.
 
 ## Diagnose an empty binding
 
 In the scratch project, restore the original controller and temporarily
-replace the binding with this deliberately empty filter.
+replace the binding with this deliberately empty filter (a fragment of the binder).
 
 ```text
 bind imports: py.Dependency where layer == "absent" as Layers.Dependency
 ```
 
-Run `siv run --strict-coverage`, then `siv facts --stats` and
+Run `siv run`, then `siv facts --stats` and
 `siv binder --resolved`. The sample still emits ten `py.Dependency`
 entities. The filter projects none of them into `Layers.Dependency`, so
-strict coverage returns `NO_EVIDENCE` (exit 2). Restore the original
+the rule passes with zero subjects. Restore the original
 binding and rerun the pass and fail cases. This fix belongs in the
 consumer binder. The extractor and rule can stay unchanged.
+
+## Catch a broken binding
+
+Save this as `siv/integration/controller.toml` in the scratch project.
+
+```toml
+[files]
+"app/users/controller.py" = "from app.sites.service import site_name"
+
+[expect]
+"arch.controller_imports" = { fail = [["app/users/controller.py:Dependency:app.sites.service.site_name:1"]] }
+```
+
+Run `siv test --integration` with the original binder. The integration test
+passes because it observes the exact forbidden import. Repeat with the empty
+selection above. The test fails because the violation disappeared. Restore
+the original binding before continuing.

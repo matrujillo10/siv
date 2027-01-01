@@ -1,0 +1,5 @@
+scenario declared on Packages expect pass {
+  RuntimeLoad call_a { name: "parser" }
+  RuntimeLoad call_b { name: "parser" }
+  ProductionDependency declared_parser { name: "parser" }
+}

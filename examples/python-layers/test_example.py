@@ -1,4 +1,4 @@
-"""Run with Python 3.10+ and a prebuilt SIV. No application imports or database."""
+"""Run with Python 3.10+, Z3 and the matching source build of SIV on PATH. No application imports or database."""
 from pathlib import Path
 from shutil import copytree, ignore_patterns
 from subprocess import run
@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent
 
 
 def check(label, expected, *markers):
-    result = run(["siv", "--project", str(project), "run", "--strict-coverage"],
+    result = run(["siv", "--project", str(project), "run"],
                  capture_output=True, text=True)
     report = result.stdout + result.stderr
     if result.returncode != expected or any(marker not in report for marker in markers):

@@ -1,4 +1,5 @@
 rule data.rls_has_policy on Data {
+  allow baseline
   summary "Every tenant-scoped table has at least one row-level-security policy"
   docs "./docs/rls_has_policy.md"
 

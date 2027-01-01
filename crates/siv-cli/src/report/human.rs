@@ -4,8 +4,8 @@
 //! quality and opaque rules. Only facts computed by this run are printed; what was not computed says so.
 
 use siv_ir::verdict::{
-    BackendSummary, ExitCode, Finding, GuaranteeReport, InvariantVerdict, L1State, L2Tier,
-    VerdictStatus,
+    BackendSummary, CoverageKind, ExitCode, Finding, GuaranteeReport, InvariantVerdict, L1State,
+    L2Tier, VerdictStatus,
 };
 use std::fmt::Write;
 
@@ -13,8 +13,40 @@ use std::fmt::Write;
 pub fn render(report: &GuaranteeReport) -> String {
     let mut out = String::new();
     header(&mut out, report);
+    if let Some(roots) = &report.snapshots {
+        if let Some(tree) = &roots.staged_tree {
+            let _ = writeln!(out, "Staged tree {tree}");
+        }
+        if let Some(base) = &roots.base_commit {
+            let _ = writeln!(out, "Temporal merge base {base}");
+        }
+        for (producer, targets) in &roots.previous_targets {
+            for target in targets {
+                let _ = writeln!(
+                    out,
+                    "  {producer} previous target {} matched {} files",
+                    target.path, target.matched_files
+                );
+            }
+        }
+    }
+    // Declarative subject counts exclude predicate scopes, even if a scoped
+    // subject is compliant. Fingerprints filter findings only.
+    let predicate_rules: std::collections::HashSet<_> = report
+        .exception_usage
+        .iter()
+        .filter(|u| !u.inactive && u.kind == siv_ir::verdict::ExceptionKind::Predicate)
+        .map(|u| u.rule.as_str())
+        .collect();
     for v in &report.verdicts {
-        rule_block(&mut out, report, v);
+        let scoped = !v.opaque
+            && matches!(
+                v.coverage_kind,
+                CoverageKind::Entities | CoverageKind::Tuples
+            )
+            && v.entities_evaluated.is_some()
+            && predicate_rules.contains(v.rule.as_str());
+        rule_block(&mut out, report, v, scoped);
     }
     blind_spots_section(&mut out, report);
     unclassified_section(&mut out, report);
@@ -50,8 +82,8 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
         "discovery",
         "hashing",
         "store_open",
-        "extraction",
         "model_merge",
+        "extraction",
         "binding",
         "evaluation",
         "reporting",
@@ -59,6 +91,23 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
     ] {
         if let Some(ms) = profile.stages.get(stage) {
             let _ = writeln!(out, "  {stage:<18} {:>12}", duration(*ms));
+            if stage == "binding" {
+                for part in [
+                    "fact_fingerprints",
+                    "read_entities",
+                    "read_relations",
+                    "schema_and_indexes",
+                    "entities",
+                    "resolve_relations",
+                    "write_relations",
+                    "attributes_and_validation",
+                    "commit",
+                ] {
+                    if let Some(elapsed) = profile.binding_ms.get(part) {
+                        let _ = writeln!(out, "    {part:<26} {:>12}", duration(*elapsed));
+                    }
+                }
+            }
         }
     }
     if !profile.extractors.is_empty() {
@@ -70,11 +119,10 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
             .map_or_else(|| "n/a".into(), |n| format!("{:.1}%", 100. * n));
         let _ = writeln!(
             out,
-            "  {}  {}  {} files ({} Git fingerprints)  scopes: {} cached ({}), {} extracted, {} removed",
+            "  {}  {}  {} files  scopes: {} cached ({}), {} extracted, {} removed",
             e.name,
             duration(e.elapsed_ms),
             e.files,
-            e.git_fingerprints,
             e.cache_hits,
             rate,
             e.scopes_extracted,
@@ -84,6 +132,26 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
             out,
             "    {} entities, {} relations ({} entities and {} relations written)",
             e.entities, e.relations, e.entities_written, e.relations_written
+        );
+        if !e.cache_env.is_empty() {
+            let _ = write!(out, "    cache environment");
+            for (name, present) in &e.cache_env {
+                let state = if *present { "set" } else { "unset" };
+                let _ = write!(out, " {name:?} ({state})");
+            }
+            out.push('\n');
+        }
+    }
+    let reused = profile.rules.iter().filter(|r| r.cache_hit).count();
+    if reused > 0 {
+        let projection = if profile.projection_skipped {
+            "skipped"
+        } else {
+            "rebuilt"
+        };
+        let _ = writeln!(
+            out,
+            "  Reused {reused} rule results, projection {projection}"
         );
     }
     let mut rules: Vec<_> = profile.rules.iter().collect();
@@ -97,9 +165,11 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
         );
     }
     for rule in rules.into_iter().take(10) {
-        let subjects = rule
-            .subjects
-            .map_or_else(|| "unknown".into(), |n| n.to_string());
+        let subjects = match (rule.subjects, rule.coverage_kind) {
+            (Some(n), _) => n.to_string(),
+            (None, CoverageKind::Global) => "n/a".into(),
+            (None, _) => "unknown".into(),
+        };
         let _ = writeln!(
             out,
             "  {}  {}  subjects={} findings={}",
@@ -108,8 +178,52 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
             subjects,
             rule.findings
         );
+        if let Some(reason) = &rule.cache_reason {
+            let _ = writeln!(out, "    Raw verification cache: {reason}");
+        }
         for b in &rule.backends {
             let _ = writeln!(out, "    {}  {}", b.backend_id, duration(b.elapsed_ms));
+        }
+        if !rule.sql_ms.is_empty() {
+            let _ = writeln!(out, "    Declarative SQL breakdown");
+            for part in [
+                "lower",
+                "prepare_graph",
+                "violations",
+                "coverage",
+                "exception_domain",
+                "witnesses",
+            ] {
+                if let Some(elapsed) = rule.sql_ms.get(part) {
+                    let _ = writeln!(out, "      {part:<18} {:>12}", duration(*elapsed));
+                }
+            }
+        }
+    }
+    if let Some(overlap) = profile.l1_overlap_ms {
+        let _ = writeln!(out, "  L1 and extraction overlap {}", duration(overlap));
+    }
+    if profile.l1_cache_hit {
+        let _ = writeln!(out, "  L1 consistency cache hit (no solver queries)");
+    }
+    if !profile.solver_queries.is_empty() {
+        let mut queries: Vec<_> = profile.solver_queries.iter().collect();
+        queries.sort_by(|a, b| b.elapsed_ms.total_cmp(&a.elapsed_ms));
+        let _ = writeln!(
+            out,
+            "Slowest solver queries ({} of {})",
+            queries.len().min(10),
+            queries.len()
+        );
+        for q in queries.into_iter().take(10) {
+            let _ = writeln!(
+                out,
+                "  {}  {}  {}  {}",
+                q.kind,
+                q.subject,
+                q.result,
+                duration(q.elapsed_ms)
+            );
         }
     }
 }
@@ -141,7 +255,10 @@ fn header(out: &mut String, report: &GuaranteeReport) {
             }
         );
     }
-    // L1 consistency: only a computed status is shown as such.
+    if report.projection_skipped {
+        let _ = writeln!(out, "  Projection: skipped (cached evidence)");
+    }
+    // Distinguish a successful local replay from a fresh solver run.
     let l1 = &report.l1;
     match l1.status {
         L1State::NotRun => {
@@ -157,7 +274,8 @@ fn header(out: &mut String, report: &GuaranteeReport) {
                 .rules_checked
                 .map(|n| format!(", rules={n}"))
                 .unwrap_or_default();
-            let _ = writeln!(out, "  L1 consistency: {}{scope}{rules}", l1.status);
+            let source = if l1.cache_hit { " (cached)" } else { "" };
+            let _ = writeln!(out, "  L1 consistency: {}{scope}{rules}{source}", l1.status);
             if let Some(reason) = &l1.reason {
                 let _ = writeln!(out, "    ! {reason}");
             }
@@ -188,15 +306,54 @@ fn header(out: &mut String, report: &GuaranteeReport) {
                 e.relations,
                 e.blind_spots.len()
             );
+            for target in &e.targets {
+                let kind = if target.optional {
+                    "optional"
+                } else {
+                    "required"
+                };
+                let _ = writeln!(
+                    out,
+                    "      target {} ({kind}): {} matched file{}",
+                    target.path,
+                    target.matched_files,
+                    if target.matched_files == 1 { "" } else { "s" }
+                );
+            }
         }
     }
 }
 
 fn exceptions_section(out: &mut String, report: &GuaranteeReport) {
+    if !report.exception_usage.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nException usage ({} distinct exempted violations):",
+            report.exempted_violations
+        );
+        for usage in &report.exception_usage {
+            let kind = match usage.kind {
+                siv_ir::verdict::ExceptionKind::Predicate => "predicate",
+                siv_ir::verdict::ExceptionKind::Fingerprint => "fingerprint",
+            };
+            let partial = if usage.inactive {
+                " (rule inactive)"
+            } else if usage.conclusive {
+                ""
+            } else {
+                " (inconclusive)"
+            };
+            let _ = writeln!(
+                out,
+                "  - {} on {} ({kind}, {}:{}): {} matched{partial}",
+                usage.name, usage.rule, usage.source_file, usage.line, usage.matched_violations
+            );
+        }
+    }
     if !report.exempted_findings.is_empty() {
         let _ = writeln!(
             out,
-            "\nExempted violations ({}):",
+            "\nExempted backend findings ({}):",
             report.exempted_findings.len()
         );
         for exemption in &report.exempted_findings {
@@ -211,6 +368,12 @@ fn exceptions_section(out: &mut String, report: &GuaranteeReport) {
             );
         }
     }
+    for rule in &report.undetermined_exception_rules {
+        let _ = writeln!(
+            out,
+            "Exception usage undetermined for {rule} (inconclusive evaluation)"
+        );
+    }
     if !report.stale_exceptions.is_empty() {
         let _ = writeln!(
             out,
@@ -223,28 +386,60 @@ fn exceptions_section(out: &mut String, report: &GuaranteeReport) {
     }
 }
 
-fn status_label(v: &InvariantVerdict) -> String {
+fn coverage_label(kind: CoverageKind, count: Option<usize>) -> String {
+    let Some(n) = count else {
+        return if kind == CoverageKind::Global {
+            "global rule, subject count not applicable".to_string()
+        } else {
+            "coverage unknown".to_string()
+        };
+    };
+    let unit = match (kind, n) {
+        (CoverageKind::Tuples, 1) => "tuple",
+        (CoverageKind::Tuples, _) => "tuples",
+        (CoverageKind::Witnesses, 1) => "witness",
+        (CoverageKind::Witnesses, _) => "witnesses",
+        (CoverageKind::WitnessTuples, 1) => "witness tuple",
+        (CoverageKind::WitnessTuples, _) => "witness tuples",
+        (_, 1) => "entity",
+        _ => "entities",
+    };
+    format!("{n} {unit}")
+}
+
+fn status_label(v: &InvariantVerdict, scoped: bool) -> String {
     match (v.status, v.entities_evaluated) {
-        (VerdictStatus::Pass, Some(0)) => "PASS (0 entities evaluated)".to_string(),
+        (VerdictStatus::Pass, Some(0)) if !scoped => format!(
+            "PASS ({} evaluated)",
+            coverage_label(v.coverage_kind, Some(0))
+        ),
+        (VerdictStatus::Pass, None) if v.coverage_kind == CoverageKind::Global => {
+            "PASS".to_string()
+        }
         (VerdictStatus::Pass, None) => "PASS (coverage unknown)".to_string(),
         (status, _) => status.to_string(),
     }
 }
 
-fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict) {
+fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict, scoped: bool) {
     let tier = v
         .l2_tier
         .map(|t| t.to_string())
         .unwrap_or_else(|| "none".to_string());
-    let coverage = match v.entities_evaluated {
-        Some(n) => format!("{n} entities"),
-        None => "coverage unknown".to_string(),
+    let mut coverage = coverage_label(v.coverage_kind, v.entities_evaluated);
+    if scoped {
+        coverage.push_str(" after predicate exceptions");
+    }
+    let cached = if !show_backends(v) && v.backends.iter().any(|b| b.cache_hit) {
+        " (cached)"
+    } else {
+        ""
     };
     let opaque = if v.opaque { " [opaque]" } else { "" };
     let _ = writeln!(
         out,
-        "  [{}] {} (L2: {tier}, {coverage}){opaque}",
-        status_label(v),
+        "  [{}] {} (L2: {tier}, {coverage}){opaque}{cached}",
+        status_label(v, scoped),
         v.rule
     );
     if v.opaque && v.backends.is_empty() {
@@ -277,12 +472,16 @@ fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict) 
             v.extractors.join(", ")
         );
     }
+    let docs_label = match &v.docs_package {
+        Some(package) if !v.findings.is_empty() => format!("docs relative to ruleset {package}"),
+        _ => "docs".into(),
+    };
     for f in &v.findings {
         let _ = writeln!(
             out,
-            "    - {}: {} (docs: {})",
+            "    - {}: {} ({docs_label}: {})",
             finding_location(f),
-            f.message,
+            super::finding_message(f),
             v.docs
         );
     }
@@ -291,7 +490,7 @@ fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict) 
             out,
             "    ~ baselined: {}: {}",
             finding_location(f),
-            f.message
+            super::finding_message(f)
         );
     }
     if !v.stale_baseline_entries.is_empty() {
@@ -330,10 +529,15 @@ fn format_file_line(source_file: &str, line: usize) -> String {
 
 /// `file:line` of a finding, `file` alone when the line is unknown (0), or the entity id.
 fn finding_location(f: &Finding) -> String {
-    if f.source_file.is_empty() {
+    let label = if f.source_file.is_empty() {
         f.entity_id.clone()
     } else {
         format_file_line(&f.source_file, f.line)
+    };
+    if f.previous_location() {
+        format!("[previous] {label}")
+    } else {
+        label
     }
 }
 
@@ -348,16 +552,14 @@ fn show_backends(v: &InvariantVerdict) -> bool {
 }
 
 fn backend_line(b: &BackendSummary) -> String {
-    let cov = match b.entities_evaluated {
-        Some(n) => format!("{n} entities"),
-        None => "coverage unknown".to_string(),
-    };
+    let cov = coverage_label(b.coverage_kind, b.entities_evaluated);
     let regime = serde_json::to_value(b.regime)
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_default();
+    let cached = if b.cache_hit { " (cached)" } else { "" };
     format!(
-        "{}: {}, regime={regime}, L2={}, {cov}",
+        "{}: {}, regime={regime}, L2={}, {cov}{cached}",
         b.backend_id, b.status, b.l2_tier
     )
 }
@@ -426,7 +628,7 @@ fn dangling_section(out: &mut String, report: &GuaranteeReport) {
         return;
     }
     let label = if report.blocking_dangling_endpoints {
-        "DANGLING ENDPOINT — BLOCKING (--strict-coverage)"
+        "DANGLING ENDPOINT — BLOCKING"
     } else {
         "DANGLING ENDPOINT"
     };
@@ -444,13 +646,13 @@ fn dangling_section(out: &mut String, report: &GuaranteeReport) {
         let exit_detail = match report.exit_code {
             ExitCode::NoEvidence => "block the run (exit 2)".to_string(),
             other => format!(
-                "are blocking under --strict-coverage (effective exit {} due to higher-precedence findings/errors)",
+                "are blocking (effective exit {} due to higher-precedence findings/errors)",
                 other.as_i32()
             ),
         };
         let _ = writeln!(
             out,
-            "  ! NO_EVIDENCE (--strict-coverage): {} dangling relation endpoint(s) {exit_detail}",
+            "  ! NO_EVIDENCE: {} dangling relation endpoint(s) {exit_detail}",
             report.dangling_endpoints.len()
         );
     }
@@ -514,6 +716,7 @@ mod tests {
             rule: rule.into(),
             summary: String::new(),
             docs: "d.md".into(),
+            docs_package: None,
             status,
             blocking_no_evidence: false,
             regimes_run: Vec::new(),
@@ -526,6 +729,7 @@ mod tests {
             blind_spots: Vec::new(),
             disagreements: Vec::new(),
             entities_evaluated: entities,
+            coverage_kind: CoverageKind::Unknown,
             opaque: false,
             backends: Vec::new(),
             extractors: Vec::new(),
@@ -534,6 +738,8 @@ mod tests {
 
     fn report(verdicts: Vec<InvariantVerdict>) -> GuaranteeReport {
         GuaranteeReport {
+            projection_skipped: false,
+            snapshots: None,
             profile: None,
             schema_version: REPORT_SCHEMA_VERSION,
             project: "p".into(),
@@ -555,10 +761,48 @@ mod tests {
             unbound_relations: Vec::new(),
             baseline_warnings: Vec::new(),
             exempted_findings: Vec::new(),
+            exempted_violations: 0,
+            exception_usage: Vec::new(),
             stale_exceptions: Vec::new(),
+            undetermined_exception_rules: Vec::new(),
             data_quality_unattributed: Vec::new(),
             verdicts,
             exit_code: ExitCode::Pass,
+        }
+    }
+
+    #[test]
+    fn findings_identify_package_relative_repair_guides() {
+        for (guide, package, label) in [
+            (
+                "./docs/fix.md",
+                Some("billing"),
+                "docs relative to ruleset billing",
+            ),
+            (
+                "docs/fix.md",
+                Some("access"),
+                "docs relative to ruleset access",
+            ),
+            ("docs/fix.md", None, "docs"), // Older reports may have no package.
+            ("https://example.org/fix", None, "docs"),
+        ] {
+            let mut v = verdict("a", VerdictStatus::Fail, Some(1));
+            v.docs = guide.into();
+            v.docs_package = package.map(str::to_owned);
+            v.findings.push(Finding {
+                rule: v.rule.clone(),
+                entity_id: "a".into(),
+                tuple: vec![],
+                tuple_snapshots: vec![],
+                fingerprint: String::new(),
+                evidence: Default::default(),
+                message: "incorrect".into(),
+                source_file: "sample.js".into(),
+                line: 2,
+            });
+            let text = render(&report(vec![v]));
+            assert!(text.contains(&format!("({label}: {guide})")), "{text}");
         }
     }
 
@@ -592,6 +836,7 @@ mod tests {
         let mut r = report(Vec::new());
         r.l1 = L1Report {
             status: L1State::Fail,
+            cache_hit: false,
             reason: None,
             scope: Some(4),
             rules_checked: Some(2),
@@ -618,24 +863,29 @@ mod tests {
         v.l2_tier = Some(L2Tier::Uncertified);
         v.backends = vec![
             BackendSummary {
+                cache_hit: false,
                 backend_id: "declarative:a".into(),
                 regime: Regime::ExactStatic,
                 l2_tier: L2Tier::DeclarativeExact,
                 status: VerdictStatus::Pass,
                 entities_evaluated: Some(1),
+                coverage_kind: CoverageKind::Entities,
                 blind_spots: Vec::new(),
             },
             BackendSummary {
+                cache_hit: false,
                 backend_id: "wasm-a".into(),
                 regime: Regime::SoundyStatic,
                 l2_tier: L2Tier::Uncertified,
                 status: VerdictStatus::Pass,
                 entities_evaluated: None,
+                coverage_kind: CoverageKind::Unknown,
                 blind_spots: vec!["dynamic ORM queries".into()],
             },
         ];
         let mut r = report(vec![v]);
         r.extractors = vec![ExtractorReport {
+            targets: Vec::new(),
             name: "e".into(),
             package: "e".into(),
             version: "1.0.0".into(),

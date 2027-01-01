@@ -1,4 +1,4 @@
-//! Enum attributes of entities typed by `bind relation` (promotion): one canonical spelling in
+//! Enum attributes of entities participating in relations: one canonical spelling in
 //! storage, rules and Back-end input, and a fail-closed `ERROR` when another type of the same
 //! entity reads the field as a `String`.
 
@@ -31,6 +31,7 @@ metamodel N {
   entity Rec { a: String  b: String }
   relation Log.logs(Rec)
 }
+opaque rule m.external on M { summary "s" reason "r" docs "d" }
 rule m.ne on M { summary "s" docs "d" invariant { for i: Item assert i.a != i.b } }
 rule m.eq on M { summary "s" docs "d" invariant { for i: Item assert i.a == i.b } }
 rule m.lit on M { summary "s" docs "d" invariant { for i: Item assert i.a != Status.Pending } }
@@ -47,8 +48,8 @@ const SPELLINGS: [&str; 5] = [
     "Status.Done",
 ];
 
-const OWNS: &str = "bind relation raw.owns as M.Root.owns";
-const LOGS: &str = "bind relation raw.logs as N.Log.logs";
+const OWNS: &str = "bind items: raw.X as M.Item\nbind relation raw.owns as M.Root.owns";
+const LOGS: &str = "bind recs: raw.X where true as N.Rec\nbind relation raw.logs as N.Log.logs";
 
 fn variant(spelling: &str) -> &str {
     spelling.rsplit('.').next().unwrap()
@@ -69,7 +70,11 @@ fn project(item_type: &str, binder: &str, items: &[(String, &str, &str)]) -> Pro
     let env = siv_lang::typecheck_files(std::slice::from_ref(&file)).unwrap();
     let model = merge_l0_package(&env, &[file]).unwrap();
 
-    let file = siv_lang::parse_file("b.siv", &format!("binder app {{\n{binder}\n}}")).unwrap();
+    let file = siv_lang::parse_file(
+        "b.siv",
+        &format!("binder app {{\nbind hubs: raw.Hub as M.Root, N.Log\n{binder}\n}}"),
+    )
+    .unwrap();
     let Declaration::Binder(decl) = &file.declarations[0] else {
         unreachable!();
     };
@@ -136,20 +141,15 @@ impl Projected {
         v.findings.into_iter().map(|f| f.entity_id).collect()
     }
 
-    /// `(entity, a, b)` as a Back-end attached to `rule` receives them.
-    fn backend_attrs(&self, rule: &str) -> BTreeSet<(String, String, String)> {
-        let rule = self.model.rules.iter().find(|r| r.name == rule).unwrap();
-        let input = build_least_privilege_input(
-            self.store.connection(),
-            RuleSubject::Formal(rule),
-            &self.env,
-            BTreeMap::new(),
-        )
-        .unwrap();
+    /// `(entity, a, b)` for the items visible to the opaque rule.
+    fn backend_attrs(&self) -> BTreeSet<(String, String, String)> {
+        let subject = RuleSubject::opaque(&self.env, "m.external").unwrap();
+        let input = build_least_privilege_input(self.store.connection(), subject).unwrap();
         let text = |v: &serde_json::Value| v.as_str().unwrap().to_string();
         input
             .entities
             .iter()
+            .filter(|e| e.types.iter().any(|ty| ty == "M.Item"))
             .map(|e| (e.id.clone(), text(&e.attrs["a"]), text(&e.attrs["b"])))
             .collect()
     }
@@ -202,21 +202,21 @@ fn enum_attributes_are_canonical_on_every_typing_route() {
     for (route, item_type, binder) in [
         ("direct type", "M.Item", ""),
         ("entity binding", "raw.X", "bind items: raw.X as M.Item"),
-        ("promoted as destination", "raw.X", OWNS),
+        ("bound destination", "raw.X", OWNS),
         (
-            "promoted as source",
+            "bound source",
             "raw.X",
-            "bind relation raw.tags as M.Item.tags",
+            "bind tags: raw.Tag as M.Tag\nbind items: raw.X as M.Item\nbind relation raw.tags as M.Item.tags",
         ),
         (
-            "promoted through a chain",
+            "bound through two types for a chain",
             "raw.X",
-            "bind relation raw.pre as M.Root.pre\nbind relation M.Root.pre as M.Root.owns",
+            "bind items: raw.X as M.Item, M.Tag\nbind relation raw.pre as M.Root.pre\nbind relation M.Root.pre as M.Root.owns",
         ),
         (
-            "promoted into a subset",
+            "bound to a subset",
             "raw.X",
-            "bind relation raw.hot as M.Root.hot",
+            "bind items: raw.X as M.Hot\nbind relation raw.hot as M.Root.hot",
         ),
     ] {
         let p = project(item_type, binder, &pairs);
@@ -229,7 +229,7 @@ fn enum_attributes_are_canonical_on_every_typing_route() {
             .iter()
             .map(|(id, a, b)| (id.clone(), variant(a).into(), variant(b).into()))
             .collect();
-        assert_eq!(p.backend_attrs("m.ne"), expected, "{route}: back-end input");
+        assert_eq!(p.backend_attrs(), expected, "{route}: back-end input");
 
         assert_eq!(
             p.findings("m.ne"),
@@ -261,17 +261,21 @@ fn enum_and_string_views_of_one_value_fail_closed_when_they_disagree() {
     let both = vec![("M.Item.a".to_string(), 1), ("N.Rec.a".to_string(), 1)];
     for (split, item_type, binder) in [
         (
-            "enum bound, String promoted",
+            "enum bound, String logged",
             "raw.X",
             format!("bind items: raw.X as M.Item\n{LOGS}"),
         ),
         (
-            "String bound, enum promoted",
+            "String bound, enum owned",
             "raw.X",
-            format!("bind recs: raw.X as N.Rec\n{OWNS}"),
+            format!("bind recs: raw.X where true as N.Rec\n{OWNS}"),
         ),
-        ("both promoted", "raw.X", format!("{OWNS}\n{LOGS}")),
-        ("String direct, enum promoted", "N.Rec", OWNS.to_string()),
+        ("both edges", "raw.X", format!("{OWNS}\n{LOGS}")),
+        (
+            "String direct, enum bound with edge",
+            "N.Rec",
+            OWNS.replace("raw.X", "N.Rec"),
+        ),
         (
             "String direct, enum bound",
             "N.Rec",
@@ -297,9 +301,8 @@ fn enum_and_string_views_of_one_value_fail_closed_when_they_disagree() {
     }
 }
 
-/// Controls: what promotion must not change.
 #[test]
-fn promotion_leaves_string_views_invalid_values_and_excluded_entities_alone() {
+fn binding_preserves_string_views_invalid_values_and_excluded_entities() {
     // A field that is only ever a `String` keeps its exact text, enum-looking or not.
     let pairs = all_pairs();
     let p = project("raw.X", LOGS, &pairs);
@@ -323,12 +326,10 @@ fn promotion_leaves_string_views_invalid_values_and_excluded_entities_alone() {
         assert_eq!(p.stored("x", "b"), "Other.Pending", "{binder}");
     }
 
-    // An excluded entity is not promoted, so its values are not enum values.
+    // An unbound edge cannot affect the excluded entity’s stored values.
     let p = project(
         "raw.X",
-        &format!(
-            "bind items: raw.X as M.Item\noverride app.items {{\n  exclude where b == \"Done\"\n  because \"b\"\n}}\n{OWNS}"
-        ),
+        "bind items: raw.X as M.Item\noverride app.items {\n  exclude where b == \"Done\"\n  because \"b\"\n}",
         &[
             ("out".to_string(), "Status.Pending", "Done"),
             ("in".to_string(), "Status.Pending", "Pending"),
@@ -341,10 +342,10 @@ fn promotion_leaves_string_views_invalid_values_and_excluded_entities_alone() {
 }
 
 /// Classification and final normalization are separate steps. A binding's filter sees the entity
-/// as its own type plus that binding's targets, never the types `bind relation` adds later; the
+/// as its own type plus that binding's targets, independent of other entity bindings. The
 /// stored value uses all of them.
 #[test]
-fn binding_filters_do_not_see_types_added_by_promotion() {
+fn binding_filters_do_not_see_types_from_other_entity_bindings() {
     // `M.Tag` declares no `a`, so this filter compares the text the extractor wrote.
     let binder = format!("bind tags: raw.X where a == \"Status.Pending\" as M.Tag\n{OWNS}");
     let p = project(
@@ -369,21 +370,11 @@ fn binding_filters_do_not_see_types_added_by_promotion() {
     }
 }
 
-/// An edge gives types to its endpoints only when both are allowed. If the other endpoint is
-/// excluded the edge is dropped, the entity never becomes an `M.Item`, and its text is untouched.
+/// An unbound edge cannot turn a String into an enum, even if both ids exist.
 #[test]
-fn dropped_edges_do_not_normalize_their_endpoints() {
+fn unbound_edges_do_not_normalize_their_endpoints() {
     let items = [("x".to_string(), "Status.Pending", "Pending")];
-    let tags = "bind relation raw.tags as M.Item.tags";
-
-    let p = project("raw.X", tags, &items);
-    assert_eq!(p.members("M.Item"), BTreeSet::from(["x".to_string()]));
-    assert_eq!(p.stored("x", "a"), "Pending");
-
-    let excluded = format!(
-        "bind tags: raw.Tag as M.Tag\noverride app.tags {{\n  exclude where true\n  because \"t\"\n}}\n{tags}"
-    );
-    let p = project("raw.X", &excluded, &items);
+    let p = project("raw.X", "", &items);
     assert!(p.dq().is_empty());
     assert!(p.members("M.Item").is_empty());
     assert_eq!(p.stored("x", "a"), "Status.Pending");

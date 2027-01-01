@@ -7,7 +7,10 @@ use std::fmt;
 /// `2`: adds the `BASELINED` verdict status (ADR-013), `Finding.tuple` / `Finding.fingerprint`
 /// and the baseline counts/lists. A consumer that only knows `1` would not recognise the new
 /// status value, so the bump is deliberate.
-pub const REPORT_SCHEMA_VERSION: u32 = 2;
+///
+/// `3`: the CLI tags completed and aborted runs. Only completed runs carry a
+/// GuaranteeReport. Abort diagnostics are separate from the numeric error count.
+pub const REPORT_SCHEMA_VERSION: u32 = 3;
 
 fn default_report_schema_version() -> u32 {
     REPORT_SCHEMA_VERSION
@@ -22,8 +25,7 @@ pub enum ExitCode {
     Pass = 0,
     /// Invariant violation (`FAIL`) or L0/L1 conflict.
     Fail = 1,
-    /// Blocking `NO_EVIDENCE` (missing coverage or dangling endpoints under `--strict-coverage`,
-    /// active `opaque` rule with no Back-end, or unclassified entity under `fail`).
+    /// Blocking `NO_EVIDENCE` (active `opaque` rule with no Back-end, or unclassified entity under `fail`).
     NoEvidence = 2,
     /// Technical `ERROR` (syntax/type error, Back-end/Extractor crash or timeout, missing solver).
     Error = 3,
@@ -180,6 +182,93 @@ pub enum ErrorKind {
     IntegerOverflow,
 }
 
+/// One closed walk witnessing a failed top-level acyclicity check.
+/// The first and last node IDs are equal, including for self-loops.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CycleWitness {
+    pub relation: String,
+    pub nodes: Vec<String>,
+}
+
+/// Operand values from the query which decided a global integer comparison.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedComparison {
+    pub left: i64,
+    pub operator: String,
+    pub right: i64,
+    /// False when the comparison itself is forbidden.
+    pub expected: bool,
+}
+
+/// Every satisfying existential binding or failing universal binding. Keep
+/// nested results with the parent that made them relevant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuantifierEvidence {
+    pub variable: String,
+    pub entity_type: String,
+    pub quantifier: QuantifierKind,
+    pub matches: Vec<QuantifierMatch>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuantifierKind {
+    Exists,
+    Forall,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuantifierMatch {
+    pub entity_id: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub values: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nested: Vec<QuantifierEvidence>,
+}
+
+/// Display evidence. The fingerprint is based solely on the rule and tuple.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindingEvidence {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<BaselineReading>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison: Option<ObservedComparison>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cycles: Vec<CycleWitness>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quantifiers: Vec<QuantifierEvidence>,
+    /// A conclusive result may have an incomplete enumeration of witnesses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<String>,
+}
+
+impl FindingEvidence {
+    pub fn is_empty(&self) -> bool {
+        self.baseline.is_none()
+            && self.comparison.is_none()
+            && self.cycles.is_empty()
+            && self.quantifiers.is_empty()
+            && self.incomplete.is_none()
+    }
+}
+
+/// Observed during evaluation. Only the policy step supplies a prior limit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaselineReading {
+    pub field: String,
+    pub current: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen: Option<i64>,
+}
+
+/// Snapshot of one top-level quantified subject.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubjectSnapshot {
+    Current,
+    Previous,
+}
+
 /// Actionable violation finding emitted by a Back-end.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
@@ -192,12 +281,24 @@ pub struct Finding {
     /// (the fingerprint then falls back to `[entity_id]`; a tuple is never invented).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tuple: Vec<String>,
+    /// One side per tuple element if any subject is historical. The first
+    /// side owns source_file and line. Omitted for all-current tuples.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tuple_snapshots: Vec<SubjectSnapshot>,
     /// `sha256:<hex>` violation fingerprint (ADR-013), stamped by the host before applying tolerances. Empty only on findings that have not been through the host yet.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fingerprint: String,
+    #[serde(default, skip_serializing_if = "FindingEvidence::is_empty")]
+    pub evidence: FindingEvidence,
     pub message: String,
     pub source_file: String,
     pub line: usize,
+}
+
+impl Finding {
+    pub fn previous_location(&self) -> bool {
+        self.tuple_snapshots.first() == Some(&SubjectSnapshot::Previous)
+    }
 }
 
 /// One recorded violation of a baseline file `siv/baselines/<rule>.json` (ADR-013 §2).
@@ -231,17 +332,32 @@ pub struct BackendVerdict {
     pub blind_spots: Vec<String>,
     #[serde(default)]
     pub entities_evaluated: Option<usize>,
+    #[serde(default)]
+    pub coverage_kind: CoverageKind,
+}
+
+impl BackendVerdict {
+    /// Whether we can compare the violation set or conclude an earlier finding is gone.
+    pub fn has_conclusive_findings(&self) -> bool {
+        self.status == VerdictStatus::Pass
+            || (self.status == VerdictStatus::Fail && !self.findings.is_empty())
+    }
 }
 
 /// Per-Back-end line of an invariant verdict (Guarantee Report, ADR-010): which Back-ends ran for
 /// the rule, under which regime, at which real L2 tier, and what each one evaluated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackendSummary {
+    /// The runner reused this backend's raw evidence before applying current policy.
+    #[serde(default)]
+    pub cache_hit: bool,
     pub backend_id: String,
     pub regime: Regime,
     pub l2_tier: L2Tier,
     pub status: VerdictStatus,
     pub entities_evaluated: Option<usize>,
+    #[serde(default)]
+    pub coverage_kind: CoverageKind,
     /// Blind spots declared in this Back-end's `backend.toml`.
     pub blind_spots: Vec<String>,
 }
@@ -262,12 +378,30 @@ pub enum DisagreementKind {
     PossibleStaticFpOrUnexercisedBranch,
 }
 
+/// Meaning of `entities_evaluated`. A global formula has no countable
+/// outer domain. Unknown is reserved for missing measurements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverageKind {
+    Entities,
+    Tuples,
+    Witnesses,
+    WitnessTuples,
+    Global,
+    #[default]
+    Unknown,
+}
+
 /// Consolidated verdict per invariant after fail-closed aggregation (ADR-010).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InvariantVerdict {
     pub rule: String,
     pub summary: String,
     pub docs: String,
+    /// Key under `[rulesets]` in `siv/deps.toml` for a package-relative guide.
+    /// Keep host-specific and staged checkout paths out of portable reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docs_package: Option<String>,
     pub status: VerdictStatus,
     pub blocking_no_evidence: bool,
     pub regimes_run: Vec<Regime>,
@@ -287,6 +421,8 @@ pub struct InvariantVerdict {
     pub disagreements: Vec<Disagreement>,
     #[serde(default)]
     pub entities_evaluated: Option<usize>,
+    #[serde(default)]
+    pub coverage_kind: CoverageKind,
     /// `true` for `opaque` rules (excluded from L1, evaluated only by configured Back-ends).
     #[serde(default)]
     pub opaque: bool,
@@ -333,7 +469,7 @@ pub struct UnboundRelation {
     pub relation: String,
     /// Number of relation facts dropped under this name.
     pub facts: usize,
-    /// Location of the first dropped fact (project-relative `source_file`, `line`).
+    /// Lowest dropped location by project-relative `source_file`, then numeric `line`.
     pub source_file: String,
     pub line: usize,
     /// Other spelling(s) of this relation that a binding or metamodel declares, comma separated.
@@ -351,9 +487,19 @@ pub struct DataQualityGroup {
     pub examples: Vec<String>,
 }
 
+/// Target selection before cache hits and per-file deduplication.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetReport {
+    pub path: String,
+    pub optional: bool,
+    pub matched_files: usize,
+}
+
 /// One extractor that ran in this `siv run` (Guarantee Report, ADR-010 amendment 7).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtractorReport {
+    #[serde(default)]
+    pub targets: Vec<TargetReport>,
     /// Key of the extractor in `siv/runtime.toml` (`[extractors.<name>]`).
     pub name: String,
     /// `package.name` of its `siv.extractor.toml`; also the `extractor_id` of its facts.
@@ -366,7 +512,7 @@ pub struct ExtractorReport {
     pub blind_spots: Vec<String>,
 }
 
-/// Outcome of the optional L1 consistency analysis of the project (ADR-008) inside `siv run --l1`.
+/// Outcome of project L1 consistency analysis (ADR-008).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum L1State {
@@ -399,7 +545,7 @@ pub enum L1Severity {
     Error,
 }
 
-/// One finding of the L1 analysis (a conflict, a dead class/rule/exception, a redundant rule, ...).
+/// One finding of the L1 analysis (a conflict, a dead class/rule, a redundant rule, ...).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct L1Finding {
     /// `snake_case` finding kind of `siv-solver` (`global_unsat`, `dead_bound_class`, ...).
@@ -410,11 +556,14 @@ pub struct L1Finding {
     pub unsat_core: Vec<String>,
 }
 
-/// L1 status of a Guarantee Report. Only `siv run --l1` computes it; otherwise the status is
-/// `not_run` and `reason` says so, so a report never implies a consistency check that did not happen.
+/// Ordinary runs require consistency. Older reports and comparisons can lack L1 evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct L1Report {
     pub status: L1State,
+    /// Whether this run reused the local consistency marker. A missing
+    /// field in an older report conveys no evidence of a fresh solver run.
+    #[serde(default)]
+    pub cache_hit: bool,
     /// Why the status is `not_run`, or the technical failure when it is `error` without findings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -431,9 +580,8 @@ impl L1Report {
     pub fn not_run() -> Self {
         Self {
             status: L1State::NotRun,
-            reason: Some(
-                "not computed by `siv run`; pass --l1 to run it here, or run `siv verify`".into(),
-            ),
+            cache_hit: false,
+            reason: Some("L1 consistency was not evaluated for this report".into()),
             scope: None,
             rules_checked: None,
             findings: Vec::new(),
@@ -449,15 +597,55 @@ pub struct ExemptedFinding {
     pub exceptions: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExceptionKind {
+    Predicate,
+    Fingerprint,
+}
+
+/// Observed raw violations of one declaration, including zero matches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExceptionUsage {
+    pub rule: String,
+    pub name: String,
+    pub kind: ExceptionKind,
+    pub source_file: String,
+    pub line: usize,
+    /// A rule and ordered tuple count once across backends.
+    pub matched_violations: usize,
+    /// The project ruleset explicitly leaves the target rule disabled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inactive: bool,
+    /// Counts can be partial if evaluation was inconclusive.
+    pub conclusive: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StaleException {
     pub rule: String,
     pub name: String,
 }
 
+/// Resolved input identity for staged runs and temporal comparisons.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SnapshotReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_commit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub staged_tree: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub previous_targets: std::collections::BTreeMap<String, Vec<TargetReport>>,
+}
+
 /// Top-level Guarantee Report produced by `siv run` (ADR-010 / ADR-011).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GuaranteeReport {
+    /// All required evidence was available from a previous valid projection.
+    #[serde(default)]
+    pub projection_skipped: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshots: Option<SnapshotReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<crate::profile::RunProfile>,
     #[serde(default = "default_report_schema_version")]
@@ -480,20 +668,28 @@ pub struct GuaranteeReport {
     pub stale_baseline_entries: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exempted_findings: Vec<ExemptedFinding>,
+    /// Distinct violation fingerprints across all exceptions and backends.
+    #[serde(default)]
+    pub exempted_violations: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exception_usage: Vec<ExceptionUsage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stale_exceptions: Vec<StaleException>,
+    /// Rules with unmatched exceptions whose usage cannot yet be determined.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undetermined_exception_rules: Vec<String>,
     pub opaque_rules: Vec<String>,
-    /// L1 consistency status (`not_run` unless `siv run --l1`, ADR-010 amendment 7).
+    /// L1 consistency status (ADR-010 amendment 7).
     #[serde(default = "L1Report::not_run")]
     pub l1: L1Report,
     /// Extractors that ran, with their declared blind spots (ADR-010 amendment 7).
     #[serde(default)]
     pub extractors: Vec<ExtractorReport>,
     pub unclassified: Vec<UnclassifiedFinding>,
+    /// Legacy reports only. New runs abort binding on invalid endpoints.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dangling_endpoints: Vec<DanglingEndpoint>,
-    /// `true` when `--strict-coverage` was enabled and dangling relation endpoints block the run
-    /// (`exit_code = 2` / `NO_EVIDENCE`, ADR-010).
+    /// Legacy blocking endpoint marker (ADR-010).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub blocking_dangling_endpoints: bool,
     /// Raw relation names that bound to nothing, with counts (ADR-010 amendment 9).
@@ -553,7 +749,12 @@ mod tests {
         assert!(r.extractors.is_empty());
         let json = serde_json::to_value(&r).unwrap();
         assert_eq!(json["l1"]["status"], "not_run");
-        assert!(json["l1"]["reason"].as_str().unwrap().contains("--l1"));
+        assert!(
+            json["l1"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("not evaluated")
+        );
     }
 
     #[test]

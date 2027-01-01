@@ -177,6 +177,15 @@ fn scope_keyed_pk_preserves_other_scopes_and_detects_payload_collisions() {
         "expected EntityIdCollision, got: {err:?}"
     );
 
+    for expected in [
+        "k8s/worker.yaml:1",
+        "k8s/zz-svc.yaml:1",
+        "changed attributes: tier",
+    ] {
+        assert!(err.to_string().contains(expected), "{err}");
+    }
+    assert!(!err.to_string().contains("gateway"));
+
     // Different payload for same ID within the SAME scope MUST fail with DuplicateEntityInScope
     let dup_same_scope = concat!(
         "{\"kind\":\"entity\",\"id\":\"k8s:dup\",\"type\":\"k8s.Service\",\"attrs\":{\"tier\":\"worker\"},\"source_file\":\"k8s/dup.yaml\",\"line\":1}\n",
@@ -195,6 +204,9 @@ fn scope_keyed_pk_preserves_other_scopes_and_detects_payload_collisions() {
             && err_same.to_string().contains("k8s/dup.yaml:5"),
         "expected both locations in error message, got: {err_same}"
     );
+
+    assert!(err_same.to_string().contains("changed attributes: tier"));
+    assert!(!err_same.to_string().contains("gateway"));
 
     // Moving an entity (with modified payload) between two already-cached scopes MUST succeed atomically
     let gw_v1 = r#"{"kind":"entity","id":"k8s:gw","type":"k8s.Service","attrs":{"timeout_ms":3000},"source_file":"k8s/z-gw.yaml","line":1}"#;
@@ -292,8 +304,10 @@ fn extractor_code_change_busts_cache_and_timeout_and_per_file_attribution_enforc
             repository: None,
         },
         extractor: ExtractorConfig {
+            temporal: false,
             dependencies: vec![],
             schema: None,
+            reference_types: vec![],
             cache_scope: CacheScope::PerFile,
             file_patterns: vec!["**/*.sql".into()],
             command: vec!["python3".into(), "src/extract.py".into()],
@@ -569,8 +583,10 @@ for t in req["targets"]:
             repository: None,
         },
         extractor: ExtractorConfig {
+            temporal: false,
             dependencies: vec![],
             schema: None,
+            reference_types: vec![],
             cache_scope: CacheScope::PerFile,
             file_patterns: vec!["**/*.sql".into()],
             command: vec!["python3".into(), "extract.py".into()],
@@ -630,8 +646,10 @@ fn host_manifest(tag: &str) -> siv_ir::manifest::ExtractorManifest {
             repository: None,
         },
         extractor: ExtractorConfig {
+            temporal: false,
             dependencies: vec![],
             schema: None,
+            reference_types: vec![],
             cache_scope: CacheScope::PerFile,
             file_patterns: vec!["**/*.sql".into()],
             command: vec!["python3".into(), "extract.py".into()],
@@ -647,6 +665,83 @@ fn host_rt(timeout_ms: u64) -> siv_ir::manifest::ExtractorRuntimeConfig {
         timeout_ms,
         ..Default::default()
     }
+}
+
+#[test]
+fn extractor_cache_tracks_working_directory_script_and_package_precedence() {
+    use std::fs;
+    let script = r#"import json
+print(json.dumps({"kind":"entity","id":"e","type":"T","attrs":{"version":1},"source_file":"db/a.sql","line":1}))
+"#;
+    let (ext, project, manifest) = host_fixture("cwd-script", script);
+    let local = ext.join("extract.py");
+    let fallback = project.join("extract.py");
+    fs::rename(&local, &fallback).unwrap();
+    let mut store = FactStore::open_in_memory().unwrap();
+    let run = |store: &mut FactStore| {
+        siv_store::run_cli_extractor(&ext, &manifest, &host_rt(20_000), &project, store, false)
+    };
+    assert_eq!(run(&mut store).unwrap().scopes_extracted, 1);
+    assert_eq!(run(&mut store).unwrap().cache_hits, 1);
+    fs::write(&fallback, script.replace("version\":1", "version\":2")).unwrap();
+    assert_eq!(run(&mut store).unwrap().scopes_extracted, 1);
+    assert_eq!(store.load_all_entities().unwrap()[0].attrs["version"], 2);
+
+    fs::write(&local, script).unwrap();
+    assert_eq!(run(&mut store).unwrap().scopes_extracted, 1);
+    assert_eq!(store.load_all_entities().unwrap()[0].attrs["version"], 1);
+    fs::write(&fallback, script).unwrap();
+    assert_eq!(run(&mut store).unwrap().cache_hits, 1);
+    fs::remove_file(&local).unwrap();
+    assert_eq!(run(&mut store).unwrap().scopes_extracted, 1);
+    fs::remove_file(&fallback).unwrap();
+    assert!(matches!(
+        run(&mut store),
+        Err(siv_store::StoreError::ExtractorFailed { .. })
+    ));
+    fs::remove_dir_all(ext.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn extractor_cache_tracks_explicit_bytecode_but_ignores_unrelated_bytecode() {
+    use std::fs;
+    use std::process::Command;
+    let (ext, project, mut manifest) = host_fixture("bytecode", "");
+    manifest.extractor.command[1] = "emit.pyc".into();
+    manifest.extractor.cache_scope = siv_ir::manifest::CacheScope::PerTarget;
+    let compile = |name: &str, value: u8| {
+        // Compile outside the package and targets so only the bytecode can invalidate.
+        let src = project.join("source.py");
+        fs::write(&src, format!(r#"import json
+print(json.dumps({{"kind":"entity","id":"e","type":"T","attrs":{{"version":{value}}},"source_file":"db/a.sql","line":1}}))
+"#)).unwrap();
+        assert!(
+            Command::new("python3")
+                .args([
+                    "-c",
+                    "import py_compile,sys; py_compile.compile(*sys.argv[1:], doraise=True)"
+                ])
+                .arg(src)
+                .arg(ext.join(name))
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    let mut store = FactStore::open_in_memory().unwrap();
+    let run = |store: &mut FactStore| {
+        siv_store::run_cli_extractor(&ext, &manifest, &host_rt(20_000), &project, store, false)
+            .unwrap()
+    };
+    compile("emit.pyc", 1);
+    assert_eq!(run(&mut store).scopes_extracted, 1);
+    compile("irrelevant.pyc", 2);
+    assert_eq!(run(&mut store).cache_hits, 1);
+    compile("emit.pyc", 3);
+    assert_eq!(run(&mut store).scopes_extracted, 1);
+    assert_eq!(store.load_all_entities().unwrap()[0].attrs["version"], 3);
+    assert_eq!(run(&mut store).cache_hits, 1);
+    fs::remove_dir_all(ext.parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -708,7 +803,7 @@ fn pass_env_value_changes_invalidate_both_cache_scopes() {
         let mut manifest = host_manifest("env_values");
         let mut rt = host_rt(20_000);
         rt.pass_env = vec![INPUT.into()];
-        for scope in [CacheScope::PerFile, CacheScope::Directory] {
+        for scope in [CacheScope::PerFile, CacheScope::PerTarget] {
             manifest.extractor.cache_scope = scope;
             let mut store = FactStore::open(&root.join(format!("{scope:?}.db"))).unwrap();
             siv_store::run_cli_extractor(
@@ -720,36 +815,52 @@ fn pass_env_value_changes_invalidate_both_cache_scopes() {
                 false,
             )
             .unwrap();
-            let expected = std::env::var(INPUT).unwrap_or_else(|_| "unset".into());
-            assert_eq!(store.load_all_entities().unwrap()[0].attrs["v"], expected);
+            let facts = store.load_all_entities().unwrap();
+            for name in [INPUT, "TZ", "LANG", "LANGUAGE"] {
+                let expected = std::env::var(name).unwrap_or_else(|_| "unset".into());
+                assert_eq!(facts[0].attrs[name], expected, "{name}, {scope:?}");
+            }
         }
         return;
     }
     let (ext, _, _) = host_fixture(
         "env_values",
         r#"import json, os
-print(json.dumps({"kind":"entity","id":"e","type":"T","attrs":{"v":os.getenv("TEST_SIV_STORE_INPUT","unset")},"source_file":"db/a.sql"}))
+attrs = {k: os.getenv(k, "unset") for k in ["TEST_SIV_STORE_INPUT","TZ","LANG","LANGUAGE"]}
+print(json.dumps({"kind":"entity","id":"e","type":"T","attrs":attrs,"source_file":"db/a.sql"}))
 "#,
     );
     let root = ext.parent().unwrap();
-    for value in [Some("a"), Some("b"), Some(""), None] {
-        let mut cmd = Command::new(std::env::current_exe().unwrap());
-        cmd.args([
-            "--exact",
-            "pass_env_value_changes_invalidate_both_cache_scopes",
-        ])
-        .env(ROOT, root)
-        .env_remove(INPUT);
-        if let Some(value) = value {
-            cmd.env(INPUT, value);
+    // Vary only one input at a time. Locale and zone reach the child even
+    // with no explicit pass_env entry for them.
+    for (name, first, second) in [
+        (INPUT, "a", "b"),
+        ("TZ", "UTC", "Etc/GMT+1"),
+        ("LANG", "C", "POSIX"),
+        ("LANGUAGE", "en", "fr"),
+    ] {
+        for value in [Some(first), Some(second), Some(""), None] {
+            let mut cmd = Command::new(std::env::current_exe().unwrap());
+            cmd.args([
+                "--exact",
+                "pass_env_value_changes_invalidate_both_cache_scopes",
+            ])
+            .env(ROOT, root)
+            .env_remove(INPUT)
+            .env_remove("LANG")
+            .env_remove("LANGUAGE")
+            .env_remove("TZ");
+            if let Some(value) = value {
+                cmd.env(name, value);
+            }
+            let out = cmd.output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
         }
-        let out = cmd.output().unwrap();
-        assert!(
-            out.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
     }
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -939,13 +1050,56 @@ fn payload_v1_per_file_carries_options_and_single_file_lists() {
     let _ = std::fs::remove_dir_all(ext.parent().unwrap());
 }
 
+#[cfg(unix)]
+#[test]
+fn single_target_preserves_logical_aliases_and_deduplicates_patterns() {
+    use siv_ir::manifest::CacheScope;
+    use siv_store::{prepare_cli_extractor, run_cli_extractor};
+    use std::{fs, os::unix::fs::symlink};
+
+    let (ext, project, mut manifest) = host_fixture(
+        "single-target-aliases",
+        r#"import json, os, sys
+target, = json.load(sys.stdin)["targets"]
+assert sorted(map(os.path.basename, target["files"])) == ["a.sql", "alias.sql", "linked.sql"]
+print(json.dumps({"kind":"header","schema_version":1}))
+"#,
+    );
+    manifest.extractor.cache_scope = CacheScope::PerTarget;
+    manifest.extractor.file_patterns.push("**/*.sql".into());
+    let db = project.join("db");
+    let shared = project.join("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::write(shared.join("source.sql"), "1").unwrap();
+    symlink(db.join("a.sql"), db.join("alias.sql")).unwrap();
+    symlink(shared.join("source.sql"), db.join("linked.sql")).unwrap();
+    symlink(ext.join("extract.py"), db.join("outside.sql")).unwrap();
+
+    let mut rt = host_rt(20_000);
+    let mut store = FactStore::open_in_memory().unwrap();
+    let mut run = || run_cli_extractor(&ext, &manifest, &rt, &project, &mut store, false).unwrap();
+    let first = run();
+    assert_eq!(first.targets[0].matched_files, 3);
+    assert_eq!(run().cache_hits, 1);
+    fs::write(shared.join("source.sql"), "2").unwrap();
+    assert_eq!(run().scopes_extracted, 1);
+
+    // The very same alias links two independently configured scopes.
+    rt.targets.push("shared".into());
+    assert!(matches!(
+        prepare_cli_extractor(&ext, &manifest, &rt, &project, false),
+        Err(StoreError::OverlappingTargets { .. })
+    ));
+    fs::remove_dir_all(ext.parent().unwrap()).unwrap();
+}
+
 #[test]
 fn payload_v1_directory_files_are_exactly_the_hashed_scope_files() {
     use siv_ir::manifest::CacheScope;
     use siv_store::{
         compute_dir_hash_filtered, hash_scope_files, run_cli_extractor, scope_files_filtered,
     };
-    let (ext, proj, manifest) = echo_fixture("payload_dir", CacheScope::Directory);
+    let (ext, proj, manifest) = echo_fixture("payload_dir", CacheScope::PerTarget);
     // db/a.sql exists. Add: nested match, git-ignored match, non-matching file, `.siv/` match.
     std::fs::create_dir_all(proj.join("db/sub")).unwrap();
     std::fs::create_dir_all(proj.join("db/gen")).unwrap();
@@ -961,7 +1115,7 @@ fn payload_v1_directory_files_are_exactly_the_hashed_scope_files() {
     let payloads = echoed_payloads(&store);
     assert_eq!(payloads.len(), 1);
     let req = &payloads[0];
-    assert_eq!(req["cache_scope"], "directory");
+    assert_eq!(req["cache_scope"], "per_target");
     assert_eq!(req["options"], serde_json::json!({}));
     let target = &req["targets"][0];
     assert_eq!(target["scope_key"], "db");
@@ -1242,7 +1396,7 @@ fn current_version_store_written_before_application_id_is_kept_and_stamped() {
     assert_ne!(pragma_i32(store.connection(), "application_id"), 0);
 }
 
-/// A `directory` extractor walks its directory itself, so its cache hash covers git-ignored files
+/// A `per_target` extractor walks its directory itself, so its cache hash covers git-ignored files
 /// while skipping VCS, build, dependency, virtualenv, and `.siv/` directories at `depth > 0`.
 #[test]
 fn directory_scope_hash_covers_every_file_the_extractor_can_read() {
@@ -1263,7 +1417,7 @@ for t in manifest["targets"]:
                 "attrs": {"body": open(path).read()}, "source_file": rel, "line": 1}))
 "#,
     );
-    manifest.extractor.cache_scope = CacheScope::Directory;
+    manifest.extractor.cache_scope = CacheScope::PerTarget;
     let db = proj.join("db");
     std::fs::write(db.join(".gitignore"), "gen/\n").unwrap();
     std::fs::create_dir_all(db.join("gen")).unwrap();
@@ -1325,7 +1479,7 @@ fn directory_scope_preserves_historical_selection_skips_siv_and_honors_explicit_
     std::fs::write(dir.join("src/app.sql"), "app-1").unwrap();
 
     let pats = vec!["**/*.sql".to_string()];
-    // `directory` skips only `.siv` at depth > 0 in v1 so upgrades preserve historical selection
+    // `per_target` skips only `.siv` at depth > 0 in v1 so upgrades preserve historical selection
     // and single-scope grouping for legitimate subdirectories named `target/`, `venv/`, etc.
     let listed: Vec<String> = scope_files_filtered(&dir, &pats)
         .unwrap()
@@ -1525,7 +1679,7 @@ fn directory_scope_ignores_non_matching_broken_symlinks_and_fails_closed_when_ma
     std::fs::create_dir_all(&ext_dir).unwrap();
     std::fs::write(ext_dir.join("extract.py"), "pass\n").unwrap();
     let mut manifest = host_manifest("broken_target");
-    manifest.extractor.cache_scope = CacheScope::Directory;
+    manifest.extractor.cache_scope = CacheScope::PerTarget;
     let mut rt = host_rt(20_000);
     rt.targets = vec!["db/broken.sql".into()];
     let mut store = FactStore::open_in_memory().unwrap();
@@ -1566,7 +1720,7 @@ fn configured_targets_enforce_project_root_containment_and_preserve_in_project_a
     std::fs::write(outside.join("001.sql"), "CREATE TABLE leak(id INT);").unwrap();
 
     // 1. In-project symlink target (`db/internal -> ../shared/migrations`) works for both
-    //    `directory` and `per_file` scopes and preserves the logical target path.
+    //    `per_target` and `per_file` scopes and preserves the logical target path.
     std::os::unix::fs::symlink("../shared/migrations", proj.join("db/internal")).unwrap();
     let pats = vec!["**/*.sql".to_string()];
     let listed: Vec<String> =
@@ -1618,7 +1772,7 @@ fn configured_targets_enforce_project_root_containment_and_preserve_in_project_a
     let ext_dir = tmp.join("ext");
     std::fs::create_dir_all(&ext_dir).unwrap();
     std::fs::write(ext_dir.join("extract.py"), "pass\n").unwrap();
-    for scope in [CacheScope::Directory, CacheScope::PerFile] {
+    for scope in [CacheScope::PerTarget, CacheScope::PerFile] {
         let mut manifest = host_manifest("contain_check");
         manifest.extractor.cache_scope = scope;
         let mut rt = host_rt(20_000);
@@ -1747,22 +1901,18 @@ fn per_file_symlink_target_honours_root_intermediate_and_child_gitignore_uniform
 
 /// An extractor whose escaped descendant keeps stdout open past the leader's exit may have been
 /// cut off mid-stream: its (possibly valid-looking) prefix is never accepted or cached.
+#[cfg(unix)]
 #[test]
 fn extractor_with_abandoned_output_pipes_fails_closed() {
     use siv_store::run_cli_extractor;
-    if std::process::Command::new("setsid")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        return; // util-linux `setsid` not installed: nothing to test on this host
-    }
     let (ext, proj, manifest) = host_fixture(
         "abandoned",
         r#"import json, subprocess, sys
 print(json.dumps({"kind": "entity", "id": "a:1", "type": "T", "attrs": {},
     "source_file": "db/a.sql", "line": 1}), flush=True)
-subprocess.Popen(["setsid", "sleep", "4"])  # inherits stdout, outlives the process group
+# Create the session before exec. A separate setsid utility could still be
+# in the extractor group at teardown, closing the pipe before the test began.
+subprocess.Popen(["sleep", "4"], start_new_session=True)
 "#,
     );
     let mut store = FactStore::open_in_memory().unwrap();
@@ -2081,7 +2231,7 @@ fn normalize_source_file_boundary_and_per_file_parent_traversal_rejected() {
 
     for (scope, sf) in [
         (CacheScope::PerFile, sib_str.as_str()),
-        (CacheScope::Directory, sib_str.as_str()),
+        (CacheScope::PerTarget, sib_str.as_str()),
         (CacheScope::PerFile, "../app-other/db/a.sql"),
         (CacheScope::PerFile, "db/../db/a.sql"),
     ] {
@@ -2294,9 +2444,9 @@ for target in payload["targets"]:
         }))
 "#;
 
-    for scope in [CacheScope::Directory, CacheScope::PerFile] {
+    for scope in [CacheScope::PerTarget, CacheScope::PerFile] {
         let tag = match scope {
-            CacheScope::Directory => "dir",
+            CacheScope::PerTarget => "dir",
             CacheScope::PerFile => "pf",
         };
         let (ext, proj, mut manifest) = host_fixture(&format!("target_inacc_{tag}"), script);
@@ -2458,7 +2608,7 @@ fn directory_scope_upgrade_preserves_grouping_relations_cache_containment_and_fa
     use siv_ir::manifest::CacheScope;
     use siv_store::run_cli_extractor;
 
-    // A single-scope directory extractor that groups files across subdirectories (including
+    // A single-scope per_target extractor that groups files across subdirectories (including
     // `target/` and `venv/`), emitting one entity per file and cross-file relations from the root
     // file to every nested file in the same scope.
     let script = r#"import json, os, sys
@@ -2489,7 +2639,7 @@ for target in payload["targets"]:
             }))
 "#;
     let (ext, proj, mut manifest) = host_fixture("dir_upgrade_compat", script);
-    manifest.extractor.cache_scope = CacheScope::Directory;
+    manifest.extractor.cache_scope = CacheScope::PerTarget;
     manifest.extractor.file_patterns = vec!["**/*.sql".into()];
 
     std::fs::create_dir_all(proj.join("db/target")).unwrap();
@@ -2690,7 +2840,7 @@ for target in payload["targets"]:
             }))
 "#;
     let (ext, proj, mut manifest) = host_fixture("dir_overlap_prune", script);
-    manifest.extractor.cache_scope = CacheScope::Directory;
+    manifest.extractor.cache_scope = CacheScope::PerTarget;
     manifest.extractor.file_patterns = vec!["**/*.sql".into()];
     let _ = std::fs::remove_dir_all(proj.join("db"));
 
@@ -2760,7 +2910,7 @@ for target in payload["targets"]:
         vec![("node:app/001.sql".into(), "node:app/target/002.sql".into())]
     );
 
-    // 2. Overlapping `directory` targets (nested lexical, root `.`, duplicate normalized,
+    // 2. Overlapping `per_target` targets (nested lexical, root `.`, duplicate normalized,
     //    canonical symlink alias, and indirect file symlink overlap) all fail closed with
     //    `OverlappingTargets` without mutating SQLite or manual scopes.
     let overlapping_cases = [
@@ -2772,7 +2922,7 @@ for target in payload["targets"]:
     ];
     for targets in overlapping_cases {
         let mut bad_rt = rt.clone();
-        bad_rt.targets = targets.iter().map(|s| (*s).to_string()).collect();
+        bad_rt.targets = targets.iter().map(|s| (*s).into()).collect();
         for no_cache in [false, true] {
             let err = run_cli_extractor(&ext, &manifest, &bad_rt, &proj, &mut store, no_cache)
                 .expect_err(&format!("must reject overlap {targets:?}"));
@@ -2903,10 +3053,10 @@ for target in payload["targets"]:
         }))
 "#;
 
-    for scope in [CacheScope::PerFile, CacheScope::Directory] {
+    for scope in [CacheScope::PerFile, CacheScope::PerTarget] {
         let tag = match scope {
             CacheScope::PerFile => "pf",
-            CacheScope::Directory => "dir",
+            CacheScope::PerTarget => "dir",
         };
         let (ext, proj, mut manifest) = host_fixture(&format!("posix_equiv_{tag}"), script);
         manifest.extractor.cache_scope = scope;
@@ -3036,7 +3186,7 @@ for target in payload["targets"]:
             equiv_targets.push("B".to_string());
         }
         for equiv in equiv_targets {
-            rt.targets = vec![equiv.clone()];
+            rt.targets = vec![equiv.clone().into()];
             for no_cache in [false, true] {
                 let s = run_cli_extractor(&ext, &manifest, &rt, &proj, &mut store, no_cache)
                     .unwrap_or_else(|e| {
@@ -3115,7 +3265,7 @@ for target in payload["targets"]:
         alias_targets.push("DB/INTERNAL".to_string());
     }
     for t in &alias_targets {
-        rt.targets = vec![t.clone()];
+        rt.targets = vec![t.clone().into()];
         let _ = run_cli_extractor(&ext, &manifest, &rt, &proj, &mut store, true).unwrap();
         let ents = store.load_all_entities().unwrap();
         let rels = store.load_all_relations().unwrap();
@@ -3125,7 +3275,7 @@ for target in payload["targets"]:
     }
 
     // 2. Equivalent duplicate `per_file` targets deduplicate cleanly (1 entity, 1 relation — never 2).
-    rt.targets = alias_targets;
+    rt.targets = alias_targets.into_iter().map(Into::into).collect();
     let _ = run_cli_extractor(&ext, &manifest, &rt, &proj, &mut store, true).unwrap();
     assert_eq!(store.load_all_entities().unwrap().len(), 1);
     assert_eq!(store.load_all_relations().unwrap().len(), 1);
@@ -3221,7 +3371,7 @@ for target in payload["targets"]:
 "#;
 
     let (ext, proj, mut manifest) = host_fixture("cache_gen_upgrade", script);
-    manifest.extractor.cache_scope = CacheScope::Directory;
+    manifest.extractor.cache_scope = CacheScope::PerTarget;
     manifest.extractor.file_patterns = vec!["**/*.sql".into()];
     let _ = std::fs::remove_dir_all(proj.join("db"));
     std::fs::create_dir_all(proj.join("app/target")).unwrap();
@@ -3258,7 +3408,7 @@ for target in payload["targets"]:
     assert_eq!(clean_ents.len(), 3); // 2 automatic + 1 manual
     assert_eq!(clean_rels.len(), 1);
 
-    // 1. Incomplete historical `directory` cache (nested child `"app/target"` already pruned on
+    // 1. Incomplete historical `per_target` cache (nested child `"app/target"` already pruned on
     //    `1c4789e`/`main`, leaving ONLY `"app"` with a pre-generation hash and incomplete facts).
     let (incomplete_recs, _) = siv_store::parse_jsonl(Cursor::new(
         r#"{"kind":"entity","id":"node:app/001.sql","type":"raw.Node","attrs":{"file":"app/001.sql"},"source_file":"app/001.sql","line":1}"#,
@@ -3291,7 +3441,7 @@ for target in payload["targets"]:
     assert_eq!(store.load_all_entities().unwrap(), clean_ents);
     assert_eq!(store.load_all_relations().unwrap(), clean_rels);
 
-    // 2. Complete historical `directory` cache refreshes once atomically, then hits cache.
+    // 2. Complete historical `per_target` cache refreshes once atomically, then hits cache.
     store
         .connection()
         .execute(
@@ -3489,7 +3639,7 @@ for target in payload["targets"]:
         }))
 "#;
     let (ext, proj, mut manifest) = host_fixture("manual_auto_collision", script);
-    manifest.extractor.cache_scope = CacheScope::Directory;
+    manifest.extractor.cache_scope = CacheScope::PerTarget;
     manifest.extractor.file_patterns = vec!["**/*.sql".into()];
     let _ = std::fs::remove_dir_all(proj.join("db"));
     std::fs::create_dir_all(proj.join("app")).unwrap();
@@ -3958,7 +4108,7 @@ fn case_variant_before_dotdot_reuses_cached_facts_per_file() {
 fn case_variant_before_dotdot_reuses_cached_facts_directory() {
     check_case_variant_facts(
         "case_facts_dir",
-        siv_ir::manifest::CacheScope::Directory,
+        siv_ir::manifest::CacheScope::PerTarget,
         &["b"],
     );
 }
@@ -4202,6 +4352,26 @@ fn reject_invalid_ids_on_entities_and_relation_endpoints_before_write() {
 }
 
 #[test]
+fn uncached_project_tolerates_an_empty_cache_but_never_ignores_unreadable_legacy_inputs() {
+    let root = scratch_db("uncached_legacy").with_extension("project");
+    let cache = FactStore::default_db_path(&root);
+    std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    std::fs::write(&cache, []).unwrap();
+    FactStore::open_uncached_project(&root).unwrap();
+    assert_eq!(std::fs::metadata(&cache).unwrap().len(), 0);
+
+    std::fs::write(&cache, b"broken database").unwrap();
+    let Err(err) = FactStore::open_uncached_project(&root) else {
+        panic!("a corrupt store could still hold authoritative manual inputs")
+    };
+    let message = err.to_string();
+    for expected in ["facts.db", "manual inputs", "Back up", "restore"] {
+        assert!(message.contains(expected), "{message}");
+    }
+    assert_eq!(std::fs::read(&cache).unwrap(), b"broken database");
+}
+
+#[test]
 fn legacy_scope_move_is_retryable_and_preserves_relation_multiplicity() {
     let root = scratch_db("manual_retry").with_extension("project");
     let cache = FactStore::default_db_path(&root);
@@ -4231,6 +4401,11 @@ fn legacy_scope_move_is_retryable_and_preserves_relation_multiplicity() {
             .unwrap();
     }
     {
+        let bypass = FactStore::open_uncached_project(&root).unwrap();
+        assert_eq!(bypass.stats().unwrap().total_entities, 1);
+        assert_eq!(bypass.load_all_relations().unwrap().len(), 2);
+        assert!(!bypass.is_cached("x", "v1", "a", "hash").unwrap());
+        drop(bypass);
         let store = FactStore::open_project(&root).unwrap();
         assert_eq!(store.stats().unwrap().total_entities, 1);
         assert_eq!(store.load_all_relations().unwrap().len(), 2);
@@ -4304,7 +4479,7 @@ fn manual_data_cannot_be_rebuilt_as_cache_or_silently_overwritten() {
 }
 
 #[test]
-fn git_fingerprints_skip_ambiguous_paths_and_verifier_runs() {
+fn all_worktree_inputs_use_physical_bytes_even_when_tracked() {
     use siv_store::{
         execute_prepared_extractor, prepare_cli_extractor_for_verifier, run_cli_extractor,
     };
@@ -4360,7 +4535,7 @@ fn git_fingerprints_skip_ambiguous_paths_and_verifier_runs() {
     fs::write(proj.join("db/untracked.sql"), "y").unwrap();
     let stats = run();
     assert_eq!(stats.files, 10 + usize::from(cfg!(unix)));
-    assert_eq!(stats.git_fingerprints, 3);
+    assert_eq!(stats.git_fingerprints, 0);
     let verifier =
         prepare_cli_extractor_for_verifier(&ext, &manifest, &rt, &proj, false, &proj, None)
             .unwrap();
@@ -4371,4 +4546,252 @@ fn git_fingerprints_skip_ambiguous_paths_and_verifier_runs() {
     git(&["config", "core.autocrlf", "input"]);
     assert_eq!(run().git_fingerprints, 0);
     fs::remove_dir_all(proj.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn normalized_git_blob_does_not_mask_a_worktree_byte_change() {
+    use siv_ir::manifest::CacheScope;
+    use std::fs;
+    for scope in [CacheScope::PerFile, CacheScope::PerTarget] {
+        let (ext, proj, mut manifest) = host_fixture(
+            "git_crlf",
+            r#"import json, pathlib
+size = len(pathlib.Path("db/a.sql").read_bytes())
+print(json.dumps({"kind":"entity","id":"e","type":"T","attrs":{"size":size},"source_file":"db/a.sql"}))
+"#,
+        );
+        manifest.extractor.cache_scope = scope;
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&proj)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            out.stdout
+        };
+        git(&["init", "-q"]);
+        git(&["config", "core.autocrlf", "false"]);
+        git(&["config", "core.safecrlf", "false"]);
+        let file = proj.join("db/a.sql");
+        let attrs = proj.join(".gitattributes");
+        let stage = |data: &[u8]| {
+            fs::write(&file, data).unwrap();
+            // Keep Git's index timestamp strictly newer even on coarse filesystems.
+            fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(10))
+                .unwrap();
+            git(&["add", "-f", "--", "db/a.sql"]);
+            git(&["rev-parse", ":db/a.sql"])
+        };
+
+        let mut store = FactStore::open_in_memory().unwrap();
+        let mut run = |force| {
+            let stats = siv_store::run_cli_extractor(
+                &ext,
+                &manifest,
+                &host_rt(20_000),
+                &proj,
+                &mut store,
+                force,
+            )
+            .unwrap();
+            let rows = store.load_all_entities().unwrap();
+            assert_eq!(rows.len(), 1);
+            (stats.cache_hits, rows[0].attrs["size"].as_u64().unwrap())
+        };
+        let oid = stage(b"x\n");
+        assert_eq!(run(false), (0, 2));
+        assert_eq!(run(false), (1, 2));
+
+        // Normalization was enabled only at staging time. Neither preflight
+        // sees a text attribute. The extractor sees the extra byte.
+        fs::write(&attrs, "*.sql text\n").unwrap();
+        assert_eq!(stage(b"x\r\n"), oid);
+        fs::remove_file(&attrs).unwrap();
+        let refreshed = run(false);
+        assert_eq!(refreshed, (0, 3), "{scope:?}");
+        assert_eq!(run(false), (1, 3));
+        fs::write(&attrs, "*.sql text\n").unwrap();
+        assert_eq!(run(false), (1, 3));
+        assert_eq!(run(true), refreshed);
+        fs::remove_dir_all(ext.parent().unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn directory_fingerprints_preserve_binary_file_boundaries() {
+    use std::fs;
+    let (ext, proj, _) = host_fixture("binary_directory", "");
+    let dir = proj.join("db");
+    // Under NUL separation the two inventories have the same serialisation.
+    fs::write(dir.join("a.sql"), b"x\0b.sql\0y").unwrap();
+    let one_file = siv_store::compute_dir_hash_filtered(&dir, &[]).unwrap();
+    fs::write(dir.join("a.sql"), b"x").unwrap();
+    fs::write(dir.join("b.sql"), b"y").unwrap();
+    let two_files = siv_store::compute_dir_hash_filtered(&dir, &[]).unwrap();
+    assert_ne!(one_file, two_files);
+    fs::remove_dir_all(ext.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn selection_precedes_cache_lookup_and_last_file_removal_requires_opt_in() {
+    use siv_ir::manifest::{CacheScope, ExtractorTarget};
+    use siv_store::{StoreError, run_cli_extractor};
+    use std::fs;
+
+    for kind in [CacheScope::PerFile, CacheScope::PerTarget] {
+        let (ext, project, mut manifest) = host_fixture(
+            "required_target",
+            r#"import json, os, sys
+for target in json.load(sys.stdin)["targets"]:
+    for path in target["files"]:
+        name = os.path.relpath(path).replace(os.sep, "/")
+        print(json.dumps({"kind":"entity","id":name,"type":"T","attrs":{},"source_file":name}))
+"#,
+        );
+        manifest.extractor.cache_scope = kind;
+        fs::create_dir(project.join("new")).unwrap();
+        fs::write(project.join("new/other.txt"), "ignored").unwrap();
+        let last = project.join("new/b.sql");
+        fs::write(&last, "x").unwrap();
+        let mut rt = host_rt(20_000);
+        rt.targets.push("new".into());
+        let mut store = FactStore::open_in_memory().unwrap();
+        let run = |rt: &_, store: &mut FactStore, force| {
+            run_cli_extractor(&ext, &manifest, rt, &project, store, force)
+        };
+        let cold = run(&rt, &mut store, false).unwrap();
+        let hot = run(&rt, &mut store, false).unwrap();
+        assert_eq!(hot.cache_hits, 2);
+        assert_eq!(hot.scopes_extracted, 0);
+        assert_eq!(hot.targets, cold.targets);
+        assert_eq!(hot.targets.len(), 2);
+        assert!(hot.targets.iter().all(|t| t.matched_files == 1));
+
+        fs::remove_file(last).unwrap();
+        for force in [false, true] {
+            let err = run(&rt, &mut store, force).unwrap_err();
+            assert!(
+                matches!(&err, StoreError::EmptyTarget { target, .. } if target == "new"),
+                "{err}"
+            );
+            assert!(err.to_string().contains("**/*.sql"));
+            assert_eq!(store.load_all_entities().unwrap().len(), 2);
+        }
+
+        rt.targets[1] = ExtractorTarget::optional("new");
+        let refreshed = run(&rt, &mut store, false).unwrap();
+        assert_eq!(refreshed.targets[1].matched_files, 0);
+        assert!(refreshed.targets[1].optional);
+        let hot = run(&rt, &mut store, false).unwrap();
+        assert_eq!(hot.targets, refreshed.targets);
+        assert_eq!(hot.scopes_extracted, 0);
+        let entities = store.load_all_entities().unwrap();
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0].id, "db/a.sql");
+        rt.targets[1] = ExtractorTarget::optional("absent");
+        assert!(matches!(
+            run(&rt, &mut store, false),
+            Err(StoreError::TargetInaccessible { .. })
+        ));
+        fs::remove_dir_all(ext.parent().unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn per_file_counts_are_per_target_before_scope_deduplication() {
+    let (ext, proj, manifest) = host_fixture("duplicate_selection", "");
+    let mut rt = host_rt(20_000);
+    rt.targets.push("db/a.sql".into());
+    let stats = siv_store::run_cli_extractor(
+        &ext,
+        &manifest,
+        &rt,
+        &proj,
+        &mut FactStore::open_in_memory().unwrap(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(stats.files, 1);
+    assert_eq!(stats.scopes_extracted, 1);
+    assert_eq!(stats.targets.len(), 2);
+    assert!(stats.targets.iter().all(|t| t.matched_files == 1));
+    std::fs::remove_dir_all(ext.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn malformed_relation_reports_the_target_json_column() {
+    let mut store = FactStore::open_in_memory().unwrap();
+    let edge = r#"{"kind":"relation","name":"T.A.edge","from":"a","to":["b"]}"#;
+    ingest_jsonl(&mut store, Cursor::new(edge), "x", "scope").unwrap();
+    store
+        .connection()
+        .execute("UPDATE raw_relations SET to_json='{'", [])
+        .unwrap();
+    let err = store.load_all_relations().unwrap_err();
+    assert!(matches!(
+        err,
+        StoreError::Sqlite(rusqlite::Error::FromSqlConversionFailure(4, _, _))
+    ));
+    let msg = err.to_string();
+    for expected in [
+        "to_json",
+        "producer 'x'",
+        "scope 'scope'",
+        "T.A.edge",
+        "from 'a'",
+        "siv ingest",
+    ] {
+        assert!(msg.contains(expected), "{msg}");
+    }
+    assert!(!msg.contains("--invalidate-cache"));
+}
+
+#[test]
+fn store_failure_joins_current_extractors_and_stops_later_writes_and_batches() {
+    let (ext, project, _) = host_fixture(
+        "shared-storage-failure",
+        r#"import json, pathlib, sys
+sys.stdin.read()
+name = sys.argv[1]
+print(json.dumps(dict(kind='entity', id=name, type='T', attrs={}, source_file='db/a.sql', line=1)))
+pathlib.Path(name + '.done').touch()
+"#,
+    );
+    let plans = ["first", "second", "third"]
+        .into_iter()
+        .map(|name| {
+            let mut manifest = host_manifest(name);
+            manifest.extractor.command.push(name.into());
+            siv_store::prepare_cli_extractor(&ext, &manifest, &host_rt(20_000), &project, false)
+                .unwrap()
+        })
+        .collect();
+    let mut store = FactStore::open_in_memory().unwrap();
+    store
+        .connection()
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_first BEFORE INSERT ON main.cache_entries
+         WHEN NEW.extractor_id='host-first'
+         BEGIN SELECT RAISE(ABORT, 'test storage failure'); END;",
+        )
+        .unwrap();
+    let results = siv_store::extractor::execute_prepared_extractors(
+        plans,
+        &mut store,
+        false,
+        std::num::NonZeroUsize::new(2).unwrap(),
+    );
+    assert_eq!(results.len(), 1);
+    let error = results[0].as_ref().unwrap_err();
+    assert!(error.is_store_wide() && error.to_string().contains("test storage failure"));
+    assert!(store.load_all_entities().unwrap().is_empty());
+    assert!(project.join("first.done").exists());
+    assert!(project.join("second.done").exists());
+    assert!(!project.join("third.done").exists());
+    let _ = std::fs::remove_dir_all(project.parent().unwrap());
 }

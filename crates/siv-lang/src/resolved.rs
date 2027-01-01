@@ -66,6 +66,14 @@ pub enum RFormula {
         relation: String,
         receiver: String,
     },
+    Temporal {
+        var: VarId,
+        check: siv_ir::ir::TemporalCheck,
+    },
+    HasPrevious {
+        var: VarId,
+        field: String,
+    },
     Has {
         var: VarId,
         field: String,
@@ -86,8 +94,19 @@ pub enum RFormula {
     Atom(RTerm),
 }
 
+/// Both cases lower to the same literal coefficient in the core IR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Coefficient {
+    Literal(i64),
+    Param(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RTerm {
+    PreviousAttr {
+        var: VarId,
+        field: String,
+    },
     Attr {
         var: VarId,
         field: String,
@@ -102,7 +121,7 @@ pub enum RTerm {
         right: Box<RTerm>,
     },
     Scale {
-        coeff: i64,
+        coeff: Coefficient,
         term: Box<RTerm>,
     },
     Count {

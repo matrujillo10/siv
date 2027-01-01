@@ -218,6 +218,7 @@ fn scoped_request(context: &RevisionContext, rule: &str, policy: &EffectivePolic
 
 fn evaluation(policy: &EffectivePolicy) -> EvaluationReport {
     let mut report = EvaluationReport::new(context());
+    report.validation_options.l1 = true;
     report.validation_exit_code = Some(ExitCode::Pass);
     report
         .requests
@@ -323,6 +324,23 @@ fn history(report: Option<EvaluationReport>, completed_at: u64) -> HistoricalEva
 }
 
 #[test]
+fn legacy_pass_without_consistency_cannot_authorize_or_collect_votes() {
+    let mut report = evaluation(&EffectivePolicy::default());
+    report.validation_options.l1 = false;
+    let mut provider = FakeProvider::writer("writer");
+    provider.comments.push(comment(
+        "writer",
+        1,
+        format!("/siv approve {}", report.requests[0].id),
+    ));
+    let result = provider.decide(&report);
+    assert_eq!(result.status, Status::Inconclusive);
+    assert!(result.requests[0].approvals.is_empty());
+    report.requests.clear();
+    assert_eq!(provider.decide(&report).exit_code(), 2);
+}
+
+#[test]
 fn candidate_validation_is_required_even_without_requests_or_with_all_votes() {
     let mut report = evaluation(&EffectivePolicy::default());
     let mut provider = FakeProvider::writer("writer");
@@ -347,9 +365,37 @@ fn candidate_validation_is_required_even_without_requests_or_with_all_votes() {
             assert_eq!(result.status, status, "{result:#?}");
             assert_eq!(result.exit_code(), exit);
             assert_eq!(result.validation_exit_code, code);
-            assert_eq!(result.counts.passed, report.requests.len());
+            if matches!(code, Some(ExitCode::Pass | ExitCode::Fail)) {
+                assert_eq!(result.counts.passed, report.requests.len());
+            } else {
+                assert_eq!(result.counts.inconclusive, report.requests.len());
+                assert!(result.requests.iter().all(|r| r.approvals.is_empty()));
+            }
         }
     }
+}
+
+#[test]
+fn an_incomplete_comparison_with_a_passing_candidate_cannot_supply_approvals() {
+    let mut report = evaluation(&EffectivePolicy::default());
+    let mut provider = FakeProvider::writer("writer");
+    provider.comments.push(comment(
+        "writer",
+        1,
+        format!("/siv approve {}", report.requests[0].id),
+    ));
+    report.complete = false;
+    let result = provider.decide(&report);
+    assert_eq!(result.status, Status::Inconclusive);
+    assert_eq!(result.requests[0].status, Status::Inconclusive);
+    assert!(result.requests[0].approvals.is_empty());
+    assert_eq!(
+        result.requests[0].pending_reasons,
+        ["INCOMPLETE_EVALUATION"]
+    );
+
+    report.complete = true;
+    assert_eq!(provider.decide(&report).status, Status::Passed);
 }
 
 #[test]
@@ -417,6 +463,13 @@ fn implicit_votes_require_unique_prior_current_fingerprint_and_cannot_undo_revok
     original.context.merge_sha = None;
     provider.history = vec![history(Some(original.clone()), 5)];
     assert_eq!(provider.decide(&report).status, Status::Passed);
+    for code in [None, Some(ExitCode::NoEvidence), Some(ExitCode::Error)] {
+        let mut interrupted = original.clone();
+        interrupted.validation_exit_code = code;
+        provider.history.push(history(Some(interrupted), 6));
+        assert_eq!(provider.decide(&report).status, Status::PendingApproval);
+        provider.history.pop();
+    }
     let mut incomplete = original.clone();
     incomplete.complete = false;
     provider.history.push(history(Some(incomplete), 6));

@@ -27,7 +27,7 @@ exact `name` and `package` strings emitted, check `siv-extract-scip`'s JSONL out
 
 So forbid a whole distribution by its **package** name (`SQLAlchemy`, with the distribution's own
 capitalisation), and one standard-library or sub-module by its exact **name** (`socket`, `sqlalchemy.orm`).
-There is no prefix matching on module names: `sqlalchemy` alone matches `import sqlalchemy` but not
+This rule checks exact names. For example, `sqlalchemy` alone matches `import sqlalchemy` but not
 `from sqlalchemy.orm import ...`; list the package instead.
 
 ## What it decides
@@ -39,6 +39,5 @@ One finding per `(module, external module)` pair with the module in `layer`, at 
 An external module exists only when an index records an import of it (`Module.imports_external`), and the
 indexer only resolves packages installed in the environment it ran in: index in the environment that has the
 project's dependencies installed, or imports of uninstalled packages are missing. A `layer` that matches no
-module that imports anything evaluates zero tuples: `PASS (0 entities evaluated)`, `NO_EVIDENCE` with
-`--strict-coverage`. The extractor option `external_imports = false` removes every external fact: the rule then
+module that imports anything evaluates zero tuples: `PASS (0 tuples evaluated)`. The extractor option `external_imports = false` removes every external fact: the rule then
 passes vacuously.

@@ -57,8 +57,8 @@
 //! * Fact values of `Int` attributes are `i64`; anything else is a data-quality `ERROR`
 //!   (`projection_rejects_non_i64_int_facts`). Z3 therefore bounds every `Int` attribute symbol to
 //!   `[i64::MIN, i64::MAX]` (no world the runner can never see).
-//! * The runner evaluates arithmetic (`+`, `-`, scalar `*`, `sum`) exactly over `i64`. When an
-//!   exact result does not fit, the SQL back-end answers `ERROR` (`ErrorKind::IntegerOverflow`)
+//! * The runner evaluates arithmetic (`+`, `-`, scalar `*`, `sum`) exactly over `i64`. When a required
+//!   result remains outside that range, the SQL back-end answers `ERROR` (`ErrorKind::IntegerOverflow`)
 //!   and a binder filter fails the entity with a data-quality `ERROR`; neither ever yields a
 //!   REAL-coerced comparison, a panic or a wrap.
 //! * Z3 keeps intermediate arithmetic unbounded, so for the same world it answers with the
@@ -349,8 +349,12 @@ struct Compiled {
 }
 
 fn compile_rule(invariant: &str) -> Compiled {
+    compile_with_predicates("", invariant)
+}
+
+fn compile_with_predicates(predicates: &str, invariant: &str) -> Compiled {
     let src = format!(
-        "{MM}\nrule m.r on M {{\n  summary \"s\"\n  docs \"d\"\n  invariant {{ {invariant} }}\n}}\n"
+        "{MM}\n{predicates}\nrule m.r on M {{\n  summary \"s\"\n  docs \"d\"\n  invariant {{ {invariant} }}\n}}\n"
     );
     let file = parse_file("case.siv", &src)
         .unwrap_or_else(|e| panic!("parse failed for invariant `{invariant}`: {e}"));
@@ -410,6 +414,20 @@ fn try_sql(c: &Compiled, jsonl: &str) -> Result<bool, String> {
     let rule = &c.merged.rules[0];
     let verdict = eval_declarative_rule(store.connection(), &c.merged, rule, "s")
         .map_err(|e| e.to_string())?;
+    if verdict.status != VerdictStatus::Error {
+        let retry = siv_runner::declarative::eval_deferred_for_test(
+            store.connection(),
+            &c.merged,
+            rule,
+            "s",
+        )
+        .expect("the deferred plan must decide every conclusive matrix case");
+        assert_eq!(
+            verdict, retry,
+            "SQL plan disagreement: {:?} on {jsonl}",
+            rule.formula
+        );
+    }
     match verdict.status {
         VerdictStatus::Error => Err(verdict
             .error
@@ -649,7 +667,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         // --- missing optional attribute in a comparison (bivalued semantics, spec §4.8) -------
         scalar(
             "eq_over_optional",
-            "{t}f == 1",
+            "has(t.f) and {t}f == 1",
             vec![
                 smp("present-equal", &[("f", Int(1))], true),
                 smp("present-other", &[("f", Int(2))], false),
@@ -659,7 +677,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "ne_over_optional_means_has_and_ne",
-            "{t}f != 1",
+            "has(t.f) and {t}f != 1",
             vec![
                 smp("present-other", &[("f", Int(2))], true),
                 smp("present-equal", &[("f", Int(1))], false),
@@ -669,7 +687,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "not_eq_over_optional",
-            "not ({t}f == 1)",
+            "not (has(t.f) and {t}f == 1)",
             vec![
                 smp("absent", ABSENT, true),
                 smp("present-other", &[("f", Int(2))], true),
@@ -678,7 +696,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "not_ne_over_optional",
-            "not ({t}f != 1)",
+            "not (has(t.f) and {t}f != 1)",
             vec![
                 smp("absent", ABSENT, true),
                 smp("present-equal", &[("f", Int(1))], true),
@@ -723,7 +741,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "ordering_over_absent_is_false",
-            "{t}f > 0",
+            "has(t.f) and {t}f > 0",
             vec![
                 smp("positive", &[("f", Int(1))], true),
                 smp("zero", &[("f", Int(0))], false),
@@ -733,7 +751,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "ge_zero_boundary",
-            "{t}f >= 0",
+            "has(t.f) and {t}f >= 0",
             vec![
                 smp("zero", &[("f", Int(0))], true),
                 smp("negative", &[("f", Int(-1))], false),
@@ -742,7 +760,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "lt_zero_boundary",
-            "{t}f < 0",
+            "has(t.f) and {t}f < 0",
             vec![
                 smp("negative", &[("f", Int(-1))], true),
                 smp("zero", &[("f", Int(0))], false),
@@ -751,7 +769,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "le_zero_boundary",
-            "{t}f <= 0",
+            "has(t.f) and {t}f <= 0",
             vec![
                 smp("zero", &[("f", Int(0))], true),
                 smp("positive", &[("f", Int(1))], false),
@@ -760,7 +778,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "not_gt_over_absent_is_true",
-            "not ({t}f > 0)",
+            "not (has(t.f) and {t}f > 0)",
             vec![
                 smp("absent", ABSENT, true),
                 smp("zero", &[("f", Int(0))], true),
@@ -769,7 +787,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "or_with_absent_side",
-            "{t}f == 1 or {t}g == 2",
+            "(has(t.f) and {t}f == 1) or (has(t.g) and {t}g == 2)",
             vec![
                 smp("left-only", &[("f", Int(1))], true),
                 smp("right-only", &[("g", Int(2))], true),
@@ -779,7 +797,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "and_with_absent_side",
-            "{t}f == 1 and {t}g == 2",
+            "(has(t.f) and {t}f == 1) and (has(t.g) and {t}g == 2)",
             vec![
                 smp("both", &[("f", Int(1)), ("g", Int(2))], true),
                 smp("left-only", &[("f", Int(1))], false),
@@ -797,7 +815,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "not_has_or_positive",
-            "not has(t.f) or {t}f > 0",
+            "not has(t.f) or (has(t.f) and {t}f > 0)",
             vec![
                 smp("absent", ABSENT, true),
                 smp("positive", &[("f", Int(1))], true),
@@ -806,7 +824,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "attr_eq_attr",
-            "{t}f == {t}g",
+            "has(t.f) and has(t.g) and {t}f == {t}g",
             vec![
                 smp("equal", &[("f", Int(4)), ("g", Int(4))], true),
                 smp("different", &[("f", Int(4)), ("g", Int(5))], false),
@@ -816,7 +834,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "attr_ne_attr",
-            "{t}f != {t}g",
+            "has(t.f) and has(t.g) and {t}f != {t}g",
             vec![
                 smp("different", &[("f", Int(4)), ("g", Int(5))], true),
                 smp("equal", &[("f", Int(4)), ("g", Int(4))], false),
@@ -826,7 +844,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "not_attr_eq_attr_both_absent",
-            "not ({t}f == {t}g)",
+            "not (has(t.f) and has(t.g) and {t}f == {t}g)",
             vec![
                 smp("both-absent", ABSENT, true),
                 smp("equal", &[("f", Int(4)), ("g", Int(4))], false),
@@ -835,7 +853,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "attr_lt_attr",
-            "{t}f < {t}g",
+            "has(t.f) and has(t.g) and {t}f < {t}g",
             vec![
                 smp("less", &[("f", Int(-3)), ("g", Int(2))], true),
                 smp("equal", &[("f", Int(2)), ("g", Int(2))], false),
@@ -845,7 +863,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         // --- Int: negatives, zero, arithmetic and scaling --------------------------------------
         scalar(
             "eq_negative_literal",
-            "{t}f == -5",
+            "has(t.f) and {t}f == -5",
             vec![
                 smp("minus-five", &[("f", Int(-5))], true),
                 smp("plus-five", &[("f", Int(5))], false),
@@ -854,7 +872,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "eq_zero",
-            "{t}f == 0",
+            "has(t.f) and {t}f == 0",
             vec![
                 smp("zero", &[("f", Int(0))], true),
                 smp("one", &[("f", Int(1))], false),
@@ -863,7 +881,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "lt_negative_literal",
-            "{t}f < -1",
+            "has(t.f) and {t}f < -1",
             vec![
                 smp("minus-two", &[("f", Int(-2))], true),
                 smp("minus-one", &[("f", Int(-1))], false),
@@ -872,7 +890,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "add_to_zero",
-            "{t}f + 1 == 0",
+            "has(t.f) and {t}f + 1 == 0",
             vec![
                 smp("minus-one", &[("f", Int(-1))], true),
                 smp("zero", &[("f", Int(0))], false),
@@ -881,7 +899,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "sub_two_optionals",
-            "{t}f - {t}g > 0",
+            "has(t.f) and has(t.g) and {t}f - {t}g > 0",
             vec![
                 smp("positive-diff", &[("f", Int(3)), ("g", Int(1))], true),
                 smp("negative-diff", &[("f", Int(1)), ("g", Int(3))], false),
@@ -891,7 +909,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "scale",
-            "2 * {t}f == 10",
+            "has(t.f) and 2 * {t}f == 10",
             vec![
                 smp("five", &[("f", Int(5))], true),
                 smp("four", &[("f", Int(4))], false),
@@ -900,7 +918,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "scale_then_offset_negative_result",
-            "2 * {t}f - 3 == -1",
+            "has(t.f) and 2 * {t}f - 3 == -1",
             vec![
                 smp("one", &[("f", Int(1))], true),
                 smp("two", &[("f", Int(2))], false),
@@ -908,7 +926,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "not_arith_over_absent",
-            "not ({t}f + 1 == 1)",
+            "not (has(t.f) and {t}f + 1 == 1)",
             vec![
                 smp("absent", ABSENT, true),
                 smp("zero", &[("f", Int(0))], false),
@@ -918,7 +936,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         // --- chained comparisons ---------------------------------------------------------------
         scalar(
             "chain_open_interval",
-            "0 < {t}f < 10",
+            "has(t.f) and 0 < {t}f < 10",
             vec![
                 smp("inside", &[("f", Int(5))], true),
                 smp("low-edge", &[("f", Int(0))], false),
@@ -929,7 +947,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "chain_closed_interval",
-            "0 <= {t}f <= 10",
+            "has(t.f) and 0 <= {t}f <= 10",
             vec![
                 smp("low-edge", &[("f", Int(0))], true),
                 smp("high-edge", &[("f", Int(10))], true),
@@ -939,7 +957,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "not_chain_over_absent",
-            "not (0 < {t}f < 10)",
+            "not (has(t.f) and 0 < {t}f < 10)",
             vec![
                 smp("absent", ABSENT, true),
                 smp("inside", &[("f", Int(5))], false),
@@ -948,7 +966,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "chain_mixed_operators",
-            "0 < {t}f == {t}g",
+            "has(t.f) and has(t.g) and 0 < {t}f == {t}g",
             vec![
                 smp("both-equal-positive", &[("f", Int(2)), ("g", Int(2))], true),
                 smp("g-absent", &[("f", Int(2))], false),
@@ -958,7 +976,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         // --- `in` ------------------------------------------------------------------------------
         scalar(
             "in_int_list",
-            "{t}f in [1, 2, 3]",
+            "has(t.f) and {t}f in [1, 2, 3]",
             vec![
                 smp("member", &[("f", Int(2))], true),
                 smp("non-member", &[("f", Int(5))], false),
@@ -967,7 +985,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "in_negative_int_list",
-            "{t}f in [-1, 0]",
+            "has(t.f) and {t}f in [-1, 0]",
             vec![
                 smp("minus-one", &[("f", Int(-1))], true),
                 smp("zero", &[("f", Int(0))], true),
@@ -976,7 +994,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "not_in_list_over_absent",
-            "not ({t}f in [1, 2])",
+            "not (has(t.f) and {t}f in [1, 2])",
             vec![
                 smp("absent", ABSENT, true),
                 smp("member", &[("f", Int(1))], false),
@@ -985,8 +1003,38 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         // --- strings -----------------------------------------------------------------------------
         scalar(
+            "text_exact_ends",
+            r#"has(t.s) and starts_with({t}s, "é") and ends_with({t}s, "_%")"#,
+            vec![
+                smp("both", &[("s", Str("é🙂_%"))], true),
+                smp("no normalization", &[("s", Str("e\u{301}_%"))], false),
+                smp("literal-wildcards", &[("s", Str("éxy"))], false),
+                smp("wrong-case", &[("s", Str("É_%"))], false),
+                smp("absent", ABSENT, false),
+            ],
+        ),
+        scalar(
+            "text_excludes",
+            r#"has(t.s) and not contains({t}s, "a'b")"#,
+            vec![
+                smp("middle", &[("s", Str("xa'by"))], false),
+                smp("end", &[("s", Str("xa'b"))], false),
+                smp("empty", &[("s", Str(""))], true),
+                smp("absent", ABSENT, false),
+            ],
+        ),
+        scalar(
+            "text_empty_pattern",
+            r#"has(t.s) and ends_with({t}s, "") and starts_with({t}s, "") and contains({t}s, "")"#,
+            vec![
+                smp("present", &[("s", Str("value"))], true),
+                smp("empty", &[("s", Str(""))], true),
+                smp("absent", ABSENT, false),
+            ],
+        ),
+        scalar(
             "string_with_dots_eq",
-            r#"{t}s == "db.internal""#,
+            r#"has(t.s) and {t}s == "db.internal""#,
             vec![
                 smp("same", &[("s", Str("db.internal"))], true),
                 smp("sibling-host", &[("s", Str("api.internal"))], false),
@@ -997,7 +1045,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "string_with_dots_ne",
-            r#"{t}s != "db.internal""#,
+            r#"has(t.s) and {t}s != "db.internal""#,
             vec![
                 smp("sibling-host", &[("s", Str("api.internal"))], true),
                 smp("same", &[("s", Str("db.internal"))], false),
@@ -1006,7 +1054,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "string_in_dotted_list",
-            r#"{t}s in ["db.internal", "api.internal"]"#,
+            r#"has(t.s) and {t}s in ["db.internal", "api.internal"]"#,
             vec![
                 smp("first", &[("s", Str("db.internal"))], true),
                 smp("second", &[("s", Str("api.internal"))], true),
@@ -1016,7 +1064,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "empty_string_eq",
-            r#"{t}s == """#,
+            r#"has(t.s) and {t}s == """#,
             vec![
                 smp("empty", &[("s", Str(""))], true),
                 smp("non-empty", &[("s", Str("x"))], false),
@@ -1025,7 +1073,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "empty_string_ne",
-            r#"{t}s != """#,
+            r#"has(t.s) and {t}s != """#,
             vec![
                 smp("non-empty", &[("s", Str("x"))], true),
                 smp("empty", &[("s", Str(""))], false),
@@ -1042,7 +1090,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "string_with_double_quotes",
-            r#"{t}s == "say \"hi\"""#,
+            r#"has(t.s) and {t}s == "say \"hi\"""#,
             vec![
                 smp("quoted", &[("s", Str("say \"hi\""))], true),
                 smp("unquoted", &[("s", Str("say hi"))], false),
@@ -1050,7 +1098,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "string_with_apostrophe",
-            r#"{t}s == "it's""#,
+            r#"has(t.s) and {t}s == "it's""#,
             vec![
                 smp("apostrophe", &[("s", Str("it's"))], true),
                 smp("none", &[("s", Str("its"))], false),
@@ -1058,7 +1106,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "string_looking_like_sql_injection",
-            r#"{t}s == "x' OR '1'='1""#,
+            r#"has(t.s) and {t}s == "x' OR '1'='1""#,
             vec![
                 smp("literal", &[("s", Str("x' OR '1'='1"))], true),
                 smp("plain", &[("s", Str("x"))], false),
@@ -1066,7 +1114,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "string_with_backslash",
-            r#"{t}s == "a\\b""#,
+            r#"has(t.s) and {t}s == "a\\b""#,
             vec![
                 smp("backslash", &[("s", Str("a\\b"))], true),
                 smp("none", &[("s", Str("ab"))], false),
@@ -1074,7 +1122,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "string_is_case_sensitive",
-            r#"{t}s == "DB""#,
+            r#"has(t.s) and {t}s == "DB""#,
             vec![
                 smp("upper", &[("s", Str("DB"))], true),
                 smp("lower", &[("s", Str("db"))], false),
@@ -1082,7 +1130,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "string_unicode",
-            r#"{t}s == "café""#,
+            r#"has(t.s) and {t}s == "café""#,
             vec![
                 smp("accented", &[("s", Str("café"))], true),
                 smp("ascii-folded", &[("s", Str("cafe"))], false),
@@ -1090,7 +1138,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "string_qualified_enum_lookalike",
-            r#"{t}s == "Status.Active""#,
+            r#"has(t.s) and {t}s == "Status.Active""#,
             vec![
                 smp("lookalike", &[("s", Str("Status.Active"))], true),
                 smp("variant-only", &[("s", Str("Active"))], false),
@@ -1099,7 +1147,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         // --- enums -------------------------------------------------------------------------------
         scalar(
             "enum_attr_eq_literal",
-            "{t}e == Status.Active",
+            "has(t.e) and {t}e == Status.Active",
             vec![
                 smp("active", &[("e", Enum("Status.Active"))], true),
                 smp("pending", &[("e", Enum("Status.Pending"))], false),
@@ -1108,7 +1156,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "enum_literal_eq_attr",
-            "Status.Active == {t}e",
+            "has(t.e) and Status.Active == {t}e",
             vec![
                 smp("active", &[("e", Enum("Status.Active"))], true),
                 smp("pending", &[("e", Enum("Status.Pending"))], false),
@@ -1117,7 +1165,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "enum_attr_ne_literal",
-            "{t}e != Status.Active",
+            "has(t.e) and {t}e != Status.Active",
             vec![
                 smp("pending", &[("e", Enum("Status.Pending"))], true),
                 smp("active", &[("e", Enum("Status.Active"))], false),
@@ -1126,7 +1174,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "enum_literal_ne_attr",
-            "Status.Active != {t}e",
+            "has(t.e) and Status.Active != {t}e",
             vec![
                 smp("pending", &[("e", Enum("Status.Pending"))], true),
                 smp("active", &[("e", Enum("Status.Active"))], false),
@@ -1135,7 +1183,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "not_enum_eq_over_absent",
-            "not ({t}e == Status.Active)",
+            "not (has(t.e) and {t}e == Status.Active)",
             vec![
                 smp("absent", ABSENT, true),
                 smp("pending", &[("e", Enum("Status.Pending"))], true),
@@ -1144,7 +1192,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "enum_in_list",
-            "{t}e in [Status.Active, Status.Pending]",
+            "has(t.e) and {t}e in [Status.Active, Status.Pending]",
             vec![
                 smp("active", &[("e", Enum("Status.Active"))], true),
                 smp("pending", &[("e", Enum("Status.Pending"))], true),
@@ -1154,7 +1202,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "not_enum_in_list_over_absent",
-            "not ({t}e in [Status.Active, Status.Pending])",
+            "not (has(t.e) and {t}e in [Status.Active, Status.Pending])",
             vec![
                 smp("absent", ABSENT, true),
                 smp("closed", &[("e", Enum("Status.Closed"))], true),
@@ -1163,7 +1211,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "enum_attr_eq_enum_attr",
-            "{t}e == {t}e2",
+            "has(t.e) and has(t.e2) and {t}e == {t}e2",
             vec![
                 smp(
                     "same",
@@ -1181,7 +1229,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "enum_attr_ne_enum_attr",
-            "{t}e != {t}e2",
+            "has(t.e) and has(t.e2) and {t}e != {t}e2",
             vec![
                 smp(
                     "different",
@@ -1198,7 +1246,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "enum_fully_qualified_literal",
-            "{t}e == M.Status.Active",
+            "has(t.e) and {t}e == M.Status.Active",
             vec![
                 smp("active", &[("e", Enum("Status.Active"))], true),
                 smp("pending", &[("e", Enum("Status.Pending"))], false),
@@ -1206,7 +1254,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "enum_qualified_fact_spelling_vs_literal",
-            "{t}e == Status.Active",
+            "has(t.e) and {t}e == Status.Active",
             vec![
                 smp(
                     "qualified-json",
@@ -1222,7 +1270,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "enum_qualified_fact_spelling_in_list",
-            "{t}e in [Status.Active, Status.Pending]",
+            "has(t.e) and {t}e in [Status.Active, Status.Pending]",
             vec![smp(
                 "qualified-json",
                 &[("e", EnumQualified("Status.Pending"))],
@@ -1231,7 +1279,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "enum_attr_eq_attr_mixed_fact_spellings",
-            "{t}e == {t}e2",
+            "has(t.e) and has(t.e2) and {t}e == {t}e2",
             vec![
                 smp(
                     "bare-vs-qualified",
@@ -1274,7 +1322,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "enum_attr_ne_attr_mixed_fact_spellings",
-            "{t}e != {t}e2",
+            "has(t.e) and has(t.e2) and {t}e != {t}e2",
             vec![
                 smp(
                     "bare-vs-qualified-same-variant",
@@ -1297,7 +1345,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         // --- bool --------------------------------------------------------------------------------
         scalar(
             "bool_eq_true",
-            "{t}b == true",
+            "has(t.b) and {t}b == true",
             vec![
                 smp("true", &[("b", Bool(true))], true),
                 smp("false", &[("b", Bool(false))], false),
@@ -1306,7 +1354,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "bool_eq_false",
-            "{t}b == false",
+            "has(t.b) and {t}b == false",
             vec![
                 smp("false", &[("b", Bool(false))], true),
                 smp("true", &[("b", Bool(true))], false),
@@ -1315,7 +1363,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "bool_ne_true",
-            "{t}b != true",
+            "has(t.b) and {t}b != true",
             vec![
                 smp("false", &[("b", Bool(false))], true),
                 smp("true", &[("b", Bool(true))], false),
@@ -1324,7 +1372,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "not_bool_eq_true_over_absent",
-            "not ({t}b == true)",
+            "not (has(t.b) and {t}b == true)",
             vec![
                 smp("absent", ABSENT, true),
                 smp("false", &[("b", Bool(false))], true),
@@ -1333,7 +1381,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "string_attr_eq_string_attr",
-            "{t}s == {t}s2",
+            "has(t.s) and has(t.s2) and {t}s == {t}s2",
             vec![
                 smp(
                     "equal-dotted",
@@ -1352,7 +1400,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "string_attr_ne_string_attr",
-            "{t}s != {t}s2",
+            "has(t.s) and has(t.s2) and {t}s != {t}s2",
             vec![
                 smp("different", &[("s", Str("a")), ("s2", Str("b"))], true),
                 smp("equal", &[("s", Str("a")), ("s2", Str("a"))], false),
@@ -1361,7 +1409,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "string_with_newline_and_tab",
-            r#"{t}s == "a\nb\tc""#,
+            r#"has(t.s) and {t}s == "a\nb\tc""#,
             vec![
                 smp("control-chars", &[("s", Str("a\nb\tc"))], true),
                 smp("spaces", &[("s", Str("a b c"))], false),
@@ -1369,7 +1417,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "int_extremes_positive",
-            "{t}f == 9223372036854775807 and {t}f > 0",
+            "has(t.f) and {t}f == 9223372036854775807 and {t}f > 0",
             vec![
                 smp("i64-max", &[("f", Int(i64::MAX))], true),
                 smp("i64-max-minus-one", &[("f", Int(i64::MAX - 1))], false),
@@ -1377,7 +1425,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "int_extremes_negative",
-            "{t}f == -9223372036854775807 and {t}f < 0",
+            "has(t.f) and {t}f == -9223372036854775807 and {t}f < 0",
             vec![
                 smp("i64-min-plus-one", &[("f", Int(i64::MIN + 1))], true),
                 smp("minus-one", &[("f", Int(-1))], false),
@@ -1385,7 +1433,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "int_large_arithmetic_within_range",
-            "{t}f + {t}f == 2000000000000",
+            "has(t.f) and {t}f + {t}f == 2000000000000",
             vec![
                 smp("one-trillion", &[("f", Int(1_000_000_000_000))], true),
                 smp(
@@ -1397,7 +1445,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "int_subtraction_crosses_zero",
-            "{t}f - {t}g == -3",
+            "has(t.f) and has(t.g) and {t}f - {t}g == -3",
             vec![
                 smp("crosses", &[("f", Int(2)), ("g", Int(5))], true),
                 smp("zero-and-three", &[("f", Int(0)), ("g", Int(3))], true),
@@ -1406,7 +1454,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "int_overflow_roundtrip_at_i64_max",
-            "{t}f + 1 - 1 == {t}f",
+            "has(t.f) and {t}f + 1 - 1 == {t}f",
             vec![
                 smp("in-range", &[("f", Int(41))], true),
                 // `f + 1` is exactly i64::MAX: still representable, so the round trip holds.
@@ -1417,7 +1465,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "int_overflow_sub_roundtrip_at_i64_min",
-            "{t}f - 1 + 1 == {t}f",
+            "has(t.f) and {t}f - 1 + 1 == {t}f",
             vec![
                 // `f - 1` is exactly i64::MIN: representable.
                 smp("min-plus-one", &[("f", Int(i64::MIN + 1))], true),
@@ -1427,7 +1475,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "int_overflow_sub_below_i64_min",
-            "{t}f - 2 < 0",
+            "has(t.f) and {t}f - 2 < 0",
             vec![
                 smp("in-range", &[("f", Int(0))], true),
                 // MIN + 1 - 2 = MIN - 1: out of range.
@@ -1438,7 +1486,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "int_overflow_add_of_two_attributes",
-            "{t}f + {t}g > 0",
+            "has(t.f) and has(t.g) and {t}f + {t}g > 0",
             vec![
                 smp(
                     "both-max",
@@ -1459,7 +1507,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "int_overflow_scale_positive_coeff",
-            "2 * {t}f > 0",
+            "has(t.f) and 2 * {t}f > 0",
             vec![
                 smp("half-max", &[("f", Int(i64::MAX / 2))], true),
                 smp("above-half-max", &[("f", Int(i64::MAX / 2 + 1))], true).overflows(),
@@ -1471,7 +1519,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "int_overflow_scale_negative_coeff",
-            "-2 * {t}f < 0",
+            "has(t.f) and -2 * {t}f < 0",
             vec![
                 smp("small-positive", &[("f", Int(5))], true),
                 smp("negative", &[("f", Int(-5))], false),
@@ -1483,7 +1531,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         scalar(
             "int_overflow_minus_one_scale_at_bounds",
-            "-1 * {t}f < 0",
+            "has(t.f) and -1 * {t}f < 0",
             vec![
                 // -1 * (MIN + 1) = MAX and -1 * MAX = MIN + 1 are exact.
                 smp("max", &[("f", Int(i64::MAX))], true),
@@ -1493,7 +1541,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
         // --- implies (new surface operator: lowest precedence, right-associative) --------------
         scalar(
             "implies_basic_over_absent",
-            "{t}f > 0 implies {t}g > 0",
+            "(has(t.f) and {t}f > 0) implies (has(t.g) and {t}g > 0)",
             vec![
                 smp("antecedent-absent", ABSENT, true),
                 smp("both-hold", &[("f", Int(1)), ("g", Int(1))], true),
@@ -1502,11 +1550,11 @@ fn scalar_cases() -> Vec<ScalarCase> {
                 smp("antecedent-false", &[("f", Int(0))], true),
             ],
         )
-        .implies("not ({t}f > 0) or {t}g > 0")
+        .implies("not (has(t.f) and {t}f > 0) or (has(t.g) and {t}g > 0)")
         .filter_na("binder filters have no `implies` (the typechecker rejects it)"),
         scalar(
             "implies_is_right_associative",
-            r#"{t}f == 1 implies {t}g == 1 implies {t}s == "x""#,
+            r#"(has(t.f) and {t}f == 1) implies (has(t.g) and {t}g == 1) implies (has(t.s) and {t}s == "x")"#,
             vec![
                 // right-assoc: A -> (B -> C) = true when all false; left-assoc would give false
                 smp(
@@ -1526,11 +1574,11 @@ fn scalar_cases() -> Vec<ScalarCase> {
                 ),
             ],
         )
-        .implies(r#"not ({t}f == 1) or (not ({t}g == 1) or {t}s == "x")"#)
+        .implies(r#"not (has(t.f) and {t}f == 1) or (not (has(t.g) and {t}g == 1) or (has(t.s) and {t}s == "x"))"#)
         .filter_na("binder filters have no `implies` (the typechecker rejects it)"),
         scalar(
             "implies_binds_looser_than_or",
-            r#"{t}f == 1 or {t}g == 1 implies {t}s == "x""#,
+            r#"(has(t.f) and {t}f == 1) or (has(t.g) and {t}g == 1) implies (has(t.s) and {t}s == "x")"#,
             vec![
                 // (A or B) -> C  (an `A or (B -> C)` parse would make this true)
                 smp(
@@ -1550,11 +1598,11 @@ fn scalar_cases() -> Vec<ScalarCase> {
                 ),
             ],
         )
-        .implies(r#"not ({t}f == 1 or {t}g == 1) or {t}s == "x""#)
+        .implies(r#"not ((has(t.f) and {t}f == 1) or (has(t.g) and {t}g == 1)) or (has(t.s) and {t}s == "x")"#)
         .filter_na("binder filters have no `implies` (the typechecker rejects it)"),
         scalar(
             "implies_binds_looser_than_and",
-            r#"{t}f == 1 and {t}g == 1 implies {t}s == "x""#,
+            r#"(has(t.f) and {t}f == 1) and (has(t.g) and {t}g == 1) implies (has(t.s) and {t}s == "x")"#,
             vec![
                 // (A and B) -> C  (an `A and (B -> C)` parse would make this false)
                 smp(
@@ -1569,11 +1617,11 @@ fn scalar_cases() -> Vec<ScalarCase> {
                 ),
             ],
         )
-        .implies(r#"not ({t}f == 1 and {t}g == 1) or {t}s == "x""#)
+        .implies(r#"not ((has(t.f) and {t}f == 1) and (has(t.g) and {t}g == 1)) or (has(t.s) and {t}s == "x")"#)
         .filter_na("binder filters have no `implies` (the typechecker rejects it)"),
         scalar(
             "implies_binds_looser_than_not",
-            "not {t}f == 1 implies {t}g == 1",
+            "not (has(t.f) and {t}f == 1) implies (has(t.g) and {t}g == 1)",
             vec![
                 // (not A) -> B  (a `not (A -> B)` parse would make this false)
                 smp("not-a-and-b", &[("f", Int(0)), ("g", Int(1))], true),
@@ -1581,7 +1629,7 @@ fn scalar_cases() -> Vec<ScalarCase> {
                 smp("a-holds", &[("f", Int(1)), ("g", Int(0))], true),
             ],
         )
-        .implies("{t}f == 1 or {t}g == 1")
+        .implies("(has(t.f) and {t}f == 1) or (has(t.g) and {t}g == 1)")
         .filter_na("binder filters have no `implies` (the typechecker rejects it)"),
     ]
 }
@@ -1675,7 +1723,7 @@ fn calls(from: &'static str, to: &'static str) -> Item {
     rel("Node", "calls", from, to)
 }
 
-const EXISTS_OWNED_POSITIVE: &str = "for t: T assert exists u: U where t.owns(u) and u.n > 0";
+const EXISTS_OWNED_POSITIVE: &str = "for t: T assert exists u: U where (t.owns(u) and u.n > 0)";
 const REACH_FORBID: &str = "for p: Pub, s: Secret forbid p.reaches(s, via: calls)";
 const REACH_AVOID_AUTH: &str =
     "for p: Pub, s: Secret forbid p.reaches(s, via: calls, avoiding: Auth)";
@@ -1692,6 +1740,20 @@ fn world_cases() -> Vec<WorldCase> {
             "exists_where_satisfied",
             EXISTS_OWNED_POSITIVE,
             vec![t("t1"), u("u1", 1), owns("t1", "u1")],
+            true,
+        ),
+        // The two legal scopes differ on the same empty domain. Pin U to
+        // zero so an existential SMT world cannot add an unrelated witness.
+        world(
+            "exists_disjunction_in_body_needs_a_witness",
+            "assert count(u: U) == 0 and exists v: U where (v.n > 0 or count(t: T) > 0)",
+            vec![t("t1")],
+            false,
+        ),
+        world(
+            "exists_disjunction_outside_needs_no_witness",
+            "assert count(u: U) == 0 and ((exists v: U where v.n > 0) or count(t: T) > 0)",
+            vec![t("t1")],
             true,
         ),
         world(
@@ -1713,26 +1775,26 @@ fn world_cases() -> Vec<WorldCase> {
         ),
         world(
             "forall_guarded_by_or_pass",
-            "for t: T assert forall u: U where not t.owns(u) or u.n > 0",
+            "for t: T assert forall u: U where (not t.owns(u) or u.n > 0)",
             vec![t("t1"), u("u1", 1), u("u2", -1), owns("t1", "u1")],
             true,
         ),
         world(
             "forall_guarded_by_or_fail",
-            "for t: T assert forall u: U where not t.owns(u) or u.n > 0",
+            "for t: T assert forall u: U where (not t.owns(u) or u.n > 0)",
             vec![t("t1"), u("u1", -1), owns("t1", "u1")],
             false,
         ),
         world(
             "forall_guarded_by_implies_pass",
-            "for t: T assert forall u: U where t.owns(u) implies u.n > 0",
+            "for t: T assert forall u: U where (t.owns(u) implies u.n > 0)",
             vec![t("t1"), u("u1", 1), u("u2", -1), owns("t1", "u1")],
             true,
         )
         .implies(),
         world(
             "forall_guarded_by_implies_fail",
-            "for t: T assert forall u: U where t.owns(u) implies u.n > 0",
+            "for t: T assert forall u: U where (t.owns(u) implies u.n > 0)",
             vec![t("t1"), u("u1", -1), owns("t1", "u1")],
             false,
         )
@@ -1767,13 +1829,13 @@ fn world_cases() -> Vec<WorldCase> {
         ),
         world(
             "forall_forall_disjunction_repaired_by_value",
-            "assert forall t: T where forall u: U where t.owns(u) or u.n < 0",
+            "assert forall t: T where forall u: U where (t.owns(u) or u.n < 0)",
             vec![t("t1"), u("u1", -1)],
             true,
         ),
         world(
             "forall_forall_disjunction_missing_edge",
-            "assert forall t: T where forall u: U where t.owns(u) or u.n < 0",
+            "assert forall t: T where forall u: U where (t.owns(u) or u.n < 0)",
             vec![t("t1"), u("u1", 1)],
             false,
         )
@@ -1808,7 +1870,7 @@ fn world_cases() -> Vec<WorldCase> {
         ),
         world(
             "forbid_over_optional_absent_guard",
-            "for t: T forbid t.f <= 0",
+            "for t: T forbid has(t.f) and t.f <= 0",
             vec![t("t1")],
             true,
         ),
@@ -1887,7 +1949,7 @@ fn world_cases() -> Vec<WorldCase> {
         ),
         world(
             "count_with_filter_over_optional_absent",
-            "assert count(t: T where t.f != 1) == 1",
+            "assert count(t: T where has(t.f) and t.f != 1) == 1",
             vec![
                 tf("t1", &[("f", Int(1))]),
                 tf("t2", &[("f", Int(2))]),
@@ -1897,7 +1959,7 @@ fn world_cases() -> Vec<WorldCase> {
         ),
         world(
             "count_with_not_filter_over_optional_absent",
-            "assert count(t: T where not (t.f == 1)) == 2",
+            "assert count(t: T where not (has(t.f) and t.f == 1)) == 2",
             vec![
                 tf("t1", &[("f", Int(1))]),
                 tf("t2", &[("f", Int(2))]),
@@ -2446,7 +2508,7 @@ fn world_cases() -> Vec<WorldCase> {
         // --- optional attributes across entities / quantifier bodies -------------------------------
         world(
             "optional_compare_across_entities_absent_side",
-            "for a: T, b: T when a.link(b) assert a.f <= b.f",
+            "for a: T, b: T when a.link(b) assert has(a.f) and has(b.f) and a.f <= b.f",
             vec![
                 tf("t1", &[("f", Int(1))]),
                 tf("t2", &[]),
@@ -2456,7 +2518,7 @@ fn world_cases() -> Vec<WorldCase> {
         ),
         world(
             "optional_compare_across_entities_both_present",
-            "for a: T, b: T when a.link(b) assert a.f <= b.f",
+            "for a: T, b: T when a.link(b) assert has(a.f) and has(b.f) and a.f <= b.f",
             vec![
                 tf("t1", &[("f", Int(1))]),
                 tf("t2", &[("f", Int(2))]),
@@ -2466,19 +2528,19 @@ fn world_cases() -> Vec<WorldCase> {
         ),
         world(
             "forbid_over_absent_cross_entity_comparison",
-            "for a: T, b: T forbid a.f < b.f",
+            "for a: T, b: T forbid has(a.f) and has(b.f) and a.f < b.f",
             vec![tf("t1", &[("f", Int(1))]), tf("t2", &[])],
             true,
         ),
         world(
             "exists_over_absent_optional_is_false",
-            "assert exists t: T where t.f == 1",
+            "assert exists t: T where (has(t.f) and t.f == 1)",
             vec![tf("t1", &[])],
             false,
         ),
         world(
             "exists_over_present_optional",
-            "assert exists t: T where t.f == 1",
+            "assert exists t: T where (has(t.f) and t.f == 1)",
             vec![tf("t1", &[]), tf("t2", &[("f", Int(1))])],
             true,
         ),
@@ -2851,9 +2913,9 @@ fn sql_sum_overflow_is_a_rule_error_while_smt_is_mathematical() {
 #[test]
 fn generated_sql_never_uses_bare_sqlite_arithmetic() {
     for inv in [
-        "for t: T assert t.f + 1 > 0",
-        "for t: T assert t.f - t.g > 0",
-        "for t: T assert 3 * t.f > 0",
+        "for t: T assert has(t.f) and t.f + 1 > 0",
+        "for t: T assert has(t.f) and has(t.g) and t.f - t.g > 0",
+        "for t: T assert has(t.f) and 3 * t.f > 0",
         "assert sum(t.f for t: T) > 0",
         "assert 2 * count(t: T) > 0",
     ] {
@@ -2933,14 +2995,23 @@ fn smt_int_attributes_are_bounded_to_i64() {
         return;
     }
     for (cond, expect) in [
-        ("exists t: T where t.f > 9223372036854775807", false),
         (
-            "exists t: T where t.f < -9223372036854775807 and t.f != -9223372036854775807",
+            "exists t: T where (has(t.f) and t.f > 9223372036854775807)",
+            false,
+        ),
+        (
+            "exists t: T where (has(t.f) and t.f < -9223372036854775807 and t.f != -9223372036854775807)",
             true,
         ),
-        ("exists t: T where t.f == 9223372036854775807", true),
+        (
+            "exists t: T where (has(t.f) and t.f == 9223372036854775807)",
+            true,
+        ),
         // Intermediate arithmetic is unbounded (the intentional difference): `f + 1` may exceed i64.
-        ("exists t: T where t.f + 1 > 9223372036854775807", true),
+        (
+            "exists t: T where (has(t.f) and t.f + 1 > 9223372036854775807)",
+            true,
+        ),
     ] {
         let compiled = compile_rule(&format!("assert {cond}"));
         // One named `T` (no `f`) plus one free slot that the witness may occupy.
@@ -3134,6 +3205,296 @@ fn matrix_tables_are_well_formed() {
             for k in &s.known {
                 assert_ne!(k.actual, s.expect, "{} [{}]", c.name, s.label);
                 assert!(k.issue.starts_with('D'), "{} [{}]", c.name, s.label);
+            }
+        }
+    }
+}
+
+// A single graph can visit the overflowing row before or after a decisive
+// witness. Neither insertion order nor the selected SQLite plan is policy.
+#[test]
+fn overflow_only_blocks_when_the_formula_is_undecided() {
+    use siv_ir::verdict::CoverageKind;
+    for (bad, good) in [("a", "z"), ("z", "a")] {
+        for reverse in [false, true] {
+            for (inv, outcome) in [
+                (
+                    "for u: U when u.n + 1 > 0 assert u.n > 0",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "for u: U when u.n + 1 > 0 assert u.n < 0",
+                    VerdictStatus::Error,
+                ),
+                (
+                    "assert exists u: U where ((u.n + 1 < 0) or u.n == 2)",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "assert forall u: U where (u.n + 1 > 0 and u.n != 2)",
+                    VerdictStatus::Fail,
+                ),
+                (
+                    "assert exists u: U where (u.n + 1 > 0 and u.n != 2)",
+                    VerdictStatus::Error,
+                ),
+                (
+                    "assert exists u: U where (u.n + 1 > 0 or u.n > 0)",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "assert sum(u.n for u: U) > 0 or count(x: U where x.n + 1 > 0) == 1",
+                    VerdictStatus::Error,
+                ),
+                (
+                    "for x: U when (exists u: U where u.n + 1 > 0) assert x.n > 10",
+                    VerdictStatus::Fail,
+                ),
+                ("assert exists u: U where u.n + 1 > 0", VerdictStatus::Pass),
+                ("assert forall u: U where u.n + 1 < 0", VerdictStatus::Fail),
+                (
+                    "assert not (exists u: U where u.n + 1 > 0)",
+                    VerdictStatus::Fail,
+                ),
+                (
+                    "for x: U assert exists u: U where u.n + 1 > 0",
+                    VerdictStatus::Pass,
+                ),
+                ("assert exists u: U where u.n + 1 < 0", VerdictStatus::Error),
+                ("assert forall u: U where u.n + 1 > 0", VerdictStatus::Error),
+                (
+                    "assert exists u: U where 2 * u.n - 1 > 0",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "assert exists u: U where (u.n + 1 > 0 and u.n < 0)",
+                    VerdictStatus::Fail,
+                ),
+                (
+                    "assert forall u: U where (u.n + 1 < 0 or u.n > 0)",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "assert forall u: U where (u.n + 1 > 0 implies u.n > 0)",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "assert sum(u.n for u: U) > 0 or count(x: U) == 2",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "assert count(u: U where u.n + 1 > 0) == 1",
+                    VerdictStatus::Error,
+                ),
+                ("assert max(u.n + 1 for u: U) == 3", VerdictStatus::Error),
+                ("assert min(u.n + 1 for u: U) == 3", VerdictStatus::Error),
+                (
+                    "for u: U when u.n < 5 assert u.n + 1 == 3",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "for u: U when u.n > 5 assert u.n + 1 > 0",
+                    VerdictStatus::Error,
+                ),
+            ] {
+                let compiled = compile_rule(inv);
+                let mut store =
+                    load_facts(&facts_jsonl(&[u(bad, i64::MAX), u(good, 2)], "M", false));
+                let (binder, _) = resolve_binder("binder none { }");
+                project_binder_to_sqlite(&mut store, &compiled.env, &binder).unwrap();
+                let conn = store.connection();
+                if reverse {
+                    conn.execute_batch("CREATE INDEX by_type_desc ON mm_members(canonical_type, entity_id DESC); PRAGMA reverse_unordered_selects=ON;").unwrap();
+                }
+                let verdict =
+                    eval_declarative_rule(conn, &compiled.merged, &compiled.merged.rules[0], "s")
+                        .unwrap();
+                assert_eq!(
+                    verdict.status, outcome,
+                    "{inv} {bad} reverse={reverse}: {verdict:?}"
+                );
+                if outcome == VerdictStatus::Error {
+                    assert_eq!(
+                        verdict.error.unwrap().kind,
+                        siv_ir::verdict::ErrorKind::IntegerOverflow
+                    );
+                } else if inv == "assert exists u: U where u.n + 1 > 0" {
+                    assert_eq!(verdict.coverage_kind, CoverageKind::Unknown);
+                    assert_eq!(verdict.entities_evaluated, None);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn absent_optional_is_false_even_during_overflow_recovery() {
+    let world = [u("a", i64::MAX), tf("b", &[])];
+    for (condition, expected) in [
+        ("not (exists t: T where (has(t.f) and t.f == 0))", Ok(true)),
+        ("exists t: T where (has(t.f) and t.f != 0)", Err(())),
+    ] {
+        let inv = format!("assert (exists u: U where u.n + 1 > 0) or ({condition})");
+        let actual = try_sql(&compile_rule(&inv), &facts_jsonl(&world, "M", false));
+        assert_eq!(
+            actual.as_ref().copied().map_err(|_| ()),
+            expected,
+            "{inv}: {actual:?}"
+        );
+    }
+}
+
+#[test]
+fn outer_only_aggregate_arguments_still_reduce_the_inner_rows() {
+    let one = facts_jsonl(&[u("a", i64::MAX), tf("b", &[])], "M", false);
+    let two = facts_jsonl(&[u("a", i64::MAX), tf("b", &[]), tf("c", &[])], "M", false);
+    let empty = facts_jsonl(&[u("a", i64::MAX)], "M", false);
+    for body in [
+        "count(t: T where u.n > 0)",
+        "sum(u.n - 9223372036854775806 for t: T)",
+    ] {
+        for guard in ["", "(u.n + 1 > 0) or "] {
+            for (data, count) in [(&empty, 0), (&one, 1), (&two, 2)] {
+                let inv = format!("for u: U assert {guard}{body} == {count}");
+                assert_eq!(try_sql(&compile_rule(&inv), data), Ok(true), "{inv}");
+            }
+        }
+    }
+}
+
+#[test]
+fn decisive_links_agree_across_rules_and_filters_after_overflow() {
+    let world = [tf("t1", &[("f", Int(i64::MAX))])];
+    let data = facts_jsonl(&world, "M", false);
+    for (cond, got) in [
+        ("f + 1 > 0 or f > 0", true),
+        ("f > 0 or f + 1 > 0", true),
+        ("f + 1 > 0 and f < 0", false),
+        ("f < 0 and f + 1 > 0", false),
+        ("f + 1 < f < 0", false),
+    ] {
+        let inv = format!(
+            "for t: T assert has(t.f) and ({})",
+            cond.replace('f', "t.f")
+        );
+        assert_eq!(try_sql(&compile_rule(&inv), &data), Ok(got), "{inv}");
+        assert_eq!(
+            run_filter(FilterForm::BindWhere, cond, &world).contains("t1"),
+            got,
+            "{cond}"
+        );
+        assert_eq!(
+            run_filter(FilterForm::OverrideExclude, cond, &world).contains("t1"),
+            !got,
+            "{cond}"
+        );
+    }
+}
+
+#[test]
+fn absent_optional_settles_comparisons_with_an_overflowing_sibling() {
+    let world = [tf("t1", &[("f", Int(i64::MAX))])];
+    let data = facts_jsonl(&world, "M", false);
+    for cmp in [
+        "g + (f + 1) > 0",
+        "(f + 1) - g > 0",
+        "g != f + 1",
+        "f + 1 == g",
+        "g < f + 1",
+        "f + 1 >= g",
+    ] {
+        for (negation, expected) in [("", false), ("not ", true)] {
+            let cond = format!("{negation}({cmp})");
+            let scoped = cmp.replace('f', "t.f").replace('g', "t.g");
+            let inv = format!("for t: T assert {negation}(has(t.f) and has(t.g) and {scoped})");
+            assert_eq!(try_sql(&compile_rule(&inv), &data), Ok(expected), "{inv}");
+            assert_eq!(
+                run_filter(FilterForm::BindWhere, &cond, &world).contains("t1"),
+                expected,
+                "{cond}"
+            );
+            assert_eq!(
+                run_filter(FilterForm::OverrideExclude, &cond, &world).contains("t1"),
+                !expected,
+                "{cond}"
+            );
+        }
+    }
+    let inv = "assert sum(t.g for t: T where has(t.f) and t.f + 1 > 0) == 0";
+    assert_eq!(try_sql(&compile_rule(inv), &data), Ok(true), "{inv}");
+}
+
+#[test]
+fn guarded_scalar_predicates_agree_in_sql_and_z3() {
+    let with_smt = require_z3();
+    let predicates = r#"
+        predicate allowed(method: String) = method in ["GET", "HEAD"]
+        predicate safe(method: String, count: Int, enabled: Bool) =
+            enabled and count > 0 and allowed(method)
+    "#;
+    let compiled = compile_with_predicates(
+        predicates,
+        "for t: T when has(t.s) assert has(t.b) and has(t.f) and safe(t.s, t.f + 1, t.b)",
+    );
+    use V::{Bool, Int, Str};
+    let cases: &[(Attrs, bool)] = &[
+        (&[], true),
+        (&[("s", Str("GET")), ("b", Bool(true))], false),
+        (
+            &[("s", Str("HEAD")), ("b", Bool(true)), ("f", Int(0))],
+            true,
+        ),
+        (
+            &[("s", Str("HEAD")), ("b", Bool(false)), ("f", Int(0))],
+            false,
+        ),
+        (
+            &[("s", Str("GET")), ("b", Bool(true)), ("f", Int(-1))],
+            false,
+        ),
+        (
+            &[("s", Str("PUT")), ("b", Bool(true)), ("f", Int(1))],
+            false,
+        ),
+    ];
+    for &(attrs, expected) in cases {
+        let w = [ent("T", "t1", attrs)];
+        assert_eq!(
+            try_sql(&compiled, &facts_jsonl(&w, "M", false)),
+            Ok(expected),
+            "{w:?}"
+        );
+        if with_smt {
+            assert_eq!(run_smt(&compiled, &w, expected), expected, "{w:?}");
+        }
+    }
+}
+
+#[test]
+fn boolean_membership_of_text_formulas_agrees_in_sql_and_z3() {
+    let with_smt = require_z3();
+    for (list, matches, misses) in [
+        ("[true]", true, false),
+        ("[false]", false, true),
+        ("[false, true]", true, true),
+    ] {
+        let compiled = compile_with_predicates(
+            &format!("predicate accepted(ok: Bool) = ok in {list}"),
+            r#"for n: Node assert accepted(starts_with(n.name, "π"))"#,
+        );
+        for (name, expected) in [("π-test", matches), ("test-π", misses)] {
+            let world = [ent("Node", "n1", &[("name", V::Str(name))])];
+            assert_eq!(
+                try_sql(&compiled, &facts_jsonl(&world, "M", false)),
+                Ok(expected),
+                "{name}: {list}"
+            );
+            if with_smt {
+                assert_eq!(
+                    run_smt(&compiled, &world, expected),
+                    expected,
+                    "{name}: {list}"
+                );
             }
         }
     }

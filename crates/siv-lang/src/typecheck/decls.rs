@@ -27,7 +27,9 @@ pub(super) fn check_predicate_cycles(
                 collect_calls(a, out);
                 collect_calls(b, out);
             }
-            ExprKind::Not(a) | ExprKind::Scale { expr: a, .. } => collect_calls(a, out),
+            ExprKind::Not(a)
+            | ExprKind::Scale { expr: a, .. }
+            | ExprKind::ParamScale { expr: a, .. } => collect_calls(a, out),
             ExprKind::Quant { body, .. } => collect_calls(body, out),
             ExprKind::CmpChain { first, rest } => {
                 collect_calls(first, out);
@@ -102,7 +104,7 @@ pub(super) fn check_predicate_cycles(
     }
 }
 
-/// Scope-independent checks of a predicate declaration (duplicate parameters). A predicate body
+/// Scope-independent checks of a predicate declaration (name and parameters). A predicate body
 /// is resolved where the predicate is *called*, in the caller's metamodels, so names inside it
 /// are checked by [`check_rule`] at each use; see [`check_unused_predicate`] for predicates that
 /// are never called.
@@ -118,6 +120,22 @@ pub(super) fn check_predicate_decl(pred: &PredicateDecl, errors: &mut Vec<LangEr
                 ),
             });
         }
+    }
+    let builtin = if super::expr::is_temporal_predicate(&pred.name) {
+        Some("temporal")
+    } else if siv_ir::ir::CoreCmpOp::text_predicate(&pred.name).is_some() {
+        Some("text")
+    } else {
+        None
+    };
+    if let Some(kind) = builtin {
+        errors.push(LangError::Type {
+            span: pred.span.clone(),
+            message: format!(
+                "'{}' is a built-in {kind} predicate. Rename this predicate and its calls",
+                pred.name
+            ),
+        });
     }
 }
 
@@ -137,8 +155,12 @@ pub(super) fn check_unused_predicate(
         let resolver = Resolver::new(env, used);
         let mut scope = Scope::new(active);
         for p in &pred.params {
-            let canon = env.resolve_entity_or_subset(active, &p.ty)?;
-            scope.bind_var(&p.name, resolver.fresh_var(), canon);
+            if let Some(ty) = super::expr::predicate_scalar(&p.ty) {
+                scope.bind_param(&p.name, ty);
+            } else {
+                let canon = env.resolve_entity_or_subset(active, &p.ty)?;
+                scope.bind_var(&p.name, resolver.fresh_var(), canon);
+            }
         }
         let t = resolver.expr(&scope, &pred.body)?;
         if t.ty != Ty::Prim(PrimType::Bool) {
@@ -190,6 +212,13 @@ pub(super) fn check_rule(
 
     let resolver = Resolver::new(env, used);
     let mut scope = Scope::new(&active);
+    scope.temporal = rule.temporal;
+    if rule.temporal && rule.allow_baseline {
+        errors.push(LangError::Type {
+            span: rule.span.clone(),
+            message: "a temporal rule cannot declare `allow baseline`. A standing waiver would outlive the change it was meant to cover".into(),
+        });
+    }
     let mut for_vars = Vec::new();
     // Parameters and invariant variables share one scope, so they share one name table.
     let mut scope_spans: HashMap<String, Span> = HashMap::new();
@@ -225,10 +254,10 @@ pub(super) fn check_rule(
             });
             continue;
         }
-        match env.resolve_entity_or_subset(&active, &v.ty) {
+        match scope.domain(env, &v.ty) {
             Ok(canon) => {
                 let id = resolver.fresh_var();
-                scope.bind_var(&v.name, id, canon.clone());
+                scope.bind_domain(&v.name, id, &canon);
                 for_vars.push(RBinding {
                     var: RVar {
                         id,
@@ -241,9 +270,26 @@ pub(super) fn check_rule(
         }
     }
 
+    if let Some(limit) = &rule.baseline_limit {
+        let field = for_vars
+            .iter()
+            .find(|binding| binding.var.name == limit.variable)
+            .and_then(|binding| env.entity_fields.get(&binding.ty))
+            .and_then(|fields| fields.get(&limit.field));
+        if !field.is_some_and(|f| !f.optional && f.ty == Ty::Prim(PrimType::Int)) {
+            errors.push(LangError::Type {
+                span: rule.span.clone(),
+                message: format!("baseline condition `{}` requires a non-optional Int field of a top-level `for` variable",limit.path()),
+            });
+        }
+    }
+
     let when = match &rule.invariant.when {
         Some(when_expr) => match resolver.expr(&scope, when_expr) {
-            Ok(t) if t.ty == Ty::Prim(PrimType::Bool) => Some(t.into_formula()),
+            Ok(t) if t.ty == Ty::Prim(PrimType::Bool) => {
+                scope.assume_presence(when_expr);
+                Some(t.into_formula())
+            }
             Ok(t) => {
                 errors.push(LangError::Type {
                     span: when_expr.span.clone(),
@@ -413,7 +459,9 @@ fn check_filter_enum_refs(
             check_filter_enum_refs(env, a, src_canon, target_canons, errors);
             check_filter_enum_refs(env, b, src_canon, target_canons, errors);
         }
-        ExprKind::Not(a) | ExprKind::Scale { expr: a, .. } => {
+        ExprKind::Not(a)
+        | ExprKind::Scale { expr: a, .. }
+        | ExprKind::ParamScale { expr: a, .. } => {
             check_filter_enum_refs(env, a, src_canon, target_canons, errors);
         }
         ExprKind::Arith { left, right, .. } => {
@@ -521,30 +569,11 @@ fn check_binder_cmp_compat(
             .values()
             .any(|mm| mm.enums.contains_key(name))
     }
-    fn is_compound_bool_formula(e: &Expr) -> bool {
-        matches!(
-            e.kind,
-            ExprKind::Or(..)
-                | ExprKind::And(..)
-                | ExprKind::Not(_)
-                | ExprKind::Has { .. }
-                | ExprKind::CmpChain { .. }
-        )
-    }
     fn field_name<'a>(env: &TypeEnv, e: &'a Expr) -> Option<&'a str> {
         match &e.kind {
             ExprKind::Var(name) => Some(name.as_str()),
             ExprKind::FieldAccess { target, field } if !is_known_enum(env, target) => {
                 Some(field.as_str())
-            }
-            _ => None,
-        }
-    }
-    fn field_display(env: &TypeEnv, e: &Expr) -> Option<(String, String)> {
-        match &e.kind {
-            ExprKind::Var(name) => Some((name.clone(), format!("x.{name}"))),
-            ExprKind::FieldAccess { target, field } if !is_known_enum(env, target) => {
-                Some((format!("{target}.{field}"), format!("{target}.{field}")))
             }
             _ => None,
         }
@@ -568,30 +597,20 @@ fn check_binder_cmp_compat(
         .chain(target_canons.iter().map(String::as_str))
         .collect();
 
-    if matches!(op, CmpOp::Eq | CmpOp::Ne) {
-        let opt_bool_side = if is_compound_bool_formula(rhs) {
-            Some(lhs)
-        } else if is_compound_bool_formula(lhs) {
-            Some(rhs)
-        } else {
-            None
-        };
-        if let Some(attr_expr) = opt_bool_side
-            && let Some(fname) = field_name(env, attr_expr)
-            && candidate_types.iter().any(|ct| {
-                env.field_info(ct, fname)
-                    .is_some_and(|fi| fi.optional && fi.ty == Ty::Prim(PrimType::Bool))
-            })
-            && let Some((display, has_arg)) = field_display(env, attr_expr)
-        {
-            errors.push(LangError::Type {
-                span: lhs.span.merge(&rhs.span),
-                message: format!(
-                    "cannot compare optional Bool field '{display}' directly with a boolean expression; guard with 'has({has_arg})' or compare against a Bool literal or parameter"
-                ),
-            });
-            return;
-        }
+    if let Some(attr) = super::filter_formula_peer(op, lhs, rhs)
+        && let Some(name) = field_name(env, attr)
+        && candidate_types.iter().any(|ct| {
+            env.field_info(ct, name)
+                .is_some_and(|fi| fi.optional && fi.ty == Ty::Prim(PrimType::Bool))
+        })
+    {
+        errors.push(LangError::Type {
+            span: lhs.span.merge(&rhs.span),
+            message: format!(
+                "cannot compare optional Bool field '{name}' directly with a boolean expression. Compare the field to true or false explicitly"
+            ),
+        });
+        return;
     }
 
     let check_field_vs_enum =
@@ -737,6 +756,15 @@ pub(super) fn check_exceptions(
             });
             continue;
         };
+        // Both fingerprint and predicate exemptions outlive the comparison.
+        // Neither can safely exempt a change relative to a moving predecessor.
+        if sig.temporal {
+            errors.push(LangError::Type {
+                span: item.rule.span.clone(),
+                message: format!("exception cannot target temporal rule '{rname}'. An exemption would survive the change it was intended to cover"),
+            });
+            continue;
+        }
         // A fingerprint names a concrete observation. It has no formula to typecheck.
         if item.fingerprint.is_some() {
             continue;
@@ -899,6 +927,19 @@ pub fn match_exception_target<'a>(
 }
 
 pub(super) fn check_scenario(env: &TypeEnv, sc: &ScenarioDecl, errors: &mut Vec<LangError>) {
+    if let ScenarioExpect::Rules(expectations) = &sc.expect {
+        for (rule, _) in expectations {
+            if !env.rules.contains_key(&rule.as_dotted()) {
+                errors.push(LangError::Type {
+                    span: rule.span.clone(),
+                    message: format!(
+                        "unknown rule '{rule}' in scenario '{}' expectations",
+                        sc.name
+                    ),
+                });
+            }
+        }
+    }
     let mut active = Vec::new();
     let mut all_known = true;
     for mm in &sc.metamodels {
@@ -917,8 +958,48 @@ pub(super) fn check_scenario(env: &TypeEnv, sc: &ScenarioDecl, errors: &mut Vec<
         return;
     }
 
+    let current = check_snapshot(env, sc, &active, &sc.items, errors);
+    let Some(history) = &sc.temporal else {
+        return;
+    };
+    let old = check_snapshot(env, sc, &active, &history.previous, errors);
+    let mut used_current = HashSet::new();
+    let mut used_old = HashSet::new();
+    for pair in &history.pairs {
+        let issue = match (current.get(&pair.current), old.get(&pair.previous)) {
+            (None, _) => Some("unknown current instance"),
+            (_, None) => Some("unknown previous instance"),
+            (Some(a), Some(b))
+                if env.root_entity.get(a).unwrap_or(a) != env.root_entity.get(b).unwrap_or(b) =>
+            {
+                Some("different base types")
+            }
+            _ if !used_current.insert(&pair.current) || !used_old.insert(&pair.previous) => {
+                Some("duplicate correspondence")
+            }
+            _ => None,
+        };
+        if let Some(detail) = issue {
+            errors.push(LangError::Type {
+                span: pair.span.clone(),
+                message: format!(
+                    "invalid pair '{}' with '{}' in scenario '{}': {detail}",
+                    pair.current, pair.previous, sc.name
+                ),
+            });
+        }
+    }
+}
+
+fn check_snapshot(
+    env: &TypeEnv,
+    sc: &ScenarioDecl,
+    active: &[String],
+    items: &[ScenarioItem],
+    errors: &mut Vec<LangError>,
+) -> HashMap<String, String> {
     let mut instances: HashMap<String, String> = HashMap::new();
-    for item in &sc.items {
+    for item in items {
         if let ScenarioItem::Instance(inst) = item {
             if instances.contains_key(&inst.name) {
                 errors.push(LangError::Type {
@@ -930,7 +1011,7 @@ pub(super) fn check_scenario(env: &TypeEnv, sc: &ScenarioDecl, errors: &mut Vec<
                 });
                 continue;
             }
-            match env.resolve_entity_or_subset(&active, &inst.ty) {
+            match env.resolve_entity_or_subset(active, &inst.ty) {
                 Ok(canon) => {
                     if let Some(fields) = env.entity_fields.get(&canon) {
                         let mut provided = HashSet::new();
@@ -957,7 +1038,7 @@ pub(super) fn check_scenario(env: &TypeEnv, sc: &ScenarioDecl, errors: &mut Vec<
                                 });
                                 continue;
                             };
-                            match check_literal(env, &active, flit, fspan) {
+                            match check_literal(env, active, flit, fspan) {
                                 Ok(actual_ty) if actual_ty == expected_field.ty => {}
                                 Ok(actual_ty) => errors.push(LangError::Type {
                                     span: fspan.clone(),
@@ -988,7 +1069,7 @@ pub(super) fn check_scenario(env: &TypeEnv, sc: &ScenarioDecl, errors: &mut Vec<
         }
     }
 
-    for item in &sc.items {
+    for item in items {
         if let ScenarioItem::RelFact(rf) = item {
             let Some(recv_canon) = instances.get(&rf.receiver) else {
                 errors.push(LangError::Type {
@@ -1000,7 +1081,7 @@ pub(super) fn check_scenario(env: &TypeEnv, sc: &ScenarioDecl, errors: &mut Vec<
                 });
                 continue;
             };
-            match env.find_relation_for_receiver(&active, recv_canon, &rf.relation, &rf.span) {
+            match env.find_relation_for_receiver(active, recv_canon, &rf.relation, &rf.span) {
                 Ok(rel) => {
                     if rf.args.len() != rel.params.len() {
                         errors.push(LangError::Type {
@@ -1038,4 +1119,5 @@ pub(super) fn check_scenario(env: &TypeEnv, sc: &ScenarioDecl, errors: &mut Vec<
             }
         }
     }
+    instances
 }

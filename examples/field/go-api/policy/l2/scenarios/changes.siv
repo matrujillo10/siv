@@ -1,0 +1,21 @@
+scenario same on PublicAPI expect pass {
+  previous { Method before { arity: 2, signature: "(string,bool) -> ()" } }
+  current { Method after { arity: 2, signature: "(string,bool) -> ()" } }
+  pair after with before modified false
+}
+
+scenario changed on PublicAPI expect { api.limit: pass, api.compatible: fail, api.preserve: pass } {
+  previous { Method before { arity: 2, signature: "(string,http.HandlerFunc) -> ()" } }
+  current { Method after { arity: 2, signature: "(string,http.Handler) -> ()" } }
+  pair after with before modified true
+}
+
+scenario missing on PublicAPI expect { api.preserve: fail } {
+  previous { Method oldMethod { arity: 1, signature: "(string) -> ()" } }
+  current {}
+}
+
+scenario too_many_arguments on PublicAPI expect { api.limit: fail } {
+  previous {}
+  current { Method newMethod { arity: 3, signature: "(string,string,bool) -> ()" } }
+}

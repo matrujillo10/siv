@@ -1,3 +1,4 @@
+mod temporal;
 use crate::error::{Result, StoreError};
 use crate::fingerprint::hex_encode;
 use crate::walk::{FilePatterns, walk_scope_files_with_patterns};
@@ -28,6 +29,8 @@ pub const CACHE_SCHEMA_VERSION: i32 = 2;
 /// merely carries a `user_version` is never mistaken for one.
 const SIV_APPLICATION_ID: i32 = 0x5349_5646;
 const INGEST_APPLICATION_ID: i32 = 0x5349_5649; // SIVI, never a rebuildable cache
+mod digests;
+pub use digests::FactDigests;
 mod project;
 
 /// How long a connection waits for a lock held by another connection before failing with
@@ -63,6 +66,36 @@ pub struct RawRelation {
     pub to_ids: Vec<String>,
     pub source_file: String,
     pub line: usize,
+}
+
+/// Compute a bounded diff only on failure. Raw values can contain private source text.
+fn payload_difference(first: (&str, &str), second: (&str, &str)) -> String {
+    if first.0 != second.0 {
+        return "different entity types".into();
+    }
+    let attrs = |text: &str| serde_json::from_str::<BTreeMap<String, serde_json::Value>>(text);
+    let (Ok(a), Ok(b)) = (attrs(first.1), attrs(second.1)) else {
+        return "invalid attribute encoding".into();
+    };
+    let keys = a
+        .keys()
+        .chain(b.keys())
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut changed = keys.into_iter().filter(|key| a.get(*key) != b.get(*key));
+    let names: Vec<_> = changed
+        .by_ref()
+        .take(5)
+        .map(|k| k.chars().take(64).collect::<String>())
+        .collect();
+    if names.is_empty() {
+        return "different attribute encoding".into();
+    }
+    let suffix = if changed.next().is_some() {
+        ", …"
+    } else {
+        ""
+    };
+    format!("changed attributes: {}{suffix}", names.join(", "))
 }
 
 /// Embedded SQLite incremental Fact Store (`.siv/cache/facts.db`, ADR-004).
@@ -110,6 +143,7 @@ impl FactStore {
     fn init_schema(&self, location: &str, kind: i32) -> Result<()> {
         // First thing on every connection: contending connections wait instead of failing.
         self.conn.busy_timeout(BUSY_TIMEOUT)?;
+        self.conn.pragma_update(None, "foreign_keys", true)?;
 
         // The version check and any rebuild run in one write transaction, so two processes that
         // open the same store concurrently serialize instead of racing (second one waits on
@@ -137,6 +171,14 @@ impl FactStore {
         Ok(())
     }
 
+    fn has_cache_table(&self) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cache_entries')",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
     fn check_and_create_schema(&self, location: &str, kind: i32) -> Result<()> {
         let current_ver: i32 = self
             .conn
@@ -144,11 +186,7 @@ impl FactStore {
         let app_id: i32 = self
             .conn
             .query_row("PRAGMA application_id", [], |row| row.get(0))?;
-        let has_cache_table: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cache_entries')",
-            [],
-            |row| row.get(0),
-        )?;
+        let has_cache_table = self.has_cache_table()?;
         let has_any_table: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table')",
             [],
@@ -192,6 +230,10 @@ impl FactStore {
             );
             self.conn.execute_batch(
                 r#"
+                DROP TABLE IF EXISTS l1_consistency;
+                DROP TABLE IF EXISTS verification;
+                DROP TABLE IF EXISTS temporal_batches;
+                DROP TABLE IF EXISTS verification_witnesses;
                 DROP TABLE IF EXISTS cache_entries;
                 DROP TABLE IF EXISTS raw_entities;
                 DROP TABLE IF EXISTS raw_relations;
@@ -199,6 +241,22 @@ impl FactStore {
             )?;
         }
 
+        // Additive on existing v2 caches. Never write proof markers to durable manual input.
+        if kind == SIV_APPLICATION_ID {
+            self.conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS l1_consistency (
+                slot INTEGER PRIMARY KEY CHECK (slot = 1), digest TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS verification_witnesses (
+                slot INTEGER PRIMARY KEY CHECK (slot = 1),
+                digest TEXT NOT NULL, payload BLOB NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS verification (
+                slot INTEGER PRIMARY KEY CHECK (slot = 1),
+                digest TEXT NOT NULL, payload BLOB NOT NULL
+            )",
+            )?;
+        }
         self.conn.execute_batch(&format!(
             r#"
             CREATE TABLE IF NOT EXISTS cache_entries (
@@ -241,11 +299,28 @@ impl FactStore {
             PRAGMA user_version = {CACHE_SCHEMA_VERSION};
             "#
         ))?;
+        if kind == SIV_APPLICATION_ID {
+            // Scope retirement, replacement, invalidation and cache clear all
+            // remove the child in the same transaction as the parent.
+            self.conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS temporal_batches (
+                    extractor_id TEXT NOT NULL, extractor_version TEXT NOT NULL,
+                    scope_key TEXT NOT NULL, history BLOB NOT NULL, checksum TEXT NOT NULL,
+                    PRIMARY KEY (extractor_id, scope_key),
+                    FOREIGN KEY (extractor_id, extractor_version, scope_key)
+                      REFERENCES cache_entries(extractor_id, extractor_version, scope_key)
+                      ON DELETE CASCADE
+                );",
+            )?;
+        }
         Ok(())
     }
 
     pub fn clear_all(&mut self) -> Result<()> {
         let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM main.l1_consistency", [])?;
+        tx.execute("DELETE FROM main.verification", [])?;
+        tx.execute("DELETE FROM main.verification_witnesses", [])?;
         tx.execute("DELETE FROM main.cache_entries", [])?;
         tx.execute("DELETE FROM main.raw_entities", [])?;
         tx.execute("DELETE FROM main.raw_relations", [])?;
@@ -544,7 +619,7 @@ impl FactStore {
         extractor_version: &str,
         batches: &[(&str, &str, &[FactRecord])],
     ) -> Result<(usize, usize)> {
-        self.replace_scopes_batch_inner(extractor_id, extractor_version, batches, None)
+        self.replace_scopes_batch_inner(extractor_id, extractor_version, batches, None, &[])
     }
 
     /// Atomically prunes missing/stale-version non-manual scopes for `extractor_id` and replaces
@@ -562,6 +637,7 @@ impl FactStore {
             extractor_version,
             batches,
             Some(active_scopes),
+            &[],
         )
     }
 
@@ -571,30 +647,10 @@ impl FactStore {
         extractor_version: &str,
         batches: &[(&str, &str, &[FactRecord])],
         active_scopes: Option<&[String]>,
+        temporal: &[&crate::extractor::TemporalScope],
     ) -> Result<(usize, usize)> {
-        let validate_id = |id: &str| {
-            if id.trim().is_empty() || id == "__system__" || id.chars().any(char::is_control) {
-                Err(StoreError::InvalidId {
-                    extractor: extractor_id.to_owned(),
-                    id: id.to_owned(),
-                })
-            } else {
-                Ok(())
-            }
-        };
         for (_, _, records) in batches {
-            for record in *records {
-                match record {
-                    FactRecord::Entity { id, .. } => validate_id(id)?,
-                    FactRecord::Relation { from, to, .. } => {
-                        validate_id(from)?;
-                        for endpoint in to {
-                            validate_id(endpoint)?;
-                        }
-                    }
-                    FactRecord::Header { .. } => {}
-                }
-            }
+            validate_record_ids(extractor_id, records)?;
         }
         let tx = self.conn.transaction()?;
 
@@ -695,10 +751,15 @@ impl FactStore {
                                 if *prev_ty != fact_type.as_str() || prev_attrs != &attrs_json {
                                     return Err(StoreError::DuplicateEntityInScope {
                                         extractor: extractor_id.to_string(),
-                                        id: id.clone(),
+                                        id: id.as_str().into(),
                                         scope: (*scope_key).to_string(),
-                                        first_loc: prev_loc.clone(),
-                                        second_loc: loc,
+                                        first_loc: prev_loc.as_str().into(),
+                                        second_loc: loc.into(),
+                                        detail: payload_difference(
+                                            (prev_ty, prev_attrs),
+                                            (fact_type, &attrs_json),
+                                        )
+                                        .into(),
                                     });
                                 }
                                 continue;
@@ -762,37 +823,41 @@ impl FactStore {
                 drop(rows);
                 // Fetch the exact pair of scopes whose payloads actually differ (accurate even with 3+ scopes)
                 let mut pair_stmt = tx.prepare_cached(
-                    "SELECT scope_key, fact_type || char(0) || attrs_json
+                    "SELECT scope_key, fact_type, attrs_json, source_file, line
                      FROM raw_entities
                      WHERE extractor_id = ?1 AND id = ?2
                      ORDER BY scope_key",
                 )?;
-                let mut pair_rows = pair_stmt.query(params![extractor_id, &id])?;
-                let mut first: Option<(String, String)> = None;
-                let mut scope_a = String::new();
-                let mut scope_b = String::new();
-                while let Some(pr) = pair_rows.next()? {
-                    let sk: String = pr.get(0)?;
-                    let payload: String = pr.get(1)?;
-                    match &first {
-                        None => first = Some((sk, payload)),
-                        Some((fa, fp)) if fp != &payload => {
-                            scope_a = fa.clone();
-                            scope_b = sk;
-                            break;
-                        }
-                        _ => {}
+                let mut pairs = pair_stmt.query_map(params![extractor_id, &id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        format!("{}:{}", row.get::<_, String>(3)?, row.get::<_, i64>(4)?),
+                    ))
+                })?;
+                let (scope_a, ty_a, attrs_a, loc_a) =
+                    pairs.next().ok_or(rusqlite::Error::QueryReturnedNoRows)??;
+                for pair in pairs {
+                    let (scope_b, ty_b, attrs_b, loc_b) = pair?;
+                    if ty_a != ty_b || attrs_a != attrs_b {
+                        let diff = payload_difference((&ty_a, &attrs_a), (&ty_b, &attrs_b));
+                        return Err(StoreError::EntityIdCollision {
+                            extractor: extractor_id.to_string(),
+                            id,
+                            scope_a,
+                            scope_b,
+                            detail: format!("{loc_a} vs {loc_b}, {diff}").into(),
+                        });
                     }
                 }
-                return Err(StoreError::EntityIdCollision {
-                    extractor: extractor_id.to_string(),
-                    id,
-                    scope_a,
-                    scope_b,
-                });
+                return Err(StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows));
             }
         }
 
+        for scope in temporal {
+            temporal::save(&tx, extractor_id, extractor_version, scope)?;
+        }
         tx.commit()?;
         Ok((entities_count, relations_count))
     }
@@ -811,15 +876,73 @@ impl FactStore {
         Ok(())
     }
 
+    /// Entity attributes and relation destinations occupy column 4 of the
+    /// raw-row queries below. Look up scope ownership only on the error path.
+    /// Do not echo JSON values: serde's data errors can include source text.
+    fn decode_payload<T: serde::de::DeserializeOwned>(
+        &self,
+        row: &rusqlite::Row<'_>,
+        field: &str,
+    ) -> rusqlite::Result<(T, String)> {
+        const INDEX: usize = 4;
+        let fail = |reason: String| {
+            let read = |i: usize| {
+                row.get::<_, String>(i)
+                    .unwrap_or_else(|_| "<unreadable>".into())
+            };
+            let extractor = read(0);
+            let scope = read(1);
+            let identity = if field == "attrs_json" {
+                format!("entity '{}'", read(2))
+            } else {
+                format!("relation '{}' from '{}'", read(2), read(3))
+            };
+            let manual: rusqlite::Result<bool> = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM cache_entries
+                 WHERE extractor_id=?1 AND scope_key=?2 AND extractor_version='manual')",
+                params![extractor, scope],
+                |r| r.get(0),
+            );
+            let recovery = match manual {
+                Ok(true) => "restore the manual input with siv ingest for this producer and scope",
+                Ok(false) => "rebuild automatic facts with siv run --invalidate-cache",
+                Err(_) => "back up both Fact Stores before restoring the affected input",
+            };
+            rusqlite::Error::FromSqlConversionFailure(
+                INDEX,
+                row.get_ref(INDEX).map_or(rusqlite::types::Type::Text, |value| value.data_type()),
+                format!("cannot decode {field} for producer '{extractor}', scope '{scope}', {identity}: {reason}. {recovery}").into(),
+            )
+        };
+        let text: String = row
+            .get(INDEX)
+            .map_err(|_| fail("expected UTF-8 text".into()))?;
+        let value = serde_json::from_str(&text).map_err(|error| {
+            fail(format!(
+                "invalid JSON ({:?}) at line {}, column {}",
+                error.classify(),
+                error.line(),
+                error.column()
+            ))
+        })?;
+        Ok((value, text))
+    }
+
     pub fn load_all_entities(&self) -> Result<Vec<RawEntity>> {
+        self.load_entities_checked(|_| Ok(()))
+    }
+
+    /// Check every physical row before identical entities across scopes coalesce.
+    pub fn load_entities_checked(
+        &self,
+        mut check: impl FnMut(&RawEntity) -> Result<()>,
+    ) -> Result<Vec<RawEntity>> {
         let mut stmt = self.conn.prepare(
             "SELECT extractor_id, scope_key, id, fact_type, attrs_json, source_file, line
              FROM raw_entities ORDER BY extractor_id, id, scope_key",
         )?;
         let rows = stmt.query_map([], |row| {
-            let attrs_str: String = row.get(4)?;
-            let attrs: BTreeMap<String, serde_json::Value> =
-                serde_json::from_str(&attrs_str).unwrap_or_default();
+            let (attrs, attrs_str) = self.decode_payload(row, "attrs_json")?;
             Ok((
                 RawEntity {
                     extractor_id: row.get(0)?,
@@ -838,18 +961,57 @@ impl FactStore {
         // later duplicate. No second copy of the entire entity inventory is needed.
         let mut out: Vec<RawEntity> = Vec::new();
         let mut previous_attrs = String::new();
+        // Equal rows can coalesce across scopes of one producer. An ingest
+        // contract and a same-named automatic producer have different bindings.
+        // Consult ownership only for duplicate IDs, once per package.
+        let mut manual_by_package: HashMap<String, HashSet<String>> = HashMap::new();
         for r in rows {
             let (ent, attrs_str) = r?;
+            check(&ent)?;
             if let Some(prev) = out.last()
                 && prev.extractor_id == ent.extractor_id
                 && prev.id == ent.id
             {
-                if prev.fact_type != ent.fact_type || previous_attrs != attrs_str {
+                let scopes = if let Some(scopes) = manual_by_package.get(&ent.extractor_id) {
+                    scopes
+                } else {
+                    let scopes = self
+                        .manual_scope_keys(&ent.extractor_id)?
+                        .into_iter()
+                        .collect();
+                    manual_by_package
+                        .entry(ent.extractor_id.clone())
+                        .or_insert(scopes)
+                };
+                let manual = scopes.contains(&ent.scope_key);
+                let difference = if scopes.contains(&prev.scope_key) != manual {
+                    let (manual, automatic) = if manual {
+                        (&ent.scope_key, &prev.scope_key)
+                    } else {
+                        (&prev.scope_key, &ent.scope_key)
+                    };
+                    Some(format!(
+                        "manual scope '{manual}' and automatic scope '{automatic}' have distinct producers; use a unique ID per producer"
+                    ))
+                } else if prev.fact_type != ent.fact_type || previous_attrs != attrs_str {
+                    Some(payload_difference(
+                        (&prev.fact_type, &previous_attrs),
+                        (&ent.fact_type, &attrs_str),
+                    ))
+                } else {
+                    None
+                };
+                if let Some(difference) = difference {
                     return Err(StoreError::EntityIdCollision {
                         extractor: ent.extractor_id,
                         id: ent.id,
                         scope_a: prev.scope_key.clone(),
                         scope_b: ent.scope_key,
+                        detail: format!(
+                            "{}:{} vs {}:{}, {difference}",
+                            prev.source_file, prev.line, ent.source_file, ent.line
+                        )
+                        .into(),
                     });
                 }
                 continue;
@@ -866,8 +1028,7 @@ impl FactStore {
              FROM raw_relations ORDER BY name, from_id",
         )?;
         let rows = stmt.query_map([], |row| {
-            let to_str: String = row.get(4)?;
-            let to_ids: Vec<String> = serde_json::from_str(&to_str).unwrap_or_default();
+            let (to_ids, _) = self.decode_payload(row, "to_json")?;
             Ok(RawRelation {
                 extractor_id: row.get(0)?,
                 scope_key: row.get(1)?,
@@ -900,7 +1061,7 @@ pub fn compute_dir_hash(dir: &Path) -> Result<String> {
     compute_dir_hash_filtered(dir, &[])
 }
 
-/// The files that make up a `directory`-scoped extractor scope: the regular files of
+/// The files that make up a `per_target`-scoped extractor scope: the regular files of
 /// [`walk_scope_files`](crate::walk_scope_files)`(dir)` matching `patterns` (all regular files
 /// when `patterns` is empty), sorted, as `(absolute path, path relative to `dir` with `/`
 /// separators)`. Patterns are matched against the relative path (the file name when `dir` is
@@ -927,9 +1088,16 @@ pub fn scope_files_filtered_in_project(
     project_root: &Path,
     patterns: &[String],
 ) -> Result<Vec<(PathBuf, String)>> {
-    let matcher = FilePatterns::new(patterns)?;
+    scope_files_matching(dir, project_root, &FilePatterns::new(patterns)?)
+}
+
+pub(crate) fn scope_files_matching(
+    dir: &Path,
+    project_root: &Path,
+    matcher: &FilePatterns,
+) -> Result<Vec<(PathBuf, String)>> {
     let mut out = Vec::new();
-    let (walk_dir, walked) = walk_scope_files_with_patterns(dir, project_root, &matcher)?;
+    let (walk_dir, walked) = walk_scope_files_with_patterns(dir, project_root, matcher)?;
     let dir_is_file = walk_dir.is_file();
     for f in walked {
         let rel = if dir_is_file {
@@ -957,10 +1125,11 @@ pub fn hash_scope_files(files: &[(PathBuf, String)]) -> Result<String> {
             path: f.clone(),
             source,
         })?;
+        // Frame both fields: arbitrary file bytes may contain NULs and paths.
+        hasher.update((rel.len() as u64).to_le_bytes());
         hasher.update(rel.as_bytes());
-        hasher.update(b"\0");
+        hasher.update((bytes.len() as u64).to_le_bytes());
         hasher.update(&bytes);
-        hasher.update(b"\0");
     }
     Ok(hex_encode(&hasher.finalize()))
 }
@@ -1095,4 +1264,30 @@ fn prune_missing_scopes_in_tx(
 /// extractor reads only `targets[].files`. Patterns are matched against paths relative to `dir`.
 pub fn compute_dir_hash_filtered(dir: &Path, patterns: &[String]) -> Result<String> {
     hash_scope_files(&scope_files_filtered(dir, patterns)?)
+}
+
+pub(crate) fn validate_record_ids(extractor_id: &str, records: &[FactRecord]) -> Result<()> {
+    let validate_id = |id: &str| {
+        if id.trim().is_empty() || id == "__system__" || id.chars().any(char::is_control) {
+            Err(StoreError::InvalidId {
+                extractor: extractor_id.to_owned(),
+                id: id.to_owned(),
+            })
+        } else {
+            Ok(())
+        }
+    };
+    for record in records {
+        match record {
+            FactRecord::Entity { id, .. } => validate_id(id)?,
+            FactRecord::Relation { from, to, .. } => {
+                validate_id(from)?;
+                for endpoint in to {
+                    validate_id(endpoint)?;
+                }
+            }
+            FactRecord::Header { .. } => {}
+        }
+    }
+    Ok(())
 }

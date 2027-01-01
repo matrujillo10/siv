@@ -97,10 +97,10 @@ fn certify(package: &str, tag: &str) -> String {
     let pkg = tmp.join("pkg");
     copy_dir(&stdlib().join(package), &pkg);
     let out = Command::new(siv_bin())
-        .args(["test-l2", pkg.to_str().unwrap()])
+        .args(["certify", pkg.to_str().unwrap()])
         .env("PATH", path_with(&extractor_dir()))
         .output()
-        .expect("failed to execute siv test-l2");
+        .expect("failed to execute siv certify");
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     assert_eq!(
         out.status.code(),
@@ -142,8 +142,8 @@ fn the_code_ruleset_is_l2_certified_with_positive_and_negative_scenarios() {
             "{rule}: {stdout}"
         );
     }
-    assert!(stdout.contains("[scenario PASS] positive/clean_hexagon"));
-    assert!(stdout.contains("[scenario PASS] negative/import_cycle"));
+    assert!(stdout.contains("[scenario PASS] scenarios/clean_hexagon"));
+    assert!(stdout.contains("[scenario PASS] scenarios/import_cycle"));
 }
 
 /// A project tree laid out like the repository's `stdlib/`, so the example's relative
@@ -265,7 +265,7 @@ fn the_example_reports_exactly_the_intentional_violations_and_exits_one() {
     let (tmp, root) = example_project("run");
     let (code, stdout, stderr) = siv(
         &root,
-        &["--format", "json", "run", "--static", "--no-cache"],
+        &["--format", "json", "run", "--static", "--invalidate-cache"],
     );
     assert_eq!(code, Some(1), "{stdout}\n{stderr}");
     let report = json(&stdout);
@@ -462,7 +462,7 @@ fn sarif_is_valid_and_carries_every_finding_with_file_line_and_fingerprint() {
 }
 
 #[test]
-fn a_misspelt_layer_evaluates_nothing_and_strict_coverage_refuses_the_pass() {
+fn a_misspelt_layer_evaluates_nothing_and_reports_zero_subjects() {
     let (tmp, root) = example_project("typo");
     let ruleset = root.join("siv/ruleset.siv");
     let text = fs::read_to_string(&ruleset).unwrap();
@@ -490,7 +490,7 @@ fn a_misspelt_layer_evaluates_nothing_and_strict_coverage_refuses_the_pass() {
             v["entities_evaluated"].as_u64().unwrap(),
         )
     };
-    // A PASS over zero evaluated tuples: the report says so ...
+    // A PASS over zero evaluated tuples: the report says so.
     assert_eq!(
         status_of(&report, "arch.layer_isolation"),
         ("PASS".into(), 0)
@@ -500,22 +500,7 @@ fn a_misspelt_layer_evaluates_nothing_and_strict_coverage_refuses_the_pass() {
         status_of(&report, "arch.forbidden_external_imports"),
         ("PASS".into(), 0)
     );
-    // ... and `--strict-coverage` turns it into NO_EVIDENCE instead of a pass.
-    let (code, stdout, stderr) = siv(
-        &root,
-        &[
-            "--format",
-            "json",
-            "run",
-            "--static",
-            "--no-cache",
-            "--strict-coverage",
-        ],
-    );
-    assert_eq!(code, Some(1), "{stderr}");
-    let report = json(&stdout);
-    assert_eq!(report["no_evidence"], 3, "{report:#}");
-    assert_eq!(status_of(&report, "arch.layer_isolation").0, "NO_EVIDENCE");
+    assert_eq!(report["no_evidence"], 0);
     let _ = fs::remove_dir_all(&tmp);
 }
 
@@ -571,14 +556,7 @@ fn forbidden_external_imports_partial_explicit_and_gapped_slots_on_orderdesk() {
         .unwrap();
         let (code, stdout, stderr) = siv(
             &root,
-            &[
-                "--format",
-                "json",
-                "run",
-                "--static",
-                "--no-cache",
-                "--strict-coverage",
-            ],
+            &["--format", "json", "run", "--static", "--no-cache"],
         );
         let report = json(&stdout);
         assert_eq!(report["errors"], 0, "{label}: {report:#}\n{stderr}");
@@ -679,14 +657,7 @@ fn layer_isolation_and_layer_calls_partial_explicit_and_gapped_slots_on_orderdes
         fs::write(&ruleset_path, format!("ruleset orderdesk {{\n{body}\n}}\n")).unwrap();
         let (code, stdout, stderr) = siv(
             &root,
-            &[
-                "--format",
-                "json",
-                "run",
-                "--static",
-                "--no-cache",
-                "--strict-coverage",
-            ],
+            &["--format", "json", "run", "--static", "--no-cache"],
         );
         let report = json(&stdout);
         assert_eq!(report["errors"], 0, "{label}: {report:#}\n{stderr}");
@@ -791,9 +762,9 @@ siv-stdlib-code-preset = { path = "../../../presets/code" }
         r#"{"kind":"entity","id":"mod:domain","type":"code.Module","attrs":{"language":"python","name":"app.domain.svc","package":"app"},"source_file":"app/domain.py","line":1}"#,
         r#"{"kind":"entity","id":"mod:empty_ns","type":"code.Module","attrs":{"language":"python","name":"orphan","package":"app"},"source_file":"app/orphan.py","line":1}"#,
         r#"{"kind":"entity","id":"mod:adapters","type":"code.Module","attrs":{"language":"python","name":"app.adapters.db","package":"app"},"source_file":"app/adapters.py","line":1}"#,
-        r#"{"kind":"entity","id":"fn:domain","type":"code.Function","attrs":{"abstract":false,"kind":"function","language":"python","name":"run","qualified_name":"app.domain.svc:run"},"source_file":"app/domain.py","line":5}"#,
-        r#"{"kind":"entity","id":"fn:empty_ns","type":"code.Function","attrs":{"abstract":false,"kind":"function","language":"python","name":"helper","qualified_name":"orphan:helper"},"source_file":"app/orphan.py","line":5}"#,
-        r#"{"kind":"entity","id":"fn:adapters","type":"code.Function","attrs":{"abstract":false,"kind":"function","language":"python","name":"query","qualified_name":"app.adapters.db:query"},"source_file":"app/adapters.py","line":5}"#,
+        r#"{"kind":"entity","id":"fn:domain","type":"code.Function","attrs":{"abstract":false,"extent":"","kind":"function","language":"python","name":"run","qualified_name":"app.domain.svc:run"},"source_file":"app/domain.py","line":5}"#,
+        r#"{"kind":"entity","id":"fn:empty_ns","type":"code.Function","attrs":{"abstract":false,"extent":"","kind":"function","language":"python","name":"helper","qualified_name":"orphan:helper"},"source_file":"app/orphan.py","line":5}"#,
+        r#"{"kind":"entity","id":"fn:adapters","type":"code.Function","attrs":{"abstract":false,"extent":"","kind":"function","language":"python","name":"query","qualified_name":"app.adapters.db:query"},"source_file":"app/adapters.py","line":5}"#,
         r#"{"kind":"entity","id":"ext:empty_pkg","type":"code.ExternalModule","attrs":{"language":"python","name":"local_c_ext","package":""},"source_file":"app/domain.py","line":1}"#,
         r#"{"kind":"entity","id":"ext:empty_name","type":"code.ExternalModule","attrs":{"language":"python","name":"","package":"some_pkg"},"source_file":"app/domain.py","line":1}"#,
         r#"{"kind":"entity","id":"ext:empty_both","type":"code.ExternalModule","attrs":{"language":"python","name":"","package":""},"source_file":"app/domain.py","line":1}"#,
@@ -816,6 +787,12 @@ siv-stdlib-code-preset = { path = "../../../presets/code" }
     .join("\n");
     fs::write(&facts_path, format!("{facts}\n")).unwrap();
 
+    std::fs::create_dir_all(root.join("siv/ingest")).unwrap();
+    std::fs::write(
+        root.join("siv/ingest/manual.siv"),
+        include_str!("../../../stdlib/scip/schema.siv"),
+    )
+    .unwrap();
     // First write a valid ruleset so `siv ingest` can load the project cleanly.
     let ruleset_path = root.join("siv/ruleset.siv");
     fs::write(
@@ -833,10 +810,7 @@ siv-stdlib-code-preset = { path = "../../../presets/code" }
 
     // 1. Omitted/default "" secondary slots must NEVER match empty package, empty ext name,
     //    or empty Namespace.name, while still evaluating all real tuples.
-    let (code, stdout, stderr) = siv(
-        &root,
-        &["--format", "json", "run", "--static", "--strict-coverage"],
-    );
+    let (code, stdout, stderr) = siv(&root, &["--format", "json", "run", "--static"]);
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
     let report = json(&stdout);
     assert_eq!(report["errors"], 0, "{report:#}");
@@ -864,10 +838,7 @@ siv-stdlib-code-preset = { path = "../../../presets/code" }
 "#,
     )
     .unwrap();
-    let (code, stdout, stderr) = siv(
-        &root,
-        &["--format", "json", "run", "--static", "--strict-coverage"],
-    );
+    let (code, stdout, stderr) = siv(&root, &["--format", "json", "run", "--static"]);
     assert_eq!(code, Some(1), "{stdout}\n{stderr}");
     let report = json(&stdout);
     assert_eq!(report["errors"], 0, "{report:#}");
@@ -960,6 +931,12 @@ siv-extract-scip = { path = "../../../scip" }
     };
 
     let add_manual = |root: &Path| {
+        std::fs::create_dir_all(root.join("siv/ingest")).unwrap();
+        std::fs::write(
+            root.join("siv/ingest/manual.siv"),
+            "metamodel raw { entity Manual {} }",
+        )
+        .unwrap();
         let manual_path = root.parent().unwrap().join("manual.jsonl");
         fs::write(
             &manual_path,
@@ -1039,6 +1016,45 @@ siv-extract-scip = { path = "../../../scip" }
         )
         .unwrap();
     };
+
+    // A binary integration case must select both indexes even though
+    // the live project has them as well. Only the fixture tree is visible.
+    let (tmp, root) = setup(
+        "scip_integration",
+        r#"["services/billing-py", "services/shop"]"#,
+        false,
+    );
+    let dir = root.join("siv/integration");
+    fs::create_dir_all(&dir).unwrap();
+    for (service, fixture) in [("billing-py", "billing.bin"), ("shop", "shop.bin")] {
+        let bytes = fs::read(root.join(format!("services/{service}/index.scip"))).unwrap();
+        assert!(std::str::from_utf8(&bytes).is_err());
+        fs::write(dir.join(fixture), bytes).unwrap();
+    }
+    let case = dir.join("both.toml");
+    let text = r#"[files]
+"services/billing-py/index.scip" = { from = "billing.bin" }
+"services/shop/index.scip" = { from = "shop.bin" }
+[expect]
+"arch.no_import_cycles" = "pass"
+"#;
+    let check = |text: &str, expected: i32| {
+        fs::write(&case, text).unwrap();
+        let (code, out, err) = siv(&root, &["--format", "json", "test", "--integration"]);
+        assert_eq!(code, Some(expected), "{out} {err}");
+        out
+    };
+    check(text, 0);
+    let missing = text.replace("\"services/shop/index.scip\" = { from = \"shop.bin\" }", "");
+    assert!(check(&missing, 3).contains("services/shop"));
+    assert!(check(&text.replace("shop.bin", "../shop.bin"), 3).contains("sibling fixture"));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join("shop.bin"), dir.join("linked.bin")).unwrap();
+        assert!(check(&text.replace("shop.bin", "linked.bin"), 3).contains("regular fixture"));
+    }
+    assert!(!root.join(".siv").exists());
+    fs::remove_dir_all(tmp).unwrap();
 
     // 1. Grouped baseline (`["services"]`): 59 distinct IDs, 126 relations, PASS.
     let (tmp_grp, root_grp) = setup("scip_bs_grouped", "[\"services\"]", false);
@@ -1128,10 +1144,7 @@ siv-extract-scip = { path = "../../../scip" }
     // 4. Pruning one target (`services/billing-py`) leaves `services/shop`'s authentic `typing`
     //    row intact (no dangling endpoints) and preserves manual facts.
     set_targets(&root_cold, "[\"services/shop\"]");
-    let (code, stdout, stderr) = siv(
-        &root_cold,
-        &["--format", "json", "run", "--static", "--strict-coverage"],
-    );
+    let (code, stdout, stderr) = siv(&root_cold, &["--format", "json", "run", "--static"]);
     assert_eq!(
         code,
         Some(0),

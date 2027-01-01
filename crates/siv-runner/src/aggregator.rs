@@ -1,8 +1,8 @@
 use siv_ir::ast::UnclassifiedPolicy;
 use siv_ir::verdict::{
-    BackendSummary, BackendVerdict, Disagreement, DisagreementKind, ExitCode, GuaranteeReport,
-    InvariantVerdict, L1Report, L2Tier, REPORT_SCHEMA_VERSION, Regime, UnclassifiedFinding,
-    VerdictStatus,
+    BackendSummary, BackendVerdict, CoverageKind, Disagreement, DisagreementKind, ExitCode,
+    GuaranteeReport, InvariantVerdict, L1Report, L2Tier, REPORT_SCHEMA_VERSION, Regime,
+    UnclassifiedFinding, VerdictStatus,
 };
 use std::collections::BTreeMap;
 
@@ -11,6 +11,7 @@ pub struct InvariantMeta {
     pub rule: String,
     pub summary: String,
     pub docs: String,
+    pub docs_package: Option<String>,
     /// `true` for `opaque` rules: with zero configured Back-ends they report **blocking**
     /// `NO_EVIDENCE` (exit `2`) instead of a silent pass (ADR-010 amendment 2).
     pub opaque: bool,
@@ -37,6 +38,7 @@ pub fn aggregate_verdicts(
                 rule: meta.rule.clone(),
                 summary: meta.summary.clone(),
                 docs: meta.docs.clone(),
+                docs_package: meta.docs_package.clone(),
                 status: VerdictStatus::NoEvidence,
                 blocking_no_evidence: meta.opaque,
                 regimes_run: Vec::new(),
@@ -48,7 +50,8 @@ pub fn aggregate_verdicts(
                 errors: Vec::new(),
                 blind_spots: Vec::new(),
                 disagreements: Vec::new(),
-                entities_evaluated: Some(0),
+                entities_evaluated: None,
+                coverage_kind: CoverageKind::Unknown,
                 opaque: meta.opaque,
                 backends: Vec::new(),
                 extractors: Vec::new(),
@@ -62,8 +65,6 @@ pub fn aggregate_verdicts(
         let mut regimes_run = Vec::new();
         let mut skipped_regimes = Vec::new();
         let mut run_tiers: Vec<L2Tier> = Vec::new();
-        let mut decl_evaluated: Option<usize> = None;
-        let mut fallback_evaluated: Option<usize> = None;
 
         for bv in &items {
             findings.extend(bv.findings.clone());
@@ -84,17 +85,25 @@ pub fn aggregate_verdicts(
                     regimes_run.push(bv.regime);
                 }
                 run_tiers.push(bv.l2_tier);
-                if let Some(cnt) = bv.entities_evaluated {
-                    if bv.l2_tier == L2Tier::DeclarativeExact {
-                        decl_evaluated = Some(decl_evaluated.map_or(cnt, |prev| prev.max(cnt)));
-                    } else {
-                        fallback_evaluated =
-                            Some(fallback_evaluated.map_or(cnt, |prev| prev.max(cnt)));
-                    }
-                }
             }
         }
-        let entities_evaluated = decl_evaluated.or(fallback_evaluated);
+        // A measured declarative domain takes priority, then the largest
+        // fallback count. Keep its unit with the winning measurement, even
+        // if the caller lists the custom backend first.
+        let (entities_evaluated, coverage_kind) = items
+            .iter()
+            .filter(|b| b.status != VerdictStatus::Skipped)
+            .max_by_key(|b| {
+                (
+                    b.entities_evaluated.is_some(),
+                    b.l2_tier == L2Tier::DeclarativeExact,
+                    b.entities_evaluated,
+                    b.coverage_kind == CoverageKind::Global,
+                )
+            })
+            .map_or((None, CoverageKind::Unknown), |b| {
+                (b.entities_evaluated, b.coverage_kind)
+            });
         // Minimum-tier aggregation (ADR-010 amendment 3): the invariant is only as strongly
         // certified as its weakest non-skipped Back-end.
         let l2_tier = L2Tier::weakest(run_tiers);
@@ -173,6 +182,7 @@ pub fn aggregate_verdicts(
             rule: meta.rule.clone(),
             summary: meta.summary.clone(),
             docs: meta.docs.clone(),
+            docs_package: meta.docs_package.clone(),
             status,
             blocking_no_evidence,
             regimes_run,
@@ -185,15 +195,18 @@ pub fn aggregate_verdicts(
             blind_spots,
             disagreements,
             entities_evaluated,
+            coverage_kind,
             opaque: meta.opaque,
             backends: items
                 .iter()
                 .map(|bv| BackendSummary {
+                    cache_hit: false,
                     backend_id: bv.backend_id.clone(),
                     regime: bv.regime,
                     l2_tier: bv.l2_tier,
                     status: bv.status,
                     entities_evaluated: bv.entities_evaluated,
+                    coverage_kind: bv.coverage_kind,
                     blind_spots: bv.blind_spots.clone(),
                 })
                 .collect(),
@@ -202,18 +215,6 @@ pub fn aggregate_verdicts(
     }
 
     out
-}
-
-/// Converts vacuous or unknown-coverage `PASS` verdicts (`entities_evaluated` is `None` or `Some(0)`)
-/// into blocking `NO_EVIDENCE` when `siv run --strict-coverage` is enabled (ADR-010).
-/// `ERROR` and `FAIL` verdicts are left untouched.
-pub fn apply_strict_coverage(verdicts: &mut [InvariantVerdict]) {
-    for v in verdicts {
-        if v.status == VerdictStatus::Pass && v.entities_evaluated.unwrap_or(0) == 0 {
-            v.status = VerdictStatus::NoEvidence;
-            v.blocking_no_evidence = true;
-        }
-    }
 }
 
 /// Builds the full `GuaranteeReport` and derives the exact semantic CLI exit code (ADR-011).
@@ -268,6 +269,8 @@ pub fn build_guarantee_report(
     };
 
     let report = GuaranteeReport {
+        projection_skipped: false,
+        snapshots: None,
         profile: None,
         schema_version: REPORT_SCHEMA_VERSION,
         project,
@@ -289,7 +292,10 @@ pub fn build_guarantee_report(
         unbound_relations: Vec::new(),
         baseline_warnings: Vec::new(),
         exempted_findings: Vec::new(),
+        exempted_violations: 0,
+        exception_usage: Vec::new(),
         stale_exceptions: Vec::new(),
+        undetermined_exception_rules: Vec::new(),
         data_quality_unattributed: Vec::new(),
         verdicts,
         exit_code,

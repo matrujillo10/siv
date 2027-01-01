@@ -13,8 +13,8 @@ fn loads_and_resolves_golden_set_project() {
     assert_eq!(project.presets.len(), 1);
     assert_eq!(project.resolved_binder.name, "acme_billing");
 
-    // 2 preset bindings (tables + columns) + 3 billing service bindings + 1 invoice_pdfs binding = 6 bindings
-    assert_eq!(project.resolved_binder.bindings.len(), 6);
+    // 2 preset bindings + 3 billing service bindings + catalogs, purge jobs, invoice PDFs and their eligible subset.
+    assert_eq!(project.resolved_binder.bindings.len(), 9);
 
     // Override applied strictly to postgres_multi_tenant.default_tables
     let default_tables = project
@@ -226,7 +226,10 @@ fn discovers_bundled_ruleset_and_project_local_extractors() {
         "bundled extractor should be registered under <ruleset>/<stack>"
     );
     assert!(
-        loaded.extractors["my-rule/py-stack"].schema_file.is_some(),
+        !loaded.extractors["my-rule/py-stack"]
+            .schema
+            .metamodels
+            .is_empty(),
         "bundled extractor schema.siv should be parsed"
     );
     assert!(
@@ -542,6 +545,27 @@ fn rejects_registry_version_dependencies_with_actionable_error() {
 }
 
 #[test]
+fn solver_settings_in_deps_point_to_runtime_and_unknown_keys_still_fail() {
+    let solver = "[solver]\ndefault_scope = 3\n";
+    let project = v1_surface_project("solver_in_deps", solver, None);
+    let error = load_project(&project).unwrap_err().to_string();
+    for needle in ["deps.toml", "[solver]", "siv/runtime.toml"] {
+        assert!(error.contains(needle), "{error}");
+    }
+
+    std::fs::write(project.join("siv/deps.toml"), "").unwrap();
+    std::fs::write(project.join("siv/runtime.toml"), solver).unwrap();
+    assert_eq!(
+        load_project(&project).unwrap().runtime.solver.default_scope,
+        3
+    );
+
+    std::fs::write(project.join("siv/deps.toml"), "[solvre]\n").unwrap();
+    assert!(matches!(load_project(&project), Err(PkgError::Toml { .. })));
+    let _ = std::fs::remove_dir_all(project);
+}
+
+#[test]
 fn rejects_templates_table_in_deps_with_actionable_error() {
     let tmp = v1_surface_project(
         "templates",
@@ -588,7 +612,7 @@ fn extractor_options_table_round_trips_to_json() {
     let tmp = v1_surface_project("opts_ok", "", Some(OPTIONS_RUNTIME));
     let project = load_project(&tmp).unwrap();
     let cfg = &project.runtime.extractors["sql"];
-    assert_eq!(cfg.targets, vec!["db".to_string()]);
+    assert_eq!(cfg.targets, vec!["db".into()]);
     assert_eq!(
         serde_json::Value::Object(cfg.options.clone()),
         serde_json::json!({
@@ -783,6 +807,11 @@ fn write_extractor_pkg(dir: &std::path::Path, name: &str) {
         ),
     )
     .unwrap();
+    std::fs::write(
+        dir.join("schema.siv"),
+        "metamodel Demo { entity Item { name: String } }\n",
+    )
+    .unwrap();
     std::fs::write(dir.join("extract.py"), "pass\n").unwrap();
 }
 
@@ -814,12 +843,13 @@ fn external_extractors_require_trusted_but_in_repo_ones_do_not() {
     .unwrap();
 
     let origins = |rt: &str| {
-        std::fs::write(project.join("siv/runtime.toml"), rt).unwrap();
+        let configured = format!("[extractors.inrepo-ext]\ntargets = ['src']\n{rt}");
+        std::fs::write(project.join("siv/runtime.toml"), configured).unwrap();
         load_project(&project).expect("project loads")
     };
 
     // Classification
-    let p = origins("");
+    let p = origins("[extractors.outside-ext]\ntargets = ['src']\n");
     assert_eq!(p.extractors["local-ext"].origin, PackageOrigin::InRepo);
     assert_eq!(p.extractors["inrepo-ext"].origin, PackageOrigin::InRepo);
     assert!(p.extractors["outside-ext"].origin.is_external());
@@ -830,7 +860,7 @@ fn external_extractors_require_trusted_but_in_repo_ones_do_not() {
 
     // In-repo extractors run without `trusted`.
     let p = origins(
-        "[extractors.local-ext]\ntargets = [\"src\"]\n\n[extractors.inrepo-ext]\ntargets = [\"src\"]\n",
+        "[extractors.local-ext]\ntargets = ['src']\n[extractors.outside-ext]\ntargets = ['src']\ntrusted = true\n",
     );
     p.check_extractor_trust()
         .expect("in-repo extractors need no trusted flag");
@@ -853,7 +883,9 @@ fn external_extractors_require_trusted_but_in_repo_ones_do_not() {
     assert!(p.check_extractor_trust().is_err());
 
     // Bundled-in-external-ruleset extractor: key needs quoting in the suggested table.
-    let p = origins("[extractors.\"rs/bundled-ext\"]\ntargets = [\"src\"]\n");
+    let p = origins(
+        "[extractors.outside-ext]\ntargets = ['src']\ntrusted = true\n[extractors.\"rs/bundled-ext\"]\ntargets = [\"src\"]\n",
+    );
     let msg = p.check_extractor_trust().unwrap_err().to_string();
     assert!(msg.contains("[extractors.\"rs/bundled-ext\"]"), "{msg}");
 
@@ -864,10 +896,94 @@ fn external_extractors_require_trusted_but_in_repo_ones_do_not() {
     p.check_extractor_trust()
         .expect("trusted external extractors are allowed");
 
-    // Declared but not configured (never runs) is not an error.
-    origins("").check_extractor_trust().unwrap();
+    // Standalone packages require configuration before binding, even with
+    // an empty binder. Local and bundled packages remain opt-in.
+    std::fs::write(
+        project.join("siv/runtime.toml"),
+        "[extractors.inrepo-ext]\ntargets = ['src']\n",
+    )
+    .unwrap();
+    assert!(
+        matches!(load_project(&project), Err(PkgError::MissingExtractorActivation { name, .. }) if name == "outside-ext")
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[cfg(unix)]
+#[test]
+fn discovered_extractors_use_physical_locations_and_inherit_external_origins() {
+    use std::{fs, os::unix::fs::symlink};
+    let tmp = std::env::temp_dir().join(format!("siv_discovered_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let root = tmp.join("project");
+    let local = root.join("siv/extractors");
+    fs::create_dir_all(&local).unwrap();
+    fs::write(root.join("siv/binder.siv"), "binder p {}").unwrap();
+    fs::write(
+        root.join("siv/deps.toml"),
+        "[rulesets]\ninside = { path = '../pkg' }\noutside = { path = '../../shared' }\n",
+    )
+    .unwrap();
+
+    let internal = root.join("vendor/local");
+    let external = tmp.join("external");
+    let cached = root.join(".siv/git-cache/tool");
+    write_extractor_pkg(&internal, "local");
+    write_extractor_pkg(&external, "remote");
+    write_extractor_pkg(&cached, "cached");
+    symlink(&internal, local.join("local")).unwrap();
+    symlink(&cached, local.join("cached")).unwrap();
+
+    let manifest = local.join("manifest");
+    fs::create_dir_all(&manifest).unwrap();
+    fs::copy(external.join("schema.siv"), manifest.join("schema.siv")).unwrap();
+    symlink(
+        external.join("siv.extractor.toml"),
+        manifest.join("siv.extractor.toml"),
+    )
+    .unwrap();
+
+    // An external bundle stays external even if a member links back into the project.
+    for (pkg, target) in [
+        (root.join("pkg"), &external),
+        (tmp.join("shared"), &internal),
+    ] {
+        fs::create_dir_all(pkg.join("extractors")).unwrap();
+        fs::write(
+            pkg.join("siv.ruleset.toml"),
+            "[package]\nname='rs'\nversion='1.0.0'\n[ruleset]\nrules=[]\n",
+        )
+        .unwrap();
+        symlink(target, pkg.join("extractors/toy")).unwrap();
+    }
+
+    let inactive = load_project(&root).unwrap();
+    inactive.check_extractor_trust().unwrap();
+    assert!(!inactive.extractors["local"].origin.is_external());
+    for alias in ["inside", "outside"] {
+        assert!(
+            inactive.rulesets[alias].bundled_extractors["toy"]
+                .origin
+                .is_external()
+        );
+    }
+    for name in ["inside/toy", "outside/toy", "cached", "manifest"] {
+        let config = format!("[extractors.\"{name}\"]\ntargets = ['src']\n");
+        let path = root.join("siv/runtime.toml");
+        fs::write(&path, &config).unwrap();
+        let p = load_project(&root).unwrap();
+        assert!(p.extractors[name].origin.is_external(), "{name}");
+        assert!(
+            matches!(p.check_extractor_trust(), Err(PkgError::UntrustedExtractor { name: key, .. }) if key == name)
+        );
+        fs::write(&path, format!("{config}trusted = true\n")).unwrap();
+        load_project(&root)
+            .unwrap()
+            .check_extractor_trust()
+            .unwrap();
+    }
+    let _ = fs::remove_dir_all(tmp);
 }
 
 #[test]
@@ -1119,7 +1235,7 @@ fn write_ruleset_with_backend(
     std::fs::write(
         dir.join("rules/r.siv"),
         format!(
-            "rule {rule_name} on {mm_name} {{\n  summary \"test\"\n  docs \"./r.md\"\n  invariant {{\n    for e: E\n    assert true\n  }}\n}}\n"
+            "opaque rule {rule_name} on {mm_name} {{ summary \"test\" docs \"./r.md\" reason \"external\" }}\n"
         ),
     )
     .unwrap();
@@ -1586,9 +1702,164 @@ fn multiple_project_declarations_diagnostic_distinguishes_repeated_names_and_all
         "binder root {\n  import \"./sub.siv\"\n}\n",
     )
     .unwrap();
+    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
+    std::fs::write(
+        proj.join("siv/ingest/manual.siv"),
+        "metamodel raw { entity A { n: Int } entity B { n: Int } }",
+    )
+    .unwrap();
     let loaded = load_project(&proj)
         .expect("imported sub-binder file with multiple distinct binder blocks must load cleanly");
     assert_eq!(loaded.resolved_binder.bindings.len(), 2);
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn producer_validation_runs_before_any_fact_exists() {
+    use std::fs;
+    let root = v1_surface_project(
+        "producer_sources",
+        "[rulesets]\ntest={path='../pkg'}\n",
+        None,
+    );
+    fs::create_dir(root.join("pkg")).unwrap();
+    fs::write(
+        root.join("pkg/siv.ruleset.toml"),
+        "[package]\nname='test'\nversion='0.1.0'\n[ruleset]\nrules=[]",
+    )
+    .unwrap();
+    fs::write(
+        root.join("pkg/metamodel.siv"),
+        "metamodel M { entity Item { target?: String } relation Item.link(Item) }",
+    )
+    .unwrap();
+    fs::create_dir(root.join("siv/ingest")).unwrap();
+    let left = root.join("siv/ingest/left.siv");
+    let right = root.join("siv/ingest/second.v2.siv");
+    let schema = "metamodel raw { entity Node { label: String enabled: Bool opt?: Bool } relation Node.edge(Node) }";
+    fs::write(&left, schema).unwrap();
+    let check = |body: &str| {
+        fs::write(
+            root.join("siv/binder.siv"),
+            format!("binder b {{ {body} }}"),
+        )
+        .unwrap();
+        load_project(&root)
+    };
+    for (body, name) in [
+        (
+            r#"bind raw.Node where starts_with(missing, "x") as M.Item"#,
+            "unknown attribute 'missing'",
+        ),
+        (
+            r#"bind raw.Node where opt == contains(label, "x") as M.Item"#,
+            "cannot compare optional Bool field 'opt'",
+        ),
+        (
+            r#"bind raw.Node where ends_with(label, "x") != x.opt as M.Item"#,
+            "cannot compare optional Bool field 'opt'",
+        ),
+        (
+            r#"bind raw.Node where ends_with(enabled, "x") as M.Item"#,
+            "expects String, found Bool",
+        ),
+        (
+            r#"bind n: raw.Node as M.Item override b.n { exclude where contains(typo, "x") because "test" }"#,
+            "unknown attribute 'typo'",
+        ),
+        ("bind raw.Nod as M.Item", "raw.Nod"),
+        (
+            r#"bind raw.Node where enabled == "true" as M.Item"#,
+            "expects Bool, found String",
+        ),
+        (
+            "bind raw.Node where label in [1, 2] as M.Item",
+            "expects String, found Int",
+        ),
+        (
+            "bind raw.Node where label + 1 == 2 as M.Item",
+            "expects Int, found String",
+        ),
+        (
+            "bind raw.Node where enabled == label as M.Item",
+            "expects Bool, found String",
+        ),
+        (
+            "bind raw.Node where 0 < enabled < 2 as M.Item",
+            "expects Int, found Bool",
+        ),
+        ("bind raw.Node where target == \"x\" as M.Item", "target"),
+        ("bind raw.Node where has(x.missing) as M.Item", "missing"),
+        (
+            "bind n: raw.Node as M.Item override b.n { exclude where label == \"ok\" and misspelled == 1 because \"test\" }",
+            "misspelled",
+        ),
+        ("bind relation raw.Node.edg as M.Item.link", "raw.Node.edg"),
+        ("unclassified raw.Missing => fail", "raw.Missing"),
+        (
+            "bind raw.Node as M.Item bind raw.Node as M.Item",
+            "Remove the duplicate",
+        ),
+        (
+            "bind raw.Node as M.Item bind left.raw.Node as M.Item",
+            "as A, B",
+        ),
+        (
+            "unclassified raw.Node => fail unclassified left.raw.Node => allow",
+            "unclassified policy",
+        ),
+    ] {
+        let error = check(body).unwrap_err().to_string();
+        assert!(
+            error.contains(name) && error.contains("binder.siv"),
+            "{body}: {error}"
+        );
+    }
+    check(r#"bind raw.Node where enabled == contains(label, "x") and opt == false as M.Item"#)
+        .expect("a required Boolean may be compared to a formula");
+    fs::write(
+        &left,
+        "metamodel raw { enum State { Enabled, Disabled } entity Node { state: State } }",
+    )
+    .unwrap();
+    let err = check(r#"bind raw.Node where ends_with(state, "bled") as M.Item"#)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("expects a String attribute"), "{err}");
+    // Both schemas declare the same canonical type and relation. They do not
+    // form a union of fields, even with no facts and regardless of file order.
+    for (a, b) in [(&left, &right), (&right, &left)] {
+        fs::write(a, schema).unwrap();
+        fs::write(b, schema.replace("label", "other")).unwrap();
+        for body in [
+            "bind raw.Node as M.Item",
+            "bind relation raw.Node.edge as M.Item.link",
+            "bind relation Node.edge as M.Item.link",
+        ] {
+            let error = check(body).unwrap_err().to_string();
+            assert!(
+                error.contains("ambiguous")
+                    && error.contains("left")
+                    && error.contains("second.v2"),
+                "{body}: {error}"
+            );
+        }
+        let qualified = format!(
+            r#"bind "{}".raw.Node where label == "ok" as M.Item"#,
+            a.file_stem().unwrap().to_str().unwrap()
+        );
+        check(&qualified.replace(
+            "label == \"ok\"",
+            r#"starts_with(label,"a") or not contains(label,"b")"#,
+        ))
+        .unwrap();
+        check(&qualified).unwrap();
+        let err = check(&qualified.replace("label", "other")).unwrap_err();
+        assert!(
+            err.to_string().contains("unknown attribute 'other'"),
+            "{err}"
+        );
+    }
+    let _ = fs::remove_dir_all(root);
 }

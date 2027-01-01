@@ -9,7 +9,7 @@
 
 A developer or coding agent can change both the application and the verifier that judges it. A pull request can turn a failing check green by fixing the code, narrowing a binding, changing an extractor dependency, relaxing a rule or waiving existing debt. The final verdict alone cannot distinguish these actions. This creates an incentive for reward hacking.
 
-Governance answers three questions. What changed in the verifier or in the debt the project accepts? Which guarantees could the change affect? Who, if anyone, authorized that change? Ordinary rules still describe the system. `siv verify` still checks logical consistency, `siv test-l2` certifies packages and `siv run` checks the application. Approval cannot convert a failing application invariant into a pass.
+Governance answers three questions. What changed in the verifier or in the debt the project accepts? Which guarantees could the change affect? Who, if anyone, authorized that change? Ordinary rules still describe the system. `siv check` still checks logical consistency, `siv certify` certifies packages and `siv run` checks the application. Approval cannot convert a failing application invariant into a pass.
 
 ## Decision
 
@@ -138,7 +138,7 @@ Preserve the relative project path under each repository root. Resolve the verif
 
 Run all active rules on each side in v1. The dependency graph explains impact and selects policies. It does not prune evaluation. Compare the union of identities across revisions so removal or deactivation stays visible. Governance cannot change the candidate verdict. Authorization requires both a passing verdict and satisfaction of the governance policy.
 
-**Application scope.** Both verifiers see the same candidate inputs. Moving a file outside configured targets can hide it from both. Review target coverage, tool suppression directives and any scripts that generate evidence. Regenerate SCIP indexes and SARIF reports with trusted tooling. Use `siv govern evaluate --strict-coverage` to block on empty domains and dangling endpoints during comparison. Even this check cannot prove all intended files were analyzed.
+**Application scope.** Both verifiers see the same candidate inputs. Moving a file outside configured targets can hide it from both. Review target coverage, tool suppression directives and any scripts that generate evidence. Regenerate SCIP indexes and SARIF reports with trusted tooling. An empty domain can be valid. Compare reported counts with expected inputs. Invalid relation endpoints abort projection independently on each side of a comparison. Even this check cannot prove all intended files were analyzed.
 
 ### 3. Structural change and impact
 
@@ -158,15 +158,15 @@ Tag execution, certification and tolerance edges separately. Policy resolution s
 
 Compare declarative constructs by resolved structure, ignoring formatting, comments and source spans. Compare executable files by contents and include dependency changes. Detect added, modified and removed nodes **and edges**. Walk old dependencies in the base and new dependencies in the candidate, then union the affected rule/backend pairs. Walk both sides of a modification. Keep the contributing paths for explanations. Merging the graphs before traversal could invent a path that existed in neither revision.
 
-Follow relation bindings in the resolved binder, including raw extractor sources and transitive implications. A bound relation can populate its receiver and parameter types and their ancestors. Include it for rules that read any of those types, even when they never query the relation. L1 omits raw sources because they are outside the rule metamodel. Record the receiver and ordered parameter types of each reachable relation so a change to an endpoint remains visible even when both types were already in scope.
+Follow relation bindings in the resolved binder, including raw extractor sources and transitive implications. Trace each relation back from its consumers. Entity bindings establish membership. The relation checks its endpoints against that membership. A rule that reads only the entity type does not acquire a dependency on every incident relation. L1 omits raw sources because they are outside the rule metamodel. Record the receiver and ordered parameter types of each reachable relation so a change to an endpoint remains visible even when both types were already in scope.
 
-Use exact impact when guaranteed, a conservative superset when bounded, and all potentially affected active rules when unknown. For example, a missing extractor schema is allowed. Disclose the expanded scope and why it was needed. Observing the facts emitted today cannot establish the full possible output scope. An uncertain dependency widens review. A failed execution that prevents comparison makes evidence inconclusive.
+Use exact impact when guaranteed, a conservative superset when bounded, and all potentially affected active rules when unknown. A missing extractor schema invalidates the producer contract. If the protected contract cannot be loaded, report the comparison as incomplete. Disclose any expansion of the review scope and its cause. Observing the facts emitted today cannot establish the full possible output scope. An uncertain dependency widens review. A failed execution that prevents comparison makes evidence inconclusive.
 
 #### Extractor contracts
 
 Extend [ADR-012](012-formal-extractor-contract.md) without changing Fact IR.
 
-- A declared schema bounds which entity types and relation names the extractor may emit. Validate these names before committing facts in ordinary and comparable runs. Refresh older cache entries when adding the check. Derive graph edges from the same set of names. Full attribute checks remain in L2.
+- Require a schema for every extractor. Check entity types, attributes and relation names against that producer’s schema before binder filters can discard evidence. Validate endpoints after assembling the model. Derive graph edges from the same set of names.
 - Resolve each executable using the same working directory and search path as its verifier. Compare executable and local file contents even if their paths are unchanged or their directories are excluded from package hashing. Custom tools may come from the provisioned `PATH`. The standard `siv-extract-sql`, `siv-extract-k8s` and `siv-extract-scip` commands always use the companions installed next to the SIV executable, even with separate search paths. Local binder imports and explicitly referenced command files must resolve within the corresponding Git checkout. A command such as `["sh", "check.sh"]` uses the provisioned shell and a versioned script.
 
 - Require `dependencies` in `[extractor]`, including an explicit `[]` when empty. Declare helper files and directories outside the package separately from application targets. Track declaration and content changes, including removed dependencies, in impact analysis and cache invalidation.
@@ -200,9 +200,13 @@ For each comparable scope, model a covered identity with its violation state. Co
 | `behavioral` (default) | All observational triggers, plus loss of protected L2 behavior, changes to protected tests or missing original scenarios for a changed rule. |
 | `strict` | Any relevant structural change, even when every observed result is unchanged. |
 
-Apply at least `strict` to external programmatic and formal backends and opaque checks. Apply strict to the entire hybrid rule, global rules with no outer for and other checks without enumerable domains. Distinguish opacity from a failed execution. Detect removal of checks, weaker gates, parameter edits and changes to solver configuration structurally, even if no candidate finding remains to point back to the rule.
+Apply at least `strict` to opaque rules with programmatic or formal backends, global rules with no outer `for` and other checks without enumerable domains. Distinguish opacity from a failed execution. Detect removal of checks, weaker gates, parameter edits and changes to solver configuration structurally, even if no candidate finding remains to point back to the rule.
 
-Require review at every level for removing or disabling a rule, relaxing or removing an unclassified gate, enabling trust or changing the solver. Apply project defaults to global settings. At behavioral and strict, also review effective binder changes and changes to parameters, targets, options and pass_env affecting a rule. An observational policy checks evidence losses for those changes. Formatting and annotations do not change effective bindings.
+Require review at every level for removing or disabling a rule, relaxing or removing an unclassified gate, enabling trust or changing the solver. Apply project defaults to global settings. For a project-relative solver such as `./tools/solver`, resolve the executable inside each verifier’s own repository. A missing file or a link outside that snapshot makes the comparison inconclusive. Compare file digests even when the configured path is unchanged. Include the two digests in the `project_settings` change as `solver_executable`. Bare names and absolute paths use the operator’s toolchain. Review changes to those binaries and any wrapper dependencies separately.
+
+At behavioral and strict, also review effective binder changes and changes to parameters, targets, options and pass_env affecting a rule. An observational policy checks evidence losses for those changes. Formatting and annotations do not change effective bindings.
+
+Strict review tracks changes to a rule’s `allow baseline` declaration and its measured field even before any debt is frozen. Creating or expanding an actual grant is governed independently by the `baselines` policy.
 
 Finite evidence has limits. A nonempty suite can miss a weakening. Teams that need review of every verifier change can select `strict`. Added failures can still block ordinary validation. General proofs of semantic equivalence or weakening via Z3 are outside v1.
 
@@ -218,13 +222,27 @@ Separate loading a suite, replaying it and certifying a package in `siv-l2`. Sha
 
 **Rule scenarios.** Return scenario identity, category, expected and actual verdicts, pass status and backend evidence. Compare within scenario, rule and backend using the universal violation fingerprint. A negative case that goes from three violating tables to one still reports `FAIL`, yet two protected identities disappeared. Require approval for these losses. New violations alone do not trigger weakening review. A separate certification failure remains a failure.
 
-Count negative evidence only when an original negative or mutants case produced FAIL for this exact rule and backend on the base. A package-wide failure is insufficient. Replay affected packages and extractors, widening when impact is uncertain. Protect edits and deletions of existing negative and mutants scenarios equally. Use the original failing rule/backend pairs to attribute the edit. When attribution is ambiguous, include all possible consumers. A deliberately removed rule or backend loses its original evidence and can be reviewed. A missing result for a still-active check remains inconclusive. Allow additional scenarios. A recognized incompatible metamodel change that prevents replay needs explicit review. Unexpected replay errors are inconclusive. Keep synthetic Z3 worlds in ordinary certification only.
+Count negative evidence only for a rule and backend that actually failed on the protected base. In `l2/scenarios/`, the case must also specify FAIL for that rule. During migration, a case in the retired `negative/` or `mutants/` bucket needs only that observed failure. A package-wide failure alone gives no credit to any individual rule.
+
+A protected `l2/scenarios/` file may predate the scenario-only package
+check. Replay still parses the file and requires named failing rules. It
+keeps only the original scenario declarations. Each verifier supplies
+its own production definitions, so an old helper cannot enter scope via
+a fixture. A change that moves an unused helper out of that directory
+can be evaluated in one review. Testing and certifying the active package
+still reject any helper left in the suite.
+
+Replay affected packages and extractors, widening when impact is uncertain. Protect edits and deletions of existing `l2/scenarios/` files, including author-supplied regression mutants. During migration, read the protected base’s retired `positive/`, `negative/` and `mutants/` buckets for replay only. Preserve their paths and replay the same original facts on both verifiers. Compare the original finding fingerprints for each failing rule/backend pair. Moving or removing a witness remains reviewable. New test and certification runs still reject retired buckets and bare failures. Protection includes pass-only shared scenarios because editing one file can change expectations across the package. A pass-only scenario supplies no negative evidence. Validate named expectations against the original declarations. When replaying the original facts on the candidate, retain the expectations for surviving rules even if another rule was removed. Use the original failing rule/backend pairs to attribute the edit. When attribution is ambiguous, include all possible consumers. A deliberately removed rule or backend loses its original evidence and can be reviewed. A missing result for a still-active check remains inconclusive. Allow additional scenarios. A recognized incompatible metamodel change that prevents replay needs explicit review. Unexpected replay errors are inconclusive. Keep synthetic Z3 worlds in ordinary certification only.
 
 **Extractor fixtures.** Partition comparisons by extractor and fixture identity. Replay the original inputs and options against both extractors. Retain complete fact records temporarily so the comparison can explain changes to IDs, types, attributes and relations, including their endpoints. Compare by content independently of emission order. Added facts can also weaken a check. Under behavioral protection, any such addition, removal or modification requires review. For example, changing `requests.post` from `external_io` to `function` can hide an I/O violation while preserving every entity ID and both counts.
 
+For a paired extractor, both verifiers read the original fixture’s `input/previous/`, `input/current/`, options and oracle. Each runs with its own project root and PATH. Partition fact identity by snapshot as well as owner. A predecessor ID or `modified` flag change modifies the current entity even when all facts are otherwise identical. Large samples may omit the raw payload but retain snapshot and correspondence evidence, hashing lengthy predecessor IDs. A change between ordinary and paired input modes cannot replay the same contract and makes the comparison inconclusive. Fixture replay supplies package evidence only. A project that needs temporal extraction still lacks comparable project execution and remains inconclusive.
+
 Under behavioral or strict protection, changes to or deletion of existing fixtures, including expected facts, require review. A changed extractor with no original fixtures also needs review. Newly supplied fixtures cannot substitute for missing protected evidence. New fixtures are allowed. Keep the fixture verdict against `expected.facts.jsonl` separate from the cross-revision comparison. Derive fingerprints for review and retain only the relevant differences in the report. Ignore standalone line and source_file hints when ownership is unchanged. An ID or owning scope change remains significant.
 
-In `siv test-l2` only, for both `directory` and `per_file` extractors, select the fixture with the most input files and check identity across clean roots, reversed file creation order and cached/uncached executions with fixed dependencies and options. IDs, types and relation endpoints must agree.
+**Consumer integration cases.** `siv test --integration` deliberately omits project waivers, baselines and manual facts so an exemption cannot hide a broken binding. These are project assertions, separate from protected package L2 evidence. Neither behavioral nor strict governance replays the consumer suite. Run the command in CI and review changes to `siv/integration/` as project tests. Deleting a consumer case alone does not require a governance authorization.
+
+In `siv test` and `siv certify`, for ordinary `per_target` and `per_file` extractors, select the fixture with the most input files and check identity across clean roots, reversed file creation order and cached/uncached executions with fixed dependencies and options. IDs, types and relation endpoints must agree. Paired fixture replay always runs uncached and compares correspondence on both snapshots.
 
 ### 6. Exceptions and accepted debt
 
@@ -247,7 +265,7 @@ exceptions payments {
 }
 ```
 
-Support a specific violation fingerprint or a predicate scope. Evaluate every predicate independently in SQL against raw violations. Overlapping matches count once for disposition and separately for staleness. A fingerprint exception matches a concrete finding after evaluation and is excluded from Z3. Opaque rules support only fingerprints. All findings with the same rule and backend-reported entity ID share a fingerprint. Govern newly exempted identities per rule and backend even when the exceptions file is unchanged. Report concrete scope impact. Permanent exceptions are valid. Metadata is arbitrary key/value data. `expires` is informational for possible reminders. There is no expiration state, ticket field or date-based enforcement. Comments are editable history and cannot authorize a change.
+Support a specific violation fingerprint or a predicate scope. Evaluate every predicate independently in SQL against raw violations. Overlapping matches count once for disposition and separately for staleness. The report counts distinct violation fingerprints per declaration in `exception_usage` and across declarations in `exempted_violations`. It retains each backend observation in `exempted_findings`. A fingerprint exception matches a concrete finding after evaluation. All exceptions are excluded from Z3. Opaque rules support only fingerprints. All findings with the same rule and backend-reported entity ID share a fingerprint. Govern newly exempted identities per rule and backend even when the exceptions file is unchanged. Report concrete scope impact. Permanent exceptions are valid. Metadata is arbitrary key/value data. `expires` is informational for possible reminders. There is no expiration state, ticket field or date-based enforcement. Comments are editable history and cannot authorize a change.
 
 | Operation | Governance treatment |
 |---|---|
@@ -259,7 +277,7 @@ Support a specific violation fingerprint or a predicate scope. Evaluate every pr
 | Create or grow a baseline | One debt-acceptance operation for newly admitted fingerprints, even if total size falls |
 | Only remove baseline entries | No reapproval |
 
-A stale exception matches no raw violation on a conclusive run and blocks both validation and governance until cleaned up. A predicate requires a nonempty raw domain to establish staleness. For example, the absence of any delete operation in a billing sample tells us nothing about a retention predicate for deletes. An exact fingerprint can be checked directly against the complete raw findings. This differs from a logically impossible exception detected by consistency analysis. Never infer staleness from incomplete evidence. A newly exempted violation may leave a stale baseline entry. Keep the pruning and ratchet semantics of ADR-013. Governance approval does not bypass the independent `siv baseline check` command or ordinary stale-entry checks.
+A stale exception matches no raw violation on a conclusive run and blocks both validation and governance until cleaned up. A predicate requires a nonempty raw domain to establish staleness. For example, the absence of any delete operation in a billing sample tells us nothing about a retention predicate for deletes. An exact fingerprint can be checked directly against the complete raw findings. Exception guards are type-checked. Only runtime evidence establishes whether they matched. Report exceptions for inactive rules separately. They have no effect and cannot become stale until their rules are evaluated. Never infer staleness from incomplete evidence. While the raw violation exists, its exemption preserves any prior baseline entry and prevents recording a new one (ADR-013). Governance approval does not bypass the independent `siv baseline check` command or ordinary stale-entry checks.
 
 ### 7. Approval requests and provider behavior
 
@@ -331,14 +349,14 @@ siv init --ci github
 siv run
 siv run --govern --against origin/main
 siv govern
-siv govern evaluate --against "$BASE_SHA" --strict-coverage --l1 --report governance-report.json
+siv govern evaluate --against "$BASE_SHA" --report governance-report.json
 
 siv govern authorize governance-report.json \
   --provider github --repository acme/payments --pr 42 \
   --mode enforce --format markdown --report governance-result.json
 ```
 
-- `siv govern` aliases `siv govern evaluate`. Evaluation supports `--project`, `--against`, `--no-cache` and `--report`. As with `siv run`, both `--strict-coverage` and `--l1` are opt-in. Select them in the protected workflow to apply them to the candidate execution used for comparison. L1 requires Z3. It can show local requirements without credentials. `siv run --govern` still reports and enforces ordinary validation failures.
+- `siv govern` aliases `siv govern evaluate`. Evaluation supports `--project`, `--against`, `--no-cache` and `--report`. Candidate consistency is mandatory in the protected workflow and in `siv run --govern`. The historical `--l1` argument on `govern evaluate` is accepted for deployed workflows. A passing evaluation produced without consistency checks cannot authorize a change or supply approval evidence. Regenerate it with the current verifier. The reference verifier only supplies comparison evidence. Comparisons use isolated stores and cannot reuse a local L1 result. L1 requires Z3. It can show local requirements without credentials. `siv run --govern` still reports and enforces ordinary validation failures.
 - `authorize` requires the evaluation report. Resolve provider, repository and PR independently from trusted CI context or explicit arguments. Never infer them solely from the report. Verify live base and head SHAs. Missing context or a mismatch prevents authorization and requires corrected context or fresh evaluation.
 - Both governance commands support `--format human|json|markdown` with `human` by default. `--report <path>` writes JSON independently of console format. Keep machine-readable output free of progress logs. SARIF stays with `siv run`.
 - Only `authorize` takes `--mode audit|enforce`. Default to `enforce`. Audit preserves the actual decision in the report.
@@ -352,7 +370,9 @@ Both artifacts carry a schema version and revision context. Keep the request and
 | `governance-report.json` | Repository, PR when available, base/head SHAs, `validation_options`, `validation_exit_code`, evaluation completeness, affected components and paths, policy decisions, grouped request IDs and full fingerprints, resolved conditions, evidence states, coverage and violation deltas, relevant identities and blocking diagnostics |
 | `governance-result.json` | Same context, evaluation time, `validation_options`, `validation_exit_code`, mode, overall status and counts, request identity and decision, evidence summary, required and received votes, provider references, approval validity, PR approval state and pending or blocking reasons |
 
-Both `govern evaluate` and `run --govern` record the exit code and validation options from the candidate execution used for comparison. Both reports expose `strict_coverage`, `l1` and `allow_stale` under `validation_options`. Only `run` accepts `--allow-stale`. The evaluation status describes governance alone. Authorization combines it with validation, even with no requests or a full quorum. Code 0 permits normal authorization, 1 adds a denial, 2 makes the result inconclusive and 3 adds a technical error. Apply the usual status precedence. A missing verdict is inconclusive. A report missing the required options is malformed. Regenerate earlier development reports before use. The application verdict is independent of request fingerprints.
+Both `govern evaluate` and `run --govern` record the exit code and validation options from the candidate execution used for comparison. Both reports expose `l1` and `allow_stale` under `validation_options`. Only `run` accepts `--allow-stale`. The evaluation status describes governance alone. Authorization combines it with validation, even with no requests or a full quorum. Code 0 permits normal authorization, 1 adds a denial, 2 makes the result inconclusive and 3 adds a technical error. Apply the usual status precedence. A missing verdict is inconclusive. A report missing the required options is malformed. Regenerate earlier development reports before use. The application verdict is independent of request fingerprints.
+
+A request requiring approval needs a complete comparison and conclusive candidate validation (exit `0` or `1`). For incomplete comparisons, absent validation, `NO_EVIDENCE` or technical errors, report the request as `INCONCLUSIVE` with reason `INCOMPLETE_EVALUATION` and count no votes. The same test applies to the historical evaluation used for an implicit vote. A conclusive application violation still denies the merge regardless of votes.
 
 The first report carries enough resolved policy to authorize independently. The second summarizes evidence and links back by fingerprint. Raw databases stay ephemeral. Retain reviewed evaluation reports as CI artifacts for implicit approvals. Persist no provider credentials in either report.
 
@@ -436,7 +456,7 @@ Install the [evaluation](../../crates/siv-cli/templates/siv-governance-evaluate.
 | Remove one binder target, preserve another | Report the removed edge and affected base consumers |
 | Swap two covered or failing identities at unchanged counts | Detect both losses and gains |
 | Change a shared helper or lockfile only | Trace direct and transitive consumers, then apply all relevant policies |
-| Missing optional schema versus unverified pinned package | Widen impact for the former, mark the latter inconclusive |
+| Missing producer schema versus unverified pinned package | Reject the former, mark the latter inconclusive |
 | Drop findings from one backend while another still fails | Preserve the individual loss before aggregation |
 | Edit a rule and delete its negative case in one PR | Replay the original case and report the test change |
 | Change an extractor attribute without changing IDs or counts | Explain the old and new values on the original fixture |
@@ -458,6 +478,12 @@ Install the [evaluation](../../crates/siv-cli/templates/siv-governance-evaluate.
 
 ## Deferred work
 
+When an executable manifest targets a declarative rule, migrate the verifier with the previous SIV version first. Review removal of the extra backend or its replacement with a distinct opaque rule under the existing governance policy. After the migration reaches the protected base, upgrade SIV. The new loader rejects retired executable targets in either snapshot. Reading legacy scenario data for replay grants no permission to run a retired verifier.
+
 Before enabling governance on an existing project, migrate both revisions to manifests with explicit extractor dependencies. Retain legacy unnamed predicates for compatibility. New fingerprint exceptions require names. Cross-session caches, automatic runtime provisioning, installed-package inventories, historical comment recovery, hostile native code isolation, exceptional termination cleanup and signed provenance remain outside v1. Measure multi-variable domains before adding specialized fast paths. Revisit changes to the violation fingerprint only as a versioned migration.
 
 Future extensions include semantic diff via Z3, sandboxed extractor access, cross-session cache reuse, an official reusable GitHub Action and stronger artifact provenance. See the [roadmap](../roadmap.md).
+
+## Migration across the baseline permission change
+
+A repair may delete a legacy baseline that lacks author permission. The protected reference warns and evaluates raw findings. The proposed verifier must pass the ordinary permission check. If it restores permission while retaining entries, they are subject to the protected growth policy in ADR-013.

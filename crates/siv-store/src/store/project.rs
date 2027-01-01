@@ -26,6 +26,48 @@ impl FactStore {
         Ok(cache)
     }
 
+    /// Run extraction against an empty transient store with the durable inputs
+    /// attached. Never populate or read automatic scopes from the project cache.
+    pub fn open_uncached_project(root: &Path) -> Result<Self> {
+        let path = Self::default_db_path(root);
+        if exists(&path)? {
+            // Older projects may still keep authoritative manual inputs inside
+            // the disposable database. Check only their metadata read-only.
+            let legacy_manual = || -> Result<bool> {
+                let legacy = Self {
+                    conn: rusqlite::Connection::open_with_flags(
+                        &path,
+                        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                    )?,
+                };
+                Ok(legacy.has_cache_table()? && legacy.has_manual()?)
+            };
+            if legacy_manual().map_err(|err| StoreError::ManualMigration(format!(
+                "cannot check {} for manual inputs: {err}. Back up the store and restore it before retrying",
+                path.display(),
+            )))? {
+                Self::open_project(root)?; // Existing collision-safe manual migration.
+            }
+        }
+        let store = Self::open_temporary()?;
+        let path = Self::ingest_db_path(root);
+        if exists(&path)? {
+            store.attach_inputs(&path, INGEST_APPLICATION_ID)?;
+        }
+        Ok(store)
+    }
+
+    /// Disposable snapshot store, independent of project-local state.
+    pub fn open_temporary() -> Result<Self> {
+        // An empty SQLite filename requests a private temporary database.
+        // SQLite can spill pages to disk for large runs and removes it on close.
+        let store = Self {
+            conn: rusqlite::Connection::open("")?,
+        };
+        store.init_schema("<uncached>", super::SIV_APPLICATION_ID)?;
+        Ok(store)
+    }
+
     /// Open the manual writer. Ingestion alone never creates an extraction cache.
     pub fn open_ingest(root: &Path) -> Result<Self> {
         let path = Self::default_db_path(root);

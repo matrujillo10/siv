@@ -1,0 +1,25 @@
+temporal rule api.required_inputs on API {
+  summary "Avoid increasing the number of required arguments"
+  docs "contract.md"
+  invariant {
+    for f: Function
+    when exists(previous.f) and modified(f)
+    assert f.required <= previous.f.required
+  }
+}
+
+temporal rule api.return_hint on API {
+  summary "Preserve an existing return annotation"
+  docs "contract.md"
+  invariant {
+    for f: Function
+    when exists(previous.f) and has(previous.f.return_hint)
+    assert has(f.return_hint)
+  }
+}
+
+temporal prohibition rule api.removal on API {
+  summary "Keep public functions available"
+  docs "contract.md"
+  invariant { for f: previous.Function when deleted(f) }
+}

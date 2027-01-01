@@ -38,6 +38,5 @@ Treat a finding as "this function references that function", then read the line.
 
 ## Vacuous pass and exceptions
 
-As for `arch.layer_isolation`: a `layer` with no calls evaluates zero tuples (`PASS (0 entities evaluated)`,
-`NO_EVIDENCE` with `--strict-coverage`). An exception selects the function (`bind legacy_export: code.Function
+As for `arch.layer_isolation`: a `layer` with no calls evaluates zero tuples (`PASS (0 tuples evaluated)`). An exception selects the function (`bind legacy_export: code.Function
 where qualified_name == "pkg.mod:fn" as CodeGraph.Function`, then `except arch.layer_calls for legacy_export`).

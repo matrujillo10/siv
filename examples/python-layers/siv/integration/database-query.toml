@@ -1,0 +1,10 @@
+[files]
+"app/users/db/lookup.py" = """
+def lookup(db):
+    return db.execute("SELECT 1")
+"""
+"app/users/service.py" = "from app.users.db import lookup"
+
+[expect]
+"arch.queries_in_db" = "pass"
+"arch.module_imports" = "pass"

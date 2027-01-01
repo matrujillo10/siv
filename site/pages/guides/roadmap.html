@@ -2,7 +2,10 @@
 <p class="lead">The current CLI checks static facts. The roadmap also describes work that has yet to ship.</p>
 <h2 id="available">Available</h2>
 <p>Use the <a href="rules-data.html">SQL</a>, <a href="rules-infra.html">Kubernetes</a> and <a href="rules-code.html">code structure</a> starters. Review findings in the Guarantee Report, export SARIF or record existing violations in a baseline.</p>
+<h2 id="using-source-builds">Using source builds</h2>
+<p><a href="../index.html#from-source">Build the CLI</a> to check a logical model with <code>siv check</code>, test individual rules, certify whole packages and exercise a consumer with <code>siv test --integration</code>. <code>siv run</code> validates the model before evaluating rules and can reuse evidence from earlier runs.</p>
+<p><a href="../examples/index.html#field">Try a real change</a> on a pinned project. Check a Go callback type against an existing client, catch a missing runtime dependency in Express or require a Python API to stay compatible across two Git snapshots.</p>
 <h2 id="6-meta-rules--governance">Governance in source builds</h2>
-<p><a href="cli.html#verifier-governance">Verifier governance</a> compares rules on the same application and checks approvals for changes to the verifier, exceptions and baselines. The 0.1.1 release predates these commands.</p>
+<p><a href="cli.html#verifier-governance">Verifier governance</a> compares rules on the same application and checks approvals for changes to the verifier, exceptions and baselines. The 0.1.1 release predates these commands. Paired extractor fixtures can be replayed for review. Project-wide governance with temporal producers remains inconclusive.</p>
 <h2 id="later">Later milestones</h2>
 <p>The roadmap places framework and Terraform extractors in v1.x. Dynamic probes and comparisons of rule semantics are v2 plans.</p>

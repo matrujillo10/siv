@@ -32,7 +32,7 @@ impl Project {
             .collect();
         json!({
             "project_root": self.0.to_string_lossy(),
-            "cache_scope": "directory",
+            "cache_scope": "per_target",
             "options": options,
             "targets": [{
                 "scope_key": scope,
@@ -259,7 +259,7 @@ fn payload_errors_fail_closed() {
     let mut p =
         Project::new(&[("m.sql", "CREATE TABLE t (a int);")]).payload(json!({}), ".", &["m.sql"]);
     p["cache_scope"] = json!("per_file");
-    assert_fails(&run(&p), "needs cache_scope = \"directory\"");
+    assert_fails(&run(&p), "needs cache_scope = \"per_target\"");
 }
 
 #[test]

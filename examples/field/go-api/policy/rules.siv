@@ -1,0 +1,18 @@
+rule api.limit on PublicAPI {
+  summary "New router methods take at most two arguments"
+  docs "limits.md"
+  allow baseline when m.arity <= baseline.m.arity
+  invariant { for m: Method assert m.arity <= 2 }
+}
+
+temporal rule api.compatible on PublicAPI {
+  summary "Preserve the normalized public signature across a PR"
+  docs "limits.md"
+  invariant { for m: Method when exists(previous.m) assert m.signature == previous.m.signature }
+}
+
+temporal rule api.preserve on PublicAPI {
+  summary "Preserve public Router methods"
+  docs "limits.md"
+  invariant { for m: previous.Method assert not deleted(m) }
+}

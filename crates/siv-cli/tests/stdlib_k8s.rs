@@ -72,10 +72,10 @@ fn stdlib_k8s_package_is_l2_certified() {
     let pkg = tmp.join("k8s");
     copy_dir(&k8s_package(), &pkg);
     let out = Command::new(siv_bin())
-        .args(["test-l2", pkg.to_str().unwrap()])
+        .args(["certify", pkg.to_str().unwrap()])
         .env("PATH", path_with(&extractor_dir()))
         .output()
-        .expect("failed to execute siv test-l2");
+        .expect("failed to execute siv certify");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(
         out.status.code(),
@@ -84,7 +84,7 @@ fn stdlib_k8s_package_is_l2_certified() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(stdout.contains("L2 CERTIFIED"), "{stdout}");
-    for size in ["small", "medium", "large"] {
+    for size in ["small", "medium", "large", "labels"] {
         assert!(
             stdout.contains(&format!("[fixture PASS] {size}")),
             "{stdout}"
@@ -130,7 +130,7 @@ rule infra.team_label on Infra {
   docs \"./x.md\"
   invariant {
     for w: Workload
-    assert exists l: Lbl where w.has_label(l) and l.key == \"team\"
+    assert exists l: Lbl where (w.has_label(l) and l.key == \"team\")
   }
 }
 ";
@@ -202,7 +202,7 @@ fn run_siv(root: &Path, args: &[&str]) -> (Option<i32>, String, String) {
 #[test]
 fn rules_over_extracted_kubernetes_facts_bind_through_entities_and_relations() {
     let root = consumer_project("run");
-    let (code, stdout, stderr) = run_siv(&root, &["run", "--static", "--no-cache"]);
+    let (code, stdout, stderr) = run_siv(&root, &["run", "--static", "--invalidate-cache"]);
     // no_latest_tag fails on the `:latest` container (an entity binding); team_label passes
     // only if `k8s.Workload.has_label` was projected into `Infra.Workload.has_label`.
     assert_eq!(code, Some(1), "{stdout}\n{stderr}");

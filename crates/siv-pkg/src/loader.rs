@@ -1,7 +1,7 @@
 use crate::binder::flatten_binder_in;
 use crate::error::{PkgError, Result};
 use siv_ir::GovernanceDecl;
-use siv_ir::ast::{BinderDecl, Declaration, ExceptionsDecl, RulesetDecl, SivFile};
+use siv_ir::ast::{BinderDecl, Declaration, ExceptionsDecl, RulesetDecl, ScenarioExpect, SivFile};
 use siv_ir::ir::ResolvedBinder;
 use siv_ir::manifest::{
     BackendExecution, BackendManifest, DepSpec, DepsManifest, ExtractorManifest, PackageKind,
@@ -41,12 +41,11 @@ pub struct LoadedPreset {
 /// Where a package comes from, for the extractor `trusted` boundary (ADR-012 amendment 3).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum PackageOrigin {
-    /// Project-local (`siv/extractors/`), a `path` dependency inside the project root, or bundled
-    /// in such a package: trusted by default.
+    /// The package and its manifest resolve inside the project and outside its Git cache,
+    /// with no external origin inherited from a dependency or enclosing ruleset.
     #[default]
     InRepo,
-    /// A `git` dependency, a `path` dependency resolving outside the project root, or bundled in
-    /// one of those: running its code requires `trusted = true` in `siv/runtime.toml`.
+    /// Running code from this package requires `trusted = true` in `siv/runtime.toml`.
     External {
         /// Human-readable provenance used in error messages.
         description: String,
@@ -65,7 +64,7 @@ pub struct LoadedExtractor {
     pub origin: PackageOrigin,
     pub manifest: ExtractorManifest,
     /// Parsed `schema.siv` declaring emitted Fact IR entities, attributes, and relations (ADR-012).
-    pub schema_file: Option<SivFile>,
+    pub schema: std::sync::Arc<TypeEnv>,
 }
 
 #[derive(Debug, Clone)]
@@ -76,10 +75,13 @@ pub struct LoadedProject {
     pub rulesets: BTreeMap<String, LoadedRuleset>,
     pub presets: BTreeMap<String, LoadedPreset>,
     pub extractors: BTreeMap<String, LoadedExtractor>,
+    /// Each manual producer has a separate schema, independent of the rulesets.
+    pub ingest_schemas: BTreeMap<String, std::sync::Arc<TypeEnv>>,
     pub ruleset: Option<RulesetDecl>,
     pub exceptions: Option<ExceptionsDecl>,
     pub governance: Option<GovernanceDecl>,
     pub resolved_binder: ResolvedBinder,
+    pub binding_sources: crate::BindingSources,
     pub type_env: TypeEnv,
 }
 
@@ -136,29 +138,28 @@ pub fn load_project_with_cache(
         return Err(PkgError::MissingProjectFile(deps_path));
     }
     let deps: DepsManifest = read_toml_checked(&deps_path, reject_unsupported_dep_keys)?;
+    if let Some(repo) = snapshot {
+        crate::snapshot::check_dependencies(&deps, &siv_dir, repo)?;
+    }
     let governance = load_project_governance(&siv_dir.join("governance.siv"))?;
     reject_governance_in_other_project_files(&siv_dir)?;
 
-    let runtime_path = siv_dir.join("runtime.toml");
-    let runtime: RuntimeManifest = if runtime_path.is_file() {
-        read_toml_checked(&runtime_path, reject_unsupported_runtime_keys)?
-    } else {
-        RuntimeManifest::default()
-    };
+    let runtime = read_runtime(project_root)?;
 
     // Load ruleset packages
     let mut rulesets = BTreeMap::new();
     for (dep_name, spec) in &deps.rulesets {
-        let pkg_dir = resolve_dep_path(cache_root, &siv_dir, dep_name, spec)?;
+        let pkg_dir = resolve_dep_path(cache_root, &siv_dir, dep_name, spec, snapshot.is_some())?;
         let mut loaded = load_ruleset_package(&pkg_dir)?;
-        loaded.origin = package_origin(project_root, dep_name, spec, &pkg_dir);
+        loaded.origin =
+            package_origin(project_root, dep_name, spec, &pkg_dir, PackageKind::Ruleset)?;
         rulesets.insert(dep_name.clone(), loaded);
     }
 
     // Load preset packages
     let mut presets = BTreeMap::new();
     for (dep_name, spec) in &deps.presets {
-        let pkg_dir = resolve_dep_path(cache_root, &siv_dir, dep_name, spec)?;
+        let pkg_dir = resolve_dep_path(cache_root, &siv_dir, dep_name, spec, snapshot.is_some())?;
         let loaded = load_preset_package(&pkg_dir)?;
         presets.insert(dep_name.clone(), loaded);
     }
@@ -166,25 +167,36 @@ pub fn load_project_with_cache(
     // Load standalone extractor packages declared in `siv/deps.toml`
     let mut extractors = BTreeMap::new();
     for (dep_name, spec) in &deps.extractors {
-        let pkg_dir = resolve_dep_path(cache_root, &siv_dir, dep_name, spec)?;
+        let pkg_dir = resolve_dep_path(cache_root, &siv_dir, dep_name, spec, snapshot.is_some())?;
         let mut loaded = load_extractor_package(&pkg_dir)?;
-        loaded.origin = package_origin(project_root, dep_name, spec, &pkg_dir);
+        loaded.origin = package_origin(
+            project_root,
+            dep_name,
+            spec,
+            &pkg_dir,
+            PackageKind::Extractor,
+        )?;
         extractors.insert(dep_name.clone(), loaded);
     }
 
     // Register bundled extractors from imported rulesets as `<ruleset>/<extractor>` (opt-in via runtime.toml, ADR-012)
-    for (rs_name, rs) in &rulesets {
-        for (ext_key, ext) in &rs.bundled_extractors {
+    for (rs_name, rs) in &mut rulesets {
+        for (ext_key, ext) in &mut rs.bundled_extractors {
             let scoped_key = format!("{rs_name}/{ext_key}");
-            extractors.entry(scoped_key).or_insert_with(|| {
-                let mut bundled = ext.clone();
-                if let PackageOrigin::External { description } = &rs.origin {
-                    bundled.origin = PackageOrigin::External {
-                        description: format!("bundled in ruleset '{rs_name}', a {description}"),
-                    };
-                }
-                bundled
-            });
+            // An external ruleset can choose which code it bundles, even when a
+            // particular extractor resolves inside the consumer's project.
+            ext.origin = match &rs.origin {
+                PackageOrigin::External { description } => PackageOrigin::External {
+                    description: format!("bundled in ruleset '{rs_name}', a {description}"),
+                },
+                PackageOrigin::InRepo => path_origin(
+                    project_root,
+                    &ext.root,
+                    PackageKind::Extractor,
+                    &format!("bundled extractor '{scoped_key}'"),
+                )?,
+            };
+            extractors.entry(scoped_key).or_insert_with(|| ext.clone());
         }
     }
 
@@ -205,7 +217,7 @@ pub fn load_project_with_cache(
                 .join(PackageKind::Extractor.manifest_filename())
                 .is_file()
             {
-                let loaded = load_extractor_package(&sub)?;
+                let mut loaded = load_extractor_package(&sub)?;
                 let key = sub
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -217,6 +229,12 @@ pub fn load_project_with_cache(
                         local_path: sub,
                     });
                 }
+                loaded.origin = path_origin(
+                    project_root,
+                    &sub,
+                    PackageKind::Extractor,
+                    &format!("discovered extractor '{key}'"),
+                )?;
                 extractors.insert(key, loaded);
             }
         }
@@ -345,7 +363,17 @@ pub fn load_project_with_cache(
         }
     }
 
-    Ok(LoadedProject {
+    let ingest_schemas = collect_ingest_schemas(project_root, &runtime)?;
+    let binding_sources = crate::BindingSources::resolve(
+        &resolved_binder,
+        &type_env,
+        &runtime,
+        &extractors,
+        &ingest_schemas,
+    )?;
+    let project = LoadedProject {
+        binding_sources,
+        ingest_schemas,
         root: project_root.to_path_buf(),
         deps,
         runtime,
@@ -357,7 +385,11 @@ pub fn load_project_with_cache(
         governance,
         resolved_binder,
         type_env,
-    })
+    };
+    if let Some(repo) = snapshot {
+        crate::snapshot::check_files(&project, repo, cache_root)?;
+    }
+    Ok(project)
 }
 
 pub fn load_ruleset_package(dir: &Path) -> Result<LoadedRuleset> {
@@ -418,6 +450,29 @@ pub fn load_ruleset_package(dir: &Path) -> Result<LoadedRuleset> {
             if btoml.is_file() {
                 let bman: BackendManifest =
                     read_toml_checked(&btoml, reject_unsupported_backend_keys)?;
+                // Resolve within this package. A misspelled rule must not attach to
+                // an unrelated declaration after project composition.
+                if !matches!(bman.execution, BackendExecution::Declarative) {
+                    let mut declarations = files.iter().flat_map(|file| &file.declarations);
+                    let opaque = declarations.clone().any(|decl| {
+                        matches!(decl, Declaration::OpaqueRule(rule) if rule.name.as_dotted() == bman.rule)
+                    });
+                    if !opaque {
+                        let reason = if declarations.any(|decl| {
+                            matches!(decl, Declaration::Rule(rule) if rule.name.as_dotted() == bman.rule)
+                        }) {
+                            "is declarative and already runs in SIV. Remove this backend manifest"
+                        } else {
+                            "does not exist in this package"
+                        };
+                        return Err(PkgError::BackendTarget {
+                            path: btoml,
+                            backend: bman.id,
+                            rule: bman.rule,
+                            reason,
+                        });
+                    }
+                }
                 backends.push(LoadedBackend {
                     dir: sub,
                     manifest: bman,
@@ -465,6 +520,120 @@ pub fn load_ruleset_package(dir: &Path) -> Result<LoadedRuleset> {
     })
 }
 
+fn read_fact_schema(path: &Path, references: &[String]) -> Result<std::sync::Arc<TypeEnv>> {
+    if !path.is_file() {
+        return Err(PkgError::FactSchema {
+            path: path.to_owned(),
+            detail: "missing schema. Declare the producer's output in a metamodel".into(),
+        });
+    }
+    let file = read_siv(path)?;
+    if file.declarations.is_empty()
+        || !file
+            .declarations
+            .iter()
+            .all(|d| matches!(d, Declaration::Metamodel(_)))
+    {
+        return Err(PkgError::FactSchema {
+            path: path.to_owned(),
+            detail: "expected one or more metamodel declarations only".into(),
+        });
+    }
+    let mut schema = typecheck_files(&[file])?;
+    // Resolve the entire vocabulary first. The producer's output field map is
+    // the allow-list shared by run, certification, binding and attribution.
+    // Preserve declarations and ancestry for relation signatures.
+    for name in references {
+        if schema.entity_fields.remove(name).is_none() {
+            return Err(PkgError::FactSchema {
+                path: path.to_owned(),
+                detail: format!(
+                    "unknown or repeated reference_types entry '{name}', use a declared canonical entity name"
+                ),
+            });
+        }
+    }
+    Ok(std::sync::Arc::new(schema))
+}
+
+fn read_runtime(root: &Path) -> Result<RuntimeManifest> {
+    let path = root.join("siv/runtime.toml");
+    if path.is_file() {
+        read_toml_checked(&path, reject_unsupported_runtime_keys)
+    } else {
+        Ok(RuntimeManifest::default())
+    }
+}
+
+pub fn missing_ingest_schema(id: &str) -> String {
+    let mut msg =
+        format!("manual producer '{id}' requires a schema. Configure [ingest] in siv/runtime.toml");
+    if !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    {
+        msg.push_str(&format!(" or add siv/ingest/{id}.siv"));
+    }
+    msg
+}
+
+/// Manual inputs are declared independently of the presence of an ingest database.
+/// Discover files rather than interpreting user-supplied producer IDs as paths.
+pub fn load_ingest_schemas(root: &Path) -> Result<BTreeMap<String, std::sync::Arc<TypeEnv>>> {
+    collect_ingest_schemas(root, &read_runtime(root)?)
+}
+
+fn collect_ingest_schemas(
+    root: &Path,
+    runtime: &RuntimeManifest,
+) -> Result<BTreeMap<String, std::sync::Arc<TypeEnv>>> {
+    let dir = root.join("siv/ingest");
+    let io = |source| PkgError::Io {
+        path: dir.clone(),
+        source,
+    };
+    let mut schemas = BTreeMap::new();
+    for (id, config) in &runtime.ingest {
+        let file = contain_within_dir(root, &config.schema)?;
+        schemas.insert(
+            id.clone(),
+            read_fact_schema(&file, &config.reference_types)?,
+        );
+    }
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(schemas),
+        Err(e) => return Err(io(e)),
+    };
+    let mut paths = entries
+        .map(|e| e.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(io)?;
+    paths.sort();
+    for path in paths {
+        if path.extension().is_none_or(|ext| ext != "siv") {
+            continue;
+        }
+        let id = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| PkgError::FactSchema {
+                path: path.clone(),
+                detail: "producer ID must be UTF-8".into(),
+            })?;
+        if schemas.contains_key(id) {
+            return Err(PkgError::FactSchema {
+                path: path.clone(),
+                detail: format!("manual producer '{id}' already declared in siv/runtime.toml"),
+            });
+        }
+        let file = contain_within_dir(root, &format!("siv/ingest/{id}.siv"))?;
+        schemas.insert(id.to_owned(), read_fact_schema(&file, &[])?);
+    }
+    Ok(schemas)
+}
+
 pub fn load_extractor_package(dir: &Path) -> Result<LoadedExtractor> {
     let (kind, manifest_path) = detect_package_kind(dir)?;
     if kind != PackageKind::Extractor {
@@ -476,22 +645,16 @@ pub fn load_extractor_package(dir: &Path) -> Result<LoadedExtractor> {
     }
     let manifest: ExtractorManifest =
         read_toml_checked(&manifest_path, reject_unsupported_extractor_keys)?;
-    let schema_file = if let Some(rel) = &manifest.extractor.schema {
-        let p = contain_within_dir(dir, rel)?;
-        Some(read_siv(&p)?)
-    } else {
-        let default_schema = dir.join("schema.siv");
-        if default_schema.is_file() {
-            Some(read_siv(&contain_within_dir(dir, "schema.siv")?)?)
-        } else {
-            None
-        }
-    };
+    let rel = manifest.extractor.schema.as_deref().unwrap_or("schema.siv");
+    let schema = read_fact_schema(
+        &contain_within_dir(dir, rel)?,
+        &manifest.extractor.reference_types,
+    )?;
     Ok(LoadedExtractor {
         root: dir.to_path_buf(),
         origin: PackageOrigin::InRepo,
         manifest,
-        schema_file,
+        schema,
     })
 }
 
@@ -541,6 +704,7 @@ fn resolve_dep_path(
     base_dir: &Path,
     dep_name: &str,
     spec: &DepSpec,
+    snapshot: bool,
 ) -> Result<PathBuf> {
     if spec.path.is_some() && spec.git.is_some() {
         return Err(PkgError::UnsupportedDepSource {
@@ -709,6 +873,26 @@ fn resolve_dep_path(
                     detail: git_failure_detail(&out),
                 });
             }
+            if snapshot {
+                // A 40-digit abbreviation may resolve in a SHA-256 repository.
+                // Verify the actual commit even when a branch shares the pin's name.
+                let matches = run_git(
+                    &["-C", cache, "rev-parse", "--verify", "HEAD"],
+                    GIT_LOCAL_TIMEOUT,
+                )
+                .is_ok_and(|out| {
+                    out.success()
+                        && out
+                            .stdout
+                            .trim_ascii()
+                            .eq_ignore_ascii_case(target_rev.as_bytes())
+                });
+                if !matches {
+                    return Err(PkgError::SnapshotDependency(format!(
+                        "dependency {dep_name} did not resolve to its pinned commit"
+                    )));
+                }
+            }
         }
         return match subdir {
             Some(sub) => {
@@ -780,45 +964,68 @@ fn contain_within_dir(base_dir: &Path, rel: &str) -> Result<PathBuf> {
     Ok(joined)
 }
 
-/// Classifies a dependency for the `trusted` boundary: `git` dependencies and `path` dependencies
-/// whose canonical location is outside the project root (or inside `.siv/git-cache`) are external.
 fn package_origin(
     project_root: &Path,
     dep_name: &str,
     spec: &DepSpec,
     pkg_dir: &Path,
-) -> PackageOrigin {
+    kind: PackageKind,
+) -> Result<PackageOrigin> {
     if let Some(url) = &spec.git {
-        return PackageOrigin::External {
+        return Ok(PackageOrigin::External {
             description: format!("git dependency '{dep_name}' ({url})"),
-        };
+        });
     }
-    let root = project_root
-        .canonicalize()
-        .unwrap_or_else(|_| project_root.to_path_buf());
-    let pkg = pkg_dir
-        .canonicalize()
-        .unwrap_or_else(|_| pkg_dir.to_path_buf());
-    let git_cache_raw = root.join(".siv/git-cache");
-    let git_cache = git_cache_raw.canonicalize().unwrap_or(git_cache_raw);
-    if pkg.starts_with(&git_cache) {
-        return PackageOrigin::External {
-            description: format!(
-                "path dependency '{dep_name}' ('{}', inside .siv/git-cache)",
-                pkg.display()
-            ),
-        };
-    }
-    if pkg.starts_with(&root) {
-        PackageOrigin::InRepo
-    } else {
-        PackageOrigin::External {
-            description: format!(
-                "path dependency '{dep_name}' ('{}', outside the project root)",
-                pkg.display()
-            ),
+    path_origin(
+        project_root,
+        pkg_dir,
+        kind,
+        &format!("path dependency '{dep_name}'"),
+    )
+}
+
+/// Discovery is a naming convention, not proof of location. A symlink can
+/// redirect the package directory or just the manifest that selects its command.
+fn path_origin(
+    project_root: &Path,
+    pkg_dir: &Path,
+    kind: PackageKind,
+    source: &str,
+) -> Result<PackageOrigin> {
+    let resolve = |path: &Path| {
+        path.canonicalize().map_err(|source| PkgError::Io {
+            path: path.to_path_buf(),
+            source,
+        })
+    };
+    let root = resolve(project_root)?;
+    let cache_path = root.join(".siv/git-cache");
+    let cache = match cache_path.canonicalize() {
+        Ok(path) => path,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => cache_path,
+        Err(source) => {
+            return Err(PkgError::Io {
+                path: cache_path,
+                source,
+            });
         }
+    };
+    for path in [
+        resolve(pkg_dir)?,
+        resolve(&pkg_dir.join(kind.manifest_filename()))?,
+    ] {
+        let reason = if path.starts_with(&cache) {
+            "inside .siv/git-cache"
+        } else if !path.starts_with(&root) {
+            "outside the project root"
+        } else {
+            continue;
+        };
+        return Ok(PackageOrigin::External {
+            description: format!("{source} ('{}', {reason})", path.display()),
+        });
     }
+    Ok(PackageOrigin::InRepo)
 }
 
 impl LoadedProject {
@@ -828,6 +1035,7 @@ impl LoadedProject {
     ///   extractor `[package].name` (otherwise one alias would prune the other's cached scopes).
     /// - Two `[extractors]` entries in `siv/deps.toml` cannot resolve to the same `[package].name`.
     ///
+    /// Standalone dependencies must all be configured under their declared aliases.
     /// Bundled ruleset extractors and unconfigured `siv/extractors/*` packages are opt-in and only
     /// participate when configured in `siv/runtime.toml`.
     pub fn check_extractor_identities(&self) -> Result<()> {
@@ -845,14 +1053,7 @@ impl LoadedProject {
             if let PackageOrigin::External { description } = &ext.origin
                 && !cfg.trusted
             {
-                let table = if name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-                {
-                    format!("[extractors.{name}]")
-                } else {
-                    format!("[extractors.\"{name}\"]")
-                };
+                let table = extractor_table(name);
                 return Err(PkgError::UntrustedExtractor {
                     name: name.clone(),
                     origin: description.clone(),
@@ -986,7 +1187,10 @@ fn stable_url_hash(url: &str) -> String {
 
 /// Read SIV syntax in a package or other source file outside the consumer policy path.
 pub fn read_siv(path: &Path) -> Result<SivFile> {
-    let file = parse_siv(path)?;
+    check_siv(parse_siv(path)?)
+}
+
+fn check_siv(file: SivFile) -> Result<SivFile> {
     if let Some(governance) = file
         .declarations
         .iter()
@@ -1000,6 +1204,128 @@ pub fn read_siv(path: &Path) -> Result<SivFile> {
         });
     }
     Ok(file)
+}
+
+/// The exact scenario inputs used both for replay and for the L2 artifact key.
+/// Capture bytes once so later edits cannot be credited as tested.
+#[derive(Default)]
+pub struct ScenarioSuite {
+    pub files: Vec<ScenarioSource>,
+}
+
+pub struct ScenarioSource {
+    pub path: PathBuf,
+    pub source: String,
+}
+
+impl ScenarioSource {
+    pub fn parse(&self) -> Result<SivFile> {
+        check_siv(parse_file(&self.path.to_string_lossy(), &self.source)?)
+    }
+
+    /// Require attributable failures in `l2/scenarios`, including on the protected base.
+    /// Active package consumers additionally enforce `ScenarioSuite::parse_current`.
+    pub fn parse_with_named_expectations(&self) -> Result<SivFile> {
+        let file = self.parse()?;
+        for declaration in &file.declarations {
+            if let Declaration::Scenario(sc) = declaration
+                && matches!(sc.expect, ScenarioExpect::Fail)
+            {
+                return Err(siv_lang::LangError::Type {
+                    span: sc.span.clone(),
+                    message:
+                        "name the failing rules with 'expect { rule.name: fail }' in l2/scenarios/"
+                            .into(),
+                }
+                .into());
+            }
+        }
+        Ok(file)
+    }
+}
+
+impl ScenarioSuite {
+    const LEGACY: [&'static str; 3] = ["positive", "negative", "mutants"];
+
+    pub fn load(root: &Path) -> Result<Self> {
+        let l2 = root.join("l2");
+        // Never silently drop authored cases when a package is partially migrated.
+        for old in Self::LEGACY {
+            let path = l2.join(old);
+            if path.try_exists().map_err(|source| PkgError::Io {
+                path: path.clone(),
+                source,
+            })? {
+                return Err(PkgError::LegacyScenarioDirectory(path));
+            }
+        }
+        Self::load_dir(l2.join("scenarios"))
+    }
+
+    /// Parse the current authored suite without allowing test data to provide
+    /// declarations missing from the production package. Runtime tier lookup
+    /// must reject the same evidence as certification.
+    pub fn parse_current(&self) -> Result<Vec<SivFile>> {
+        let mut files = Vec::with_capacity(self.files.len());
+        for entry in &self.files {
+            let file = entry.parse_with_named_expectations()?;
+            for declaration in &file.declarations {
+                let span = match declaration {
+                    Declaration::Scenario(_) => continue,
+                    Declaration::Metamodel(d) => &d.span,
+                    Declaration::Predicate(d) => &d.span,
+                    Declaration::Rule(d) => &d.span,
+                    Declaration::OpaqueRule(d) => &d.span,
+                    Declaration::Ruleset(d) => &d.span,
+                    Declaration::Binder(d) => &d.span,
+                    Declaration::Exceptions(d) => &d.span,
+                    Declaration::Governance(d) => &d.span,
+                };
+                return Err(siv_lang::LangError::Type {
+                    span: span.clone(),
+                    message: "l2/scenarios/ accepts only scenario declarations. Move model and rule definitions into files listed in siv.ruleset.toml".into(),
+                }.into());
+            }
+            files.push(file);
+        }
+        Ok(files)
+    }
+
+    /// Read protected inputs only. An old base is replayable during a migration, but
+    /// never eligible for new certification or for computing a current certificate key.
+    pub fn load_original(root: &Path) -> Result<Vec<(&'static str, Self)>> {
+        Self::LEGACY
+            .into_iter()
+            .chain(["scenarios"])
+            .map(|name| Ok((name, Self::load_dir(root.join("l2").join(name))?)))
+            .collect()
+    }
+
+    fn load_dir(dir: PathBuf) -> Result<Self> {
+        let mut suite = Self::default();
+        let io = |source| PkgError::Io {
+            path: dir.clone(),
+            source,
+        };
+        if dir.try_exists().map_err(io)? {
+            let mut paths = Vec::new();
+            for entry in fs::read_dir(&dir).map_err(io)? {
+                let path = entry.map_err(io)?.path();
+                if path.extension().is_some_and(|ext| ext == "siv") {
+                    paths.push(path);
+                }
+            }
+            paths.sort();
+            for path in paths {
+                let source = fs::read_to_string(&path).map_err(|source| PkgError::Io {
+                    path: path.clone(),
+                    source,
+                })?;
+                suite.files.push(ScenarioSource { path, source });
+            }
+        }
+        Ok(suite)
+    }
 }
 
 fn reject_governance_in_other_project_files(siv_dir: &Path) -> Result<()> {
@@ -1124,6 +1450,9 @@ fn unsupported_in_v1(path: &Path, feature: &str, hint: &str) -> PkgError {
 
 /// `siv/deps.toml`: rejects `[templates]` and registry (`version`) dependencies (both v2).
 fn reject_unsupported_dep_keys(path: &Path, table: &toml::Table) -> Result<()> {
+    if table.contains_key("solver") {
+        return Err(PkgError::MisplacedSolver(path.to_path_buf()));
+    }
     if table.contains_key("templates") {
         return Err(unsupported_in_v1(
             path,
@@ -1226,6 +1555,13 @@ fn check_extractor_options(path: &Path, extractor: &str, options: &toml::Value) 
 
 /// `backend.toml`: rejects the `dynamic` / `live` regimes (Dynamic Probes are v2).
 fn reject_unsupported_backend_keys(path: &Path, table: &toml::Table) -> Result<()> {
+    if table.contains_key("error_direction") {
+        return Err(unsupported_in_v1(
+            path,
+            "`error_direction`",
+            "remove this key. Opaque backends must match every scenario expectation, including in the `soundy_static` regime",
+        ));
+    }
     if let Some(regime @ ("dynamic" | "live")) = table.get("regime").and_then(toml::Value::as_str) {
         return Err(unsupported_in_v1(
             path,
@@ -1250,6 +1586,18 @@ fn reject_unsupported_extractor_keys(path: &Path, table: &toml::Table) -> Result
         ));
     }
     Ok(())
+}
+
+fn extractor_table(name: &str) -> String {
+    if !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        format!("[extractors.{name}]")
+    } else {
+        format!("[extractors.{name:?}]")
+    }
 }
 
 fn validate_extractor_identities(
@@ -1295,5 +1643,15 @@ fn validate_extractor_identities(
         }
     }
 
+    // Require activation before resolving any binder selector. An unconfigured
+    // dependency can neither supply an input nor make another producer ambiguous.
+    for name in deps.extractors.keys() {
+        if !runtime.extractors.contains_key(name) {
+            return Err(PkgError::MissingExtractorActivation {
+                name: name.clone(),
+                table: extractor_table(name),
+            });
+        }
+    }
     Ok(())
 }

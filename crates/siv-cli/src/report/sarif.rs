@@ -227,23 +227,29 @@ fn rule_descriptor(v: &InvariantVerdict) -> ReportingDescriptor {
     let config = ReportingConfiguration::builder()
         .level(json!("error"))
         .build();
-    let props = bag(vec![
+    let mut props = vec![
         ("docs", json!(v.docs)),
         ("opaque", json!(v.opaque)),
         ("l2Tier", json!(v.l2_tier.map(|t| t.as_str()))),
-    ]);
+    ];
+    if let Some(package) = &v.docs_package {
+        props.push(("docsPackage", json!(package)));
+    }
     let mut d = ReportingDescriptor::builder()
         .id(v.rule.clone())
         .name(v.rule.clone())
         .short_description(text(summary))
         .default_configuration(config)
-        .properties(props)
+        .properties(bag(props))
         .build();
     if !v.docs.is_empty() {
         if is_http_url(&v.docs) {
             d.help_uri = Some(v.docs.clone());
         }
-        d.help = Some(text(format!("Documentation: {}", v.docs)));
+        d.help = Some(text(match &v.docs_package {
+            Some(package) => format!("Documentation (ruleset {package}): {}", v.docs),
+            None => format!("Documentation: {}", v.docs),
+        }));
     }
     d
 }
@@ -453,12 +459,33 @@ fn finding_result(
     root: Option<&Path>,
     index_of: &BTreeMap<&str, i64>,
 ) -> SarifResult {
+    // A former path may have disappeared or been reused. Keep historical
+    // coordinates as evidence, never as a physical annotation on HEAD.
+    let loc = if f.previous_location() {
+        location("", 0, &f.entity_id, root)
+    } else {
+        location(&f.source_file, f.line, &f.entity_id, root)
+    };
     let mut r = SarifResult::builder()
         .rule_id(v.rule.clone())
         .level(ResultLevel::Error)
-        .message(Message::builder().text(f.message.clone()).build())
-        .locations(vec![location(&f.source_file, f.line, &f.entity_id, root)])
+        .message(
+            Message::builder()
+                .text(super::finding_message(f).into_owned())
+                .build(),
+        )
+        .locations(vec![loc])
         .build();
+    if !f.tuple_snapshots.is_empty() {
+        let mut evidence = vec![("siv.tupleSnapshots", json!(f.tuple_snapshots))];
+        if f.previous_location() {
+            evidence.push((
+                "siv.previousLocation",
+                json!({"sourceFile": f.source_file, "line": f.line}),
+            ));
+        }
+        r.properties = Some(bag(evidence));
+    }
     r.rule_index = index_of.get(v.rule.as_str()).copied();
     let fingerprints = partial_fingerprints(v, f);
     if !fingerprints.is_empty() {
@@ -579,6 +606,29 @@ fn notifications(
             ],
         ));
     }
+    for usage in report.exception_usage.iter().filter(|entry| entry.inactive) {
+        out.push(notification(
+            "warning",
+            &format!(
+                "{}: inactive rule, exception '{}' has no effect",
+                usage.rule, usage.name
+            ),
+            None,
+            vec![
+                ("kind", json!("inactive_exception")),
+                ("name", json!(usage.name)),
+                ("rule", json!(usage.rule)),
+            ],
+        ));
+    }
+    for rule in &report.undetermined_exception_rules {
+        out.push(notification(
+            "warning",
+            &format!("{rule}: exception usage undetermined (inconclusive evaluation)"),
+            Some((rule, index_of.get(rule.as_str()).copied())),
+            vec![("kind", json!("undetermined_exception_usage"))],
+        ));
+    }
     for exception in &report.stale_exceptions {
         let rule = exception.rule.as_str();
         out.push(notification(
@@ -624,8 +674,6 @@ fn notifications(
             VerdictStatus::NoEvidence => {
                 let reason = if v.opaque && v.backends.is_empty() {
                     "opaque rule with no configured Back-end: nothing evaluates it"
-                } else if v.entities_evaluated.unwrap_or(0) == 0 && v.blocking_no_evidence {
-                    "the rule evaluated 0 entities (--strict-coverage)"
                 } else {
                     "a Back-end reported no evidence"
                 };
@@ -683,7 +731,7 @@ fn notifications(
         "warning"
     };
     let dangling_suffix = if report.blocking_dangling_endpoints {
-        " (blocking NO_EVIDENCE under --strict-coverage)"
+        " (blocking NO_EVIDENCE)"
     } else {
         ""
     };
@@ -809,6 +857,7 @@ fn run_properties(report: &GuaranteeReport) -> PropertyBag {
                 "baselinedFindings": report.baselined_findings,
                 "staleBaselineEntries": report.stale_baseline_entries,
                 "exemptedFindings": report.exempted_findings.len(),
+                "exemptedViolations": report.exempted_violations,
                 "staleExceptions": report.stale_exceptions.len(),
                 "unclassified": report.unclassified.len(),
                 "danglingEndpoints": report.dangling_endpoints.len(),
@@ -816,16 +865,24 @@ fn run_properties(report: &GuaranteeReport) -> PropertyBag {
             },
             "l1": {
                 "status": report.l1.status,
+                "cacheHit": report.l1.cache_hit,
                 "reason": report.l1.reason,
                 "scope": report.l1.scope,
                 "rulesChecked": report.l1.rules_checked,
                 "findings": report.l1.findings,
             },
+            "projectionSkipped": report.projection_skipped,
+            "cachedBackends": report.verdicts.iter().flat_map(|v| {
+                v.backends.iter().filter(|b| b.cache_hit).map(move |b| json!({
+                    "rule": v.rule, "backendId": b.backend_id,
+                }))
+            }).collect::<Vec<_>>(),
             "opaqueRules": report.opaque_rules,
             "extractors": report.extractors.iter().map(|e| json!({
                 "name": e.name,
                 "version": e.version,
                 "blindSpots": e.blind_spots,
+                "targets": e.targets,
             })).collect::<Vec<_>>(),
         }),
     )])
@@ -873,6 +930,7 @@ mod tests {
             rule: rule.into(),
             summary: String::new(),
             docs: String::new(),
+            docs_package: None,
             status: VerdictStatus::Pass,
             blocking_no_evidence: false,
             regimes_run: Vec::new(),
@@ -885,6 +943,7 @@ mod tests {
             blind_spots: Vec::new(),
             disagreements: Vec::new(),
             entities_evaluated: Some(1),
+            coverage_kind: siv_ir::verdict::CoverageKind::Entities,
             opaque: false,
             backends: Vec::new(),
             extractors: Vec::new(),
@@ -893,6 +952,8 @@ mod tests {
 
     fn report(verdicts: Vec<InvariantVerdict>, exit_code: ExitCode) -> GuaranteeReport {
         GuaranteeReport {
+            projection_skipped: false,
+            snapshots: None,
             profile: None,
             schema_version: REPORT_SCHEMA_VERSION,
             project: "p".into(),
@@ -914,7 +975,10 @@ mod tests {
             unbound_relations: Vec::new(),
             baseline_warnings: Vec::new(),
             exempted_findings: Vec::new(),
+            exempted_violations: 0,
+            exception_usage: Vec::new(),
             stale_exceptions: Vec::new(),
+            undetermined_exception_rules: Vec::new(),
             data_quality_unattributed: Vec::new(),
             verdicts,
             exit_code,
@@ -933,6 +997,12 @@ mod tests {
             rule_descriptor(&v).help_uri.as_deref(),
             Some("https://example.org/a")
         );
+        // SARIF only accepts web help links. Other non-package references
+        // (for example mailto: and UNC paths) must also be omitted.
+        for docs in ["mailto:team@example.org", "urn:policy:fix", r"\\host\guide"] {
+            v.docs = docs.into();
+            assert!(rule_descriptor(&v).help_uri.is_none());
+        }
         assert!(!is_http_url("https://"));
         assert!(!is_http_url("javascript:alert(1)"));
     }
@@ -940,9 +1010,11 @@ mod tests {
     #[test]
     fn findings_are_ordered_by_rule_location_and_entity_not_by_discovery_order() {
         let finding = |file: &str, line: usize, id: &str| Finding {
+            evidence: Default::default(),
             rule: "r".into(),
             entity_id: id.into(),
             tuple: Vec::new(),
+            tuple_snapshots: Vec::new(),
             fingerprint: String::new(),
             message: "m".into(),
             source_file: file.into(),
@@ -984,13 +1056,59 @@ mod tests {
     }
 
     #[test]
+    fn mixed_temporal_tuple_locates_only_current_subjects_on_the_checked_out_tree() {
+        use siv_ir::verdict::SubjectSnapshot::{Current, Previous};
+        for (snapshots, previous) in [
+            (vec![Previous, Current], true),
+            (vec![Current, Previous], false),
+        ] {
+            let mut v = verdict("r");
+            v.status = VerdictStatus::Fail;
+            v.findings =
+                vec![serde_json::from_value(json!({
+                "rule":"r", "entity_id":"ent", "tuple":["ent","second"],
+                "tuple_snapshots":snapshots,"message":"m", "source_file":"reused.py","line":27
+            })).unwrap()];
+            let report = report(vec![v], ExitCode::Fail);
+            let human = crate::report::human::render(&report);
+            assert!(human.contains("reused.py:27"));
+            assert_eq!(
+                human.contains("[previous] reused.py:27"),
+                previous,
+                "{human}"
+            );
+            let json = serde_json::to_value(&report).unwrap();
+            assert_eq!(
+                json["verdicts"][0]["findings"][0]["tuple_snapshots"],
+                json!(snapshots)
+            );
+            let doc = serde_json::to_value(build(&report, Path::new("."), false)).unwrap();
+            let result = &doc["runs"][0]["results"][0];
+            let loc = &result["locations"][0];
+            assert_eq!(loc["logicalLocations"][0]["fullyQualifiedName"], "ent");
+            assert_eq!(loc.get("physicalLocation").is_none(), previous);
+            assert_eq!(result["properties"]["siv.tupleSnapshots"], json!(snapshots));
+            if previous {
+                assert_eq!(
+                    result["properties"]["siv.previousLocation"],
+                    json!({"sourceFile":"reused.py", "line":27})
+                );
+            } else {
+                assert_eq!(loc["physicalLocation"]["region"]["startLine"], 27);
+            }
+        }
+    }
+
+    #[test]
     fn a_finding_without_a_source_file_keeps_its_entity_as_a_logical_location_only() {
         let mut v = verdict("r");
         v.status = VerdictStatus::Fail;
         v.findings = vec![Finding {
+            evidence: Default::default(),
             rule: "r".into(),
             entity_id: "ent".into(),
             tuple: Vec::new(),
+            tuple_snapshots: Vec::new(),
             fingerprint: String::new(),
             message: "m".into(),
             source_file: String::new(),
@@ -1017,9 +1135,11 @@ mod tests {
             .push(siv_ir::verdict::ExemptedFinding {
                 backend_id: "native".into(),
                 finding: Finding {
+                    evidence: Default::default(),
                     rule: "a.b".into(),
                     entity_id: "item".into(),
                     tuple: Vec::new(),
+                    tuple_snapshots: Vec::new(),
                     fingerprint: "sha256:01".into(),
                     message: "Violation".into(),
                     source_file: "data.txt".into(),
@@ -1059,9 +1179,11 @@ mod tests {
     #[test]
     fn fingerprints_baselined_results_and_stale_entries_are_reported() {
         let finding = |id: &str, fp: &str| Finding {
+            evidence: Default::default(),
             rule: "r".into(),
             entity_id: id.into(),
             tuple: vec![id.into()],
+            tuple_snapshots: Vec::new(),
             fingerprint: fp.into(),
             message: "m".into(),
             source_file: "a.py".into(),

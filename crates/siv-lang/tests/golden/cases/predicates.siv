@@ -10,7 +10,7 @@ predicate is_head(m: Mig) = not exists child: Mig where child.parents(m)
 predicate is_root(m: Mig) = not exists p: Mig where m.parents(p)
 predicate is_isolated(m: Mig) = is_head(m) and is_root(m)
 predicate urgent(t: Task) = t.prio > 5
-predicate blocked_by_urgent(t: Task) = exists u: Task where u.blocks(t) and urgent(u)
+predicate blocked_by_urgent(t: Task) = exists u: Task where (u.blocks(t) and urgent(u))
 
 rule m.single_head on M {
   summary "Exactly one head"
@@ -43,6 +43,6 @@ rule m.predicate_in_quantifier on M {
   summary "Predicate calls under quantifiers with other arguments"
   docs "d.md"
   invariant {
-    assert forall t: Task where not urgent(t) or blocked_by_urgent(t)
+    assert forall t: Task where (not urgent(t) or blocked_by_urgent(t))
   }
 }

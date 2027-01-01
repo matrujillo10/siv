@@ -300,6 +300,12 @@ pub fn authorize(
     if !report.complete {
         result.block(Status::Inconclusive, "evaluation evidence is incomplete");
     }
+    if !report.validation_options.l1 {
+        result.block(
+            Status::Inconclusive,
+            "candidate consistency was not required. Regenerate the evaluation with L1",
+        );
+    }
     // A vote covers a verifier change, never a failing application invariant.
     match report.validation_exit_code {
         Some(ExitCode::Pass) => {}
@@ -310,14 +316,18 @@ pub fn authorize(
         Some(ExitCode::Error) => result.block(Status::Error, "candidate validation error"),
         None => result.block(Status::Inconclusive, "candidate validation is missing"),
     }
-    let requires_votes = report
-        .requests
-        .iter()
-        .any(|request| request.policy.decision == Decision::RequireApproval);
-    let requires_reviews = report.requests.iter().any(|request| {
-        request.policy.decision == Decision::RequireApproval
-            && (request.policy.require_pr_approval || request.policy.mode == ApprovalMode::Implicit)
-    });
+    let supports_votes = report.supports_votes();
+    let requires_votes = supports_votes
+        && report
+            .requests
+            .iter()
+            .any(|request| request.policy.decision == Decision::RequireApproval);
+    let requires_reviews = requires_votes
+        && report.requests.iter().any(|request| {
+            request.policy.decision == Decision::RequireApproval
+                && (request.policy.require_pr_approval
+                    || request.policy.mode == ApprovalMode::Implicit)
+        });
     let comments = if requires_votes {
         provider.comments(context)
     } else {
@@ -338,7 +348,7 @@ pub fn authorize(
         history: BTreeMap::new(),
     };
     for request in &report.requests {
-        result.record(session.authorize_request(request));
+        result.record(session.authorize_request(request, supports_votes));
     }
     result
 }
@@ -357,7 +367,7 @@ struct AuthorizationSession<'a> {
 }
 
 impl AuthorizationSession<'_> {
-    fn authorize_request(&mut self, request: &Request) -> RequestResult {
+    fn authorize_request(&mut self, request: &Request, supports_votes: bool) -> RequestResult {
         let mut result = RequestResult {
             id: request.id.clone(),
             fingerprint: request.fingerprint.clone(),
@@ -382,6 +392,12 @@ impl AuthorizationSession<'_> {
             Decision::Deny => {
                 result.status = Status::Denied;
                 result.pending_reasons.push("POLICY_DENIED".into());
+                return result;
+            }
+            Decision::RequireApproval if !supports_votes => {
+                result.status = Status::Inconclusive;
+                result.pr_approval.satisfied = !result.pr_approval.required;
+                result.pending_reasons.push("INCOMPLETE_EVALUATION".into());
                 return result;
             }
             Decision::RequireApproval => {}
@@ -618,8 +634,7 @@ fn select_historical(
         return Ok(None);
     };
     report.validate().map_err(ProviderError::Technical)?;
-    if !report.complete
-        || report.validation_exit_code.is_none()
+    if !report.supports_votes()
         || !same_pr(&report.context, context)
         || report.context.head_sha != review.head_sha
     {

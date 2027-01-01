@@ -469,6 +469,7 @@ pub fn run_wasm_backend_with(
     let mut bv = parse_backend_findings(manifest, l2_tier, &stdout_str, elapsed_ms);
     if bv.status != VerdictStatus::Error {
         bv.entities_evaluated = Some(input.entities.len());
+        bv.coverage_kind = siv_ir::verdict::CoverageKind::Entities;
     }
     bv
 }
@@ -812,10 +813,12 @@ pub(crate) fn parse_backend_findings(
                         msg.push_str(&format!(" [trace: {}]", fl.trace.join(" -> ")));
                     }
                     findings.push(Finding {
+                        evidence: Default::default(),
                         rule: manifest.rule.clone(),
                         entity_id: fl.entity_id,
                         // A Back-end reports only `entity_id` (ADR-005): never invent a tuple.
                         tuple: Vec::new(),
+                        tuple_snapshots: Vec::new(),
                         fingerprint: String::new(),
                         message: msg,
                         source_file: fl.source_file,
@@ -885,6 +888,7 @@ pub(crate) fn parse_backend_findings(
         error: None,
         blind_spots: manifest.blind_spots.clone(),
         entities_evaluated: None,
+        coverage_kind: siv_ir::verdict::CoverageKind::Unknown,
     }
 }
 
@@ -935,6 +939,7 @@ pub(crate) fn error_verdict(
         }),
         blind_spots: manifest.blind_spots.clone(),
         entities_evaluated: None,
+        coverage_kind: siv_ir::verdict::CoverageKind::Unknown,
     }
 }
 

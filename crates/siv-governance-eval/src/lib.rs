@@ -30,6 +30,8 @@ pub struct Options {
     pub reference_path: Option<OsString>,
     pub proposed_path: Option<OsString>,
     pub validation_options: ValidationOptions,
+    /// Render candidate witnesses without changing comparison or approval inputs.
+    pub explain: bool,
 }
 #[derive(Debug)]
 pub struct PullRequest {
@@ -41,7 +43,9 @@ pub struct PullRequest {
 }
 pub struct Evaluation {
     pub report: EvaluationReport,
-    pub validation: Option<GuaranteeReport>,
+    /// None when the candidate never ran. Preserve a failed execution separately
+    /// from an unavailable comparison so the CLI can report its phase and alias.
+    pub validation: Option<Result<GuaranteeReport, siv_runner::RunProjectError>>,
 }
 fn incomplete(report: &mut EvaluationReport, message: impl ToString) {
     report.complete = false;
@@ -87,7 +91,12 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
         validation: None,
     };
     let report = &mut output.report;
-    report.validation_options = opts.validation_options;
+    // Candidate validation is the same policy as siv run, including
+    // library callers whose options predate mandatory consistency.
+    report.validation_options = ValidationOptions {
+        l1: true,
+        allow_stale: opts.validation_options.allow_stale,
+    };
     macro_rules! evidence {
         ($expr:expr) => {
             match $expr {
@@ -116,14 +125,31 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
     let mut projects = Vec::new();
     for (label, root, repo) in [
         ("base", &roots.reference, &roots.base_repo),
-        ("candidate", &proposed, &roots.repository),
+        (
+            "candidate",
+            &proposed,
+            if &proposed == system {
+                &roots.repository
+            } else {
+                &proposed
+            },
+        ),
     ] {
         let cache = temp.join(format!("{label}-deps"));
         // Validate syntax before attempting network access or running any verifier code.
         siv_pkg::loader::load_project_governance(&root.join("siv/governance.siv"))?;
-        evidence!(snapshot::check_dependencies(root, repo));
         let project = match siv_pkg::loader::load_project_with_cache(root, &cache, Some(repo)) {
             Ok(p) => p,
+            Err(e @ siv_pkg::PkgError::SnapshotDependency(_)) => {
+                incomplete(report, format!("{label} snapshot dependencies: {e}"));
+                return Ok(output);
+            }
+            Err(
+                e @ (siv_pkg::PkgError::ProducerBinding(_) | siv_pkg::PkgError::FactSchema { .. }),
+            ) if label == "base" => {
+                incomplete(report, format!("base producer contract unavailable: {e}"));
+                return Ok(output);
+            }
             Err(
                 e @ (siv_pkg::PkgError::GitFetchFailed { .. }
                 | siv_pkg::PkgError::ImportOutsideSnapshot(_)
@@ -134,7 +160,6 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
             }
             Err(e) => return Err(e).with_context(|| format!("loading {label} project")),
         };
-        evidence!(snapshot::verify_loaded(&project, repo, &cache));
         evidence!(project.check_extractor_trust());
         evidence!(project.check_backend_trust());
         let cat = catalog(&project);
@@ -161,7 +186,7 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
             Value::Null,
         );
     }
-    let gates = impact::gate_changes(base, candidate);
+    let gates = evidence!(impact::gate_changes(base, candidate));
     if gates.as_object().is_some_and(|m| !m.is_empty()) {
         request(
             report,
@@ -189,15 +214,26 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
     ));
     let mut comparison = RunComparison::default();
     let mut run_a = EvaluationOptions::new(&base.root, system);
+    run_a.governance_reference = true;
     run_a.path = opts.reference_path.clone();
     run_a.temp_dir = Some(temp.clone());
     let mut run_b = EvaluationOptions::new(&candidate.root, system);
     run_b.path = opts.proposed_path.clone();
     run_b.temp_dir = Some(temp.clone());
-    run_b.strict_coverage = report.validation_options.strict_coverage;
     run_b.allow_stale = report.validation_options.allow_stale;
+    run_b.explain = opts.explain;
     run_b.l1 = report.validation_options.l1;
     let reference = evaluate_project(base, &run_a);
+    if let Ok(run) = &reference {
+        // Retain the protected side’s baseline decisions even on a repair
+        // with no approval request. These warnings do not invalidate evidence.
+        report.diagnostics.extend(
+            run.report
+                .baseline_warnings
+                .iter()
+                .map(|w| format!("reference: {w}")),
+        );
+    }
     let proposed_run = evaluate_project(candidate, &run_b);
     match (&reference, &proposed_run) {
         (Ok(a), Ok(b)) => match compare_evaluations(a, b) {
@@ -213,28 +249,30 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
             }
         }
     }
-    if let Ok(run) = proposed_run {
-        if !run.report.stale_exceptions.is_empty() {
-            let mut stale = run
-                .report
-                .stale_exceptions
-                .iter()
-                .map(|e| (&e.rule, &e.name))
-                .collect::<Vec<_>>();
-            stale.sort();
-            request(
-                report,
-                None,
-                None,
-                "stale_exceptions",
-                policy.default_policy().request(Decision::Deny),
-                json!({"exceptions": stale}),
-                Value::Null,
-            );
-        }
-        report.validation_exit_code = Some(run.report.exit_code);
-        output.validation = Some(run.report);
+    if let Ok(run) = &proposed_run
+        && !run.report.stale_exceptions.is_empty()
+    {
+        let mut stale = run
+            .report
+            .stale_exceptions
+            .iter()
+            .map(|e| (&e.rule, &e.name))
+            .collect::<Vec<_>>();
+        stale.sort();
+        request(
+            report,
+            None,
+            None,
+            "stale_exceptions",
+            policy.default_policy().request(Decision::Deny),
+            json!({"exceptions": stale}),
+            Value::Null,
+        );
     }
+    // Authorization consumes the saved verdict. Only a completed candidate
+    // produces one. The live CLI also needs the underlying execution error.
+    report.validation_exit_code = proposed_run.as_ref().ok().map(|run| run.report.exit_code);
+    output.validation = Some(proposed_run.map(|run| run.report));
     for reason in &comparison.diagnostics {
         incomplete(report, reason);
     }
@@ -252,6 +290,7 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
         }
     }
     let sides = Sides {
+        reference: reference.as_ref().ok().map(|r| &r.report),
         base,
         candidate,
         old_catalog,
@@ -270,6 +309,7 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
     Ok(output)
 }
 struct Sides<'a> {
+    reference: Option<&'a GuaranteeReport>,
     base: &'a LoadedProject,
     candidate: &'a LoadedProject,
     old_catalog: &'a PolicyCatalog,
@@ -277,6 +317,52 @@ struct Sides<'a> {
     policy: &'a Policy,
 }
 impl Sides<'_> {
+    // Report-only hints. Keep approval identity independent of paths and lines.
+    fn lost_examples(&self, rule: &str, backend: &str, sample: &[String]) -> Vec<Value> {
+        if sample.is_empty() {
+            return vec![];
+        }
+        let Some(reference) = self.reference else {
+            return vec![];
+        };
+        // Rule-level rows merge duplicate fingerprints across backends. Only
+        // use their locations when provenance is unambiguous. Exempted rows
+        // retain the producer ID even for hybrid rules.
+        let matches = |id: &str| {
+            if backend == "declarative" {
+                id.strip_prefix("declarative:") == Some(rule)
+            } else {
+                id == backend
+            }
+        };
+        let findings = reference
+            .verdicts
+            .iter()
+            .filter(|v| {
+                v.rule == rule && matches!(v.backends.as_slice(), [b] if matches(&b.backend_id))
+            })
+            .flat_map(|v| v.findings.iter().chain(&v.baselined_findings))
+            .chain(
+                reference
+                    .exempted_findings
+                    .iter()
+                    .filter(|row| matches(&row.backend_id))
+                    .map(|row| &row.finding)
+                    .filter(|f| f.rule == rule),
+            );
+        let mut selected = std::collections::BTreeMap::new();
+        for f in findings {
+            if sample.contains(&f.fingerprint) {
+                selected.entry(&f.fingerprint).or_insert_with(|| {
+                    json!({
+                        "fingerprint": f.fingerprint, "entity_id": f.entity_id, "tuple": f.tuple,
+                        "source_file": f.source_file, "line": f.line
+                    })
+                });
+            }
+        }
+        selected.into_values().collect()
+    }
     fn alias(&self, rule: &str) -> Option<&str> {
         self.old_catalog
             .rules
@@ -460,7 +546,24 @@ fn compare(
                     .flat_map(|e| e.keys())
                     .filter(|k| k.starts_with("unknown-schema:"))
                     .collect::<BTreeSet<_>>();
-                report.affected.push(json!({"rule":rule,"backend":backend,"inputs":changes,"conservative":widened,"delta":delta,"reasons":reasons}));
+                let mut affected = json!({"rule":rule,"backend":backend,"inputs":changes,"conservative":widened,"delta":delta,"reasons":reasons,
+                    "protection": policy.protection});
+                if let Some(d) = delta {
+                    if d.violations.lost.count > 0 {
+                        affected["lost_examples"] =
+                            json!(s.lost_examples(rule, backend, &d.violations.lost.sample));
+                    }
+                    if changed
+                        && (changes.contains_key("rule") || changes.contains_key("parameters"))
+                        && !removed
+                        && d.state == EvidenceState::Known
+                        && d.violations.lost.count == 0
+                        && d.coverage.as_ref().is_some_and(|c| c.lost.count == 0)
+                    {
+                        affected["rule_edit_without_observed_loss"] = json!(true);
+                    }
+                }
+                report.affected.push(affected);
             }
             if !reasons.is_empty() {
                 evidence["reasons"] = json!(reasons);
