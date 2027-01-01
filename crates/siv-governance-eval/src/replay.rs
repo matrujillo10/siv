@@ -27,7 +27,7 @@ fn replay_package(
     let env = siv_runner::formal::FormalEnvironment {
         verification_root: &project.root,
         system_root: &sides.candidate.root,
-        scratch: &scratch.0,
+        scratch: Some(&scratch.0),
         path,
     };
     // L2 filters both declarative and external backends by their owning rule.

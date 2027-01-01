@@ -156,12 +156,7 @@ pub(crate) fn run_custom_backend_on_facts_in(
             run_wasm_backend(&lb.dir, &lb.manifest, &input, L2Tier::Uncertified)
         }
         BackendExecution::Formal { .. } => {
-            let environment = formal_environment.map(|e| siv_runner::formal::FormalEnvironment {
-                verification_root: e.verification_root,
-                system_root: e.system_root,
-                scratch: e.scratch,
-                path: e.path,
-            });
+            let environment = formal_environment.copied();
             siv_runner::formal::run_formal_backend_in(
                 &lb.dir,
                 &lb.manifest,

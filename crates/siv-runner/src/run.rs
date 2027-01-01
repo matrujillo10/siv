@@ -1029,7 +1029,7 @@ fn prepare_l1(
         let environment = FormalEnvironment {
             verification_root: &opts.verification_root,
             system_root: &opts.system_root,
-            scratch,
+            scratch: Some(scratch),
             path: opts.path.as_deref(),
         };
         // Resolve under this verifier's PATH. A bare solver name must not
@@ -1167,12 +1167,12 @@ fn run_custom_backends(
     for configured in backends {
         let lb = configured.backend;
         let start = Instant::now();
-        let execution = scratch.map(|scratch| FormalEnvironment {
+        let execution = FormalEnvironment {
             verification_root: &opts.verification_root,
             system_root: &opts.system_root,
             scratch,
             path: opts.path.as_deref(),
-        });
+        };
         let resolution = match &configured.evidence {
             Ok(evidence) => resolve_backend_tier_in(
                 evidence,
@@ -1181,7 +1181,7 @@ fn run_custom_backends(
                 &lb.manifest,
                 subject,
                 env,
-                execution.as_ref(),
+                Some(&execution),
             ),
             Err(err) => TierResolution::uncertified(Some(format!(
                 "cannot read L2 scenario evidence for Back-end '{}': {err}",
@@ -1238,7 +1238,7 @@ fn run_custom_backends(
                 None => run_wasm_backend(&lb.dir, &lb.manifest, &input, tier),
             },
             BackendExecution::Formal { .. } => {
-                run_formal_backend_in(&lb.dir, &lb.manifest, &input, tier, execution)
+                run_formal_backend_in(&lb.dir, &lb.manifest, &input, tier, Some(execution))
             }
             BackendExecution::Declarative => continue,
         };

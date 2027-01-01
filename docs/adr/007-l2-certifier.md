@@ -104,3 +104,26 @@ Packages migrate as a unit by placing [scenarios with named expectations](../spe
 `scenarios[].expected_rules` records the author assertions, including the expansion of `expect pass` to all rules. The package verdict can agree while individual observations disagree. Check `scenarios[].passed` for the combined result. `missing_expectations` identifies rules without sufficient witnesses. Move all existing cases together. Retired directories and bare `expect fail` are errors in package suites.
 
 The declarative oracle checks the same expectations as the attached backend. For a mixed example, the backend's mutation seeds come from examples expecting PASS for its own rule. Governance protects the shared files and replays the original assertions along with the original facts.
+
+## Formal commands across checkouts
+
+`siv test`, `siv certify` and `siv run` use the selected project as the
+working directory for a formal backend. Under `--staged` the verifier
+and command files come from the index. Governance uses the verifier
+snapshot for the working directory, which may differ from the system
+under evaluation. Isolated runs supply their own temporary directory
+and the corresponding `SIV_*` roots.
+
+A bare executable such as `python3` comes from the child process's
+`PATH`. Use an explicit path such as `./check` to launch a local
+program. For explicit programs and file arguments, a file in the
+backend package takes precedence over one relative to the project.
+Other arguments pass through unchanged.
+
+The certification key includes the backend package and each command
+file's position, spelling, package membership and content. A temporary
+checkout name never enters this key. For example, after certifying
+`["python3", "tools/check.py"]`, editing the project script invalidates
+local evidence. Staged verification keeps the previous tier until the
+edit is staged. Re-certify formal backends after this change. The
+previous key did not always include project-relative files.
