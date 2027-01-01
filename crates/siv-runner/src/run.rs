@@ -231,6 +231,7 @@ fn run_project_inner(
     let (mut report, baseline, _, _) = run_loaded_project(
         &project,
         &evaluation,
+        &opts.project_root,
         input,
         opts.no_cache || opts.staged,
         opts.invalidate_cache,
@@ -262,6 +263,7 @@ pub(crate) enum Input<'a> {
 pub(crate) fn run_loaded_project(
     project: &LoadedProject,
     opts: &EvaluationOptions,
+    certification_root: &Path,
     input: Input<'_>,
     no_cache: bool,
     invalidate_cache: bool,
@@ -488,6 +490,7 @@ pub(crate) fn run_loaded_project(
                 .entry(lb.manifest.rule.clone())
                 .or_default()
                 .push(ConfiguredBackend {
+                    certification_root,
                     backend: lb,
                     evidence: evidence.clone(),
                     key: None,
@@ -562,7 +565,6 @@ pub(crate) fn run_loaded_project(
             (!no_cache && !comparable).then_some(&store),
             opts,
             subprocess_tmp.as_deref(),
-            staged,
         )
     });
     if l1_plan.is_some() {
@@ -1073,23 +1075,17 @@ fn prepare_l1(
     cache: Option<&FactStore>,
     opts: &EvaluationOptions,
     scratch: Option<&Path>,
-    staged: bool,
 ) -> L1Plan {
-    let mut binary = solver.binary.clone();
-    let path = Path::new(&binary);
-    // A repo-relative wrapper is part of the staged verifier. Preserve PATH
-    // lookup for a plain executable name and explicit external absolute paths.
-    if staged && path.is_relative() && path.parent().is_some_and(|p| !p.as_os_str().is_empty()) {
-        let staged_path = opts.verification_root.join(path);
-        let Some(pinned) = staged_path.to_str() else {
+    let mut cfg = match SolverConfig::for_project(&opts.verification_root, solver) {
+        Ok(cfg) => cfg,
+        Err(e) => {
             return L1Plan::Ready(L1Report {
                 status: L1State::Error,
-                reason: Some("staged L1 solver path cannot be represented in UTF-8".into()),
+                reason: Some(e.to_string()),
                 ..L1Report::default()
             });
-        };
-        binary = pinned.into();
-    }
+        }
+    };
     if let Some(scratch) = scratch {
         let environment = FormalEnvironment {
             verification_root: &opts.verification_root,
@@ -1097,8 +1093,10 @@ fn prepare_l1(
             scratch,
             path: opts.path.as_deref(),
         };
-        match environment.resolve_verifier_program(&opts.verification_root, &binary) {
-            Ok(program) => binary = program.to_string_lossy().into_owned(),
+        // Resolve under this verifier's PATH. A bare solver name must not
+        // implicitly launch a same-named file at the root of the checkout.
+        match environment.resolve_with_policy(cfg.binary.into()) {
+            Ok(program) => cfg.binary = program.to_string_lossy().into_owned(),
             Err(e) => {
                 return L1Plan::Ready(L1Report {
                     status: L1State::Error,
@@ -1108,11 +1106,6 @@ fn prepare_l1(
             }
         }
     }
-    let cfg = SolverConfig {
-        binary,
-        scope: solver.default_scope,
-        timeout_ms: solver.timeout_ms,
-    };
     let entry = cache.and_then(|_| crate::l1_cache::Entry::prepare(merged, &cfg));
     if entry
         .as_ref()
@@ -1208,6 +1201,9 @@ fn record_unavailable_backends(
 }
 
 struct ConfiguredBackend<'a> {
+    // Only the artifact lookup uses local state. Recompute its key from the
+    // verifier snapshot, including the indexed backend and suite when staged.
+    certification_root: &'a Path,
     backend: &'a LoadedBackend,
     evidence: Result<CertificationEvidence, String>,
     key: Option<crate::reuse::OpaqueKey>,
@@ -1241,7 +1237,7 @@ fn run_custom_backends(
         let resolution = match &configured.evidence {
             Ok(evidence) => resolve_backend_tier_in(
                 evidence,
-                &opts.verification_root,
+                configured.certification_root,
                 &lb.dir,
                 &lb.manifest,
                 subject,
@@ -1406,6 +1402,7 @@ mod tests {
             None,
             &store,
             &[ConfiguredBackend {
+                certification_root: &tmp,
                 backend: &lb,
                 evidence: Err("unavailable".into()),
                 key: None,

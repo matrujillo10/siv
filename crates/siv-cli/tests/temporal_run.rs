@@ -91,6 +91,18 @@ impl Repo {
         self.local(Command::new(binary).args(args))
     }
     fn local(&self, cmd: &mut Command) -> Output {
+        self.execute(cmd, &self.0)
+    }
+    fn outside(&self, args: &[&str]) -> Output {
+        self.execute(
+            Command::new(env!("CARGO_BIN_EXE_siv"))
+                .arg("--project")
+                .arg(&self.0)
+                .args(args),
+            self.0.parent().unwrap(),
+        )
+    }
+    fn execute(&self, cmd: &mut Command, cwd: &std::path::Path) -> Output {
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().starts_with("GIT_") {
                 cmd.env_remove(key);
@@ -98,7 +110,7 @@ impl Repo {
         }
         // Each fixture is a local repository. An outer CI pull request has
         // unrelated parent SHAs and must never select the PR governance path.
-        cmd.current_dir(&self.0)
+        cmd.current_dir(cwd)
             .env_remove("GITHUB_EVENT_NAME")
             .env_remove("GITHUB_EVENT_PATH")
             .env_remove("GITHUB_TOKEN")
@@ -458,19 +470,7 @@ fn staged_ordinary_rules_use_the_index_without_ingest_or_cache_state() {
         &RULES[RULES.find("rule code.limit").unwrap()..],
     );
     r.write("siv/ruleset.siv", "ruleset app { use code.limit }");
-    r.write("audit/siv.extractor.toml", "[package]\nname='audit'\nversion='1.0.0'\n[extractor]\ndependencies=[]\ncache_scope='per_target'\ncommand=['python3','-I','-B','extract.py']\nfile_patterns=['*.fn']\n");
-    r.write(
-        "audit/extract.py",
-        r#"
-import json,pathlib,sys
-target,=json.load(sys.stdin)["targets"]
-path,=target["files"]
-name,value,*_=pathlib.Path(path).read_text().split()
-print(json.dumps({"kind":"entity","type":"raw.Function","id":name,
-           "attrs":{"complexity":int(value)},"source_file":path,"line":1}))
-"#,
-    );
-    r.write("siv/runtime.toml", "[extractors.audit]\ntargets=['src']\n");
+    ordinary_extractor(&r);
     r.write("src/app.fn", "original 16\n");
     // Even an accidentally tracked store is outside staged verification.
     r.write(".siv/cache/facts.db", "invalid");
@@ -648,6 +648,88 @@ fn invalid_extractor_output_has_a_named_fixture_report_for_test_and_certify() {
     }
 }
 
+fn ordinary_extractor(r: &Repo) {
+    r.write("audit/siv.extractor.toml", "[package]\nname='audit'\nversion='1.0.0'\n[extractor]\ndependencies=[]\ncache_scope='per_target'\ncommand=['python3','-I','-B','extract.py']\nfile_patterns=['*.fn']\n");
+    r.write(
+        "audit/extract.py",
+        r#"
+import json,pathlib,sys
+target,=json.load(sys.stdin)["targets"]
+path,=target["files"]
+name,value,*_=pathlib.Path(path).read_text().split()
+print(json.dumps({"kind":"entity","type":"raw.Function","id":name,
+           "attrs":{"complexity":int(value)},"source_file":path,"line":1}))
+"#,
+    );
+    r.write("siv/runtime.toml", "[extractors.audit]\ntargets=['src']\n");
+}
+
+#[test]
+fn staged_l2_uses_local_artifacts_only_for_the_indexed_backend_and_evidence() {
+    let r = Repo::new("l2");
+    ordinary_extractor(&r);
+    r.write(
+        "checks/rules.siv",
+        r#"opaque rule code.limit on Code { summary "Limit" reason "External" docs "limit.md" }"#,
+    );
+    r.write("siv/ruleset.siv", "ruleset app { use code.limit }");
+    r.write(
+        "checks/backends/limit/backend.toml",
+        r#"
+id="limit"
+rule="code.limit"
+kind="formal"
+regime="exact_static"
+command=["python3","check.py"]
+timeout_ms=10000
+"#,
+    );
+    let backend = "checks/backends/limit/check.py";
+    let script = r#"import json, sys
+failed = False
+for e in json.load(sys.stdin)["entities"]:
+    if e["attrs"]["complexity"] > 15:
+        failed = True
+        print(json.dumps({"kind":"finding","entity_id":e["id"],"message":"over limit"}))
+print(json.dumps({"kind":"done","status":"fail" if failed else "pass"}))
+"#;
+    r.write(backend, script);
+    let cases = "checks/l2/scenarios/examples.siv";
+    let suite = r#"
+scenario okay on Code expect pass { Function a {complexity: 15} }
+scenario over on Code expect { code.limit: fail } { Function a {complexity: 16} }
+"#;
+    r.write(cases, suite);
+    r.git(&["add", "audit", "checks", "siv"]);
+    let package = r.0.join("checks");
+    let certify = r.outside(&["certify", package.to_str().unwrap()]);
+    assert!(certify.status.success(), "{certify:?}");
+    let tier = |staged: bool| {
+        let mut args = vec!["run", "--format", "json"];
+        if staged {
+            args.push("--staged");
+        }
+        let out = r.outside(&args);
+        assert!(out.status.success(), "{out:?}");
+        let doc = serde_json::from_slice(&out.stdout).unwrap();
+        verdict(&doc, "code.limit")["l2_tier"].clone()
+    };
+    assert_eq!(tier(false), "empirical");
+    assert_eq!(tier(true), "empirical");
+    r.write(backend, &format!("{script}# different program bytes\n"));
+    assert_eq!(tier(false), "uncertified");
+    assert_eq!(tier(true), "empirical");
+    r.git(&["add", backend]);
+    r.write(backend, script);
+    assert_eq!(tier(true), "uncertified");
+    assert_eq!(tier(false), "empirical");
+    r.write(cases, &suite.replace("16", "18"));
+    r.git(&["add", backend, cases]);
+    r.write(cases, suite);
+    assert_eq!(tier(true), "uncertified");
+    assert_eq!(tier(false), "empirical");
+}
+
 #[test]
 fn temporal_explanation_resolves_witness_values_via_pairs_in_both_directions() {
     let r = Repo::new("explain");
@@ -704,6 +786,53 @@ fn staged_relative_solver_uses_the_index_without_running_an_unstaged_replacement
     assert_eq!(report["l1"]["status"], "pass");
     let local = r.run(&[], 3);
     assert_eq!(local["l1"]["status"], "error");
+}
+
+#[cfg(unix)]
+#[test]
+fn project_relative_solver_uses_one_root_for_check_run_and_certify() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new("solver-root");
+    ordinary_extractor(&r);
+    r.write(
+        "checks/rules.siv",
+        &RULES[RULES.find("rule code.limit").unwrap()..],
+    );
+    r.write("siv/ruleset.siv", "ruleset app { use code.limit }");
+    r.write(
+        "checks/l2/scenarios/examples.siv",
+        "scenario okay on Code expect pass { Function a {complexity: 15} }
+         scenario over on Code expect { code.limit: fail } { Function a {complexity: 16} }",
+    );
+    r.write(
+        "siv/runtime.toml",
+        "[extractors.audit]\ntargets=['src']\n[solver]\nbinary='./tools/solver'\n",
+    );
+    r.write(
+        "tools/solver",
+        "#!/bin/sh\ntouch \"$0.used\"\nexec z3 \"$@\"\n",
+    );
+    fs::set_permissions(r.0.join("tools/solver"), fs::Permissions::from_mode(0o755)).unwrap();
+    r.git(&["add", "siv", "checks", "audit", "tools"]);
+    let package = r.0.join("checks");
+    let marker = r.0.join("tools/solver.used");
+    for args in [
+        &["check", "--strict"][..],
+        &["run"],
+        &["certify", package.to_str().unwrap()],
+    ] {
+        let out = r.outside(args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        assert!(marker.exists(), "{args:?} did not call the project solver");
+        fs::remove_file(&marker).unwrap();
+    }
+    // A cached result for the old wrapper must not hide its replacement.
+    r.write("tools/solver", "#!/bin/sh\nexit 9\n");
+    let local = r.outside(&["run", "--format", "json"]);
+    assert_eq!(local.status.code(), Some(3), "{local:?}");
+    let staged = r.outside(&["run", "--staged", "--format", "json"]);
+    assert!(staged.status.success(), "{staged:?}");
+    assert!(!marker.exists());
 }
 
 #[test]
