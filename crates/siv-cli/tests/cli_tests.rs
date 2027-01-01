@@ -2971,6 +2971,45 @@ fn ceiling_fixture(tag: &str) -> BaselineFx {
 }
 
 #[test]
+fn explain_reserves_witnesses_for_a_ceiling_overrun_among_recorded_identities() {
+    let fx = ceiling_fixture("explain-ceiling");
+    std::fs::write(fx.tmp.join("pkg/rules/min.siv"),r#"rule base.min on M {
+        allow baseline when i.v <= baseline.i.v
+        summary "Calls by owner"
+        docs "d.md"
+        invariant { for i: Item forbid exists j: Item where (j.g == 0 and (exists k: Item where k.g == j.g)) }
+    }"#).unwrap();
+    let ids: Vec<_> = (0..32).map(|i| format!("id-{i:02}")).collect();
+    let mut items: Vec<_> = ids
+        .iter()
+        .map(|id| (id.as_str(), 12, 0, "src/a", 1))
+        .collect();
+    fx.ingest(&items);
+    let (code, out, err) = fx.cmd(&["baseline", "freeze"]);
+    assert_eq!(code, Some(0), "{out} {err}");
+    items[31].1 = 13;
+    fx.ingest(&items);
+    for hit in [false, true] {
+        let (code, r, err) = fx.run(&["--explain"]);
+        assert_eq!(code, Some(1), "{err}");
+        assert_eq!(r["projection_skipped"], hit);
+        let v = verdict_of(&r, "base.min");
+        assert_eq!(v["baselined_findings"].as_array().unwrap().len(), 31);
+        let f = &v["findings"][0];
+        assert_eq!(f["tuple"][0], "id-31");
+        assert_eq!(f["evidence"]["baseline"]["frozen"], 12);
+        assert!(f["evidence"]["incomplete"].is_null());
+        assert_eq!(
+            f["evidence"]["quantifiers"][0]["matches"]
+                .as_array()
+                .unwrap()
+                .len(),
+            32
+        );
+    }
+}
+
+#[test]
 fn frozen_ceiling_measurement_is_a_rule_input_even_when_the_assertion_does_not_change() {
     let fx = ceiling_fixture("ceiling-cache");
     let path = fx.tmp.join("pkg/rules/min.siv");

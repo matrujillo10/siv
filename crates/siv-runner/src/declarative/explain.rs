@@ -47,12 +47,12 @@ pub(crate) fn witness_order(
 ) -> Vec<usize> {
     // Prioritize blocking findings, without disturbing SQL order or the
     // parallel vector of exception matches used by policy evaluation.
-    let mut recorded = BTreeSet::new();
+    let mut recorded = BTreeMap::new();
     if let Some(file) = baselines.files.get(&rule.name) {
         recorded.extend(
             file.entries
                 .iter()
-                .map(|entry| file.canonical_fingerprint(entry)),
+                .map(|entry| (file.canonical_fingerprint(entry), entry)),
         );
     }
     let mut ordered: Vec<_> = evaluation
@@ -65,7 +65,9 @@ pub(crate) fn witness_order(
             let id = crate::baseline::fingerprint(&rule.name, &finding.tuple);
             let waived = !typed.is_empty()
                 || exceptions.matches_fingerprint(&rule.name, &id)
-                || recorded.contains(&id);
+                || recorded
+                    .get(&id)
+                    .is_some_and(|entry| crate::baseline::accepts(entry, finding));
             (waived, index)
         })
         .collect();
