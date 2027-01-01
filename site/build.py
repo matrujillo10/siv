@@ -528,27 +528,36 @@ class Site:
     def survey_tables(self):
         """Show the recorded inputs and times, with no downloads at build time."""
         labels = {
-            "go": "Go test filenames", "python": "Python test names",
-            "rust": "Rust workspace lints", "typescript": "JS and TS package releases",
-            "java": "Maven build order", "rust-cycles": "Cargo build order",
+            "go": ("Go test filenames", "Catch tests in ordinary Go files"),
+            "python": ("Python test names", "Catch a definition that replaces an earlier test"),
+            "rust": ("Rust workspace lints", "Check which crates declare a lint policy"),
+            "typescript": ("JS and TS package releases", "Trace a workspace dependency to its provider"),
+            "java": ("Maven build order", "Find a dependency that closes a cycle"),
+            "rust-cycles": ("Cargo build order", "Reuse the cycle rule for required path dependencies"),
         }
         trials = list(csv.DictReader(self.sources.text("examples/field/survey/measurements.csv").splitlines()))
         if {row["lane"] for row in trials} != set(labels):
             raise BuildError("Unknown or missing project group in field measurements")
         tables = []
-        for lane, title in labels.items():
+        for lane, (title, guide) in labels.items():
             rows = [r for r in trials if r["lane"] == lane]
             tables.append(f'<details><summary>{title} <span>{len(rows)} projects</span></summary>'
+                          f'<p><a href="repo:examples/field/survey/{lane}/README.md">{guide} →</a></p>'
                           f'<div class="table" role="region" aria-label="{title} measurements" tabindex="0">'
                           '<table><thead><tr><th scope="col">Repository</th>'
                           + "".join(f'<th scope="col">{col}</th>' for col in
                                     ("Files", "Selected", "Subjects", "Found", "New", "Cold", "Repeat", "Edit"))
                           + '</tr></thead><tbody>')
             for row in rows:
+                repo, rev = row["repo"], row["rev"]
+                if not (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", repo)
+                        and re.fullmatch(r"[0-9a-f]{40}", rev)):
+                    raise BuildError(f"Invalid repository snapshot for {title}")
+                pin = f'<a href="https://github.com/{repo}/tree/{rev}">{repo}</a>'
                 cells = "".join(f"<td>{int(row[k]):,}</td>" for k in
                                 ("archive_files", "files", "subjects", "observed", "planted"))
                 times = "".join(f"<td>{float(row[k]):,.0f}</td>" for k in ("cold_ms", "warm_ms", "edit_ms"))
-                tables.append(f'<tr><th scope="row">{esc(row["repo"])}</th>{cells}{times}</tr>')
+                tables.append(f'<tr><th scope="row">{pin}</th>{cells}{times}</tr>')
             tables.append("</tbody></table></div></details>")
         return "".join(tables)
 
@@ -586,12 +595,12 @@ class Site:
                 return "#"
             return self.destination(page, path, anchor)
 
-        text = re.sub(r"repo:([^\"\s]+)", link, text)
         if name == "examples.html":
             if text.count("{{survey}}") != 1 or text.count("{{pilot_times}}") != 1:
                 raise BuildError("examples.html: expected both field studies")
             text = text.replace("{{pilot_times}}", self.pilot_times())
             text = text.replace("{{survey}}", self.survey_tables())
+        text = re.sub(r"repo:([^\"\s]+)", link, text)
         if name == "docs.html":
             if text.count("{{references}}") != 1:
                 raise BuildError("docs.html: expected one reference directory")

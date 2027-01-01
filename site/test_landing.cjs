@@ -52,7 +52,7 @@ async function run(hash){
  assert.equal(slides.length,4);assert.equal(blocks.length,5);
  assert.match(blocks[0].code.textContent,/brew install matrujillo10\/tools\/siv/);
  assert.match(blocks[1].code.textContent,/sha256sum -c sivlang_0\.1\.1-1_amd64\.deb\.sha256 &amp;&amp;\s+sudo apt install \.\/sivlang_0\.1\.1-1_amd64\.deb/);
- assert.match(blocks[2].code.textContent,/cargo build --locked -p siv-cli/);
+ assert.match(blocks[2].code.textContent,/cargo build --locked -p siv-cli --target-dir target/);
  assert(text.includes('href="https://github.com/matrujillo10/siv/releases/tag/v0.1.1"'));
  const buttons=[el(),el()], span=el(), controls={...el(),hidden:true,querySelectorAll:()=>buttons,querySelector:()=>span};
  const ideas=el(), theme=el(), win=el(), location={hash}, timers=[];

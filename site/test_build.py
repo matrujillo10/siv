@@ -335,7 +335,7 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn("installs nothing", pages)
         self.assertNotIn("simulated flow", pages.lower())
         links = re.findall(r'href="https://github[.]com/matrujillo10/siv/(blob|tree)/main/([^"]+)"', pages)
-        self.assertEqual((len(links), len(set(links))), (140, 103))
+        self.assertEqual((len(links), len(set(links))), (146, 107))
         self.assertIn(("blob", "examples/field/survey/history.md"), links)
         self.assertIn(("blob", "skills/discover-rules/SKILL.md"), links)
         self.assertIn(("blob", "siv/README.md"), links)
@@ -364,8 +364,12 @@ class BuildTest(unittest.TestCase):
         trials = examples.split('id="observations"', 1)[1].split('</section>', 1)[0]
         self.assertEqual(trials.count("<details>"), 6)
         self.assertEqual(trials.count('<th scope="row">'), 51)
-        self.assertIn('<th scope="row">kubernetes/kubernetes</th><td>32,129</td><td>13,904</td>', trials)
-        self.assertEqual(trials.count('rust-lang/cargo</th>'), 2)
+        for lane in ("go", "python", "typescript", "rust", "rust-cycles", "java"):
+            self.assertIn(("blob", f"examples/field/survey/{lane}/README.md"), links)
+        pins = re.findall(r'<th scope="row"><a href="https://github[.]com/([^"]+)/tree/([a-f0-9]{40})">\1</a>', trials)
+        self.assertEqual((len(pins), len(set(pins))), (51, 49))
+        self.assertIn('>kubernetes/kubernetes</a></th><td>32,129</td><td>13,904</td>', trials)
+        self.assertEqual(trials.count('rust-lang/cargo</a></th>'), 2)
         self.assertIn('<td>15,465</td><td>0</td><td>1</td>', trials)
         self.assertIn("examples/governance/compare.py", examples)
         self.assertIn("packaged SIV 0.1.1", examples)

@@ -51,12 +51,12 @@ python3 examples/field/migration/changes/run.py
   <div>
     <h3>What does another run cost?</h3>
     <p>A repeat reused all 210 rule results. A one-line Python edit still reused 184, but the extractor rebuilt a graph spanning 1,248 files. Extraction alone took a median of 81 seconds.</p>
-    <p>Changing a rule reused all extracted facts. SIV checked the new logic, rebuilt the model and found one new violation. For this project, the first performance question is which inputs really need to be read together.</p>
+    <p>Changing a rule reused all extracted facts. SIV checked the new logic, rebuilt the model and found one newly failing rule. For this project, the first performance question is which inputs really need to be read together.</p>
   </div>
   <figure class="pilot-times">
     <figcaption>Median wall time in seconds</figcaption>
     <ul>{{pilot_times}}</ul>
-    <p>Three runs per condition on a shared Linux worker, including snapshot preparation. Each file edit added a newline. Two workers ran the checks.</p>
+    <p>Three runs per condition on a shared Linux host, including snapshot preparation. Each file edit added a newline. The pilot used two workers and a custom launcher that retained the cache. The built-in <code>--staged</code> mode starts with a fresh store.</p>
   </figure>
 </article>
 <article class="ex" id="survey">
@@ -81,7 +81,8 @@ python3 examples/field/survey/history.py dubbo
 <section class="trials" aria-labelledby="observations">
   <h3 id="observations">Compare the measured runs</h3>
   <p>Each row shows the total files in one snapshot, the files selected and the number of subjects checked. <strong>Found</strong> counts existing findings. <strong>New</strong> counts the findings from one deliberate edit. Cargo and Ruff each appear twice.</p>
-  <p>Times are median milliseconds over three rounds for a fresh project cache, an unchanged repeat and the edit. We excluded download and setup. <a href="repo:examples/field/survey/results.md">Check the commits and method</a>.</p>
+  <p>Four Python findings involved duplicate test names. All 29 Rust lint findings came from examples the maintainers deliberately exempt. Check which files belong in scope before making a rule block CI.</p>
+  <p>Choose a repository to open the exact source tree. Times are median milliseconds over three rounds for a fresh project cache, an unchanged repeat and the edit. We excluded download and setup. <a href="repo:examples/field/survey/results.md">Check the method</a>.</p>
   {{survey}}
 </section>
 
@@ -163,7 +164,7 @@ python3 examples/field/survey/history.py dubbo
   <p>Replays the migrations of a small multi-tenant app, then checks tenant columns, row-level security, primary keys and foreign key indexes.</p>
   <dl><dt>Expect</dt><dd>Exit 1, seven intentional findings</dd></dl>
 {{code:bash}}
-cargo build --locked -p siv-cli -p siv-extract-sql
+cargo build --locked -p siv-cli -p siv-extract-sql --target-dir target
 PATH="$PWD/target/debug:$PATH" siv --project stdlib/examples/data run --static
 {{/code}}
   <p class="links"><a href="repo:stdlib/examples/data">Project and findings</a><a href="../docs/rules-data.html">Rules</a></p></div>
@@ -175,7 +176,7 @@ PATH="$PWD/target/debug:$PATH" siv --project stdlib/examples/data run --static
   <p>Checks two services, a node agent and a nightly job for privileges, pinned images, resources, probes and Service selectors. One privileged container has a reviewed exception.</p>
   <dl><dt>Expect</dt><dd>Exit 1, seven intentional findings</dd></dl>
 {{code:bash}}
-cargo build --locked -p siv-cli -p siv-extract-k8s
+cargo build --locked -p siv-cli -p siv-extract-k8s --target-dir target
 PATH="$PWD/target/debug:$PATH" siv --project stdlib/examples/infra run --static
 {{/code}}
   <p class="links"><a href="repo:stdlib/examples/infra">Project and findings</a><a href="../docs/rules-infra.html">Rules</a></p></div>
@@ -187,7 +188,7 @@ PATH="$PWD/target/debug:$PATH" siv --project stdlib/examples/infra run --static
   <p>The order service imports the SQL repository and an HTTP client directly. Compare permitted domain imports with dependencies that belong in adapters. The example uses a committed SCIP index.</p>
   <dl><dt>Expect</dt><dd>Exit 1, six findings across five rules</dd></dl>
 {{code:bash}}
-cargo build --locked -p siv-cli -p siv-extract-scip
+cargo build --locked -p siv-cli -p siv-extract-scip --target-dir target
 PATH="$PWD/target/debug:$PATH" siv --project stdlib/examples/code run --static
 {{/code}}
   <p class="links"><a href="repo:stdlib/examples/code">Project and findings</a><a href="../docs/rules-code.html#example">Layer boundaries</a><a href="../docs/rules-code.html#service-imports">Service imports</a></p></div>

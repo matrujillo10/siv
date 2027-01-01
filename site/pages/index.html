@@ -254,7 +254,7 @@ sha256sum -c sivlang_0.1.1-1_amd64.deb.sha256 &&
     <ol class="steps">
       <li><h3>Build the CLI</h3>
 {{code:bash}}
-cargo build --locked -p siv-cli
+cargo build --locked -p siv-cli --target-dir target
 {{/code}}
         <p>Offline builds require a cached toolchain and dependencies.</p>
         <p>With Python 3.11+, run <code>./target/debug/siv run</code> at the repository root to check SIV’s own Cargo dependency graph. It checks for cycles, dependencies from <code>siv-ir</code> into the engines, and extractors missing their SDK dependency.</p></li>

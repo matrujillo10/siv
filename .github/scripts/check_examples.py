@@ -49,8 +49,8 @@ def tutorial(root, binary):
     clone, build, *steps = blocks(path, "bash")
     # The workflow already checked out and built the requested revision.
     verify(clone, "git clone --depth 1 https://github.com/matrujillo10/siv.git\ncd siv")
-    verify(build, "cargo build --locked -p siv-cli\n./target/debug/siv --version")
-    sql = "cargo build --locked -p siv-cli -p siv-extract-sql\n"
+    verify(build, "cargo build --locked -p siv-cli --target-dir target\n./target/debug/siv --version")
+    sql = "cargo build --locked -p siv-cli -p siv-extract-sql --target-dir target\n"
     verify(steps[-1], sql)
     steps[-1] = steps[-1].removeprefix(sql)
     # These commands demonstrate intentional violations. Check each exit, even

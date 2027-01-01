@@ -102,21 +102,32 @@ the launcher, SIV and its descendants. The SIV column isolates the engine.
 | Tighten one rule | 31.64 | 28.07–31.89 | 0 | 209 | 485 | 450 |
 
 [All 35 observations](timings.csv) include 18 main measurements, 12
-restorations and five matching cache-bypassed controls. We compared
-each report against the corresponding fresh result. We excluded the
+restorations and five cache-bypassed controls. All 30 runs agreed with
+their corresponding controls. To compare the JSON reports we excluded the
 profile, projection-reuse flag and cache-hit flags. We retained findings,
 locations, rule identities, counts, exceptions, debt and exit codes.
-All 35 matched. The initial tree also matched the handoff report.
+The initial tree also matched the handoff report.
 
 The measurement host was a shared x86-64 Linux worker with an Intel
 Xeon Platinum 8573C, a four-CPU quota, 16 GiB memory limit and a
 temporary in-memory checkout. It ran a release build of
 [SIV 9f08fe6](https://github.com/matrujillo10/siv/tree/9f08fe6f8d7d2203fc86689c2b8efa4829cefb10),
 Z3 4.15.4 at scope three, Python 3.14.10 and Node 24.22.3.
-The launcher wrapped staged verification against the fixed comparison
-revision. We timed the subprocess with a monotonic clock, redirected
+The pilot's launcher read the Git index and a fixed comparison revision.
+It materialized their inputs in a temporary directory, then invoked
+`siv run`. Outside CI, it could reuse the local SIV cache across these
+temporary directories. The built-in [`siv run --staged`](../../../docs/reference/cli.md#comparing-source-snapshots)
+uses a fresh store and rejects `--invalidate-cache`. A hook using that
+command should not expect the cached repeat shown here.
+
+We timed the launcher with a monotonic clock, redirected
 the complete JSON profile to a file and varied edit order by round.
 Only the SIV cache was invalidated. We did not flush OS or language caches.
+
+On the three unchanged runs, 3.60, 6.04 and 6.87 seconds fell outside
+the engine's reported time. That accounts for 58–70% of wall time. This
+difference includes preparation, startup, reporting and cleanup. It does
+not isolate the cost of reading the index.
 
 Other builds and analyses shared this machine. The CSV includes
 approximate concurrent CPU seconds from the container. We sampled

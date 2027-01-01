@@ -27,7 +27,7 @@ SIV is a verification engine. Its core is independent of your programming langua
 
 ## What does SIV catch in a real project?
 
-In a copy of TanStack Query, marking one package private broke a release rule for **six unchanged consumers**. In a Python test suite, renaming one method kept the suite green while another test disappeared.
+In a copy of TanStack Query, marking one package private made SIV flag **six unchanged manifests** that still required it. In a Python test suite, renaming one method kept the suite green while another test disappeared.
 
 - [Try five rules on 49 open source projects](examples/field/survey/README.md). Run local fixtures or [replay real fixes](examples/field/survey/history.md). See how one change in Apache Dubbo cleared eight findings on four dependency cycles.
 - [Follow a 45-check migration](examples/field/migration/README.md). A team compared two gates on 523 cases in an 11,549-file monorepo. See the [cost and remaining differences](examples/field/migration/measurements.md), then run nine example rules on a public sample.
@@ -88,7 +88,7 @@ From the repository root, build SIV and put it first on PATH. The Python tests a
 No database or app server required.
 
 ```sh
-cargo build --locked -p siv-cli
+cargo build --locked -p siv-cli --target-dir target
 export PATH="$PWD/target/debug:$PATH"
 siv --project examples/python-layers run
 ```
@@ -134,7 +134,9 @@ Start with [Discover rules](skills/discover-rules/SKILL.md) to find one to three
 
 Run `siv doctor` to identify starter rules and extractors. Once configured, use `siv run` while you code or ask your agent to run it after each change.
 
-Add [`siv run`](docs/reference/cli.md) to your pre-commit hook and CI workflow and check the reported counts against the subjects you expect. A [baseline](docs/reference/baselines.md) lets you block new violations while fixing existing ones.
+Use [`siv run --staged`](docs/reference/cli.md#comparing-source-snapshots) in a Git pre-commit hook to check the index. A fix you have yet to stage can hide a regression in an ordinary working-tree run. Use `siv run` on a clean CI checkout. For temporal rules, choose the same comparison base in both places and make sure CI fetches it.
+
+Check the reported counts against the subjects you expect. A [baseline](docs/reference/baselines.md) lets you block new violations while fixing existing ones.
 
 ### Check a real project
 

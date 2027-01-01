@@ -36,7 +36,7 @@ jobs:
           test "$GITHUB_EVENT_NAME" = workflow_dispatch || fail event
           test "$GITHUB_REF" = refs/heads/main || fail ref
           test "$SCOPE" = PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS44 || fail scope
-          test "$INVENTORY" = 52b9e74014398d0875a7b47b866f42165459d3c795ae431f1d2ab407efed4a19 || fail inventory
+          test "$INVENTORY" = ac35eec908e59c1f888b8ae19dc9db65022d3cc4cbf252b3074ad7cd87ce1ab4 || fail inventory
           test "${#APPROVED}" = 40 || fail sha_length
           case "$APPROVED" in *[!0-9a-f]*) fail sha_format ;; esac
           test "$APPROVED" = "$GITHUB_SHA" || fail approved_sha
@@ -156,7 +156,7 @@ jobs:
           require(re.fullmatch("[0-9a-f]{40}",sha), "sha_format")
           require(env.get("GITHUB_SHA")==sha, "approved_sha")
           require(env.get("SCOPE")=="PUBLIC-LINKS-CHECKED-REPLACE-WITH-DOCS44", "scope")
-          require(env.get("INVENTORY")=="52b9e74014398d0875a7b47b866f42165459d3c795ae431f1d2ab407efed4a19", "inventory")
+          require(env.get("INVENTORY")=="ac35eec908e59c1f888b8ae19dc9db65022d3cc4cbf252b3074ad7cd87ce1ab4", "inventory")
           meta = api("repo", "")
           require(field(meta,"full_name")==repo, "full_name")
           require(field(meta,"html_url")=="https://github.com/"+repo, "html_url")
@@ -165,7 +165,7 @@ jobs:
           require(field(meta,"disabled") is False, "disabled")
           # Anonymous retrieval of reviewed bytes. Browser routes still need manual review.
           body = get("readme","raw.githubusercontent.com",f"/{repo}/{sha}/README.md","text/plain")
-          require(hashlib.sha256(body).hexdigest()=="b2ef55923c0b9235409bc16b0a721c10f390b2726604372d805daa89632e39f4", "readme_sha256")
+          require(hashlib.sha256(body).hexdigest()=="a95ae9de79058efc9c7d2ca9f6861424e06c5604bbe86867da44acedda1ff5d0", "readme_sha256")
           ref = api("main", "/git/ref/heads/main")
           require(field(ref,"ref")=="refs/heads/main", "ref")
           obj = field(ref,"object")
