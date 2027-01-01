@@ -325,7 +325,9 @@ fn check_fields(
             }
         }
         _ => {
-            return Err(invalid(&expr.span, "unsupported producer filter expression".into()).into());
+            return Err(
+                invalid(&expr.span, "unsupported producer filter expression".into()).into(),
+            );
         }
     };
     Ok(ty)
