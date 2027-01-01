@@ -818,6 +818,7 @@ pub(crate) fn parse_backend_findings(
                         entity_id: fl.entity_id,
                         // A Back-end reports only `entity_id` (ADR-005): never invent a tuple.
                         tuple: Vec::new(),
+                        tuple_snapshots: Vec::new(),
                         fingerprint: String::new(),
                         message: msg,
                         source_file: fl.source_file,
