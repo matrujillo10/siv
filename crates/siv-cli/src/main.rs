@@ -159,7 +159,7 @@ enum Command {
         check: bool,
     },
 
-    /// Validate JSONL against siv/ingest/<extractor>.siv and replace one scope in .siv/data/ingest.db.
+    /// Validate JSONL against the declared producer schema and replace one scope in .siv/data/ingest.db.
     Ingest {
         /// Path to JSONL file or '-' for stdin
         source: String,
@@ -758,9 +758,7 @@ fn cmd_ingest(
         emit_cli_error(
             format,
             ExitCode::Error,
-            &format!(
-                "manual producer '{extractor_id}' requires a schema in siv/ingest/{extractor_id}.siv"
-            ),
+            &siv_pkg::loader::missing_ingest_schema(extractor_id),
         );
         return ExitCode::Error;
     };
