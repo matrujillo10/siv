@@ -140,6 +140,55 @@ class Evidence(unittest.TestCase):
         self.assertEqual(len(unique), 49)
         self.assertEqual(tuple(sum(int(v[i]) for v in unique.values()) for i in range(1, 5)),
                          (470910, 4694012717, 39855, 396352974))
+        self.assertTrue(all(float(t["warm_ms"]) < float(t["cold_ms"]) for t in timing))
+        for r in summary:
+            faster = float(r["edit_ms"]) < float(r["uncached_edit_ms"])
+            self.assertEqual(faster, r["lane"] in ("go", "python"))
+
+        # Check the recorded study, never impose these timings on the CI runner.
+        controls = read("order-times.csv")
+        self.assertCountEqual([c["lane"] for c in controls], list(run.LANES) * 4)
+        for lane in run.LANES:
+            group = [c for c in controls if c["lane"] == lane]
+            repo, = {c["repo"] for c in group}
+            self.assertIn(repo, run.load(lane).PROJECTS)
+            self.assertEqual([c["round"] for c in group], ["1", "2", "3", "4"])
+            self.assertEqual([c["first"] for c in group], ["normal", "bypass", "bypass", "normal"])
+            for c in group:
+                self.assertGreater(min(float(c["edit_ms"]), float(c["uncached_edit_ms"])), 0)
+
+    def test_pilot_summary_matches_the_recorded_controls(self):
+        pilot = run.ROOT.parent / "migration"
+        with (pilot / "timings.csv").open(newline="", encoding="utf-8") as stream:
+            observations = list(csv.DictReader(stream))
+        report = (pilot / "measurements.md").read_text(encoding="utf-8")
+        controls = {r["condition"]: r for r in observations if r["round"] == "bypass"}
+        edits = set(controls) - {"Original input"}
+        main = edits | {"Invalidate cache", "No change"}
+        conditions = main | {"Restore after " + s.lower() for s in edits}
+        self.assertEqual((len(observations), len(controls), len(conditions)), (35, 5, 10))
+        for i in ("1", "2", "3"):
+            self.assertCountEqual([r["condition"] for r in observations if r["round"] == i], conditions)
+        for row in observations:
+            failure = int(row["condition"] == "Tighten one rule")
+            fields = ("exit_code", "pass_rules", "fail_rules", "baselined_rules",
+                      "baselined_findings", "exempt_findings")
+            self.assertEqual(tuple(int(row[k]) for k in fields), (failure, 209 - failure, failure, 1, 5, 107))
+            if row["round"] == "bypass":
+                self.assertEqual((row["extracted_scopes"], row["cached_rules"]), ("2520", "0"))
+        for name in main:
+            runs = [r for r in observations if r["condition"] == name and r["round"] != "bypass"]
+            times = [float(r["wall_s"]) for r in runs]
+            scopes, = {int(r["extracted_scopes"]) for r in runs}
+            hits, = {int(r["cached_rules"]) for r in runs}
+            tree, engine = (max(int(r[k]) for r in runs if r["round"] != "1") / 1024
+                            for k in ("sampled_tree_peak_KiB", "sampled_siv_peak_KiB"))
+            self.assertIn(f"| {name} | {statistics.median(times):.2f} | {min(times):.2f}–{max(times):.2f} | "
+                          f"{scopes:,} | {hits} | {tree:,.0f} | {engine:,.0f} |", report)
+
+    def test_bypass_first_preserves_the_cached_original(self):
+        result = run.run("python", run.load("python"), None, None, bypass_first=True)
+        self.assertEqual(list(result["wall_ms"]), ["cold", "warm", "uncached_edit", "edit", "restored"])
 
     def test_history_replay_checks_the_subject_and_digest_offline(self):
         fixture = run.ROOT / "python/fixture/test_cart.py"

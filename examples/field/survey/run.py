@@ -165,7 +165,7 @@ def full_scopes(project, files):
     return files if manifest["extractor"]["cache_scope"] == "per_file" else 1
 
 
-def exercise(project, original, hashes, module, case, env):
+def exercise(project, original, hashes, module, case, env, bypass_first):
     source = project / "source"
     siv = certify(project, module, env)
     full = full_scopes(project, case["files"])
@@ -192,8 +192,12 @@ def exercise(project, original, hashes, module, case, env):
         raise AssertionError(f"Expected one modified input, got {changed}")
     additional = case.get("additional_hits", [])
     after = [*before, hit, *additional]
+    # The bypass must leave the original cache untouched in either order.
+    if bypass_first:
+        fresh = check("uncached_edit", after, case["edited_subjects"], "--no-cache")
     edit = check("edit", after, case["edited_subjects"])
-    fresh = check("uncached_edit", after, case["edited_subjects"], "--no-cache")
+    if not bypass_first:
+        fresh = check("uncached_edit", after, case["edited_subjects"], "--no-cache")
     shutil.rmtree(source)
     shutil.copytree(original, source)
     restored = check("restored", before, case["subjects"])
@@ -215,7 +219,7 @@ def load(lane):
     return SimpleNamespace(**runpy.run_path(str(ROOT / lane / "case.py")))
 
 
-def run(lane, module, repo, archive):
+def run(lane, module, repo, archive, *, bypass_first=False):
     case = module.PROJECTS[repo] if repo else module.FIXTURE
     with tempfile.TemporaryDirectory() as temp:
         project, env = prepare(temp, lane, module, case)
@@ -233,7 +237,7 @@ def run(lane, module, repo, archive):
         if summary["files"] != case["files"]:
             raise AssertionError(f"Selected {summary['files']} files, expected {case['files']}")
         shutil.copytree(original, project / "source")
-        summary.update(exercise(project, original, hashes, module, case, env))
+        summary.update(exercise(project, original, hashes, module, case, env, bypass_first))
         return summary
 
 
@@ -244,6 +248,8 @@ def main():
     mode.add_argument("--repo", help="owner/repository from the pinned list")
     mode.add_argument("--all", action="store_true", help="download every selected snapshot")
     parser.add_argument("--archive", type=Path, help="local GitHub tar.gz for --repo")
+    parser.add_argument("--bypass-first", action="store_true",
+                        help="measure the edited input without the cache before the ordinary run")
     parser.add_argument("--json", action="store_true", help="emit one JSON object per run")
     args = parser.parse_args()
     if args.archive and not args.repo:
@@ -255,7 +261,7 @@ def main():
             if args.repo and args.repo != name:
                 continue
             found = True
-            result = run(lane, module, name, args.archive)
+            result = run(lane, module, name, args.archive, bypass_first=args.bypass_first)
             if args.json:
                 print(json.dumps(result), flush=True)
             else:

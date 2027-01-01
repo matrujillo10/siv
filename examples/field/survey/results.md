@@ -8,7 +8,7 @@ They are separate from these counts.
 
 | Observation on the original sources | What to do with it |
 |---|---|
-| [One duplicate test name in CPython and three in PyTorch](python/README.md) | Inspect the two bodies and discovery method. A later definition can replace a different test while the suite stays green. |
+| [One duplicate test name in CPython and three in PyTorch](python/README.md) | A later definition can replace a different test. [Ruff also caught all four](python/README.md#would-a-linter-catch-this) when configured to ignore file-level suppressions. |
 | [29 missing lint tables in Rerun](rust/README.md) | All 29 were unpublished examples. The project explicitly exempts them. Narrow the scope before adopting this policy. |
 | [No Maven cycles under the selected version conventions](java/README.md) | Only 3,999 of 13,738 direct dependency declarations qualified. A separate check on Maven itself had zero applicable subjects and is excluded. |
 
@@ -130,6 +130,58 @@ expected IDs see the linked case files. [Run the examples](README.md).
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | [rust-lang/cargo](https://github.com/rust-lang/cargo/tree/f4ff71ccbdaaa1ab8c5f1c317ef29b2d4ce8a96b) | 2,988 | 17.7 | 660 | 33 | 0 | 4 | 742 | 152 | 495 |
 | [astral-sh/ruff](https://github.com/astral-sh/ruff/tree/77fde8a7b75657f4f406f9576d02bc00b9391637) | 9,564 | 93.6 | 58 | 325 | 0 | 2 | 374 | 79 | 346 |
+
+## What does the cache buy?
+
+All 153 unchanged repeats finished sooner than the initial run in the
+same temporary project. A one-file edit was a different story. We compared
+the median time of an ordinary run on the edit with the median time of
+`--no-cache` on that same edit. The ordinary run was faster in all 18
+Go and Python trials. The bypass was faster in the other 33 trials.
+
+For instance, the Kubernetes edit took 814 ms with reuse and 5,277 ms
+without it. The TanStack Query edit took 222 ms with reuse and 122 ms
+without it. Both extractors work per file. The first selected 13,904
+files and the second selected 28 manifests. The timing covers the
+whole command, including work to update the cache. A single extracted
+scope cannot tell you how long the command will take.
+
+In this series the bypass always ran second. That ordering could favor
+it. Filesystem caches and competing workloads also affect these times.
+
+### Does the order explain the difference?
+
+We repeated one trial per adapter in four new temporary projects per
+trial. Each pair used identical edited bytes. Rounds one and four ran
+the ordinary check first. Rounds two and three ran the bypass first.
+The same assertions checked the findings, extraction counts and restored
+result in both orders. These 24 observations are separate from the
+main survey. Times below are medians in milliseconds across four rounds.
+
+| Snapshot and check | Ordinary edit | Cache bypass | Ordinary faster when first | Ordinary faster when second |
+|---|---:|---:|---:|---:|
+| Kubernetes, test filenames | 629 | 2,973 | 2 of 2 | 2 of 2 |
+| CPython, test names | 663 | 5,640 | 2 of 2 | 2 of 2 |
+| Cargo, lints | 233 | 135 | 0 of 2 | 0 of 2 |
+| TanStack Query, workspace links | 141 | 75 | 0 of 2 | 0 of 2 |
+| Dubbo, cycles | 262 | 142 | 0 of 2 | 0 of 2 |
+| Cargo, cycles | 510 | 456 | 0 of 2 | 0 of 2 |
+
+The direction held in all 24 comparisons. In one Cargo cycle pair
+the difference was only 0.35 ms, well within normal variation.
+Reversing the order helps test one possible explanation. It does not
+isolate which cache operation accounts for the difference. Keep the
+cache on for ordinary work and measure both edits and repeats on
+your inputs before tuning it.
+
+See the [individual rows](order-times.csv). To reverse the normal order
+on one snapshot, add `--bypass-first` to the driver command. For example,
+run these commands from the SIV source checkout with network access.
+
+```bash
+python3 examples/field/survey/run.py --repo TanStack/query
+python3 examples/field/survey/run.py --repo TanStack/query --bypass-first
+```
 
 ## How to audit a trial
 
