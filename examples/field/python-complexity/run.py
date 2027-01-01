@@ -56,9 +56,11 @@ def exercise(project, starlette):
     siv("certify", "policy")
     siv("baseline", "freeze", "--rule", "code.limit")
     frozen = baseline.read_bytes()
-    entry, = json.loads(frozen)["entries"]
-    if entry["tuple"] != [subject] or entry["frozen"] != {"0.complexity": 15}:
-        raise AssertionError(entry)
+    saved = json.loads(frozen)
+    entry, = saved["entries"]
+    expected = {"field": "0.complexity", "values": {entry["fingerprint"]: 15}}
+    if entry["tuple"] != [subject] or saved["frozen"] != expected:
+        raise AssertionError(saved)
     base = commit("Record the ceiling at 15")
 
     def check(label, limit, progress="PASS", *, flags=(), score=None, stale=0, new=False):

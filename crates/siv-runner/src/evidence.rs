@@ -254,11 +254,7 @@ impl RunEvidence {
                                 "invalid baseline fingerprint for rule '{rule}'"
                             ))
                         })?;
-                    insert.execute(params![
-                        rule,
-                        identity.as_slice(),
-                        crate::baseline::frozen_field(entry)
-                    ])?;
+                    insert.execute(params![rule, identity.as_slice(), file.frozen_field()])?;
                 }
             }
         }

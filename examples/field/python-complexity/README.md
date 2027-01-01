@@ -23,7 +23,7 @@ python3 examples/field/python-complexity/run.py
 The [driver](run.py) creates a disposable Git project, checks the policy,
 certifies the extractor and rules, and creates the baseline with
 `siv baseline freeze --rule code.limit`. It checks the recorded identity
-and `"frozen": {"0.complexity": 15}` in
+and the ceiling of 15 for `0.complexity` under the file’s top-level `frozen` key in
 `siv/baselines/code.limit.json`. The file belongs in version control.
 
 The driver requires `siv check --strict` to pass. Both rules participate in

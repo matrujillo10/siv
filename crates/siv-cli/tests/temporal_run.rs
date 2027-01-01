@@ -437,7 +437,9 @@ fn a_ceiling_never_masks_a_regression_from_the_actual_review_base() {
     let path = r.0.join("siv/baselines/code.limit.json");
     let first = fs::read(&path).unwrap();
     let saved: Value = serde_json::from_slice(&first).unwrap();
-    assert_eq!(saved["entries"][0]["frozen"]["0.complexity"], 15);
+    let id = saved["entries"][0]["fingerprint"].as_str().unwrap();
+    assert_eq!(saved["frozen"]["field"], "0.complexity");
+    assert_eq!(saved["frozen"]["values"][id], 15);
     // Compare each candidate to the named revision, not the higher frozen value.
     for (base, rows) in [
         (
