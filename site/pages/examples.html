@@ -1,15 +1,15 @@
 <main id="main" class="listing" tabindex="-1">
 <header class="page-head"><h1>Examples</h1>
-<p>For prebuilt tools and bundled examples, see <a href="../index.html#quickstart">Install SIV</a>. Use a matching source checkout and review local extractors before running commands from its root. Some examples contain intentional violations. For commands using <code>target/debug</code>, <a href="../docs/tutorial.html#1-build-the-cli">build the CLI</a> first.</p>
+<p>For prebuilt tools and bundled examples, see <a href="../index.html#quickstart">Install SIV</a>. Use a matching source checkout and review local extractors before running commands from its root. Some examples contain intentional violations. For commands using <code>target/debug</code>, put Z3 on your <code>PATH</code> and <a href="../docs/tutorial.html#1-build-the-cli">build the CLI</a> first.</p>
 <nav aria-label="Examples on this page" class="jump"><a href="#layers">Database boundaries</a><a href="#field">Open source projects</a><a href="#governance">Governance</a><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
 
 <h2 class="chapter">Application architecture</h2>
 <article class="ex" id="layers">
   <div class="ex-text"><h3>A SQL query in the users service</h3>
   <p>The users service queries PostgreSQL for a site ID. This application’s custom rule flags the query because it runs outside <code>db/</code>.</p>
-  <dl><dt>Needs</dt><dd>Python 3.10+ and a matching CLI. For packaged SIV 0.1.1, use the <a href="https://github.com/matrujillo10/siv/tree/00b169201fac10c0a8cfafe3546e4729f9a58c81/examples/python-layers">compatible example</a>. For the current manifest, <a href="../index.html#from-source">build from source</a> and use <code>./target/debug/siv</code> below.</dd><dt>Expect</dt><dd>Exit 1 at <code>app/users/service.py:5</code>. Exit 0 after the correction.</dd></dl>
+  <dl><dt>Needs</dt><dd>Python 3.10+ and a matching CLI. For the current manifest, <a href="../index.html#from-source">build from source</a>. For packaged SIV 0.1.1, follow the <a href="https://github.com/matrujillo10/siv/tree/00b169201fac10c0a8cfafe3546e4729f9a58c81/examples/python-layers">compatible example</a> instead.</dd><dt>Expect</dt><dd>Exit 1 at <code>app/users/service.py:5</code>. Exit 0 after the correction.</dd></dl>
 {{code:bash}}
-siv --project examples/python-layers run
+./target/debug/siv --project examples/python-layers run
 {{/code}}
   <p class="links"><a href="../docs/rules-code.html">Architecture and fix</a><a href="../docs/rules-code.html#imports">Import rules</a></p></div>
   <div class="ex-code">{{file:examples/python-layers/policy/rules/queries_in_db.siv}}</div>

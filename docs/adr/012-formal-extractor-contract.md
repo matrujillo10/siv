@@ -51,7 +51,7 @@ blind_spots = [
 ]
 ```
 
-- **`schema.siv` reuses `.siv` `metamodel` syntax:** no second schema language is invented. `siv-lang` parses and typechecks `schema.siv`, and `siv certify` validates that every emitted `Entity` (type + attribute names and types) and `Relation` (name + endpoint types) conforms to `schema.siv`.
+- **`schema.siv` reuses `.siv` `metamodel` syntax:** no second schema language is invented. `siv-lang` parses and typechecks `schema.siv`. `siv certify` checks entity types, attribute names and types, relation names and the types of endpoints present in the fixture. Other scopes or producers can supply missing endpoints. Use `siv test --integration` in the consumer to check resolution after assembly.
 - **Technology vocabulary vs. Rule vocabulary:** extractors observe structure and emit deterministic facts with stable canonical IDs; they never emit pass/fail verdicts. Generic technology extractors emit pure technology terms (e.g., `postgres.Table`, `postgres.Column`, `postgres.Table.has_column`), mapped to rule metamodels via the Binder or a Preset.
 - **`Fact IR` protocol header:** extractors SHOULD emit `{"kind":"header","schema_version":1}` as their first line so `siv-store` can detect protocol mismatches cleanly.
 

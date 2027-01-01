@@ -1,4 +1,4 @@
-"""Run with Python 3.10+ and a prebuilt SIV. No application imports or database."""
+"""Run with Python 3.10+, Z3 and the matching source build of SIV on PATH. No application imports or database."""
 from pathlib import Path
 from shutil import copytree, ignore_patterns
 from subprocess import run

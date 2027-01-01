@@ -47,7 +47,7 @@ taint analyzer. Pick the simplest rung that soundly captures the required facts:
 | **3. Native AST + SCIP** | Cross-file call graphs, types, inheritance & interface/`Protocol` implementations (`reaches` / `avoiding` across modules) | Native AST + **SCIP** (`scip-python`, `scip-typescript`, `scip-go`, `rust-analyzer scip`, `scip-java`) | `siv_scip.py` + `siv_extractor.py` | `per_target` | Compiler-grade cross-file symbols without hand-rolling a type checker; native AST handles local scopes (`for`, `with`, callbacks). **Blind spot:** no branch-dominance ordering. |
 | **4. CFG (Dominance)** | Mandatory ordering across all branches (`if/else`, early `return`, `try/finally`) | **Semgrep OSS** (or CodeQL) | `siv_sarif.py` + `siv_extractor.py` | `per_file` or `per_target` | Captures control-flow dominance. |
 | **5. Dataflow / Taint** | Value propagation `Source -> Sink` without `Sanitizer` (PII in logs, unsanitized SQL/command inputs) | **Semgrep OSS** (taint mode) or **CodeQL** (whole-program Datalog) | `siv_sarif.py` + `siv_extractor.py` | `per_file` (Semgrep) or `per_target` (CodeQL) | Models variable/taint flow. **License note:** CodeQL CLI requires GHAS for private commercial repos; `siv` Core remains strictly independent. |
-| **6. Dynamic Probe** | Runtime-dependent behavior (live Postgres RLS, reflection, dynamic DI, live ORM query counts) | Test-runner / DB catalog hook emitting `Fact IR` / `Event IR` (`siv ingest`) | `siv_extractor.py` | N/A (dynamic) | Only observes exercised paths and environments. |
+| **6. Dynamic Probe** | Runtime-dependent behavior (live Postgres RLS, reflection, dynamic DI, live ORM query counts) | Manual test-runner or DB catalog hook emitting Fact IR entities and relations under a declared producer schema (`siv ingest`) | `siv_extractor.py` | N/A (manual) | Only observes exercised paths and environments. Event IR and automatic dynamic coverage are deferred. |
 
 **Install-First, Degrade-Only-On-Refusal policy:**
 - If the canonical tool for the required rung is missing (`installed: false` in `siv doctor`), **ask the user for approval to install it** using the exact `install_hint` reported by `siv doctor`.
@@ -272,24 +272,27 @@ The line component distinguishes repeated definitions. Moving a definition chang
 ### Native AST + SCIP Reader (`sdk/python/siv_scip.py`)
 Do **not** hand-roll a cross-file type checker for call-graph extractors. Reuse (or vendor) `sdk/python/siv_scip.py` (zero-dependency binary SCIP Protobuf reader compatible with `scip-python`, `scip-typescript`, `scip-go`, `rust-analyzer scip`, and `scip-java`):
 
-Illustrative fragment using an existing index and AST coordinates
+Use `per_target` and include the index and source files in the same target's
+`file_patterns`. Regenerate the index when its sources change. Call this helper
+once per target from `read_payload().targets`. Searching the project or
+consulting an environment override can select an index outside the cache key.
 
 ```python
-from siv_scip import ScipIndex, find_scip_index, parse_scip_symbol
+from siv_scip import ScipIndex
 
-index = find_scip_index(project_root)
-if index is None:
-    raise ValueError("SCIP index required for resolution")
-scip = ScipIndex.load(index)
-# Walk native AST for local syntax (loops, `with`, callbacks, decorators),
-# and ask SCIP for compiler-grade cross-file symbol resolution:
-sym = scip.symbol_in_span(rel_path, end_line, start_char_col, end_char_col)
-if sym:
-    parsed = parse_scip_symbol(sym)
-    impls = scip.implementations_of(sym)  # subclasses / interface implementations
+def load_index(target):
+    indexes = [path for path in target.files if path.endswith(".scip")]
+    if len(indexes) != 1:
+        raise ValueError(f"{target.scope_key}: expected one .scip file, got {len(indexes)}")
+    return ScipIndex.load(indexes[0], column_unit=None)
 ```
 
-*(Note: `ScipIndex` reads each document's `position_encoding` and converts columns to UTF-8 bytes by default, the unit of Python `ast` `col_offset`/`end_col_offset`; pass `source_root=` so it can read the source lines it needs, or `column_unit=None` for raw columns. Source mtimes alone cannot establish index freshness.)*
+Use `index.symbol_in_span(rel_path, line, start_col, end_col)` to look up a symbol
+and `index.implementations_of(symbol)` to find implementations. This helper
+keeps raw columns so the SDK never opens unlisted files for conversion.
+Check `index.position_encodings` before querying. Python AST columns count UTF-8
+bytes. If conversion is needed, use only embedded text or sources supplied in
+that target and fail if you cannot establish matching coordinates.
 
 ### Polyglot AST-Grep & SARIF/Semgrep Adapters (`sdk/python/siv_astgrep.py`, `sdk/python/siv_sarif.py`)
 - **Rung 2 (`siv_astgrep.py`):** wraps `ast-grep --json` (`run_pattern`, `run_rule_file`, `parse_astgrep_json`) returning sorted `AstGrepMatch(file, line, col, text, metavars)` across 20+ languages.
@@ -326,7 +329,7 @@ siv certify siv/extractors/sample
 ```
 
 `siv certify` automatically verifies:
-1. **`[schema conformance] PASS`:** every emitted entity type, attribute name/type, and relation endpoint matches `schema.siv`.
+1. **`[schema conformance] PASS`:** entity types, attribute names and types, relation names and the types of endpoints present in the fixture match `schema.siv`. Other scopes or producers can supply missing endpoints. Use `siv test --integration` in the consumer to check resolution after assembly.
 2. **`[fixture PASS]`** for each discovered fixture against `expected.facts.jsonl`.
 3. Determinism checks compare clean roots and file creation orders. Ordinary
    producers also exercise cache states, and `per_file` producers exercise
