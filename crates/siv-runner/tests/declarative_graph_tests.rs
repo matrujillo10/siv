@@ -345,11 +345,11 @@ fn exists_driven_by_the_relation_matches_the_member_scan_semantics() {
     // are not called).
     for (inv, expect) in [
         (
-            "for a: Src assert exists b: Node where a.calls(b) and b.w > 40",
+            "for a: Src assert exists b: Node where (a.calls(b) and b.w > 40)",
             VerdictStatus::Pass,
         ),
         (
-            "for a: Src assert exists b: Node where a.calls(b) and b.w > 60",
+            "for a: Src assert exists b: Node where (a.calls(b) and b.w > 60)",
             VerdictStatus::Fail,
         ),
         (
@@ -358,7 +358,7 @@ fn exists_driven_by_the_relation_matches_the_member_scan_semantics() {
         ),
         // Order of the conjuncts is irrelevant.
         (
-            "for a: Src assert exists b: Node where b.w > 40 and a.calls(b)",
+            "for a: Src assert exists b: Node where (b.w > 40 and a.calls(b))",
             VerdictStatus::Pass,
         ),
         // Reverse direction: nobody is called by a leaf.
@@ -377,16 +377,16 @@ fn exists_driven_by_the_relation_matches_the_member_scan_semantics() {
         ),
         // Negated / nested.
         (
-            "for a: Src assert not exists b: Node where a.calls(b) and b.w > 60",
+            "for a: Src assert not exists b: Node where (a.calls(b) and b.w > 60)",
             VerdictStatus::Pass,
         ),
         (
-            "for a: Src assert exists b: Node where a.calls(b) and exists c: Node where b.calls(c)",
+            "for a: Src assert exists b: Node where (a.calls(b) and exists c: Node where b.calls(c))",
             VerdictStatus::Fail,
         ),
         // `exists` over a relation atom alone, and a relation atom under `or` (not driven).
         (
-            "for a: Src assert exists b: Node where a.calls(b) or b.w > 99",
+            "for a: Src assert exists b: Node where (a.calls(b) or b.w > 99)",
             VerdictStatus::Pass,
         ),
     ] {

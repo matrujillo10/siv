@@ -1675,7 +1675,7 @@ fn calls(from: &'static str, to: &'static str) -> Item {
     rel("Node", "calls", from, to)
 }
 
-const EXISTS_OWNED_POSITIVE: &str = "for t: T assert exists u: U where t.owns(u) and u.n > 0";
+const EXISTS_OWNED_POSITIVE: &str = "for t: T assert exists u: U where (t.owns(u) and u.n > 0)";
 const REACH_FORBID: &str = "for p: Pub, s: Secret forbid p.reaches(s, via: calls)";
 const REACH_AVOID_AUTH: &str =
     "for p: Pub, s: Secret forbid p.reaches(s, via: calls, avoiding: Auth)";
@@ -1692,6 +1692,20 @@ fn world_cases() -> Vec<WorldCase> {
             "exists_where_satisfied",
             EXISTS_OWNED_POSITIVE,
             vec![t("t1"), u("u1", 1), owns("t1", "u1")],
+            true,
+        ),
+        // The two legal scopes differ on the same empty domain. Pin U to
+        // zero so an existential SMT world cannot add an unrelated witness.
+        world(
+            "exists_disjunction_in_body_needs_a_witness",
+            "assert count(u: U) == 0 and exists v: U where (v.n > 0 or count(t: T) > 0)",
+            vec![t("t1")],
+            false,
+        ),
+        world(
+            "exists_disjunction_outside_needs_no_witness",
+            "assert count(u: U) == 0 and ((exists v: U where v.n > 0) or count(t: T) > 0)",
+            vec![t("t1")],
             true,
         ),
         world(
@@ -1713,26 +1727,26 @@ fn world_cases() -> Vec<WorldCase> {
         ),
         world(
             "forall_guarded_by_or_pass",
-            "for t: T assert forall u: U where not t.owns(u) or u.n > 0",
+            "for t: T assert forall u: U where (not t.owns(u) or u.n > 0)",
             vec![t("t1"), u("u1", 1), u("u2", -1), owns("t1", "u1")],
             true,
         ),
         world(
             "forall_guarded_by_or_fail",
-            "for t: T assert forall u: U where not t.owns(u) or u.n > 0",
+            "for t: T assert forall u: U where (not t.owns(u) or u.n > 0)",
             vec![t("t1"), u("u1", -1), owns("t1", "u1")],
             false,
         ),
         world(
             "forall_guarded_by_implies_pass",
-            "for t: T assert forall u: U where t.owns(u) implies u.n > 0",
+            "for t: T assert forall u: U where (t.owns(u) implies u.n > 0)",
             vec![t("t1"), u("u1", 1), u("u2", -1), owns("t1", "u1")],
             true,
         )
         .implies(),
         world(
             "forall_guarded_by_implies_fail",
-            "for t: T assert forall u: U where t.owns(u) implies u.n > 0",
+            "for t: T assert forall u: U where (t.owns(u) implies u.n > 0)",
             vec![t("t1"), u("u1", -1), owns("t1", "u1")],
             false,
         )
@@ -1767,13 +1781,13 @@ fn world_cases() -> Vec<WorldCase> {
         ),
         world(
             "forall_forall_disjunction_repaired_by_value",
-            "assert forall t: T where forall u: U where t.owns(u) or u.n < 0",
+            "assert forall t: T where forall u: U where (t.owns(u) or u.n < 0)",
             vec![t("t1"), u("u1", -1)],
             true,
         ),
         world(
             "forall_forall_disjunction_missing_edge",
-            "assert forall t: T where forall u: U where t.owns(u) or u.n < 0",
+            "assert forall t: T where forall u: U where (t.owns(u) or u.n < 0)",
             vec![t("t1"), u("u1", 1)],
             false,
         )
@@ -2935,7 +2949,7 @@ fn smt_int_attributes_are_bounded_to_i64() {
     for (cond, expect) in [
         ("exists t: T where t.f > 9223372036854775807", false),
         (
-            "exists t: T where t.f < -9223372036854775807 and t.f != -9223372036854775807",
+            "exists t: T where (t.f < -9223372036854775807 and t.f != -9223372036854775807)",
             true,
         ),
         ("exists t: T where t.f == 9223372036854775807", true),

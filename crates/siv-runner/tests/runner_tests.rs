@@ -633,7 +633,7 @@ metamodel Other { enum Color { Red, Blue } entity Thing { color: Color } }
 }
 
 /// `implies` end to end through the SQL back-end: `cond implies prop` is a guarded implication
-/// (vacuously true when `cond` is false), unlike `forall x: T where P and Q` where `where` is the
+/// (vacuously true when `cond` is false), unlike `forall x: T where (P and Q)` where `where` is the
 /// whole body. Chains are right-associative.
 #[test]
 fn implies_evaluates_as_guarded_implication_in_sql() {
@@ -645,24 +645,24 @@ metamodel M {
     // (invariant, [(public, auth, replicas)], expected)
     type Svc = (bool, bool, i64);
     let cases: Vec<(&str, &[Svc], VerdictStatus)> = vec![
-        // forall ... where cond implies prop
+        // forall ... where (cond implies prop)
         (
-            "assert forall s: Svc where s.public implies s.auth",
+            "assert forall s: Svc where (s.public implies s.auth)",
             &[(false, false, 0)],
             VerdictStatus::Pass,
         ),
         (
-            "assert forall s: Svc where s.public implies s.auth",
+            "assert forall s: Svc where (s.public implies s.auth)",
             &[(true, true, 0)],
             VerdictStatus::Pass,
         ),
         (
-            "assert forall s: Svc where s.public implies s.auth",
+            "assert forall s: Svc where (s.public implies s.auth)",
             &[(true, false, 0)],
             VerdictStatus::Fail,
         ),
         (
-            "assert forall s: Svc where s.public implies s.auth",
+            "assert forall s: Svc where (s.public implies s.auth)",
             &[(false, false, 0), (true, false, 0)],
             VerdictStatus::Fail,
         ),
@@ -677,10 +677,10 @@ metamodel M {
             &[(true, false, 0)],
             VerdictStatus::Fail,
         ),
-        // `forall ... where P and Q` (no implies) treats the whole condition as the body, so a
+        // `forall ... where (P and Q)` (no implies) treats the whole condition as the body, so a
         // non-public service is a violation: the very misuse `implies` replaces.
         (
-            "assert forall s: Svc where s.public and s.auth",
+            "assert forall s: Svc where (s.public and s.auth)",
             &[(false, false, 0)],
             VerdictStatus::Fail,
         ),

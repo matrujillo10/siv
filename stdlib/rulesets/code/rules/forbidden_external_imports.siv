@@ -11,7 +11,7 @@ rule arch.forbidden_external_imports(
   invariant {
     for m: Module, ext: ExternalModule
     when m.imports_external(ext)
-         and exists inner: Namespace where inner.contains(m) and inner.name == layer
+         and exists inner: Namespace where (inner.contains(m) and inner.name == layer)
     forbid (forbidden_1 != "" and (ext.package == forbidden_1 or ext.name == forbidden_1))
         or (forbidden_2 != "" and (ext.package == forbidden_2 or ext.name == forbidden_2))
         or (forbidden_3 != "" and (ext.package == forbidden_3 or ext.name == forbidden_3))

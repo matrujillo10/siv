@@ -148,8 +148,8 @@ impl fmt::Display for Expr {
 }
 
 /// Writes `e`, parenthesizing it when its precedence is below `min_prec`, or when it is a
-/// quantifier that is not in tail position. A quantifier body extends as far right as possible
-/// (`parse_expr`), so an unparenthesized quantifier would swallow any operator printed after it.
+/// quantifier that is not in tail position. A following connective would
+/// leave the quantifier's scope ambiguous.
 /// `tail` is true when nothing but a closing delimiter or keyword follows `e` in the output.
 fn write_expr(f: &mut fmt::Formatter<'_>, e: &Expr, min_prec: u8, tail: bool) -> fmt::Result {
     let greedy = matches!(e.kind, ExprKind::Quant { .. });
@@ -189,7 +189,7 @@ fn write_expr_inner(f: &mut fmt::Formatter<'_>, e: &Expr, tail: bool) -> fmt::Re
             write!(f, "{kind} ")?;
             write_comma_separated(f, vars)?;
             f.write_str(" where ")?;
-            write_expr(f, body, PREC_LOWEST, true)
+            write_expr(f, body, PREC_NOT, true)
         }
         ExprKind::CmpChain { first, rest } => {
             write_expr(f, first, PREC_ARITH, false)?;
