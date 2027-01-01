@@ -105,7 +105,9 @@ fn run_project_returns_the_guarantee_report_cold_and_warm() {
     // Warm cache: same report (the Fact Store is derived data, never a source of drift)
     opts.no_cache = false;
     let first = run_project(&opts).unwrap();
-    let warm = run_project(&opts).unwrap();
+    let mut warm = run_project(&opts).unwrap();
+    assert!(!cold.l1.cache_hit && !first.l1.cache_hit && warm.l1.cache_hit);
+    warm.l1.cache_hit = false;
     assert_eq!(
         serde_json::to_value(&cold).unwrap(),
         serde_json::to_value(&first).unwrap()
@@ -1144,7 +1146,11 @@ fn per_file_profile_counts_only_changed_and_removed_scopes() {
     // --no-cache skips the executable digest, so compare only after the warm sequence.
     let mut forced = opts.clone();
     forced.no_cache = true;
-    assert_eq!(run_project(&opts).unwrap(), run_project(&forced).unwrap());
+    let mut cached = run_project(&opts).unwrap();
+    let fresh = run_project(&forced).unwrap();
+    assert!(cached.l1.cache_hit && !fresh.l1.cache_hit);
+    cached.l1.cache_hit = false;
+    assert_eq!(cached, fresh);
 
     // Removing the referenced scope invalidates a cached edge. There must
     // be no partial profile or verdict on either path.
@@ -1186,9 +1192,13 @@ fn byte_fingerprints_follow_the_worktree_even_after_partial_staging() {
             stats("siv-extract-sql"),
         )
     };
-    let (clean, first, sql) = run();
+    let (mut clean, first, sql) = run();
     assert_eq!(clean.exit_code, ExitCode::Pass);
     assert_eq!((first, sql), (3, 1));
+    // All of the following edits change only facts. The first run
+    // computed consistency, every later cached run reuses that result.
+    assert!(!clean.l1.cache_hit);
+    clean.l1.cache_hit = true;
     assert_eq!(run(), (clean.clone(), 0, 0));
 
     let worker = root.join("topology/worker.json");
@@ -1230,6 +1240,8 @@ fn byte_fingerprints_follow_the_worktree_even_after_partial_staging() {
             .iter()
             .all(|e| e.git_fingerprints == 0)
     );
+    assert!(!forced.l1.cache_hit && dirty.l1.cache_hit);
+    forced.l1.cache_hit = true;
     assert_eq!(forced, dirty);
     fs::remove_dir_all(root.parent().unwrap()).unwrap();
 }
