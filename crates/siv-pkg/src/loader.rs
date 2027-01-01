@@ -1136,7 +1136,10 @@ fn stable_url_hash(url: &str) -> String {
 
 /// Read SIV syntax in a package or other source file outside the consumer policy path.
 pub fn read_siv(path: &Path) -> Result<SivFile> {
-    let file = parse_siv(path)?;
+    check_siv(parse_siv(path)?)
+}
+
+fn check_siv(file: SivFile) -> Result<SivFile> {
     if let Some(governance) = file
         .declarations
         .iter()
@@ -1150,6 +1153,63 @@ pub fn read_siv(path: &Path) -> Result<SivFile> {
         });
     }
     Ok(file)
+}
+
+/// The exact scenario inputs used both for replay and for the L2 artifact key.
+/// Capture bytes once so later edits cannot be credited as tested.
+#[derive(Default)]
+pub struct ScenarioSuite {
+    pub per_rule: bool,
+    pub files: Vec<ScenarioSource>,
+}
+
+pub struct ScenarioSource {
+    pub bucket: &'static str,
+    pub path: PathBuf,
+    pub source: String,
+}
+
+impl ScenarioSource {
+    pub fn parse(&self) -> Result<SivFile> {
+        check_siv(parse_file(&self.path.to_string_lossy(), &self.source)?)
+    }
+}
+
+impl ScenarioSuite {
+    pub fn load(root: &Path) -> Result<Self> {
+        let mut suite = Self::default();
+        for bucket in ["positive", "negative", "mutants", "scenarios"] {
+            let dir = root.join("l2").join(bucket);
+            let io = |source| PkgError::Io {
+                path: dir.clone(),
+                source,
+            };
+            if !dir.try_exists().map_err(io)? {
+                continue;
+            }
+            suite.per_rule |= bucket == "scenarios";
+            let mut paths = Vec::new();
+            for entry in fs::read_dir(&dir).map_err(io)? {
+                let path = entry.map_err(io)?.path();
+                if path.extension().is_some_and(|ext| ext == "siv") {
+                    paths.push(path);
+                }
+            }
+            paths.sort();
+            for path in paths {
+                let source = fs::read_to_string(&path).map_err(|source| PkgError::Io {
+                    path: path.clone(),
+                    source,
+                })?;
+                suite.files.push(ScenarioSource {
+                    bucket,
+                    path,
+                    source,
+                });
+            }
+        }
+        Ok(suite)
+    }
 }
 
 fn reject_governance_in_other_project_files(siv_dir: &Path) -> Result<()> {

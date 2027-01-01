@@ -22,9 +22,9 @@ pub use baseline::{
     fingerprint_v1_unparameterized, load_baselines, params_hash, plan_baseline, plan_migrate,
 };
 pub use certification::{
-    CertificationArtifact, CertificationError, CertificationInputs, RuleKind, RuleSubject,
-    TierResolution, artifact_dir, artifact_path, is_certifiable_tier, resolve_backend_tier,
-    revoke_artifact, write_artifact,
+    CertificationArtifact, CertificationError, CertificationEvidence, CertificationInputs,
+    L2_MODELS_PER_POLARITY, RuleKind, RuleSubject, TierResolution, artifact_dir, artifact_path,
+    is_certifiable_tier, resolve_backend_tier, revoke_artifact, write_artifact,
 };
 pub use declarative::{eval_declarative_rule, register_checked_arithmetic};
 pub use error::{Result, RunnerError};

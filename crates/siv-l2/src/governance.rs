@@ -131,7 +131,7 @@ pub fn replay_ruleset_scenarios_for_active_in(
 
 fn original_scenarios(root: &Path) -> Result<Vec<(String, ScenarioDecl)>> {
     let mut out = Vec::new();
-    for (category, file) in scenario_files(root)? {
+    for (category, file) in scenario_files(siv_pkg::loader::ScenarioSuite::load(root)?)? {
         for decl in file.declarations {
             if let Declaration::Scenario(sc) = decl {
                 out.push((category.to_string(), sc));

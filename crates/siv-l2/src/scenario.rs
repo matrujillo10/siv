@@ -1,56 +1,39 @@
-use crate::error::{L2Error, Result};
+use crate::error::Result;
 use siv_ir::ast::{
     Declaration, ExpectedStatus, Literal, ScenarioDecl, ScenarioExpect, ScenarioItem, SivFile,
 };
 use siv_ir::fact::FactRecord;
 use siv_ir::verdict::VerdictStatus;
 use siv_lang::TypeEnv;
+use siv_pkg::loader::ScenarioSuite;
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
 
 /// Share discovery and migration checks between certification and protected replay.
-pub(crate) fn scenario_files(root: &Path) -> Result<Vec<(&'static str, SivFile)>> {
+pub(crate) fn scenario_files(suite: ScenarioSuite) -> Result<Vec<(&'static str, SivFile)>> {
     let mut files = Vec::new();
-    for bucket in ["positive", "negative", "mutants", "scenarios"] {
-        let dir = root.join("l2").join(bucket);
-        let io = |source| L2Error::Io {
-            path: dir.clone(),
-            source,
-        };
-        if !dir.try_exists().map_err(io)? {
-            continue;
-        }
-        let mut paths = Vec::new();
-        for entry in std::fs::read_dir(&dir).map_err(io)? {
-            let path = entry.map_err(io)?.path();
-            if path.extension().is_some_and(|ext| ext == "siv") {
-                paths.push(path);
-            }
-        }
-        paths.sort();
-        for path in paths {
-            let file = siv_pkg::loader::read_siv(&path)?;
-            for declaration in &file.declarations {
-                let Declaration::Scenario(sc) = declaration else {
-                    continue;
-                };
-                let message = match (&sc.expect, bucket) {
-                    (ScenarioExpect::Fail, "scenarios") => {
-                        "name the failing rules with 'expect { rule.name: fail }' in l2/scenarios/"
-                    }
-                    (ScenarioExpect::Rules(_), "positive" | "negative" | "mutants") => {
-                        "put scenarios with per-rule expectations in l2/scenarios/"
-                    }
-                    _ => continue,
-                };
-                return Err(siv_lang::LangError::Type {
-                    span: sc.span.clone(),
-                    message: message.into(),
+    for entry in suite.files {
+        let bucket = entry.bucket;
+        let file = entry.parse()?;
+        for declaration in &file.declarations {
+            let Declaration::Scenario(sc) = declaration else {
+                continue;
+            };
+            let message = match (&sc.expect, bucket) {
+                (ScenarioExpect::Fail, "scenarios") => {
+                    "name the failing rules with 'expect { rule.name: fail }' in l2/scenarios/"
                 }
-                .into());
+                (ScenarioExpect::Rules(_), "positive" | "negative" | "mutants") => {
+                    "put scenarios with per-rule expectations in l2/scenarios/"
+                }
+                _ => continue,
+            };
+            return Err(siv_lang::LangError::Type {
+                span: sc.span.clone(),
+                message: message.into(),
             }
-            files.push((bucket, file));
+            .into());
         }
+        files.push((bucket, file));
     }
     Ok(files)
 }

@@ -23,7 +23,7 @@ use siv_ir::manifest::BackendExecution;
 use siv_ir::verdict::{BackendVerdict, L2Tier, Regime, VerdictStatus};
 use siv_lang::{TypeEnv, typecheck_files};
 use siv_pkg::{LoadedBackend, load_ruleset_package};
-use siv_runner::{CertificationInputs, RuleSubject};
+use siv_runner::{CertificationEvidence, CertificationInputs, RuleSubject};
 use siv_solver::merger::{MergedModel, MergedRule};
 use siv_solver::{SolverConfig, VerificationLevel, analyze_model, merge_l0_package_with_params};
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,7 +77,10 @@ pub(super) fn certify_ruleset_package_inner(
     let mut all_files = pkg.files.clone();
 
     let mut scenario_entries = Vec::new();
-    for (bucket, file) in scenario_files(pkg_dir)? {
+    let suite = siv_pkg::loader::ScenarioSuite::load(pkg_dir)?;
+    let per_rule = suite.per_rule;
+    let evidence = CertificationEvidence::new(&suite, solver_cfg.scope, synth_models_per_polarity);
+    for (bucket, file) in scenario_files(suite)? {
         for d in &file.declarations {
             if let Declaration::Scenario(sc) = d {
                 scenario_entries.push((bucket.to_string(), sc.clone()));
@@ -153,6 +156,7 @@ pub(super) fn certify_ruleset_package_inner(
     let mut backend_summaries = Vec::new();
     let mut rules_with_custom_backends = std::collections::HashSet::new();
     let ctx = CertifyCtx {
+        evidence: &evidence,
         env: &env,
         merged: &merged,
         summaries: &summaries,
@@ -250,7 +254,7 @@ pub(super) fn certify_ruleset_package_inner(
     }
 
     let mut missing_expectations = Vec::new();
-    if pkg_dir.join("l2/scenarios").is_dir() {
+    if per_rule {
         let missing = uncovered_rules(&merged, &opaque_metamodels, &scenario_outcomes);
         for backend in &mut backend_summaries {
             if missing.contains_key(&backend.rule) {
@@ -372,6 +376,7 @@ pub(super) struct ScenarioRun {
 
 /// Everything `certify_single_backend` needs from the package-level run.
 pub(super) struct CertifyCtx<'a> {
+    pub(super) evidence: &'a CertificationEvidence,
     pub(super) env: &'a TypeEnv,
     pub(super) merged: &'a MergedModel,
     pub(super) summaries: &'a BTreeMap<String, String>,
@@ -471,6 +476,13 @@ pub(super) fn certify_single_backend(
             });
         }
     };
+    let certification = Some(CertificationInputs::compute(
+        ctx.evidence,
+        &lb.dir,
+        &lb.manifest,
+        subject,
+        env,
+    )?);
     let rule_params = target_rule.map(|r| r.params.clone()).unwrap_or_default();
 
     // Single-rule MergedModel for per-rule oracle evaluation and focused Z3 synthesis
@@ -612,10 +624,6 @@ pub(super) fn certify_single_backend(
 
     let certified = tier != L2Tier::Uncertified
         && tally.certified(lb.manifest.regime, lb.manifest.error_direction);
-
-    let certification = (target_rule.is_some() || opaque_metamodels.is_some())
-        .then(|| CertificationInputs::compute(&lb.dir, &lb.manifest, subject, env))
-        .transpose()?;
 
     Ok(BackendL2Summary {
         backend_id: lb.manifest.id.clone(),

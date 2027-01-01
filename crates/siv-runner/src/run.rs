@@ -6,7 +6,10 @@ use crate::aggregator::{InvariantMeta, aggregate_verdicts, build_guarantee_repor
 use crate::attribution;
 use crate::backend_input::build_least_privilege_input;
 use crate::baseline::{BaselineState, apply_baselines, load_baselines, params_hash};
-use crate::certification::{RuleSubject, resolve_backend_tier_in};
+use crate::certification::{
+    CertificationEvidence, L2_MODELS_PER_POLARITY, RuleSubject, TierResolution,
+    resolve_backend_tier_in,
+};
 use crate::declarative::eval_declarative_evidence;
 use crate::evidence::{EvaluationOptions, RunEvidence, evaluation_db_path};
 use crate::formal::{FormalEnvironment, run_formal_backend_in};
@@ -345,14 +348,33 @@ pub(crate) fn run_loaded_project(
     let mut all_rules: Vec<RuleDecl> = Vec::new();
     let mut all_opaques: Vec<OpaqueRuleDecl> = Vec::new();
     let mut meta_map: BTreeMap<String, InvariantMeta> = BTreeMap::new();
-    let mut custom_backends: BTreeMap<String, Vec<LoadedBackend>> = BTreeMap::new();
+    let mut custom_backends: BTreeMap<String, Vec<ConfiguredBackend<'_>>> = BTreeMap::new();
     let mut opaque_mms: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for rs in project.rulesets.values() {
+        // Discover evidence once per package, only when a custom tier can be used.
+        let evidence = std::cell::OnceCell::new();
         for lb in &rs.backends {
+            if matches!(lb.manifest.execution, BackendExecution::Declarative) {
+                continue;
+            }
+            let evidence = evidence.get_or_init(|| {
+                siv_pkg::loader::ScenarioSuite::load(&rs.root)
+                    .map(|suite| {
+                        CertificationEvidence::new(
+                            &suite,
+                            project.runtime.solver.default_scope,
+                            L2_MODELS_PER_POLARITY,
+                        )
+                    })
+                    .map_err(|err| err.to_string())
+            });
             custom_backends
                 .entry(lb.manifest.rule.clone())
                 .or_default()
-                .push(lb.clone());
+                .push(ConfiguredBackend {
+                    backend: lb,
+                    evidence: evidence.clone(),
+                });
         }
         for f in &rs.files {
             for d in &f.declarations {
@@ -777,7 +799,7 @@ fn run_l1(
 fn record_unavailable_backends(
     evidence: &mut RunEvidence,
     error: &BackendVerdict,
-    configured: &BTreeMap<String, Vec<LoadedBackend>>,
+    configured: &BTreeMap<String, Vec<ConfiguredBackend<'_>>>,
     declarative: bool,
 ) {
     let reason = error.error.as_ref().map_or_else(
@@ -789,14 +811,17 @@ fn record_unavailable_backends(
     }
     let mut has_custom = false;
     for backend in configured.get(&error.rule).into_iter().flatten() {
-        if !matches!(backend.manifest.execution, BackendExecution::Declarative) {
-            evidence.unavailable(&error.rule, &backend.manifest.id, reason.clone());
-            has_custom = true;
-        }
+        evidence.unavailable(&error.rule, &backend.backend.manifest.id, reason.clone());
+        has_custom = true;
     }
     if !declarative && !has_custom {
         evidence.unavailable(&error.rule, "opaque", reason);
     }
+}
+
+struct ConfiguredBackend<'a> {
+    backend: &'a LoadedBackend,
+    evidence: Result<CertificationEvidence, String>,
 }
 
 /// Runs every programmatic/formal custom Back-end attached to one rule.
@@ -810,16 +835,14 @@ fn run_custom_backends(
     opts: &EvaluationOptions,
     scratch: Option<&Path>,
     store: &FactStore,
-    backends: &[LoadedBackend],
+    backends: &[ConfiguredBackend<'_>],
     subject: RuleSubject<'_>,
     env: &TypeEnv,
     params: &BTreeMap<String, serde_json::Value>,
 ) -> Vec<(BackendVerdict, Duration)> {
     let mut out = Vec::new();
-    for lb in backends {
-        if matches!(lb.manifest.execution, BackendExecution::Declarative) {
-            continue;
-        }
+    for configured in backends {
+        let lb = configured.backend;
         let start = Instant::now();
         let execution = scratch.map(|scratch| FormalEnvironment {
             verification_root: &opts.verification_root,
@@ -827,14 +850,21 @@ fn run_custom_backends(
             scratch,
             path: opts.path.as_deref(),
         });
-        let resolution = resolve_backend_tier_in(
-            &opts.verification_root,
-            &lb.dir,
-            &lb.manifest,
-            subject,
-            env,
-            execution.as_ref(),
-        );
+        let resolution = match &configured.evidence {
+            Ok(evidence) => resolve_backend_tier_in(
+                evidence,
+                &opts.verification_root,
+                &lb.dir,
+                &lb.manifest,
+                subject,
+                env,
+                execution.as_ref(),
+            ),
+            Err(err) => TierResolution::uncertified(Some(format!(
+                "cannot read L2 scenario evidence for Back-end '{}': {err}",
+                lb.manifest.id
+            ))),
+        };
         if let Some(warning) = &resolution.warning {
             eprintln!("warning: {warning}");
         }
@@ -987,7 +1017,10 @@ mod tests {
             &EvaluationOptions::new(&tmp, &tmp),
             None,
             &store,
-            &[lb],
+            &[ConfiguredBackend {
+                backend: &lb,
+                evidence: Err("unavailable".into()),
+            }],
             RuleSubject::Opaque {
                 name: "p.opaque",
                 metamodels: &mms,
