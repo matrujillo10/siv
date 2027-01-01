@@ -169,7 +169,7 @@ fn overflow_verdict(rule: &MergedRule, detail: &str) -> BackendVerdict {
             elapsed_ms: 0,
             timeout_ms: 0,
             stderr_excerpt: format!(
-                "rule '{}': integer overflow: {detail}; Int arithmetic is exact over i64, so the verdict cannot be decided",
+                "rule '{}': integer overflow left a required decision unresolved after retry. First overflow observed in the initial query (possibly masked on retry): {detail}",
                 rule.name
             ),
         }),
@@ -845,6 +845,16 @@ impl<'a> SqlCtx<'a> {
         Ok(sql)
     }
 
+    fn existential(&self, domain: &str, predicate: &str) -> String {
+        if self.deferred {
+            // A single witness decides the result. Without one, IN
+            // preserves UNKNOWN if a candidate predicate is undecidable.
+            format!("(1 IN (SELECT ({predicate}) FROM {domain}))")
+        } else {
+            format!("EXISTS (SELECT 1 FROM {domain} AND ({predicate}))")
+        }
+    }
+
     fn lower_formula(
         &mut self,
         f: &CoreFormula,
@@ -883,27 +893,6 @@ impl<'a> SqlCtx<'a> {
                 let sb = self.lower_formula(b, var_cols, var_types)?;
                 Ok(format!("((NOT ({sa})) OR ({sb}))"))
             }
-            CoreFormula::Exists { var, ty, body } | CoreFormula::Forall { var, ty, body }
-                if self.deferred =>
-            {
-                // TRUE IN (...) is true if any witness exists and NULL only
-                // when no witness exists but a row remains undecidable.
-                let alias = self.fresh("q");
-                let mut cols = var_cols.clone();
-                let mut types = var_types.clone();
-                cols.insert(var.clone(), format!("{alias}.entity_id"));
-                types.insert(var.clone(), ty.clone());
-                let predicate = self.lower_formula(body, &cols, &types)?;
-                let test = if matches!(f, CoreFormula::Exists { .. }) {
-                    "1 IN"
-                } else {
-                    "0 NOT IN"
-                };
-                Ok(format!(
-                    "({test} (SELECT ({predicate}) FROM {schema}mm_members {alias} WHERE {alias}.canonical_type = {}))",
-                    sql_str(ty)
-                ))
-            }
             CoreFormula::Exists { var, ty, body } => {
                 let alias = self.fresh("ex");
                 let mut next_cols = var_cols.clone();
@@ -938,20 +927,24 @@ impl<'a> SqlCtx<'a> {
                     } else {
                         rest.join(" AND ")
                     };
-                    return Ok(format!(
-                        "EXISTS (SELECT 1 FROM {schema}mm_rels {ra} CROSS JOIN {schema}mm_members {alias} \
+                    // A missing edge makes the conjunction false even if
+                    // another term is unknown. Both plans can use the index.
+                    let domain = format!(
+                        "{schema}mm_rels {ra} CROSS JOIN {schema}mm_members {alias} \
                          ON {alias}.canonical_type = {} AND {alias}.entity_id = {ra}.{new_side} \
-                         WHERE {ra}.canonical_rel = {} AND {ra}.{bound_side} = {} AND ({rest}))",
+                         WHERE {ra}.canonical_rel = {} AND {ra}.{bound_side} = {}",
                         sql_str(ty),
                         sql_str(&drv.rel),
                         drv.bound_col
-                    ));
+                    );
+                    return Ok(self.existential(&domain, &rest));
                 }
                 let bsql = self.lower_formula(body, &next_cols, &next_types)?;
-                Ok(format!(
-                    "EXISTS (SELECT 1 FROM {schema}mm_members {alias} WHERE {alias}.canonical_type = {} AND ({bsql}))",
+                let domain = format!(
+                    "{schema}mm_members {alias} WHERE {alias}.canonical_type = {}",
                     sql_str(ty)
-                ))
+                );
+                Ok(self.existential(&domain, &bsql))
             }
             CoreFormula::Forall { var, ty, body } => {
                 let alias = self.fresh("fa");
@@ -960,10 +953,17 @@ impl<'a> SqlCtx<'a> {
                 next_cols.insert(var.clone(), format!("{alias}.entity_id"));
                 next_types.insert(var.clone(), ty.clone());
                 let bsql = self.lower_formula(body, &next_cols, &next_types)?;
-                Ok(format!(
-                    "NOT EXISTS (SELECT 1 FROM {schema}mm_members {alias} WHERE {alias}.canonical_type = {} AND (COALESCE(({bsql}), 0) = 0))",
+                let domain = format!(
+                    "{schema}mm_members {alias} WHERE {alias}.canonical_type = {}",
                     sql_str(ty)
-                ))
+                );
+                if self.deferred {
+                    Ok(format!("(0 NOT IN (SELECT ({bsql}) FROM {domain}))"))
+                } else {
+                    Ok(format!(
+                        "NOT EXISTS (SELECT 1 FROM {domain} AND (COALESCE(({bsql}), 0) = 0))"
+                    ))
+                }
             }
             CoreFormula::Rel {
                 name,
@@ -1445,6 +1445,13 @@ mod tests {
             "for a: S assert exists b: N where b.calls(a)",
             "for a: S assert exists b: N where a.calls(b) and b.w > 1 and b.calls(a)",
         ] {
+            let retry = violation_sql_mode(inv, true);
+            assert!(
+                retry.contains("1 IN (SELECT")
+                    && retry.contains("FROM mm_rels rd_")
+                    && retry.contains("CROSS JOIN mm_members ex_"),
+                "{inv}: {retry}"
+            );
             let sql = violation_sql(inv);
             assert!(
                 sql.contains("EXISTS (SELECT 1 FROM mm_rels rd_")
