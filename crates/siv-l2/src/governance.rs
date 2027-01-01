@@ -131,10 +131,21 @@ pub fn replay_ruleset_scenarios_for_active_in(
 
 fn original_scenarios(root: &Path) -> Result<Vec<(String, ScenarioDecl)>> {
     let mut out = Vec::new();
-    for file in scenario_files(siv_pkg::loader::ScenarioSuite::load(root)?)? {
-        for decl in file.declarations {
-            if let Declaration::Scenario(sc) = decl {
-                out.push(("scenarios".into(), sc));
+    for (category, suite) in siv_pkg::loader::ScenarioSuite::load_original(root)? {
+        let files = if category == "scenarios" {
+            scenario_files(suite)?
+        } else {
+            suite
+                .files
+                .into_iter()
+                .map(|entry| entry.parse())
+                .collect::<std::result::Result<_, _>>()?
+        };
+        for file in files {
+            for decl in file.declarations {
+                if let Declaration::Scenario(sc) = decl {
+                    out.push((category.into(), sc));
+                }
             }
         }
     }
@@ -289,11 +300,15 @@ fn replay_cases(
         } else {
             VerdictStatus::Pass
         };
+        // Bare failures in protected legacy buckets only promised a package failure.
+        // Attribute protection from observed fingerprints, never an invented rule assertion.
+        let legacy_fail = category != "scenarios" && matches!(sc.expect, ScenarioExpect::Fail);
         let passed = actual == expected
-            && matches_rules(
-                &authored,
-                evidence.iter().map(|e| (e.rule.as_str(), e.actual)),
-            );
+            && (legacy_fail
+                || matches_rules(
+                    &authored,
+                    evidence.iter().map(|e| (e.rule.as_str(), e.actual)),
+                ));
         scenarios.push(ScenarioReplay {
             identity: sc.name.clone(),
             category: category.clone(),

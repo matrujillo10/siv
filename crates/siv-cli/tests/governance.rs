@@ -1513,3 +1513,57 @@ fn scenario_cli_identifies_unlisted_failures_even_when_the_package_verdict_match
         "{text}"
     );
 }
+
+#[test]
+fn migrated_legacy_witness_still_protects_the_original_failing_rule() {
+    let r = Repo::new("legacy-witness");
+    r.package();
+    let current = "pkg/l2/scenarios/bad.siv";
+    let legacy = "pkg/l2/negative/bad.siv";
+    fs::remove_file(r.0.join(current)).unwrap();
+    r.file(
+        legacy,
+        r#"scenario bad on M expect fail { T t { name: "bad" } }"#,
+    );
+    r.file(
+        "pkg/l2/mutants/mutant.siv",
+        r#"scenario mutant on M expect fail { T x { name: "bad" } }"#,
+    );
+    r.file(
+        "pkg/l2/positive/good.siv",
+        r#"scenario good on M expect pass { T t { name: "ok" } }"#,
+    );
+    r.commit();
+
+    // Replay the protected inputs, even when the candidate has removed the witnesses.
+    r.rule("first", "!=", "other");
+    fs::remove_dir_all(r.0.join("pkg/l2")).unwrap();
+    r.file(
+        current,
+        r#"scenario bad on M expect { app.first: fail } { T t { name: "other" } }"#,
+    );
+    let v = r.evaluate();
+    assert_eq!(v["complete"], true, "{v}");
+    let item = v["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["rule"] == "app.first")
+        .unwrap();
+    let cases = &item["evidence"]["l2"]["scenarios"];
+    assert_eq!(cases["negative_evidence"], true, "{v}");
+    assert_eq!(cases["losses"]["negative/bad"]["count"], 1, "{v}");
+    assert_eq!(cases["losses"]["mutants/mutant"]["count"], 1, "{v}");
+
+    // Restore the other protected paths and move just the original negative.
+    r.git(&["restore", "pkg"]);
+    fs::remove_file(r.0.join(legacy)).unwrap();
+    r.file(
+        current,
+        r#"scenario bad on M expect { app.first: fail } { T t { name: "bad" } }"#,
+    );
+    let v = r.evaluate();
+    assert_eq!(v["complete"], true, "{v}");
+    assert_eq!(v["requests"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["requests"][0]["rule"], "app.first", "{v}");
+}

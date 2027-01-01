@@ -1174,11 +1174,12 @@ impl ScenarioSource {
 }
 
 impl ScenarioSuite {
+    const LEGACY: [&'static str; 3] = ["positive", "negative", "mutants"];
+
     pub fn load(root: &Path) -> Result<Self> {
-        let mut suite = Self::default();
         let l2 = root.join("l2");
         // Never silently drop authored cases when a package is partially migrated.
-        for old in ["positive", "negative", "mutants"] {
+        for old in Self::LEGACY {
             let path = l2.join(old);
             if path.try_exists().map_err(|source| PkgError::Io {
                 path: path.clone(),
@@ -1187,7 +1188,21 @@ impl ScenarioSuite {
                 return Err(PkgError::LegacyScenarioDirectory(path));
             }
         }
-        let dir = l2.join("scenarios");
+        Self::load_dir(l2.join("scenarios"))
+    }
+
+    /// Read protected inputs only. An old base is replayable during a migration, but
+    /// never eligible for new certification or for computing a current certificate key.
+    pub fn load_original(root: &Path) -> Result<Vec<(&'static str, Self)>> {
+        Self::LEGACY
+            .into_iter()
+            .chain(["scenarios"])
+            .map(|name| Ok((name, Self::load_dir(root.join("l2").join(name))?)))
+            .collect()
+    }
+
+    fn load_dir(dir: PathBuf) -> Result<Self> {
+        let mut suite = Self::default();
         let io = |source| PkgError::Io {
             path: dir.clone(),
             source,
