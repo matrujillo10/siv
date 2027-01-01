@@ -141,12 +141,7 @@ pub fn load_project_with_cache(
     let governance = load_project_governance(&siv_dir.join("governance.siv"))?;
     reject_governance_in_other_project_files(&siv_dir)?;
 
-    let runtime_path = siv_dir.join("runtime.toml");
-    let runtime: RuntimeManifest = if runtime_path.is_file() {
-        read_toml_checked(&runtime_path, reject_unsupported_runtime_keys)?
-    } else {
-        RuntimeManifest::default()
-    };
+    let runtime = read_runtime(project_root)?;
 
     // Load ruleset packages
     let mut rulesets = BTreeMap::new();
@@ -365,7 +360,7 @@ pub fn load_project_with_cache(
         }
     }
 
-    let ingest_schemas = load_ingest_schemas(project_root)?;
+    let ingest_schemas = collect_ingest_schemas(project_root, &runtime)?;
     let binding_sources = crate::BindingSources::resolve(
         &resolved_binder,
         &type_env,
@@ -531,15 +526,51 @@ fn read_fact_schema(path: &Path, references: &[String]) -> Result<std::sync::Arc
     Ok(std::sync::Arc::new(schema))
 }
 
+fn read_runtime(root: &Path) -> Result<RuntimeManifest> {
+    let path = root.join("siv/runtime.toml");
+    if path.is_file() {
+        read_toml_checked(&path, reject_unsupported_runtime_keys)
+    } else {
+        Ok(RuntimeManifest::default())
+    }
+}
+
+pub fn missing_ingest_schema(id: &str) -> String {
+    let mut msg =
+        format!("manual producer '{id}' requires a schema. Configure [ingest] in siv/runtime.toml");
+    if !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    {
+        msg.push_str(&format!(" or add siv/ingest/{id}.siv"));
+    }
+    msg
+}
+
 /// Manual inputs are declared independently of the presence of an ingest database.
 /// Discover files rather than interpreting user-supplied producer IDs as paths.
 pub fn load_ingest_schemas(root: &Path) -> Result<BTreeMap<String, std::sync::Arc<TypeEnv>>> {
+    collect_ingest_schemas(root, &read_runtime(root)?)
+}
+
+fn collect_ingest_schemas(
+    root: &Path,
+    runtime: &RuntimeManifest,
+) -> Result<BTreeMap<String, std::sync::Arc<TypeEnv>>> {
     let dir = root.join("siv/ingest");
     let io = |source| PkgError::Io {
         path: dir.clone(),
         source,
     };
     let mut schemas = BTreeMap::new();
+    for (id, config) in &runtime.ingest {
+        let file = contain_within_dir(root, &config.schema)?;
+        schemas.insert(
+            id.clone(),
+            read_fact_schema(&file, &config.reference_types)?,
+        );
+    }
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(schemas),
@@ -561,6 +592,12 @@ pub fn load_ingest_schemas(root: &Path) -> Result<BTreeMap<String, std::sync::Ar
                 path: path.clone(),
                 detail: "producer ID must be UTF-8".into(),
             })?;
+        if schemas.contains_key(id) {
+            return Err(PkgError::FactSchema {
+                path: path.clone(),
+                detail: format!("manual producer '{id}' already declared in siv/runtime.toml"),
+            });
+        }
         let file = contain_within_dir(root, &format!("siv/ingest/{id}.siv"))?;
         schemas.insert(id.to_owned(), read_fact_schema(&file, &[])?);
     }

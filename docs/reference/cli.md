@@ -12,7 +12,7 @@ Run SIV at the project root or use `siv --project <path>` before a subcommand. U
 | `siv run --profile` | Include timings, scope reuse and fact counts in the Guarantee Report. |
 | `siv run --strict-coverage` | Make zero or unknown coverage block a successful run. |
 | `siv run --no-cache` | Extract facts again. An external index still needs to be regenerated after source changes. |
-| `siv ingest <file-or-dash> [--extractor <id>] [--scope <key>]` | Validate Fact IR JSONL against `siv/ingest/<id>.siv` and replace one manual scope. |
+| `siv ingest <file-or-dash> [--extractor <id>] [--scope <key>]` | Validate Fact IR JSONL against the declared manual producer schema and replace one manual scope. |
 | `siv facts --stats` | Inspect combined automatic and manual facts. |
 | `siv cache clear [--extractor <name>]` | Clear automatic facts. Manual input survives. |
 | `siv binder --resolved` | Inspect the effective binder. |
@@ -140,7 +140,14 @@ Use `siv run --no-cache` to force re-extraction. Rule evaluation and binding sti
 
 ## Manual inputs and cache lifetime
 
-Declare each manual producer in `siv/ingest/<id>.siv` before its first import. The default ID is `manual`. Use one or more metamodel declarations per file. For example, in a disposable project directory, create a producer named `inventory` and import one service.
+For existing producer IDs that cannot be filenames, map the exact ID in `siv/runtime.toml`. Schema paths here are relative to the project root and must stay inside it. Use a directory outside the auto-discovered `siv/ingest/` for mapped schemas. Duplicate declarations for the same ID fail. This also restores access to previously imported scopes without deleting or renaming them.
+
+```toml
+[ingest."ci/coverage"]
+schema = "siv/schemas/coverage.siv"
+```
+
+Alternatively, declare each manual producer in `siv/ingest/<id>.siv` before its first import. The default ID is `manual`. Use one or more metamodel declarations per file. For example, in a disposable project directory, create a producer named `inventory` and import one service.
 
 ```sh
 mkdir -p siv/ingest
