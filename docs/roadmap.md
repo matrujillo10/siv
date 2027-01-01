@@ -69,7 +69,7 @@ The consuming project owns the policy in `siv/governance.siv`. Use the [governan
 
 ## Language changes after the initial v1 milestones
 
-- **Optional reads (breaking).** The proposed advisory `has()` lint for v1.x became a type error. Authors must say whether a missing attribute excludes a subject or violates its rule. [ADR-002 amendment 11](adr/002-frontend-binder-language.md) explains the two guard forms and the [language reference](spec/siv-language.md#typed-predicate-parameters) describes the upgrade.
+- **Optional reads (breaking).** The proposed advisory `has()` lint for v1.x became a type error. Authors must say whether a missing attribute excludes a subject or violates its rule. The [language reference](spec/siv-language.md#typed-predicate-parameters) describes both guard forms and the upgrade.
 - **Typed predicate arguments.** A predicate can check a value shared across unrelated entity types. For example, one HTTP method policy can apply to both an outgoing request and a retry record. Optional arguments follow the same presence checks as direct reads.
 
 ---
