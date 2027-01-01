@@ -2069,3 +2069,44 @@ fn cross_root_conflict_survives_subsetting_either_side_of_the_binding() {
         );
     }
 }
+
+#[test]
+fn prohibition_cannot_hide_a_conflicting_obligation() {
+    if !require_z3() {
+        return;
+    }
+    for (guard, assertion) in [("t.expired", "t.physical"), ("t.physical", "t.expired")] {
+        let model = synth_model(&format!(
+            r#"
+            metamodel M {{ entity Table {{ expired: Bool physical: Bool }} }}
+            prohibition rule m.policy on M {{ summary "s" docs "d" invariant {{ for t: Table when t.physical }} }}
+            rule m.cleanup on M {{ summary "s" docs "d" invariant {{ for t: Table when {guard} assert {assertion} }} }}
+        "#
+        ));
+        let cfg = SolverConfig {
+            scope: 2,
+            ..Default::default()
+        };
+        let report = analyze_model(&model, VerificationLevel::L1, &cfg).unwrap();
+        if guard == "t.expired" {
+            assert!(
+                report
+                    .findings
+                    .iter()
+                    .any(|f| f.kind == FindingKind::DeadAntecedent
+                        && f.subject == "m.cleanup"
+                        && f.unsat_core.len() == 2),
+                "{report:#?}"
+            );
+        } else {
+            assert!(!report.has_failures(false), "{report:#?}");
+            assert!(
+                report
+                    .findings
+                    .iter()
+                    .any(|f| f.kind == FindingKind::RedundantRule && f.subject == "m.cleanup"),
+                "{report:#?}"
+            );
+        }
+    }
+}

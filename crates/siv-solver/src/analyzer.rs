@@ -138,6 +138,7 @@ pub fn analyze_model_with_profile(
 
     // Encode probes before taking the encoder's lazy reachability declarations.
     struct AntecedentProbe {
+        rule_idx: usize,
         subject: String,
         desc: String,
         rule_label: String,
@@ -146,7 +147,7 @@ pub fn analyze_model_with_profile(
 
     let mut quantified_types: BTreeSet<String> = BTreeSet::new();
     let mut antecedent_probes: Vec<AntecedentProbe> = Vec::new();
-    for rule in &model.rules {
+    for (rule_idx, rule) in model.rules.iter().enumerate() {
         for (_, vty) in &rule.for_vars {
             quantified_types.insert(vty.clone());
         }
@@ -160,6 +161,7 @@ pub fn analyze_model_with_profile(
             // Standalone rule antecedent check
             let probe = enc.encode_exists_tuple(&rule.for_vars, None, Some(guard))?;
             antecedent_probes.push(AntecedentProbe {
+                rule_idx,
                 subject: rule.name.clone(),
                 desc: format!("rule '{}' when-guard", rule.name),
                 rule_label: rule_label.clone(),
@@ -186,6 +188,7 @@ pub fn analyze_model_with_profile(
                             Some(guard),
                         )?;
                         antecedent_probes.push(AntecedentProbe {
+                            rule_idx,
                             subject: format!("{} @ {}", rule.name, bc.id),
                             desc: format!(
                                 "bound class '{}' matching '{}' when-guard",
@@ -201,6 +204,7 @@ pub fn analyze_model_with_profile(
             // Unconditional multi-variable rule: ensure a non-empty tuple of all `for` vars can coexist
             let probe = enc.encode_exists_tuple(&rule.for_vars, None, None)?;
             antecedent_probes.push(AntecedentProbe {
+                rule_idx,
                 subject: rule.name.clone(),
                 desc: format!("rule '{}' quantified domain", rule.name),
                 rule_label,
@@ -407,12 +411,9 @@ pub fn analyze_model_with_profile(
         z3.pop()?;
     }
 
-    // Check each group and antecedent once. Explicitly banned groups must still
-    // be possible under the domain and ordinary rules. This catches a
-    // broken definition or conflicting ordinary rules hidden by a ban.
-    // A prohibition can deliberately make an ordinary guard unreachable.
-    // Check that guard against ordinary constraints. The redundancy sweep
-    // still considers implication by the entire policy.
+    // Probe the full policy first. Retry only unreachable selections against
+    // ordinary constraints to catch independent contradictions hidden by a ban.
+    let mut blocked = BTreeMap::new();
     let has_prohibitions = model.rules.iter().any(|r| r.is_prohibition);
     for ordinary_only in [false, true] {
         if ordinary_only {
@@ -430,10 +431,10 @@ pub fn analyze_model_with_profile(
             }
         }
         // --- Query 3b: Dead Rule Antecedents (and BoundClass x When-Guard intersections) ---
-        for probe in antecedent_probes
-            .iter()
-            .filter(|_| ordinary_only == has_prohibitions)
-        {
+        for (idx, probe) in antecedent_probes.iter().enumerate() {
+            if ordinary_only && !blocked.contains_key(&idx) {
+                continue;
+            }
             let start = enabled.then(Instant::now);
             z3.push()?;
             z3.send(&format!("(assert {})", probe.probe_smt))?;
@@ -444,6 +445,12 @@ pub fn analyze_model_with_profile(
                         .into_iter()
                         .map(|s| enc.human_label(&s))
                         .collect();
+                    if has_prohibitions && !ordinary_only {
+                        blocked.insert(idx, core);
+                        z3.pop()?;
+                        continue;
+                    }
+                    blocked.remove(&idx);
                     let message = if core.is_empty() {
                         format!(
                             "Self-contradictory guard on {}: no instance can ever satisfy this condition (within scope {})",
@@ -474,6 +481,7 @@ pub fn analyze_model_with_profile(
                     });
                 }
                 SatStatus::Unknown => {
+                    blocked.remove(&idx);
                     findings.push(inconclusive_finding(&probe.subject, &probe.desc, cfg));
                 }
                 SatStatus::Sat => {}
@@ -507,6 +515,39 @@ pub fn analyze_model_with_profile(
             z3.pop()?;
         }
         // First pop the global frame, then (if needed) the ordinary-rule frame.
+        z3.pop()?;
+    }
+
+    // A prohibition that independently excludes a guard can make the rule
+    // redundant. If removing the rule restores the guard, its body conflicts
+    // with the rest of the policy, even if the global model is satisfiable.
+    for (idx, core) in blocked {
+        let probe = &antecedent_probes[idx];
+        if !core.contains(&probe.rule_label) {
+            continue;
+        }
+        let start = enabled.then(Instant::now);
+        z3.push()?;
+        for idx in 0..model.exceptions.len() {
+            z3.send(&format!("(assert {})", exc_toggle_sym(idx)))?;
+        }
+        for (j, (_, _, expr)) in encoded_rules.iter().enumerate() {
+            if j != probe.rule_idx {
+                z3.send(&format!("(assert {expr})"))?;
+            }
+        }
+        z3.send(&format!("(assert {})", probe.probe_smt))?;
+        match check(&mut z3, start, "antecedent_without_rule", &probe.subject)? {
+            SatStatus::Sat => findings.push(AnalysisFinding {
+                kind: FindingKind::DeadAntecedent,
+                severity: FindingSeverity::Fail,
+                subject: probe.subject.clone(),
+                message: format!("Conflict on {}: within scope {}, the selection becomes reachable only after removing the rule's obligation", probe.desc, cfg.scope),
+                unsat_core: core,
+            }),
+            SatStatus::Unknown => findings.push(inconclusive_finding(&probe.subject, &probe.desc, cfg)),
+            SatStatus::Unsat => {}
+        }
         z3.pop()?;
     }
 
