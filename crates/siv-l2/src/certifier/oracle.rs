@@ -99,7 +99,7 @@ fn project_world(
             .pairs
             .iter()
             .map(|(key, (id, modified))| (key.as_str(), id.as_str(), *modified));
-        siv_runner::temporal::link_previous_projection(&mut store, &prior, pairs)?;
+        siv_runner::temporal::link_previous_projection(&mut store, &prior, env, pairs)?;
     }
     Ok(store)
 }
