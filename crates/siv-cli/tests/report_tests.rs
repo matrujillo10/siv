@@ -1403,3 +1403,60 @@ fn rule_counts_describe_the_domain_independently_of_file_selection() {
     }
     std::fs::remove_dir_all(tmp).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn strict_implication_unknown_is_technical_in_both_formats() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = temp("strict_implication");
+    let mock = tmp.join("z3");
+    std::fs::write(
+        &mock,
+        r#"#!/bin/sh
+reply=sat
+while IFS= read -r line; do
+    case "$line" in
+        *'(define-fun siv_sweep_'*) reply=unknown ;;
+        *'(check-sat)'*) echo "$reply" ;;
+        *'(exit)'*) exit 0 ;;
+    esac
+done
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&mock, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for (strict, code, severity, tag) in [
+        (false, 0, "warn", "WARN"),
+        (true, 3, "error", "INCONCLUSIVE"),
+    ] {
+        for json in [false, true] {
+            let mut cmd = Command::new(siv_bin());
+            cmd.current_dir(repo_example("golden-set").join("project"))
+                .env("PATH", &tmp)
+                .arg("verify");
+            if strict {
+                cmd.arg("--strict");
+            }
+            if json {
+                cmd.args(["--format", "json"]);
+            }
+            let result = cmd.output().unwrap();
+            assert_eq!(result.status.code(), Some(code), "{result:?}");
+            if json {
+                let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+                let findings = report["findings"].as_array().unwrap();
+                assert!(!findings.is_empty());
+                assert!(
+                    findings
+                        .iter()
+                        .all(|f| f["kind"] == "inconclusive" && f["severity"] == severity),
+                    "{report}"
+                );
+            } else {
+                let text = String::from_utf8(result.stdout).unwrap();
+                assert!(text.contains(tag) && !text.contains("FAIL"), "{text}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(tmp).unwrap();
+}
