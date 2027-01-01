@@ -1727,7 +1727,8 @@ fn producer_validation_runs_before_any_fact_exists() {
     fs::create_dir(root.join("siv/ingest")).unwrap();
     let left = root.join("siv/ingest/left.siv");
     let right = root.join("siv/ingest/second.v2.siv");
-    let schema = "metamodel raw { entity Node { label: String } relation Node.edge(Node) }";
+    let schema =
+        "metamodel raw { entity Node { label: String enabled: Bool } relation Node.edge(Node) }";
     fs::write(&left, schema).unwrap();
     let check = |body: &str| {
         fs::write(
@@ -1739,6 +1740,26 @@ fn producer_validation_runs_before_any_fact_exists() {
     };
     for (body, name) in [
         ("bind raw.Nod as M.Item", "raw.Nod"),
+        (
+            r#"bind raw.Node where enabled == "true" as M.Item"#,
+            "expects Bool, found String",
+        ),
+        (
+            "bind raw.Node where label in [1, 2] as M.Item",
+            "expects String, found Int",
+        ),
+        (
+            "bind raw.Node where label + 1 == 2 as M.Item",
+            "expects Int, found String",
+        ),
+        (
+            "bind raw.Node where enabled == label as M.Item",
+            "expects Bool, found String",
+        ),
+        (
+            "bind raw.Node where 0 < enabled < 2 as M.Item",
+            "expects Int, found Bool",
+        ),
         ("bind raw.Node where target == \"x\" as M.Item", "target"),
         ("bind raw.Node where has(x.missing) as M.Item", "missing"),
         (
