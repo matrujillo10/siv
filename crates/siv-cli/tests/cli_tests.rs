@@ -2943,6 +2943,52 @@ fn explain_bounds_nested_human_and_sarif_witnesses_but_keeps_json_complete() {
 }
 
 #[test]
+fn explain_limits_nested_collection_across_findings_without_affecting_the_verdict() {
+    let fx = explain_fx(
+        "rule-budget",
+        "for i: Item forbid exists j: Item where (j.g == i.g and (exists k: Item where k.g == j.g))",
+    );
+    let ids: Vec<_> = (0..32).map(|i| format!("id-{i:02}")).collect();
+    let items: Vec<_> = ids
+        .iter()
+        .map(|id| (id.as_str(), 1, 0, "src/a", 1))
+        .collect();
+    fx.ingest(&items);
+    let (code, plain, err) = fx.run(&[]);
+    assert_eq!(code, Some(1), "{err}");
+    let (code, full, err) = fx.run(&["--explain"]);
+    assert_eq!(code, Some(1), "{err}");
+    let findings = verdict_of(&full, "base.min")["findings"]
+        .as_array()
+        .unwrap();
+    let ordinary = verdict_of(&plain, "base.min")["findings"]
+        .as_array()
+        .unwrap();
+    assert_eq!(findings.len(), 32);
+    assert_eq!(ordinary.len(), findings.len());
+    let mut total = 0;
+    for (f, original) in findings.iter().zip(ordinary) {
+        assert_eq!(f["fingerprint"], original["fingerprint"]);
+        if let Some(matches) = f["evidence"]["quantifiers"][0]["matches"].as_array() {
+            total += matches.len();
+            for m in matches {
+                total += m["nested"][0]["matches"].as_array().map_or(0, Vec::len);
+            }
+        }
+    }
+    assert_eq!(total, 16_384);
+    assert!(findings[0]["evidence"]["incomplete"].is_null());
+    for f in &findings[15..] {
+        assert!(
+            f["evidence"]["incomplete"]
+                .as_str()
+                .unwrap()
+                .contains("witness limit 16384")
+        );
+    }
+}
+
+#[test]
 fn explain_reports_overflow_but_does_not_turn_a_conclusive_violation_into_an_error() {
     let fx = explain_fx(
         "partial-evidence",
