@@ -3138,3 +3138,137 @@ fn matrix_tables_are_well_formed() {
         }
     }
 }
+
+// A single graph can visit the overflowing row before or after a decisive
+// witness. Neither insertion order nor the selected SQLite plan is policy.
+#[test]
+fn overflow_only_blocks_when_the_formula_is_undecided() {
+    use siv_ir::verdict::CoverageKind;
+    for (bad, good) in [("a", "z"), ("z", "a")] {
+        for reverse in [false, true] {
+            for (inv, outcome) in [
+                (
+                    "for u: U when u.n + 1 > 0 assert u.n > 0",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "for u: U when u.n + 1 > 0 assert u.n < 0",
+                    VerdictStatus::Error,
+                ),
+                (
+                    "assert exists u: U where ((u.n + 1 < 0) or u.n == 2)",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "assert forall u: U where (u.n + 1 > 0 and u.n != 2)",
+                    VerdictStatus::Fail,
+                ),
+                (
+                    "assert exists u: U where (u.n + 1 > 0 and u.n != 2)",
+                    VerdictStatus::Error,
+                ),
+                (
+                    "assert exists u: U where (u.n + 1 > 0 or u.n > 0)",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "assert sum(u.n for u: U) > 0 or count(x: U where x.n + 1 > 0) == 1",
+                    VerdictStatus::Error,
+                ),
+                (
+                    "for x: U when (exists u: U where u.n + 1 > 0) assert x.n > 10",
+                    VerdictStatus::Fail,
+                ),
+                ("assert exists u: U where u.n + 1 > 0", VerdictStatus::Pass),
+                ("assert forall u: U where u.n + 1 < 0", VerdictStatus::Fail),
+                (
+                    "assert not (exists u: U where u.n + 1 > 0)",
+                    VerdictStatus::Fail,
+                ),
+                (
+                    "for x: U assert exists u: U where u.n + 1 > 0",
+                    VerdictStatus::Pass,
+                ),
+                ("assert exists u: U where u.n + 1 < 0", VerdictStatus::Error),
+                ("assert forall u: U where u.n + 1 > 0", VerdictStatus::Error),
+                (
+                    "assert exists u: U where 2 * u.n - 1 > 0",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "assert exists u: U where (u.n + 1 > 0 and u.n < 0)",
+                    VerdictStatus::Fail,
+                ),
+                (
+                    "assert forall u: U where (u.n + 1 < 0 or u.n > 0)",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "assert forall u: U where (u.n + 1 > 0 implies u.n > 0)",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "assert sum(u.n for u: U) > 0 or count(x: U) == 2",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "assert count(u: U where u.n + 1 > 0) == 1",
+                    VerdictStatus::Error,
+                ),
+                ("assert max(u.n + 1 for u: U) == 3", VerdictStatus::Error),
+                ("assert min(u.n + 1 for u: U) == 3", VerdictStatus::Error),
+                (
+                    "for u: U when u.n < 5 assert u.n + 1 == 3",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "for u: U when u.n > 5 assert u.n + 1 > 0",
+                    VerdictStatus::Error,
+                ),
+            ] {
+                let compiled = compile_rule(inv);
+                let mut store =
+                    load_facts(&facts_jsonl(&[u(bad, i64::MAX), u(good, 2)], "M", false));
+                let (binder, _) = resolve_binder("binder none { }");
+                project_binder_to_sqlite(&mut store, &compiled.env, &binder).unwrap();
+                let conn = store.connection();
+                if reverse {
+                    conn.execute_batch("CREATE INDEX by_type_desc ON mm_members(canonical_type, entity_id DESC); PRAGMA reverse_unordered_selects=ON;").unwrap();
+                }
+                let verdict =
+                    eval_declarative_rule(conn, &compiled.merged, &compiled.merged.rules[0], "s")
+                        .unwrap();
+                assert_eq!(
+                    verdict.status, outcome,
+                    "{inv} {bad} reverse={reverse}: {verdict:?}"
+                );
+                if outcome == VerdictStatus::Error {
+                    assert_eq!(
+                        verdict.error.unwrap().kind,
+                        siv_ir::verdict::ErrorKind::IntegerOverflow
+                    );
+                } else if inv == "assert exists u: U where u.n + 1 > 0" {
+                    assert_eq!(verdict.coverage_kind, CoverageKind::Witnesses);
+                    assert_eq!(verdict.entities_evaluated, None);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn absent_optional_is_false_even_during_overflow_recovery() {
+    let world = [u("a", i64::MAX), tf("b", &[])];
+    for (condition, expected) in [
+        ("not (exists t: T where t.f == 0)", Ok(true)),
+        ("exists t: T where t.f != 0", Err(())),
+    ] {
+        let inv = format!("assert (exists u: U where u.n + 1 > 0) or ({condition})");
+        let actual = try_sql(&compile_rule(&inv), &facts_jsonl(&world, "M", false));
+        assert_eq!(
+            actual.as_ref().copied().map_err(|_| ()),
+            expected,
+            "{inv}: {actual:?}"
+        );
+    }
+}
