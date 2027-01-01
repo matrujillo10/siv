@@ -90,17 +90,17 @@ python3 examples/python-layers/test_example.py
 
 **Exit 0** means all expected outcomes matched. The extractor recognizes method names, so it can [miss custom wrappers](examples/python-layers/README.md#scope).
 
+## Check SIV itself
+
+The [workspace policy](siv/README.md) checks that `siv-ir` stays independent
+of the engines and uses the standard import-cycle rule on Cargo dependencies.
+Run `./target/debug/siv run` from a source build with Python 3.11+.
+
 ## Use SIV in your project
 
 Run `siv doctor` to identify starter rules and extractors. Once configured, use `siv run` while you code or ask your agent to run it after each change.
 
 Add [`siv run`](docs/reference/cli.md) to your pre-commit hook and CI workflow and check the reported counts against the subjects you expect. A [baseline](docs/reference/baselines.md) lets you block new violations while fixing existing ones.
-
-### Check SIV itself
-
-The [workspace policy](siv/README.md) checks that `siv-ir` stays independent
-of the engines and uses the standard import-cycle rule on Cargo dependencies.
-Run `./target/debug/siv run` from a source build with Python 3.11+.
 
 ### Review changes to the verifier
 
