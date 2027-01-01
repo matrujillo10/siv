@@ -2,8 +2,8 @@
 //! differential certification (Tier 2) driven by the Z3 worlds of [`super::worlds`].
 
 use super::oracle::{
-    eval_all_declarative_on_facts, eval_single_rule_on_facts, reject_undecided_oracle,
-    run_custom_backend_on_facts,
+    empty_binder, eval_all_declarative_on_facts, eval_single_rule_on_facts,
+    reject_undecided_oracle, run_custom_backend_on_facts, run_custom_backend_on_facts_in,
 };
 use super::report::{
     BackendL2Summary, DiscrepancyKind, DiscrepancySample, L2Report, ScenarioOutcome,
@@ -301,7 +301,14 @@ pub(super) fn tier1_expectation(
             .get(&rule.name)
             .map(String::as_str)
             .unwrap_or("");
-        let verdict = eval_single_rule_on_facts(ctx.env, single_model, rule, summary, &sc.facts)?;
+        let verdict = eval_single_rule_on_facts(
+            ctx.env,
+            single_model,
+            rule,
+            summary,
+            &sc.facts,
+            &empty_binder(),
+        )?;
         reject_undecided_oracle(&verdict)?;
         return Ok(Some(verdict.status));
     }
@@ -439,6 +446,7 @@ pub(super) fn certify_single_backend(
                     test_worlds.push(World {
                         source: format!("{}/{mut_label}", sc.name),
                         facts: mut_facts,
+                        binder: empty_binder(),
                         polarity: None,
                     });
                 }
@@ -451,7 +459,15 @@ pub(super) fn certify_single_backend(
             else {
                 continue;
             };
-            let bv = run_custom_backend_on_facts(env, lb, subject, &rule_params, &world.facts)?;
+            let bv = run_custom_backend_on_facts_in(
+                env,
+                lb,
+                subject,
+                &rule_params,
+                &world.facts,
+                &world.binder,
+                None,
+            )?;
             tally.diff_tested += 1;
             if bv.status != oracle.status {
                 tally.record_backend_discrepancy(world.source, oracle.status, &bv);

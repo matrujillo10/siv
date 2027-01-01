@@ -36,11 +36,13 @@ use thiserror::Error;
 ///   Still bump this format or SIV's version for semantic changes outside the lock.
 /// * `4`: Apple Silicon uses the Pulley interpreter. Keep this boundary even
 ///   when both SIV version and dependency lock match a native JIT build.
+/// * `5` / `6`: replay all sibling subset memberships during differential
+///   certification. Keep the separate Apple Silicon interpreter key.
 pub const CERTIFICATION_FORMAT_VERSION: u32 =
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        4
+        6
     } else {
-        3
+        5
     };
 
 fn lock_digest() -> &'static str {

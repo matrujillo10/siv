@@ -1,7 +1,8 @@
 //! Replays protected L2 inputs against a verifier revision for governance comparisons.
 
 use crate::certifier::{
-    eval_single_rule_on_facts, run_custom_backend_on_facts, run_custom_backend_on_facts_in,
+    empty_binder, eval_single_rule_on_facts, run_custom_backend_on_facts,
+    run_custom_backend_on_facts_in,
 };
 use crate::scenario::scenario_to_facts;
 use crate::{L2Error, Result};
@@ -232,7 +233,8 @@ fn replay_cases(
                 continue;
             }
             let summary = summaries.get(&rule.name).map(String::as_str).unwrap_or("");
-            let bv = eval_single_rule_on_facts(&env, &merged, rule, summary, &facts)?;
+            let bv =
+                eval_single_rule_on_facts(&env, &merged, rule, summary, &facts, &empty_binder())?;
             rule_expectations.insert(rule.name.clone(), bv.status);
             evidence.push(make_evidence(&bv, Some(bv.status)));
         }
@@ -267,6 +269,7 @@ fn replay_cases(
                     subject,
                     &params,
                     &facts,
+                    &empty_binder(),
                     formal_environment,
                 )?
             } else {
