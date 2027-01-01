@@ -13,6 +13,10 @@ or `workspace:~` in a versioned, non-private package. **Exactly one selected
 manifest must have the dependency’s name. It must have a version and
 must allow publication.** All selected manifests must be named.
 
+See [a real installation fix](../history.md#a-workspace-link-works-locally-and-fails-at-installation).
+The same rule identified both private dependencies that Evervault removed
+from a published package's runtime requirements.
+
 * [Yarn](https://github.com/yarnpkg/berry/blob/195744d1cae6ff97a12374f0d8c1694f6b7ef8a5/packages/docusaurus/docs/features/workspaces.mdx#L56-L73)
   and [pnpm](https://github.com/pnpm/pnpm/blob/aeb7bc0c3cf8ab55a3d5524d8abde7f1f3370128/pkg-manifest/exportable-manifest/src/index.ts#L127-L143)
   replace these shorthands with versions or ranges when publishing.

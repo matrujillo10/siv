@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import companions
 import history
 import run
 
@@ -99,7 +100,9 @@ class Evidence(unittest.TestCase):
 
     def test_historical_pairs_have_distinct_commits_and_measurable_results(self):
         pairs = history.PAIRS
-        self.assertEqual((len(pairs), len({p["repo"] for p in pairs.values()})), (7, 6))
+        self.assertEqual((len(pairs), len({p["repo"] for p in pairs.values()})), (8, 7))
+        self.assertEqual({run.load(p["lane"]).RULE for p in pairs.values()},
+                         {run.load(lane).RULE for lane in run.LANES})
         for name, case in pairs.items():
             with self.subTest(case=name):
                 parent, change = case["parent"], case["change"]
@@ -111,7 +114,8 @@ class Evidence(unittest.TestCase):
                     self.assertRegex(side["rev"], "^[a-f0-9]{40}$")
                     self.assertRegex(side["sha256"], "^[a-f0-9]{64}$")
                     self.assertGreater(min(side[k] for k in ("files", "bytes", "subjects")), 0)
-        self.assertEqual(sum(bool(c["change"]["findings"]) for c in pairs.values()), 1)
+        self.assertEqual({k for k, c in pairs.items() if c["change"]["findings"]},
+                         {"datafusion-20577", "evervault"})
 
     def test_history_replay_checks_the_subject_and_digest_offline(self):
         fixture = run.ROOT / "python/fixture/test_cart.py"
@@ -141,6 +145,10 @@ class Evidence(unittest.TestCase):
             case["parent"]["sha256"] = "0" * 64
             with self.assertRaisesRegex(ValueError, "selected inputs"):
                 history.replay(case)
+
+    def test_reuse_two_gallery_rules_without_inheriting_project_approvals(self):
+        with patch.object(run, "fetch", side_effect=AssertionError("expected local inputs")):
+            companions.exercise(self.source, eui=False)
 
 
 if __name__ == "__main__":

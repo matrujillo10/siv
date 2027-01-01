@@ -108,6 +108,47 @@ checks every rule against the wrong pool, a hidden database read, an
 unrelated foreign key and misleadingly similar file names. The expected
 tuples ensure the right subject failed.
 
+## Can the UI rules travel?
+
+The [second consumer](../survey/companions.py) uses the same ruleset
+and UI extractor. It activates only the two companion rules. The
+gallery's exception and baseline stay behind. Run the first command
+offline or use the second to stream a pinned Elastic EUI archive.
+
+```bash
+python3 examples/field/survey/companions.py
+python3 examples/field/survey/companions.py --eui
+```
+
+On the local sample, Tile and PrintLayout each fail one rule. On
+[EUI 106.0.0](https://github.com/elastic/eui/blob/62940d8feac0aba6421bb48dbc29290d3e675038/packages/eui/package.json#L4),
+the results depend on what counts as a component. We selected regular
+TSX files recursively under `packages/eui/src/components/` and compared
+each reported path with a direct filename check, with and without the cache.
+This separate public source example is subject to
+[EUI's license](https://github.com/elastic/eui/blob/62940d8feac0aba6421bb48dbc29290d3e675038/packages/eui/LICENSE.txt)
+and stays outside the 49-project survey. No EUI code is included or run.
+
+| Selection | Files | Candidates | Missing exact test | Missing exact story |
+|---|---:|---:|---:|---:|
+| [Badge family](https://github.com/elastic/eui/blob/62940d8feac0aba6421bb48dbc29290d3e675038/packages/eui/src/components/badge/index.ts#L9-L18) | 12 | 4 | 0 | 0 |
+| Add the `text_diff` directory | 15 | 5 | 1 | 0 |
+| Rename one test in the temporary copy | 15 | 5 | 0 | 0 |
+| All original paths | 1,548 | 999 | 698 | 768 |
+
+EUI documents [sibling tests](https://github.com/elastic/eui/blob/62940d8feac0aba6421bb48dbc29290d3e675038/wiki/contributing-to-eui/testing/unit-testing.md#L21-L24).
+The extra story requirement is ours. The hook in
+[`text_diff.tsx`](https://github.com/elastic/eui/blob/62940d8feac0aba6421bb48dbc29290d3e675038/packages/eui/src/components/text_diff/text_diff.tsx#L50-L60)
+already has a [test](https://github.com/elastic/eui/blob/62940d8feac0aba6421bb48dbc29290d3e675038/packages/eui/src/components/text_diff/text-diff.test.tsx#L12-L26).
+The hyphen in `text-diff.test.tsx` differs from the underscore in the
+hook filename. Renaming that test clears the finding without adding coverage.
+
+Across the full tree, 785 paths triggered at least one rule, including
+514 [generated icons](https://github.com/elastic/eui/blob/62940d8feac0aba6421bb48dbc29290d3e675038/packages/eui/src/components/icon/assets/accessibility.tsx#L9)
+that triggered both. Before enabling this in CI, restrict the population
+to the UI exports the project actually wants to govern. Keep running the
+test suite. A matching filename alone says nothing about its assertions.
+
 ## Check a pull request
 
 The [companion example](changes/README.md) ports two more patterns from the

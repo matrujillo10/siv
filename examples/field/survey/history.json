@@ -275,5 +275,84 @@
       "subjects": 8,
       "findings": []
     }
+  },
+  "evervault": {
+    "lane": "typescript",
+    "repo": "evervault/evervault-js",
+    "roots": [
+      ".",
+      "actions/*",
+      "packages/*",
+      "examples/*",
+      "e2e-tests/*",
+      "e2e-tests/*/*"
+    ],
+    "exclude": [],
+    "parent": {
+      "rev": "a37fde1de4061fac1a84156e8674a8b643c7a997",
+      "files": 41,
+      "bytes": 33069,
+      "sha256": "2560321e92644a0efe9c8755888289f558374384c20eb6bbb56b317257c7c93d",
+      "subjects": 13,
+      "findings": [
+        [
+          "source/packages/browser/package.json#dependencies/shared",
+          46
+        ],
+        [
+          "source/packages/browser/package.json#dependencies/themes",
+          47
+        ],
+        [
+          "source/packages/browser/package.json#dependencies/types",
+          48
+        ],
+        [
+          "source/packages/react-native-v2/package.json#dependencies/shared",
+          56
+        ],
+        [
+          "source/packages/react-native-v2/package.json#dependencies/types",
+          58
+        ],
+        [
+          "source/packages/ui-components/package.json#dependencies/shared",
+          30
+        ],
+        [
+          "source/packages/ui-components/package.json#dependencies/types",
+          31
+        ]
+      ]
+    },
+    "change": {
+      "rev": "139dd58ae6d85bba9f3c7d07b9911b7a4416d65c",
+      "files": 41,
+      "bytes": 33069,
+      "sha256": "6ada8272fc74ee5a6f245ef16bea9078d49280a90bcdd945d9f7550b1fb2df03",
+      "subjects": 11,
+      "findings": [
+        [
+          "source/packages/browser/package.json#dependencies/shared",
+          46
+        ],
+        [
+          "source/packages/browser/package.json#dependencies/themes",
+          47
+        ],
+        [
+          "source/packages/browser/package.json#dependencies/types",
+          48
+        ],
+        [
+          "source/packages/ui-components/package.json#dependencies/shared",
+          30
+        ],
+        [
+          "source/packages/ui-components/package.json#dependencies/types",
+          31
+        ]
+      ]
+    }
   }
 }

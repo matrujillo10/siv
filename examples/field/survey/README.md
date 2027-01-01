@@ -131,6 +131,10 @@ project, use the exit code from `siv run` itself for enforcement.
   [Narrowing the binder](rust/README.md) left 145 subjects and still caught
   the edit. In the other direction, omitting one pnpm provider created
   two false positives. Check both selected files and subjects.
+- **Separate portable requirements from project decisions.** A
+  [second consumer](../migration/README.md#can-the-ui-rules-travel)
+  applies two of the migration rules to a different UI library. One
+  file failed the naming check even though a test already imported it.
 - **Trace the effect across files.** Start with the
   [workspace dependency rule](typescript/policy/rules/workspace_links.siv)
   to match a consumer to a provider. Use [reachability](java/policy/rules/no_cycles.siv)

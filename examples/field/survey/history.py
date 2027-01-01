@@ -21,7 +21,7 @@ def compare(project, module, case, siv):
         def include(path):
             if "path" in case:
                 return path == case["path"]
-            return module.include(expected, path)
+            return module.include(case, path)
 
         # Replace the entire selection, so renames and deletions survive the replay.
         run.fetch(case["repo"], expected, include, source, None)
@@ -30,12 +30,15 @@ def compare(project, module, case, siv):
             raise ValueError(f"{side}: selected inputs differ from the recorded snapshot")
         hits = expected["findings"]
         checks = []
-        for flags in ((), (), ("--no-cache",)):
+        full = run.full_scopes(project, expected["files"])
+        # The second snapshot may reuse unchanged inputs from the first one.
+        initial = full if side == "parent" else None
+        for flags, required in (((), initial), ((), 0), (("--no-cache",), full)):
             report = siv("run", "--profile", *flags, code=1 if hits else 0)
             scopes = run.check_verdict(report, side, module.RULE,
                                        expected["files"], expected["subjects"], hits)
-            if len(checks) == 1 and scopes != 0:
-                raise AssertionError(f"{side}: identical rerun re-extracted {scopes} scopes")
+            if required is not None and scopes != required:
+                raise AssertionError(f"{side}: extracted {scopes} scopes, expected {required}")
             checks.append(run.outcome(report))
         if not checks[0] == checks[1] == checks[2]:
             raise AssertionError(f"{side}: cached and fresh findings differ")
@@ -62,7 +65,7 @@ def main():
         print(f"{case['repo']} · {run.load(case['lane']).RULE}", flush=True)
         for side, (status, count, found) in zip(("parent", "change"), replay(case), strict=True):
             print(f"  {side} {case[side]['rev'][:12]} · {status} · "
-                  f"{count} subjects · {found} findings")
+                  f"subjects {count} · findings {found}")
             for key, line in case[side]["findings"]:
                 print(f"    {key}, line {line}")
 

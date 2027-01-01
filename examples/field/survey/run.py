@@ -108,7 +108,7 @@ def prepare(temp, lane, module, case):
     return project, env
 
 
-def certify(project, module, env):
+def cli(project, env):
     def siv(*args, code=0):
         result = subprocess.run(
             ["siv", *args, "--format", "json"], cwd=project, env=env,
@@ -118,6 +118,11 @@ def certify(project, module, env):
             raise AssertionError(f"{args} exited {result.returncode}, expected {code}\n{result.stdout}")
         return json.loads(result.stdout)
 
+    return siv
+
+
+def certify(project, module, env):
+    siv = cli(project, env)
     if siv("check", "--strict")["rules_checked"] != 1:
         raise AssertionError("Expected exactly one active policy")
     for package in ("extractor", getattr(module, "POLICY", "policy")):
@@ -155,12 +160,15 @@ def outcome(report):
             extractor["entities"], extractor["relations"])
 
 
+def full_scopes(project, files):
+    manifest = tomllib.loads((project / "extractor/siv.extractor.toml").read_text(encoding="utf-8"))
+    return files if manifest["extractor"]["cache_scope"] == "per_file" else 1
+
+
 def exercise(project, original, hashes, module, case, env):
     source = project / "source"
-
     siv = certify(project, module, env)
-    manifest = tomllib.loads((project / "extractor/siv.extractor.toml").read_text(encoding="utf-8"))
-    full = case["files"] if manifest["extractor"]["cache_scope"] == "per_file" else 1
+    full = full_scopes(project, case["files"])
     required = {"cold": full, "warm": 0, "edit": 1, "uncached_edit": full, "restored": 1}
     times = {}
     scopes = {}
