@@ -53,7 +53,16 @@ See [exception usage](cli.md#exception-usage) for per-declaration counts and ove
 | `siv baseline freeze` | Record existing findings after review. Growing an existing baseline requires `--allow-grow`. |
 | `siv baseline prune` | Drop stale entries without accepting new violations. |
 | `siv baseline migrate` | Update the baseline format without evaluating rules. |
-| `siv baseline check --against <git-ref>` | Compare the current baseline with a Git revision and detect additions. |
+| `siv baseline check --against <git-ref>` | Check for additions and changes to frozen measurements against the exact Git revision. |
+
+For example, suppose `HEAD` records a complexity ceiling of 15. Run `siv baseline check --against HEAD` after editing the baseline files.
+
+| Working-tree change | Exit | What to inspect |
+| --- | --- | --- |
+| Remove a resolved violation or migrate the format alone | `0` | No growth or change to a retained grant. |
+| Add a baseline file or a violation | `1` | In JSON, inspect `grown[].new_file` and `grown[].added`. |
+| Add, remove or replace the measured field on a retained violation | `1` | `grown[].reconfigured` lists the affected entries even when `added` is empty. |
+| Change the recorded 15 to 17 or 12 for the same field and violation | `3` | Restore the original reading. A change to the actual function belongs in the source code. |
 
 Both `freeze` and `prune` require successful L1 consistency. A violation of a consistent rule can be recorded. A solver error or a contradiction leaves every file untouched. Neither `migrate` nor `check` evaluates the rules.
 

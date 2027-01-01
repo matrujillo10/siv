@@ -741,11 +741,16 @@ fn cached_previous_model_is_bound_and_validated_again() {
         "metamodel Code { entity Function { complexity: Int } relation Function.calls(Function) }",
     );
     r.write("siv/binder.siv","binder app { bind raw.Function as Code.Function bind relation raw.Function.calls as Code.Function.calls }");
+    // An abort has no profile. Count launches outside the package and target so
+    // the marker cannot change either input fingerprint.
     r.write("audit/extract.py",&format!(r#"{EXTRACT}
+with (pathlib.Path(__file__).resolve().parents[1] / "launches").open("ab") as log:
+    log.write(b"x")
 print(json.dumps({{"snapshot":"previous","fact":{{"kind":"relation","name":"raw.Function.calls","from":"original","to":"gone"}}}}))
 "#));
-    for _ in 0..2 {
-        let report = r.run(&[], 3);
+    for (args, launches) in [(&[][..], 1), (&[][..], 1), (&["--no-cache"][..], 2)] {
+        let report = r.run(args, 3);
+        assert_eq!(fs::read(r.0.join("launches")).unwrap().len(), launches);
         assert_eq!(report["phase"], "binding", "{report}");
         assert!(
             report["message"]

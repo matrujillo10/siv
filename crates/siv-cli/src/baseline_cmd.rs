@@ -48,7 +48,12 @@ pub enum BaselineAction {
         #[arg(long)]
         rule: Option<String>,
     },
-    /// Fail if a baseline file gained violations (or a new file appeared) relative to a git ref
+    /// Check for new files, added violations and changes to frozen measurements
+    ///
+    /// Compare working-tree baselines with the exact Git revision. Exit 1 for a new file,
+    /// a new violation or a retained violation whose measurement field was added, removed
+    /// or replaced. Editing a frozen value for the same field and violation is an error
+    /// (exit 3). Removing violations is allowed.
     Check {
         /// Git ref to compare against, e.g. origin/main
         #[arg(long)]
@@ -270,8 +275,15 @@ fn check(project_root: &Path, format: OutputFormat, git_ref: &str) -> ExitCode {
             if growth.is_empty() {
                 println!("baselines did not grow relative to {git_ref}");
             } else {
-                println!("baselines grew relative to {git_ref}:");
+                if growth.iter().any(|g| !g.reconfigured.is_empty()) {
+                    println!("baseline changes require review relative to {git_ref}");
+                } else {
+                    println!("baselines grew relative to {git_ref}:");
+                }
                 for g in &growth {
+                    if g.new_file && g.added.is_empty() {
+                        println!("  {} (new empty baseline file)", g.rule);
+                    }
                     let kind = if g.new_file {
                         " (new baseline file)"
                     } else {
