@@ -81,6 +81,11 @@ struct SavedWitnesses {
 }
 
 impl SavedWitnesses {
+    // A change to witness labels only invalidates the saved expansion.
+    fn key(saved: &SavedRule) -> Option<String> {
+        digest(&("witnesses-v2", saved))
+    }
+
     fn take(saved: &mut SavedRule) -> Option<Self> {
         let evidence = &mut saved.evidence;
         if matches!(evidence.witnesses, Witnesses::Missing) {
@@ -99,7 +104,7 @@ impl SavedWitnesses {
             })
             .collect();
         Some(Self {
-            raw_digest: digest(saved)?,
+            raw_digest: Self::key(saved)?,
             status,
             findings,
         })
@@ -107,7 +112,7 @@ impl SavedWitnesses {
 
     fn attach(self, saved: &mut SavedRule) {
         if self.findings.len() != saved.evidence.raw.findings.len()
-            || digest(saved).as_ref() != Some(&self.raw_digest)
+            || Self::key(saved).as_ref() != Some(&self.raw_digest)
         {
             return;
         }

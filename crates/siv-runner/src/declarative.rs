@@ -629,23 +629,30 @@ fn materialize_cyclic_nodes(
 /// message; for an `acyclic` buried under other connectives the witness could name a cycle that
 /// is not what made the rule fail.
 fn top_level_acyclic(f: &CoreFormula, out: &mut Vec<(String, String)>) {
-    match f {
-        CoreFormula::And(parts) => parts.iter().for_each(|p| top_level_acyclic(p, out)),
-        CoreFormula::Forall { var, ty, body } => {
-            if let CoreFormula::Not(inner) = body.as_ref()
-                && let CoreFormula::Reaches {
-                    from,
-                    to,
-                    via,
-                    avoiding: None,
-                } = inner.as_ref()
-                && from == var
-                && to == var
-            {
-                out.push((via.clone(), ty.clone()));
-            }
+    if let CoreFormula::And(parts) = f {
+        for part in parts {
+            top_level_acyclic(part, out);
         }
-        _ => {}
+    } else if let Some((via, ty)) = acyclic_relation(f) {
+        out.push((via.to_owned(), ty.to_owned()));
+    }
+}
+
+fn acyclic_relation(f: &CoreFormula) -> Option<(&str, &str)> {
+    if let CoreFormula::Forall { var, ty, body } = f
+        && let CoreFormula::Not(inner) = body.as_ref()
+        && let CoreFormula::Reaches {
+            from,
+            to,
+            via,
+            avoiding: None,
+        } = inner.as_ref()
+        && from == var
+        && to == var
+    {
+        Some((via, ty))
+    } else {
+        None
     }
 }
 

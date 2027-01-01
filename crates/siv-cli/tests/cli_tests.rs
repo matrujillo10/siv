@@ -3862,6 +3862,18 @@ fn global_evidence_reaches_json_human_and_sarif_without_becoming_identity() {
     let (code, text, err) = fx.cmd(&["run", "--static"]);
     assert_eq!(code, Some(1), "{err}");
     assert!(text.contains("observed 43 <= 40, expected true"), "{text}");
+    let (code, explained, err) = fx.run(&["--static", "--explain"]);
+    assert_eq!(code, Some(1), "{err}");
+    let q = &verdict_of(&explained, "base.pair")["findings"][0]["evidence"]["quantifiers"][0];
+    assert_eq!(q["variable"], "acyclic(M.Item.calls)");
+    assert_eq!(q["matches"][0]["entity_id"], "a");
+    let (code, text, err) = fx.cmd(&["run", "--static", "--explain"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        text.contains("counterexamples for acyclic(M.Item.calls)"),
+        "{text}"
+    );
+    assert!(!text.contains("__acyclic_x"), "{text}");
     let (code, out, err) = fx.cmd(&["--format", "sarif", "run", "--static"]);
     assert_eq!(code, Some(1), "{err}");
     let log: serde_json::Value = serde_json::from_str(&out).unwrap();
