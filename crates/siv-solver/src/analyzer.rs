@@ -142,6 +142,7 @@ pub fn analyze_model_with_profile(
         desc: String,
         rule_label: String,
         probe_smt: String,
+        ordinary_only: bool,
     }
 
     let mut quantified_types: BTreeSet<String> = BTreeSet::new();
@@ -156,6 +157,9 @@ pub fn analyze_model_with_profile(
             // reject every prohibition. Probe its negation separately.
             continue;
         }
+        // A tuple cannot exist if any coordinate is explicitly forbidden.
+        // Test these ordinary rules in the same frame as their banned types.
+        let ordinary_only = rule.for_vars.iter().any(|(_, ty)| banned(ty));
         if let Some(ref guard) = rule.when_guard {
             // Standalone rule antecedent check
             let probe = enc.encode_exists_tuple(&rule.for_vars, None, Some(guard))?;
@@ -164,6 +168,7 @@ pub fn analyze_model_with_profile(
                 desc: format!("rule '{}' when-guard", rule.name),
                 rule_label: rule_label.clone(),
                 probe_smt: probe,
+                ordinary_only,
             });
 
             // A guard is existential over its declared domain. A narrower
@@ -175,7 +180,7 @@ pub fn analyze_model_with_profile(
                         && !bc
                             .targets
                             .iter()
-                            .any(|t| banned(t) || (t != vty && model.env.is_subtype(t, vty)))
+                            .any(|t| t != vty && model.env.is_subtype(t, vty))
                         && bc
                             .targets
                             .iter()
@@ -194,6 +199,7 @@ pub fn analyze_model_with_profile(
                             ),
                             rule_label: rule_label.clone(),
                             probe_smt: probe,
+                            ordinary_only: ordinary_only || bc.targets.iter().any(|ty| banned(ty)),
                         });
                     }
                 }
@@ -206,6 +212,7 @@ pub fn analyze_model_with_profile(
                 desc: format!("rule '{}' quantified domain", rule.name),
                 rule_label,
                 probe_smt: probe,
+                ordinary_only,
             });
         }
     }
@@ -365,58 +372,6 @@ pub fn analyze_model_with_profile(
         SatStatus::Sat => {}
     }
 
-    // --- Query 3b: Dead Rule Antecedents (and BoundClass x When-Guard intersections) ---
-    for probe in &antecedent_probes {
-        let start = enabled.then(Instant::now);
-        z3.push()?;
-        z3.send(&format!("(assert {})", probe.probe_smt))?;
-        match check(&mut z3, start, "antecedent", &probe.subject)? {
-            SatStatus::Unsat => {
-                let core: Vec<String> = z3
-                    .get_unsat_core()?
-                    .into_iter()
-                    .map(|s| enc.human_label(&s))
-                    .collect();
-                if core.is_empty() {
-                    findings.push(AnalysisFinding {
-                        kind: FindingKind::DeadAntecedent,
-                        severity: FindingSeverity::Fail,
-                        subject: probe.subject.clone(),
-                        message: format!(
-                            "Self-contradictory guard on {}: no instance can ever satisfy this condition (within scope {})",
-                            probe.desc, cfg.scope
-                        ),
-                        unsat_core: core,
-                    });
-                } else {
-                    let message = if core.as_slice() == std::slice::from_ref(&probe.rule_label) {
-                        format!(
-                            "Self-contradictory rule on {}: within scope {}, no instance can satisfy both this condition and the rule's own body",
-                            probe.desc, cfg.scope
-                        )
-                    } else {
-                        format!(
-                            "Conflict on {}: within scope {}, no instance can satisfy both this condition and all active rules",
-                            probe.desc, cfg.scope
-                        )
-                    };
-                    findings.push(AnalysisFinding {
-                        kind: FindingKind::DeadAntecedent,
-                        severity: FindingSeverity::Fail,
-                        subject: probe.subject.clone(),
-                        message,
-                        unsat_core: core,
-                    });
-                }
-            }
-            SatStatus::Unknown => {
-                findings.push(inconclusive_finding(&probe.subject, &probe.desc, cfg));
-            }
-            SatStatus::Sat => {}
-        }
-        z3.pop()?;
-    }
-
     // --- Query 3c: Dead Exceptions (bound class + exception `when` guard must be satisfiable) ---
     for (exc_id, rule_name, probe_smt) in &exception_probes {
         let start = enabled.then(Instant::now);
@@ -460,12 +415,12 @@ pub fn analyze_model_with_profile(
         z3.pop()?;
     }
 
-    // Check each group exactly once. Explicitly banned groups must still
+    // Check each group and antecedent once. Explicitly banned groups must still
     // be possible under the domain and ordinary rules. This catches a
     // broken definition or conflicting ordinary rules hidden by a ban.
-    for allow_empty in [false, true] {
-        if allow_empty {
-            if !groups.iter().any(|g| g.3) {
+    for ordinary_only in [false, true] {
+        if ordinary_only {
+            if total_bans.is_empty() {
                 break;
             }
             z3.push()?;
@@ -478,8 +433,60 @@ pub fn analyze_model_with_profile(
                 z3.send(&format!("(assert {})", exc_toggle_sym(idx)))?;
             }
         }
+        // --- Query 3b: Dead Rule Antecedents (and BoundClass x When-Guard intersections) ---
+        for probe in antecedent_probes
+            .iter()
+            .filter(|p| p.ordinary_only == ordinary_only)
+        {
+            let start = enabled.then(Instant::now);
+            z3.push()?;
+            z3.send(&format!("(assert {})", probe.probe_smt))?;
+            match check(&mut z3, start, "antecedent", &probe.subject)? {
+                SatStatus::Unsat => {
+                    let core: Vec<String> = z3
+                        .get_unsat_core()?
+                        .into_iter()
+                        .map(|s| enc.human_label(&s))
+                        .collect();
+                    let message = if core.is_empty() {
+                        format!(
+                            "Self-contradictory guard on {}: no instance can ever satisfy this condition (within scope {})",
+                            probe.desc, cfg.scope
+                        )
+                    } else if core.as_slice() == std::slice::from_ref(&probe.rule_label) {
+                        format!(
+                            "Self-contradictory rule on {}: within scope {}, no instance can satisfy both this condition and the rule's own body",
+                            probe.desc, cfg.scope
+                        )
+                    } else {
+                        let constraints = if ordinary_only {
+                            "the ordinary rules"
+                        } else {
+                            "all active rules"
+                        };
+                        format!(
+                            "Conflict on {}: within scope {}, no instance can satisfy both this condition and {constraints}",
+                            probe.desc, cfg.scope
+                        )
+                    };
+                    findings.push(AnalysisFinding {
+                        kind: FindingKind::DeadAntecedent,
+                        severity: FindingSeverity::Fail,
+                        subject: probe.subject.clone(),
+                        message,
+                        unsat_core: core,
+                    });
+                }
+                SatStatus::Unknown => {
+                    findings.push(inconclusive_finding(&probe.subject, &probe.desc, cfg));
+                }
+                SatStatus::Sat => {}
+            }
+            z3.pop()?;
+        }
+
         for (kind, subject, expr, waived) in &groups {
-            if *waived != allow_empty {
+            if *waived != ordinary_only {
                 continue;
             }
             let (label, query) = if *kind == FindingKind::DeadBoundClass {

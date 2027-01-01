@@ -41,13 +41,18 @@ parameters, relations, subsets and graph predicates.
   an absent observation from a known negative.
 - **Rule** — Write `rules/<name>.siv` with a stable qualified name, model,
   summary, docs path and invariant. Put applicability in `for` and `when`
-  (or a typed subset). Put the obligation in `assert`. Hiding a role filter
-  in `assert` counts unrelated entities toward coverage and can mask an empty
-  domain when reviewing coverage and governance.
+  (or a typed subset). Put ordinary obligations in `assert` or `forbid`.
+  Hiding a role filter in `assert` counts unrelated entities toward coverage
+  and can mask an empty domain when reviewing coverage and governance.
   Keep repository paths and concrete layer names configurable where they
   vary. If the language cannot express the requirement, explain the gap.
   For an agreed external check, include its backend manifest, implementation
   and tests. Leave the rule unverified until that backend works.
+- **Prohibition** — If every matching tuple violates policy, declare a
+  `prohibition rule`. End the invariant after the selection. For example,
+  `invariant { for d: Dependency when not d.same_module }` rejects cross-module
+  dependencies. To ban the entire type, use `invariant { for d: Dependency }`.
+  Omit `assert` and `forbid` in both forms.
 - **Manifest** — Register the metamodel and rule files in `siv.ruleset.toml`.
   Supply representative `[l2.params."<rule-id>"]` values for parameters.
 - **Repair guide** — In `docs/<name>.md`, show a violation, a fix, required
@@ -55,12 +60,15 @@ parameters, relations, subsets and graph predicates.
 
 ## 3. Prove the rule catches the intended case
 
-Add nonempty `l2/positive/*.siv` and `l2/negative/*.siv` scenarios with
+Add `l2/positive/*.siv` and `l2/negative/*.siv` scenarios with
 `expect pass` and `expect fail`. Exercise each independent condition and
 a nearby allowed case. `expect fail` checks the whole package. Start with
 a passing scenario and change one fact so only the intended rule fails.
-Check that Z3 exercised the guard and produced negative worlds where
-applicable. Test an empty domain separately in the consumer.
+For ordinary subject rules, include a passing scenario that exercises the
+guard. Check that Z3 exercised it in a passing world too.
+For prohibitions, show a passing scenario with zero matches and a failing
+one with a matching tuple. Check that Z3 generated negative worlds.
+Test an empty domain separately in the consumer.
 
 With Z3 available, run from the consumer root when integrating a package.
 
