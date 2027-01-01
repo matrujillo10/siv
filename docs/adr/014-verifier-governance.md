@@ -354,6 +354,8 @@ Both artifacts carry a schema version and revision context. Keep the request and
 
 Both `govern evaluate` and `run --govern` record the exit code and validation options from the candidate execution used for comparison. Both reports expose `l1` and `allow_stale` under `validation_options`. Only `run` accepts `--allow-stale`. The evaluation status describes governance alone. Authorization combines it with validation, even with no requests or a full quorum. Code 0 permits normal authorization, 1 adds a denial, 2 makes the result inconclusive and 3 adds a technical error. Apply the usual status precedence. A missing verdict is inconclusive. A report missing the required options is malformed. Regenerate earlier development reports before use. The application verdict is independent of request fingerprints.
 
+A request requiring approval needs a complete comparison and conclusive candidate validation (exit `0` or `1`). For incomplete comparisons, absent validation, `NO_EVIDENCE` or technical errors, report the request as `INCONCLUSIVE` with reason `INCOMPLETE_EVALUATION` and count no votes. The same test applies to the historical evaluation used for an implicit vote. A conclusive application violation still denies the merge regardless of votes.
+
 The first report carries enough resolved policy to authorize independently. The second summarizes evidence and links back by fingerprint. Raw databases stay ephemeral. Retain reviewed evaluation reports as CI artifacts for implicit approvals. Persist no provider credentials in either report.
 
 For example, these excerpts describe one request before and after a valid explicit vote while the general PR approval is still missing. Identifiers are shortened for display.

@@ -24,3 +24,9 @@ Active exceptions apply before baseline matching. If an exception removes the on
 | `siv baseline check --against <git-ref>` | Compare the current baseline with a Git revision and detect additions. |
 
 Use `--rule <name>` with freeze, prune or migrate to limit the operation to one rule. Run `siv run` after pruning. By default a stale entry blocks the run. The flag `--allow-stale` changes that behavior for the current run.
+
+## 5. Recovering from a missing evaluation
+
+If the rule is absent, a backend fails without identifying the violation, or evaluation is inconclusive, SIV cannot tell whether a recorded violation was fixed. Both `freeze` and `prune` refuse to change a selected baseline in this state. The command exits with code `3` and leaves every selected file untouched. The same protection applies with `--allow-grow`.
+
+Restore the rule and its inputs, then rerun verification. Use `--rule <name>` to work on an independent rule with a conclusive verdict. When retiring a rule intentionally, remove its file from `siv/baselines/` explicitly and review the deletion with the rule change.

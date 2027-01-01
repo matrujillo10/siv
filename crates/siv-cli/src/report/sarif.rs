@@ -579,6 +579,14 @@ fn notifications(
             ],
         ));
     }
+    for rule in &report.undetermined_exception_rules {
+        out.push(notification(
+            "warning",
+            &format!("{rule}: exception usage undetermined (inconclusive evaluation)"),
+            Some((rule, index_of.get(rule.as_str()).copied())),
+            vec![("kind", json!("undetermined_exception_usage"))],
+        ));
+    }
     for exception in &report.stale_exceptions {
         let rule = exception.rule.as_str();
         out.push(notification(
@@ -915,6 +923,7 @@ mod tests {
             baseline_warnings: Vec::new(),
             exempted_findings: Vec::new(),
             stale_exceptions: Vec::new(),
+            undetermined_exception_rules: Vec::new(),
             data_quality_unattributed: Vec::new(),
             verdicts,
             exit_code,

@@ -237,6 +237,14 @@ pub struct BackendVerdict {
     pub coverage_kind: CoverageKind,
 }
 
+impl BackendVerdict {
+    /// Whether we can compare the violation set or conclude an earlier finding is gone.
+    pub fn has_conclusive_findings(&self) -> bool {
+        self.status == VerdictStatus::Pass
+            || (self.status == VerdictStatus::Fail && !self.findings.is_empty())
+    }
+}
+
 /// Per-Back-end line of an invariant verdict (Guarantee Report, ADR-010): which Back-ends ran for
 /// the rule, under which regime, at which real L2 tier, and what each one evaluated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -514,6 +522,9 @@ pub struct GuaranteeReport {
     pub exempted_findings: Vec<ExemptedFinding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stale_exceptions: Vec<StaleException>,
+    /// Rules with unmatched exceptions whose usage cannot yet be determined.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undetermined_exception_rules: Vec<String>,
     pub opaque_rules: Vec<String>,
     /// L1 consistency status (`not_run` unless `siv run --l1`, ADR-010 amendment 7).
     #[serde(default = "L1Report::not_run")]

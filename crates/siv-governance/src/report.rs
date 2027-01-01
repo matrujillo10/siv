@@ -54,6 +54,16 @@ impl EvaluationReport {
         }
     }
 
+    /// Even a complete comparison cannot support votes without conclusive validation.
+    /// A known application failure separately denies the merge.
+    pub(crate) fn supports_votes(&self) -> bool {
+        self.complete
+            && matches!(
+                self.validation_exit_code,
+                Some(ExitCode::Pass | ExitCode::Fail)
+            )
+    }
+
     /// Validate the wire contract independently of live context and provider access.
     pub fn validate(&self) -> Result<(), String> {
         if self.schema_version != SCHEMA_VERSION {

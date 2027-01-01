@@ -285,6 +285,12 @@ fn exceptions_section(out: &mut String, report: &GuaranteeReport) {
             );
         }
     }
+    for rule in &report.undetermined_exception_rules {
+        let _ = writeln!(
+            out,
+            "Exception usage undetermined for {rule} (inconclusive evaluation)"
+        );
+    }
     if !report.stale_exceptions.is_empty() {
         let _ = writeln!(
             out,
@@ -652,6 +658,7 @@ mod tests {
             baseline_warnings: Vec::new(),
             exempted_findings: Vec::new(),
             stale_exceptions: Vec::new(),
+            undetermined_exception_rules: Vec::new(),
             data_quality_unattributed: Vec::new(),
             verdicts,
             exit_code: ExitCode::Pass,

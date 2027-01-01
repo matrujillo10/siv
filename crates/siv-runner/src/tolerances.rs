@@ -176,6 +176,20 @@ impl Exceptions {
         Ok(verdict)
     }
 
+    pub(crate) fn undetermined(&self, conclusive_rules: &BTreeSet<String>) -> Vec<String> {
+        self.declared
+            .iter()
+            .filter(|(rule, names)| {
+                !conclusive_rules.contains(*rule)
+                    && self
+                        .matched
+                        .get(*rule)
+                        .is_none_or(|matched| names.keys().any(|name| !matched.contains(name)))
+            })
+            .map(|(rule, _)| rule.clone())
+            .collect()
+    }
+
     pub(crate) fn stale(&self, conclusive_rules: &BTreeSet<String>) -> Vec<StaleException> {
         self.declared
             .iter()
