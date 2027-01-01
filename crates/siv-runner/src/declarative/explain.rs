@@ -6,6 +6,14 @@ use rusqlite::{Connection, params_from_iter};
 use siv_ir::verdict::{QuantifierEvidence, QuantifierKind, QuantifierMatch};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+// Count matches across findings and descendants. A renderer-only limit
+// still permits a nested cross product to exhaust the verifier's memory.
+const MATCHES_PER_RULE: usize = 16_384;
+
+fn limit_message() -> String {
+    format!("witness limit {MATCHES_PER_RULE} reached for this rule")
+}
+
 pub(super) fn append(
     conn: &Connection,
     ctx: &mut SqlCtx<'_>,
@@ -32,7 +40,12 @@ pub(super) fn append(
         }
         ctx.deferred = true;
     }
+    let mut remaining = MATCHES_PER_RULE;
     for finding in findings {
+        if remaining == 0 {
+            finding.evidence.incomplete = Some(limit_message());
+            continue;
+        }
         let mut scope = Scope::default();
         for ((var, ty), id) in rule.for_vars.iter().zip(&finding.tuple) {
             scope.bind(var, ty, id);
@@ -40,6 +53,7 @@ pub(super) fn append(
         let mut trace = Trace {
             conn,
             ctx,
+            remaining: &mut remaining,
             incomplete: None,
         };
         if let Err(e) = trace.visit(formula, false, &scope, &mut finding.evidence.quantifiers) {
@@ -78,6 +92,7 @@ fn quantified(f: &F) -> bool {
 struct Trace<'a, 'm> {
     conn: &'a Connection,
     ctx: &'a mut SqlCtx<'m>,
+    remaining: &'a mut usize,
     incomplete: Option<String>,
 }
 
@@ -96,6 +111,10 @@ impl Trace<'_, '_> {
         out: &mut Vec<QuantifierEvidence>,
     ) -> Result<()> {
         if !quantified(f) {
+            return Ok(());
+        }
+        if *self.remaining == 0 {
+            self.incomplete = Some(limit_message());
             return Ok(());
         }
         let sql = self.ctx.lower_formula(f, &scope.columns, &scope.types)?;
@@ -165,6 +184,10 @@ impl Trace<'_, '_> {
         scope: &Scope,
         result: &mut QuantifierEvidence,
     ) -> Result<()> {
+        if *self.remaining == 0 {
+            self.incomplete = Some(limit_message());
+            return Ok(());
+        }
         let name = &result.variable;
         let ty = &result.entity_type;
         let (domain, columns, types) = self.ctx.domains_of(&[(name.clone(), ty.clone())]);
@@ -191,6 +214,12 @@ impl Trace<'_, '_> {
             if value != truth {
                 continue;
             }
+            if *self.remaining == 0 {
+                self.incomplete = Some(limit_message());
+                break;
+            }
+            // Reserve the parent before expanding its descendants.
+            *self.remaining -= 1;
             let id: String = row.get(0)?;
             let mut witness = QuantifierMatch {
                 values: self.values(&id, &fields)?,
