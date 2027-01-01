@@ -1,0 +1,281 @@
+use siv_l2::{certify_ruleset_package, replay_ruleset_scenarios, test_ruleset_package};
+use siv_solver::SolverConfig;
+use std::fs;
+use std::path::PathBuf;
+
+const RULES: &str = r#"
+rule code.limit on Code {
+  summary "Limit absolute complexity" docs "d.md"
+  invariant { for f: Function assert f.complexity <= 15 }
+}
+temporal rule code.ratchet on Code {
+  summary "Protect existing functions" docs "d.md"
+  invariant { for f: Function when exists(previous.f) assert f.complexity <= previous.f.complexity }
+}
+temporal prohibition rule code.deleted on Code {
+  summary "Preserve functions" docs "d.md"
+  invariant { for f: previous.Function when deleted(f) }
+}
+"#;
+
+const CASES: &str = r#"
+scenario stable on Code expect pass {
+  previous { Function before { complexity: 12 } }
+  current { Function now { complexity: 12 } }
+  pair now with before modified false
+}
+scenario increased on Code expect { code.limit: pass, code.ratchet: fail, code.deleted: pass } {
+  previous { Function before { complexity: 12 } }
+  current { Function now { complexity: 13 } }
+  pair now with before modified true
+}
+scenario decreased on Code expect { code.limit: fail, code.ratchet: pass, code.deleted: pass } {
+  previous { Function before { complexity: 20 } }
+  current { Function now { complexity: 16 } }
+  pair now with before modified true
+}
+scenario removed on Code expect { code.deleted: fail } {
+  previous { Function old { complexity: 3 } }
+  current {}
+}
+scenario reused on Code expect { code.deleted: fail, code.ratchet: pass } {
+  previous { Function same { complexity: 3 } }
+  current { Function same { complexity: 8 } }
+}
+scenario introduced on Code expect pass {
+  previous {}
+  current { Function new { complexity: 9 } }
+}
+"#;
+
+struct Suite(PathBuf);
+impl Suite {
+    fn new(tag: &str, cases: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("siv-temporal-{tag}-{}", std::process::id()));
+        fs::create_dir_all(dir.join("l2/scenarios")).unwrap();
+        fs::create_dir_all(dir.join("rules")).unwrap();
+        fs::write(dir.join("siv.ruleset.toml"),"[package]\nname=\"temporal\"\nversion=\"0.1.0\"\n[ruleset]\nmetamodel=\"metamodel.siv\"\nrules=[\"rules/history.siv\"]\n").unwrap();
+        fs::write(
+            dir.join("metamodel.siv"),
+            "metamodel Code { entity Function { complexity: Int } entity Other { n: Int } }",
+        )
+        .unwrap();
+        fs::write(dir.join("rules/history.siv"), RULES).unwrap();
+        fs::write(dir.join("l2/scenarios/changes.siv"), cases).unwrap();
+        Suite(dir)
+    }
+}
+
+impl Drop for Suite {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn paired_scenarios_run_all_rules_and_replay_both_snapshots() {
+    let suite = Suite::new("replay", CASES);
+    let report = test_ruleset_package(&suite.0, None).unwrap();
+    assert!(report.passed, "{report:#?}");
+    assert_eq!(report.scenarios.len(), 6);
+    let replay = replay_ruleset_scenarios(&suite.0, &suite.0).unwrap();
+    assert_eq!(replay.scenarios.len(), 6);
+    assert!(replay.scenarios.iter().all(|s| s.passed), "{replay:#?}");
+    let deleted = replay
+        .scenarios
+        .iter()
+        .flat_map(|s| &s.evidence)
+        .filter(|e| e.rule == "code.deleted" && !e.violation_fingerprints.is_empty())
+        .count();
+    assert_eq!(deleted, 2);
+}
+
+#[test]
+fn certification_cross_checks_synthetic_previous_worlds_in_sql() {
+    if std::env::var("SIV_SKIP_Z3").as_deref() == Ok("1") {
+        return;
+    }
+    let suite = Suite::new("certify", CASES);
+    let config = SolverConfig {
+        scope: 2,
+        ..SolverConfig::default()
+    };
+    let report = certify_ruleset_package(&suite.0, &config, 2).unwrap();
+    assert!(report.certified, "{report:#?}");
+    assert_eq!(report.backends.len(), 3);
+    for result in &report.backends {
+        assert!(result.negative_worlds_tested > 0, "{result:#?}");
+        assert!(result.positive_worlds_tested > 0, "{result:#?}");
+        assert_eq!(result.semantics_mismatches, 0);
+    }
+}
+
+#[test]
+fn undeclared_temporal_failure_blocks_otherwise_complete_suite() {
+    let cases = format!(
+        "{CASES}\n{}",
+        r#"scenario surprise on Code expect { code.limit: pass } {
+      previous { Function old { complexity: 1 } }
+      current { Function new { complexity: 2 } }
+      pair new with old modified true
+    }"#
+    );
+    let suite = Suite::new("unexpected", &cases);
+    let report = test_ruleset_package(&suite.0, None).unwrap();
+    assert!(!report.passed, "{report:#?}");
+    assert_eq!(report.scenarios.iter().filter(|s| !s.passed).count(), 1);
+}
+
+#[test]
+fn no_implicit_empty_base_even_when_only_static_rule_has_an_expectation() {
+    let suite = Suite::new(
+        "missing",
+        "scenario omitted on Code expect { code.limit: pass } { Function f { complexity: 12 } }",
+    );
+    let err = test_ruleset_package(&suite.0, None)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("previous {}"), "{err}");
+    // An explicitly focused test of a static rule does not require history.
+    test_ruleset_package(&suite.0, Some("code.limit")).unwrap();
+}
+
+#[test]
+fn invalid_correspondences_and_malformed_previous_facts_are_rejected() {
+    for (base, pair, detail) in [
+        (
+            "Function f { complexity: 1 }",
+            "pair f with missing modified true",
+            "invalid pair",
+        ),
+        (
+            "Function f { complexity: 1 }",
+            "pair f with f modified false pair f with f modified false",
+            "duplicate correspondence",
+        ),
+        ("Function f { complexity: 1 }", "pair f with f", "modified"),
+        (
+            "Function f { complexity: 1 }",
+            "pair f with f modified maybe",
+            "modified",
+        ),
+        (
+            "Other f { n: 1 }",
+            "pair f with f modified false",
+            "invalid pair",
+        ),
+        ("Function f {}", "", "missing required field"),
+        (
+            "Function f { complexity: 1 } Function f { complexity: 1 }",
+            "",
+            "duplicate instance",
+        ),
+    ] {
+        let cases = format!(
+            "scenario bad on Code expect pass {{ previous {{ {base} }} current {{ Function f {{ complexity: 1 }} }} {pair} }}"
+        );
+        let suite = Suite::new("invalid", &cases);
+        let err = test_ruleset_package(&suite.0, None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(detail), "{err}");
+    }
+}
+
+#[test]
+fn can_exist_respects_explicit_pairs_flags_and_union_scope() {
+    if std::env::var("SIV_SKIP_Z3").as_deref() == Ok("1") {
+        return;
+    }
+    let model_file=siv_lang::parse_file("rules.siv",r#"
+    metamodel Code { entity Function { label: String } }
+    temporal rule code.keep on Code {
+      summary "Keep original label on modification" docs "d.md"
+      invariant { for f: Function when exists(previous.f) and modified(f) assert f.label == previous.f.label }
+    }"#).unwrap();
+    let env = siv_lang::typecheck_files(std::slice::from_ref(&model_file)).unwrap();
+    let model = siv_solver::merge_l0_package(&env, &[model_file]).unwrap();
+    let check = |pair: &str, scope| {
+        let src = format!(
+            r#"scenario rename on Code expect pass {{
+          previous {{ Function old {{ label: "old" }} }}
+          current {{ Function new {{ label: "new" }} }}
+          {pair}
+        }}"#
+        );
+        let file = siv_lang::parse_file("case.siv", &src).unwrap();
+        let siv_ir::ast::Declaration::Scenario(sc) = &file.declarations[0] else {
+            unreachable!()
+        };
+        siv_solver::check_can_exist(
+            &model,
+            sc,
+            &SolverConfig {
+                scope,
+                ..Default::default()
+            },
+        )
+    };
+    assert!(
+        check("pair new with old modified false", 1)
+            .unwrap()
+            .can_exist
+    );
+    assert!(
+        !check("pair new with old modified true", 1)
+            .unwrap()
+            .can_exist
+    );
+    assert!(check("", 1).unwrap_err().to_string().contains("scope"));
+    assert!(check("", 2).unwrap().can_exist);
+}
+
+#[test]
+fn protected_replay_allows_preparing_both_sides_before_temporal_activation() {
+    let stage = |name: &str, blocks: &str| {
+        let fixture = Suite::new(
+            name,
+            &format!("scenario stable on Code expect pass {{ {blocks} }}"),
+        );
+        fs::write(
+            fixture.0.join("rules/history.siv"),
+            RULES.split("temporal rule").next().unwrap(),
+        )
+        .unwrap();
+        fixture
+    };
+    let original = stage("original", "Function now { complexity: 12 }");
+    let migrated = stage(
+        "migrated",
+        r#"
+        previous { Function old { complexity: 12 } }
+        current { Function now { complexity: 12 } }
+        pair now with old modified false
+    "#,
+    );
+    let temporal = Suite::new("adopt", CASES);
+    let incompatible = replay_ruleset_scenarios(&original.0, &temporal.0).unwrap();
+    assert_eq!(
+        incompatible.compatibility,
+        siv_l2::ReplayCompatibility::IncompatibleMetamodel
+    );
+    assert!(
+        incompatible
+            .incompatibility_detail
+            .unwrap()
+            .contains("previous {}")
+    );
+    for (before, after) in [
+        (&original, &migrated),
+        (&migrated, &migrated),
+        (&migrated, &temporal),
+    ] {
+        let replay = replay_ruleset_scenarios(&before.0, &after.0).unwrap();
+        assert_eq!(
+            replay.compatibility,
+            siv_l2::ReplayCompatibility::Compatible
+        );
+        assert_eq!(replay.scenarios.len(), 1);
+        assert!(replay.scenarios[0].passed, "{replay:?}");
+    }
+}

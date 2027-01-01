@@ -95,6 +95,28 @@ A single `siv govern evaluate` invocation reads both snapshots with the same par
 
 If a dependency cannot supply an intermediate version, keep the previous toolchain until its publisher provides a compatible migration. A parse error provides no governance evidence.
 
+### Temporal rules
+
+A `temporal rule` compares the current model with one explicit previous snapshot. For example, a complexity limit of 10 can allow a previously complex function to stay level or improve. The following rule applies to paired functions. A separate policy may constrain additions.
+
+```text
+temporal rule code.ratchet on Code {
+  summary "Keep existing complexity at or below the limit or previous value"
+  docs "complexity.md"
+  invariant {
+    for f: Function
+    when exists(previous.f)
+    assert f.complexity <= 10 or f.complexity <= previous.f.complexity
+  }
+}
+```
+
+- `for f: Function` ranges over the current snapshot. `for f: previous.Function` includes previously present functions even if they have disappeared. A temporal extractor supplies one-to-one pairs and the `modified(f)` flag for each pair. For unpaired entities, `modified(f)` is false. Two equal identifiers alone establish no correspondence.
+- `exists(f)` checks for a current entity. `exists(previous.f)` checks for a previous entity. One side is guaranteed by the domain. Guard a read from the opposite side with its positive existence test in `when` or earlier in the same conjunction. A test for modification alone does not grant access.
+- `added(f)` abbreviates `not exists(previous.f)`. `deleted(f)` abbreviates `not exists(f)`. To forbid deletions, use `temporal prohibition rule` with `for f: previous.Function when deleted(f)`.
+- Quantifiers and aggregates accept a previous domain. For instance, `sum(previous.f.complexity for f: previous.Function)` reads every previous function, including deletions. Historical scalar values use the `previous.` prefix. Relations describe the current model.
+- The solver checks the current policy once over both snapshots. Its scope bounds the union of logical identities. One pair consumes one slot. An addition and a deletion consume two slots, even if they share a name.
+
 ### Cross-Layer Arithmetic & Multi-Metamodel Rules
 ```text
 rule timeout_chain.ordered on ServiceBoundary {
@@ -319,6 +341,25 @@ scenario both_bad on M expect { app.v_positive: fail, app.w_positive: fail } {
 - Move all author cases, including regression mutants, from `l2/positive/`, `l2/negative/` and `l2/mutants/` into `l2/scenarios/`. Delete the old directories. Replace every package-wide `expect fail` with named expectations, even in single-rule packages. Retaining an old directory or an anonymous failure blocks testing and certification. Standalone `siv check --can-exist` inputs may still use `expect fail` because the solver checks whether the facts can coexist.
 - Run `siv test`, then `siv certify` again. Check `expected_rules`, `observations` and `missing_expectations` in JSON. Earlier certificates no longer apply.
 
+#### Paired scenarios
+
+When the evaluated rules include a temporal rule, supply both blocks in every shared scenario. Use `previous {}` for an explicitly empty base or `current {}` for complete removal. SIV still evaluates all rules, including those omitted from the expectation map.
+
+```text
+scenario stable on Code expect pass {
+  previous { Function before { complexity: 12 } }
+  current { Function now { complexity: 12 } }
+  pair now with before modified false
+}
+scenario increase on Code expect { code.ratchet: fail } {
+  previous { Function before { complexity: 12 } }
+  current { Function now { complexity: 13 } }
+  pair now with before modified true
+}
+```
+
+Each block has its own instance names and type checks. A pair names the current instance first, followed by the previous instance and a mandatory Boolean. Unknown instances, duplicate pairings and incompatible entity types are errors. Unpaired instances model additions and deletions. Current-only rules use the current block. For protected replay, add snapshot blocks to the original scenarios before activating temporal rules.
+
 ---
 
 ## 2. Minimal Semantic Core (`siv-ir`) & Desugaring
@@ -376,12 +417,12 @@ relation_decl   = "relation" qual_ident "." IDENT "(" qual_ident ")" ; (* binary
 predicate_decl  = "predicate" IDENT "(" [ var_decl { "," var_decl } ] ")" "=" expr ;
 
 (* --- Rules --- *)
-rule_decl       = "rule" qual_ident [ param_list ] "on" qual_ident { "," qual_ident } "{"
+rule_decl       = [ "temporal" ] "rule" qual_ident [ param_list ] "on" qual_ident { "," qual_ident } "{"
                     "summary" STRING
                     "docs" STRING
                     invariant_blk
                   "}" ;
-prohibition_decl = "prohibition" "rule" qual_ident [ param_list ] "on" qual_ident { "," qual_ident } "{"
+prohibition_decl = [ "temporal" ] "prohibition" "rule" qual_ident [ param_list ] "on" qual_ident { "," qual_ident } "{"
                     "summary" STRING
                     "docs" STRING
                     "invariant" "{" "for" var_decl { "," var_decl } [ "when" expr ] "}"
@@ -422,6 +463,7 @@ primary         = acyclic_expr
                 | count_expr
                 | agg_expr
                 | method_or_field
+                | "previous" "." IDENT "." IDENT
                 | call_expr
                 | list_literal
                 | literal
@@ -463,7 +505,10 @@ except_scope    = "for" qual_ident [ "where" expr ] [ "when" expr ] ;
 (* --- L2 Test Scenario --- *)
 scenario_decl   = "scenario" IDENT "on" qual_ident { "," qual_ident }
                   "expect" ( expected_status | "{" rule_expect { "," rule_expect } "}" )
-                  "{" { scenario_item } "}" ;
+                  "{" ( { scenario_item } | paired_scenario ) "}" ;
+paired_scenario = "previous" "{" { scenario_item } "}"
+                  "current" "{" { scenario_item } "}" { scenario_pair } ;
+scenario_pair   = "pair" IDENT "with" IDENT "modified" ( "true" | "false" ) ;
 rule_expect     = qual_ident ":" expected_status ;
 expected_status = "pass" | "fail" ;
 scenario_item   = instance_decl | rel_fact ;

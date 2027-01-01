@@ -942,8 +942,48 @@ pub(super) fn check_scenario(env: &TypeEnv, sc: &ScenarioDecl, errors: &mut Vec<
         return;
     }
 
+    let current = check_snapshot(env, sc, &active, &sc.items, errors);
+    let Some(history) = &sc.temporal else {
+        return;
+    };
+    let old = check_snapshot(env, sc, &active, &history.previous, errors);
+    let mut used_current = HashSet::new();
+    let mut used_old = HashSet::new();
+    for pair in &history.pairs {
+        let issue = match (current.get(&pair.current), old.get(&pair.previous)) {
+            (None, _) => Some("unknown current instance"),
+            (_, None) => Some("unknown previous instance"),
+            (Some(a), Some(b))
+                if env.root_entity.get(a).unwrap_or(a) != env.root_entity.get(b).unwrap_or(b) =>
+            {
+                Some("different base types")
+            }
+            _ if !used_current.insert(&pair.current) || !used_old.insert(&pair.previous) => {
+                Some("duplicate correspondence")
+            }
+            _ => None,
+        };
+        if let Some(detail) = issue {
+            errors.push(LangError::Type {
+                span: pair.span.clone(),
+                message: format!(
+                    "invalid pair '{}' with '{}' in scenario '{}': {detail}",
+                    pair.current, pair.previous, sc.name
+                ),
+            });
+        }
+    }
+}
+
+fn check_snapshot(
+    env: &TypeEnv,
+    sc: &ScenarioDecl,
+    active: &[String],
+    items: &[ScenarioItem],
+    errors: &mut Vec<LangError>,
+) -> HashMap<String, String> {
     let mut instances: HashMap<String, String> = HashMap::new();
-    for item in &sc.items {
+    for item in items {
         if let ScenarioItem::Instance(inst) = item {
             if instances.contains_key(&inst.name) {
                 errors.push(LangError::Type {
@@ -955,7 +995,7 @@ pub(super) fn check_scenario(env: &TypeEnv, sc: &ScenarioDecl, errors: &mut Vec<
                 });
                 continue;
             }
-            match env.resolve_entity_or_subset(&active, &inst.ty) {
+            match env.resolve_entity_or_subset(active, &inst.ty) {
                 Ok(canon) => {
                     if let Some(fields) = env.entity_fields.get(&canon) {
                         let mut provided = HashSet::new();
@@ -982,7 +1022,7 @@ pub(super) fn check_scenario(env: &TypeEnv, sc: &ScenarioDecl, errors: &mut Vec<
                                 });
                                 continue;
                             };
-                            match check_literal(env, &active, flit, fspan) {
+                            match check_literal(env, active, flit, fspan) {
                                 Ok(actual_ty) if actual_ty == expected_field.ty => {}
                                 Ok(actual_ty) => errors.push(LangError::Type {
                                     span: fspan.clone(),
@@ -1013,7 +1053,7 @@ pub(super) fn check_scenario(env: &TypeEnv, sc: &ScenarioDecl, errors: &mut Vec<
         }
     }
 
-    for item in &sc.items {
+    for item in items {
         if let ScenarioItem::RelFact(rf) = item {
             let Some(recv_canon) = instances.get(&rf.receiver) else {
                 errors.push(LangError::Type {
@@ -1025,7 +1065,7 @@ pub(super) fn check_scenario(env: &TypeEnv, sc: &ScenarioDecl, errors: &mut Vec<
                 });
                 continue;
             };
-            match env.find_relation_for_receiver(&active, recv_canon, &rf.relation, &rf.span) {
+            match env.find_relation_for_receiver(active, recv_canon, &rf.relation, &rf.span) {
                 Ok(rel) => {
                     if rf.args.len() != rel.params.len() {
                         errors.push(LangError::Type {
@@ -1063,4 +1103,5 @@ pub(super) fn check_scenario(env: &TypeEnv, sc: &ScenarioDecl, errors: &mut Vec<
             }
         }
     }
+    instances
 }

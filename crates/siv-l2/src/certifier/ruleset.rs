@@ -5,7 +5,7 @@ use super::report::{BackendL2Summary, L2Report, RuleTestReport, ScenarioOutcome}
 use super::tally::Tally;
 use super::worlds::cross_check_declarative_rule;
 use crate::error::Result;
-use crate::scenario::{expectations, matches_rules, scenario_files, scenario_to_facts};
+use crate::scenario::{expectations, matches_rules, scenario_files, scenario_world};
 use siv_ir::ast::{Declaration, ScenarioExpect};
 use siv_ir::fact::FactRecord;
 use siv_ir::manifest::BackendExecution;
@@ -244,10 +244,12 @@ fn run_suite(
         {
             continue;
         }
-        let facts = scenario_to_facts(&env, sc).map_err(abort)?;
+        let (facts, previous) =
+            scenario_world(&env, sc, merged.has_temporal_rules()).map_err(abort)?;
         let (expected_status, expected_rules) = expectations(sc, &env, selection.as_ref());
         let (actual, observations) =
-            eval_all_declarative_on_facts(&env, &merged, &summaries, &facts).map_err(abort)?;
+            eval_all_declarative_on_facts(&env, &merged, &summaries, &facts, previous.as_ref())
+                .map_err(abort)?;
         scenario_outcomes.push(ScenarioOutcome {
             name: sc.name.clone(),
             bucket: "scenarios".into(),
