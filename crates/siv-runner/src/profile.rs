@@ -37,6 +37,8 @@ pub(crate) struct Timings {
     pub detailed: bool,
     pub binding: Breakdown,
     pub l1_cache_hit: bool,
+    earlier_l1: Duration,
+    l1_overlap: Option<Duration>,
     pub solver_queries: Vec<SolverQueryProfile>,
     pub extractors: Vec<(ExtractorRunStats, Duration)>,
     pub rules: Vec<RuleTiming>,
@@ -74,6 +76,8 @@ impl Timings {
             detailed: false,
             binding: Breakdown::default(),
             l1_cache_hit: false,
+            earlier_l1: Duration::ZERO,
+            l1_overlap: None,
             solver_queries: Vec::new(),
             extractors: Vec::new(),
             rules: Vec::new(),
@@ -82,8 +86,28 @@ impl Timings {
 
     pub fn stage(&mut self, name: &'static str) {
         let now = Instant::now();
-        self.stages.push((name, now - self.last));
+        let mut elapsed = now - self.last;
+        if name == "l1" {
+            elapsed += self.earlier_l1;
+        }
+        self.stages.push((name, elapsed));
         self.last = now;
+    }
+
+    /// Charge cache lookup and solver resolution to L1, including on hits.
+    pub fn prepared_l1(&mut self) {
+        let now = Instant::now();
+        self.earlier_l1 = now - self.last;
+        self.last = now;
+    }
+
+    /// Solver span and extraction span start after the same stage boundary.
+    /// Remove time waiting solely for the solver from extraction accounting.
+    pub fn parallel_l1(&mut self, start: Instant, end: Instant, extracted: Instant) {
+        let overlap = end.min(extracted).saturating_duration_since(start);
+        self.earlier_l1 += end - start;
+        self.l1_overlap = Some(overlap);
+        self.last += end - start - overlap;
     }
 
     pub fn preflight(&mut self, hashing: Duration) {
@@ -103,6 +127,7 @@ impl Timings {
             total_ms,
             binding_ms: self.binding.values,
             l1_cache_hit: self.l1_cache_hit,
+            l1_overlap_ms: self.l1_overlap.map(ms),
             solver_queries: self.solver_queries,
             stages: self
                 .stages

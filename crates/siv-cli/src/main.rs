@@ -127,7 +127,7 @@ enum Command {
         /// Clear automatic extraction and L1 caches after preflight. Repopulate unless --no-cache is also set.
         #[arg(long, conflicts_with = "govern")]
         invalidate_cache: bool,
-        /// Limit concurrent extractors (default: available parallelism, capped at 2).
+        /// Limit concurrent extractors and Z3 combined (default: available parallelism, capped at 2).
         #[arg(long, conflicts_with = "govern")]
         jobs: Option<std::num::NonZeroUsize>,
         /// Do not fail a rule because its baseline has stale entries (ADR-013)

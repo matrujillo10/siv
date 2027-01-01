@@ -46,7 +46,7 @@ pub struct RunOptions {
     pub no_cache: bool,
     /// Clear automatic facts after successful preflight, even when bypassing the cache.
     pub invalidate_cache: bool,
-    /// Maximum concurrent extractor processes. Auto uses at most two.
+    /// Maximum concurrent extraction and solver jobs. Auto uses at most two.
     pub jobs: Option<std::num::NonZeroUsize>,
     /// Do not fail a rule because its baseline has stale entries (ADR-013). The entries are
     /// still listed in the report.
@@ -313,38 +313,9 @@ pub(crate) fn run_loaded_project(
         }
     }
 
-    // Run configured external CLI extractors (per-extractor atomic commits via `replace_scopes_and_prune`)
     timings.stage("store_open");
-    let mut selections = BTreeMap::new();
-    let mut failures = Vec::new();
-    let (aliases, plans): (Vec<_>, Vec<_>) = prepared_extractors
-        .into_iter()
-        .map(|(preflight, name, _, prepared)| ((preflight, name), prepared))
-        .unzip();
-    let results = execute_prepared_extractors(plans, &mut store, no_cache, jobs);
-    for ((preflight, ext_name), result) in aliases.into_iter().zip(results) {
-        let (mut stats, elapsed) = match result {
-            Ok(stats) => stats,
-            Err(err) => {
-                failures.push(extractor_diagnostic(ext_name, err));
-                continue;
-            }
-        };
-        selections.insert(ext_name, std::mem::take(&mut stats.targets));
-        timings.extractors.push((stats, preflight + elapsed));
-    }
-
-    // Failed producers may still have rows from an earlier run. Never bind
-    // those rows or infer that an exception is unused from a partial run.
-    check_extraction_phase("extraction", failures)?;
-
-    // Prune stale facts from CLI extractors that are no longer configured in runtime.toml
-    // after active extractors succeed (preserving manual `siv ingest` scopes).
-    store
-        .prune_unconfigured_extractors(&active_extractor_ids)
-        .map_err(|err| RunProjectError::at("extraction", err))?;
-
-    timings.stage("extraction");
+    // Keep extraction failures ahead of model errors. A malformed model
+    // never starts a speculative solver and is returned after extraction.
     // Collect rule & opaque declarations, metadata, and any custom Back-ends from packages
     let mut all_rules: Vec<RuleDecl> = Vec::new();
     let mut all_opaques: Vec<OpaqueRuleDecl> = Vec::new();
@@ -424,11 +395,96 @@ pub(crate) fn run_loaded_project(
         &project.resolved_binder,
         project.exceptions.as_ref(),
     )
-    .map_err(|err| RunProjectError::at("model_merge", err))?;
-
-    attribution::check_supply(project, &merged)
-        .map_err(|err| RunProjectError::at("model_merge", err))?;
+    .map_err(|err| RunProjectError::at("model_merge", err))
+    .and_then(|model| {
+        attribution::check_supply(project, &model)
+            .map_err(|err| RunProjectError::at("model_merge", err))?;
+        Ok(model)
+    });
     timings.stage("model_merge");
+    let l1_plan = merged.as_ref().ok().filter(|_| opts.l1).map(|model| {
+        prepare_l1(
+            model,
+            &project.runtime.solver,
+            timings,
+            (!no_cache && !comparable).then_some(&store),
+            opts,
+            subprocess_tmp.as_deref(),
+        )
+    });
+    if l1_plan.is_some() {
+        timings.prepared_l1();
+    }
+
+    // Run configured external CLI extractors (per-extractor atomic commits via `replace_scopes_and_prune`)
+    let mut selections = BTreeMap::new();
+    let mut failures = Vec::new();
+    let (aliases, plans): (Vec<_>, Vec<_>) = prepared_extractors
+        .into_iter()
+        .map(|(preflight, name, _, prepared)| ((preflight, name), prepared))
+        .unzip();
+    // The solver needs the logical model only. Reserve a single slot on
+    // misses and only when there is also extraction work. A cache hit,
+    // a one-job run or a failure to create the worker takes the serial path.
+    let mut early_l1 = None;
+    let results = if let (Ok(model), Some(L1Plan::Check { cfg, .. }), Some(remaining)) = (
+        &merged,
+        &l1_plan,
+        std::num::NonZeroUsize::new(jobs.get() - 1),
+    ) && !plans.is_empty()
+    {
+        let queries = timings.detailed.then_some(&mut timings.solver_queries);
+        let (results, completed) = std::thread::scope(|scope| {
+            let worker = std::thread::Builder::new()
+                .spawn_scoped(scope, move || {
+                    let start = Instant::now();
+                    let report = solve_l1(model, cfg, queries);
+                    (start, Instant::now(), report)
+                })
+                .ok();
+            let slots = if worker.is_some() { remaining } else { jobs };
+            let results = execute_prepared_extractors(plans, &mut store, no_cache, slots);
+            let extracted = Instant::now();
+            let completed = worker.map(|worker| {
+                let (start, end, report) = worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                (start, end, extracted, report)
+            });
+            (results, completed)
+        });
+        if let Some((start, end, extracted, report)) = completed {
+            timings.parallel_l1(start, end, extracted);
+            early_l1 = Some(report);
+        }
+        results
+    } else {
+        execute_prepared_extractors(plans, &mut store, no_cache, jobs)
+    };
+    for ((preflight, ext_name), result) in aliases.into_iter().zip(results) {
+        let (mut stats, elapsed) = match result {
+            Ok(stats) => stats,
+            Err(err) => {
+                failures.push(extractor_diagnostic(ext_name, err));
+                continue;
+            }
+        };
+        selections.insert(ext_name, std::mem::take(&mut stats.targets));
+        timings.extractors.push((stats, preflight + elapsed));
+    }
+
+    // Failed producers may still have rows from an earlier run. Never bind
+    // those rows or infer that an exception is unused from a partial run.
+    check_extraction_phase("extraction", failures)?;
+
+    // Prune stale facts from CLI extractors that are no longer configured in runtime.toml
+    // after active extractors succeed (preserving manual `siv ingest` scopes).
+    store
+        .prune_unconfigured_extractors(&active_extractor_ids)
+        .map_err(|err| RunProjectError::at("extraction", err))?;
+
+    timings.stage("extraction");
+    let merged = merged?;
     timings.binding.start(timings.detailed);
     let proj = project_binder(
         &mut store,
@@ -688,15 +744,25 @@ pub(crate) fn run_loaded_project(
     report.exempted_findings = exceptions.exempted;
     report.extractors = extractor_reports;
     timings.stage("reporting");
-    if opts.l1 {
-        let l1 = run_l1(
-            &merged,
-            &project.runtime.solver,
-            timings,
-            (!no_cache && !comparable).then_some(&store),
-            opts,
-            subprocess_tmp.as_deref(),
-        );
+    if let Some(plan) = l1_plan {
+        let l1 = match plan {
+            L1Plan::Ready(report) => report,
+            L1Plan::Check { cfg, entry } => {
+                let report = early_l1.unwrap_or_else(|| {
+                    let queries = timings.detailed.then_some(&mut timings.solver_queries);
+                    solve_l1(&merged, &cfg, queries)
+                });
+                // The caller alone owns SQLite. As before, no new success
+                // marker survives an aborted extraction or projection.
+                if report.status == L1State::Pass
+                    && report.findings.is_empty()
+                    && let Some(entry) = entry
+                {
+                    entry.save_if_unchanged(&store, &cfg);
+                }
+                report
+            }
+        };
         match l1.status {
             L1State::Error => report.exit_code = ExitCode::Error,
             L1State::Fail if report.exit_code != ExitCode::Error => {
@@ -720,16 +786,22 @@ pub(crate) fn run_loaded_project(
     Ok((report, baseline_state, merged, evidence))
 }
 
-/// Runs the L1 analysis (ADR-008) over the merged project model and condenses it into the
-/// report's L1 status. A solver failure (missing binary, crash, timeout) is `error`, never a pass.
-fn run_l1(
+enum L1Plan {
+    Ready(L1Report),
+    Check {
+        cfg: SolverConfig,
+        entry: Option<crate::l1_cache::Entry>,
+    },
+}
+
+fn prepare_l1(
     merged: &MergedModel,
     solver: &siv_ir::manifest::SolverRuntimeConfig,
     timings: &mut Timings,
     cache: Option<&FactStore>,
     opts: &EvaluationOptions,
     scratch: Option<&Path>,
-) -> L1Report {
+) -> L1Plan {
     let mut binary = solver.binary.clone();
     if let Some(scratch) = scratch {
         let environment = FormalEnvironment {
@@ -741,11 +813,11 @@ fn run_l1(
         match environment.resolve_verifier_program(&opts.verification_root, &binary) {
             Ok(program) => binary = program.to_string_lossy().into_owned(),
             Err(e) => {
-                return L1Report {
+                return L1Plan::Ready(L1Report {
                     status: L1State::Error,
                     reason: Some(format!("could not resolve L1 solver: {e}")),
                     ..L1Report::default()
-                };
+                });
             }
         }
     }
@@ -754,25 +826,32 @@ fn run_l1(
         scope: solver.default_scope,
         timeout_ms: solver.timeout_ms,
     };
-    let entry = cache.and_then(|store| crate::l1_cache::Entry::prepare(store, merged, &cfg));
-    if entry.as_ref().is_some_and(|e| e.matches()) {
+    let entry = cache.and_then(|_| crate::l1_cache::Entry::prepare(merged, &cfg));
+    if entry
+        .as_ref()
+        .zip(cache)
+        .is_some_and(|(e, store)| e.matches(store))
+    {
         timings.l1_cache_hit = true;
-        return L1Report {
+        return L1Plan::Ready(L1Report {
             status: L1State::Pass,
             cache_hit: true,
             scope: Some(cfg.scope),
             rules_checked: Some(merged.rules.len()),
             ..L1Report::default()
-        };
+        });
     }
-    let queries = timings.detailed.then_some(&mut timings.solver_queries);
-    match analyze_runtime_l1(merged, &cfg, queries) {
+    L1Plan::Check { cfg, entry }
+}
+
+/// Analyze only the merged logical model. Cache access stays on the caller.
+fn solve_l1(
+    merged: &MergedModel,
+    cfg: &SolverConfig,
+    queries: Option<&mut Vec<siv_ir::profile::SolverQueryProfile>>,
+) -> L1Report {
+    match analyze_runtime_l1(merged, cfg, queries) {
         Ok(analysis) => {
-            if analysis.findings.is_empty()
-                && let Some(entry) = entry
-            {
-                entry.save_if_unchanged(&cfg);
-            }
             let findings: Vec<L1Finding> = analysis
                 .findings
                 .iter()

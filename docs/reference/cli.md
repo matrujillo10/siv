@@ -40,7 +40,7 @@ For a single known finding, use a named exception with the full fingerprint from
 | `siv init` | Create the initial project configuration. |
 | `siv doctor` | Inspect the local environment and extractor availability. |
 | `siv run` | Check composed consistency with Z3, evaluate configured rules against extracted facts and print a Guarantee Report. |
-| `siv run --jobs 1` | Run extractors serially. The automatic limit is the available CPU parallelism capped at two. |
+| `siv run --jobs 1` | Run extractors and Z3 serially. The automatic limit is the available CPU parallelism capped at two. |
 | `siv run --profile` | Include timings, scope reuse and fact counts in the Guarantee Report. |
 | `siv run --no-cache` | Re-extract without reading or storing automatic results. |
 | `siv run --invalidate-cache` | Clear automatic facts and cached L1 success after preflight, then repopulate them. |
@@ -195,21 +195,26 @@ siv --format json run --profile
 
 Compare a cold run, a second run in the same worktree and a run after one edit. Use a release binary. Measure CLI startup and output separately when budgeting hook latency.
 
-Independent extractors run in batches of at most `--jobs N` (a positive integer).
+The `--jobs N` limit (a positive integer) covers extraction and L1 together.
+For example, with two jobs a consistency cache miss reserves one slot for Z3
+while extractors run serially. A hit leaves both slots available for extraction.
+With one job extraction and L1 never overlap. The solver only reads the
+logical model. If extraction fails, SIV waits for the solver to finish,
+reports the extraction error and discards any new solver result.
 SIV joins each batch before parsing outputs and committing each producer atomically
 in alias order. A failed producer blocks verification. Other successful producers can
 still refresh their caches. A shared storage error stops subsequent writes and batches.
 Use `--jobs 1` for memory-intensive extractors or programs sharing mutable resources.
-The limit controls extractor processes. It does not cap total memory or threads inside
+The limit controls concurrent jobs. It does not cap total memory or threads inside
 an extractor. Governance evaluation stays serial and `--jobs` conflicts with `--govern`.
-Extractor timings can overlap, so use the extraction stage for wall time.
+Individual extractor timings can overlap, so use the extraction stage for wall time.
 
 The default output stays unchanged. With `--profile`, the human report lists all extractors and the ten slowest rules. JSON adds an optional `profile` object to the existing report, including all rules. Timings use a monotonic clock and appear as decimal milliseconds in JSON. They have no effect on the verdict or exit code. The flag is unavailable with governance or SARIF.
 
 | Field | Interpretation |
 |---|---|
 | `total_ms` | Runner wall time from loading the project through report construction, excluding CLI startup, formatting and printing. |
-| `stages` | Project loading, discovery, hashing, store opening and validation, extraction, model merge, binding, evaluation, reporting and L1 consistency. Hashing includes extractor fingerprints and resolving physical input paths. |
+| `stages` | Project loading, discovery, hashing, store opening and validation, model merge, extraction, binding, evaluation, reporting and L1 consistency. Hashing includes extractor fingerprints and resolving physical input paths. |
 | `extractors[]` | Name, elapsed time including discovery and hashing, matched files, cached, extracted and removed scopes, current entity and relation counts, and counts written this run. Totals can include manual scopes sharing the package name. |
 | `extractors[].cache_env` | Environment inputs to the cache key, sorted by name. A present name maps to `true` even when its value is empty. An unset name requested in `pass_env` maps to `false`. Values are never included in this field. See [environment inputs](extractor-contract.md#environment-inputs). |
 | `extractors[].git_fingerprints` | Legacy counter, always zero. SIV hashes worktree bytes for every matched file. |
@@ -217,6 +222,7 @@ The default output stays unchanged. With `--profile`, the human report lists all
 | `rules[]` | Name, elapsed time, reported subject count (possibly unknown), findings after exemptions and baselines, and timings for each backend that ran. Backend times are included in rule time. |
 | `binding_ms` | Reads of raw entities and relations, creation of empty tables and indexes, entity projection, relation resolution and writes, attribute writes and validation, and commit. SQLite maintains each index during writes, so `schema_and_indexes` measures DDL only. |
 | `rules[].sql_ms` | SQL generation, graph preparation, fetching violations (including decoding findings), coverage, and any exception-domain or witness work. Missing phases did not run. |
+| `l1_overlap_ms` | Wall time counted in both extraction and L1 when concurrent. Subtract it once from their sum to get the combined time. |
 | `l1_cache_hit` | True when the last complete consistency success applies to this run. |
 | `solver_queries[]` | On a miss, each incremental probe from pushing its frame through the satisfiability reply. Includes kind, subject and result. Encoding, startup, unsat-core retrieval and teardown contribute to the overall L1 stage. The human report lists the ten slowest probes. |
 

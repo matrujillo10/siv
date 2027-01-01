@@ -1212,7 +1212,8 @@ fn profile_is_opt_in_and_preserves_the_failing_report() {
         .values()
         .map(|d| d.as_f64().unwrap())
         .sum();
-    assert!(profile["total_ms"].as_f64().unwrap() + 0.000001 >= sum);
+    let overlap = profile["l1_overlap_ms"].as_f64().unwrap_or_default();
+    assert!(profile["total_ms"].as_f64().unwrap() + 0.000001 >= sum - overlap);
     let warm = stdout_json(&run(&proj, Some("json"), &["--profile"]));
     assert_eq!(warm["profile"]["l1_cache_hit"], true);
     assert!(warm["profile"].get("solver_queries").is_none());

@@ -11,8 +11,7 @@ use std::path::PathBuf;
 // even if the SIV release version stays the same.
 const ANALYSIS: &str = "runtime-l1-consistency-v1";
 
-pub(crate) struct Entry<'a> {
-    store: &'a FactStore,
+pub(crate) struct Entry {
     key: String,
     solver: (PathBuf, String),
 }
@@ -23,8 +22,8 @@ fn solver_identity(cfg: &SolverConfig) -> Option<(PathBuf, String)> {
     Some((path, digest))
 }
 
-impl<'a> Entry<'a> {
-    pub fn prepare(store: &'a FactStore, model: &MergedModel, cfg: &SolverConfig) -> Option<Self> {
+impl Entry {
+    pub fn prepare(model: &MergedModel, cfg: &SolverConfig) -> Option<Self> {
         cfg.validate().ok()?;
         let solver = solver_identity(cfg)?;
         let names: Vec<_> = model.env.metamodels.keys().cloned().collect();
@@ -48,16 +47,15 @@ impl<'a> Entry<'a> {
         ))
         .ok()?;
         Some(Self {
-            store,
             key: sha256_hex(&inputs),
             solver,
         })
     }
 
-    pub fn matches(&self) -> bool {
+    pub fn matches(&self, store: &FactStore) -> bool {
         // The marker *is* the entire cached result. Invalid or unreadable
         // contents are a miss. No report or solver response is deserialized.
-        self.store
+        store
             .connection()
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM main.l1_consistency WHERE slot=1 AND digest=?1)",
@@ -67,12 +65,12 @@ impl<'a> Entry<'a> {
             .unwrap_or(false)
     }
 
-    pub fn save_if_unchanged(self, cfg: &SolverConfig) {
+    pub fn save_if_unchanged(self, store: &FactStore, cfg: &SolverConfig) {
         if solver_identity(cfg).as_ref() != Some(&self.solver) {
             return;
         }
         // Cache publication is optional. Never replace a real verdict with a cache write error.
-        if let Err(error) = self.store.connection().execute(
+        if let Err(error) = store.connection().execute(
             "INSERT OR REPLACE INTO main.l1_consistency (slot, digest) VALUES (1, ?1)",
             [&self.key],
         ) {

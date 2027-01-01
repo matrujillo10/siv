@@ -50,8 +50,8 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
         "discovery",
         "hashing",
         "store_open",
-        "extraction",
         "model_merge",
+        "extraction",
         "binding",
         "evaluation",
         "reporting",
@@ -151,6 +151,9 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
                 }
             }
         }
+    }
+    if let Some(overlap) = profile.l1_overlap_ms {
+        let _ = writeln!(out, "  L1 and extraction overlap {}", duration(overlap));
     }
     if profile.l1_cache_hit {
         let _ = writeln!(out, "  L1 consistency cache hit (no solver queries)");

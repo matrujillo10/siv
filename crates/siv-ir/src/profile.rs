@@ -12,6 +12,9 @@ pub struct RunProfile {
     /// A local hit reuses a completed consistency proof and runs no solver queries.
     #[serde(default)]
     pub l1_cache_hit: bool,
+    /// Wall time counted by both extraction and solver stages, in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub l1_overlap_ms: Option<f64>,
     /// Incremental L1 probes in execution order, omitted on a cache hit.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub solver_queries: Vec<SolverQueryProfile>,
