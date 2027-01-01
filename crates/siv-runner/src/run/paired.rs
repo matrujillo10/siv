@@ -133,6 +133,7 @@ impl Previous {
         crate::temporal::link_previous_projection(
             current,
             &self.store,
+            &project.type_env,
             self.pairs
                 .iter()
                 .map(|(id, pair)| (id.as_str(), pair.previous_id.as_str(), pair.modified)),

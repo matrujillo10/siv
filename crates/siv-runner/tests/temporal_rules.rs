@@ -55,7 +55,7 @@ fn run_sql(model: &MergedModel, previous: i64, current: i64, modified: Option<bo
     let old = projected(model, old_id, previous, 1);
     let mut now = projected(model, "now", current, 24);
     let pairs = modified.map(|change| ("now", old_id, change));
-    link_previous_projection(&mut now, &old, pairs).unwrap();
+    link_previous_projection(&mut now, &old, &model.env, pairs).unwrap();
     let db = now.connection();
     let v = eval_declarative_rule(db, model, &model.rules[0], "rule").unwrap();
     assert!(
@@ -235,9 +235,9 @@ fn missing_or_invalid_snapshots_cannot_leave_a_warm_temporal_verdict() {
         vec![("now", "missing", false)],
         vec![("now", "old", true), ("now", "old", true)],
     ] {
-        link_previous_projection(&mut now, &old, [("now", "old", false)]).unwrap();
+        link_previous_projection(&mut now, &old, &m.env, [("now", "old", false)]).unwrap();
         assert_eq!(check(&now).unwrap().status, VerdictStatus::Pass);
-        assert!(link_previous_projection(&mut now, &old, bad).is_err());
+        assert!(link_previous_projection(&mut now, &old, &m.env, bad).is_err());
         assert!(check(&now).is_err());
     }
 }
@@ -288,7 +288,7 @@ fn deletion_evidence_uses_the_old_location_even_if_the_id_was_reused() {
     let m = compile("temporal ", "old:assert exists(f)").unwrap();
     let old = projected(&m, "reused", 10, 1);
     let mut now = projected(&m, "reused", 15, 20);
-    link_previous_projection(&mut now, &old, []).unwrap();
+    link_previous_projection(&mut now, &old, &m.env, []).unwrap();
     let v = eval_declarative_rule(now.connection(), &m, &m.rules[0], "rule").unwrap();
     assert_eq!(v.findings.len(), 1);
     assert_eq!(v.findings[0].line, 1);
@@ -310,4 +310,51 @@ fn a_previous_aggregate_only_skips_an_absent_value_on_its_own_row() {
         &bad.replace(" assert", " and has(previous.f.units) assert"),
     )
     .unwrap();
+}
+
+#[test]
+fn temporal_links_compare_every_projected_root_but_allow_subset_changes() {
+    let file = parse_file("types.siv", "metamodel Code { entity Function { complexity: Int } entity Method { complexity: Int } subset Public of Function }").unwrap();
+    let env = typecheck_files(std::slice::from_ref(&file)).unwrap();
+    let m = merge_l0_package(&env, &[file]).unwrap();
+    let mut now = projected(&m, "now", 3, 42);
+    let old = projected(&m, "old", 4, 21);
+    let link =
+        |now: &mut FactStore| link_previous_projection(now, &old, &m.env, [("now", "old", true)]);
+    now.connection()
+        .execute("INSERT INTO mm_members VALUES('Code.Public','now')", [])
+        .unwrap();
+    link(&mut now).unwrap();
+    old.connection()
+        .execute("INSERT INTO mm_members VALUES('Code.Method','old')", [])
+        .unwrap();
+    for step in ["extra root", "changed root"] {
+        let err = link(&mut now).unwrap_err();
+        let text = err.to_string();
+        assert!(
+            matches!(err, siv_runner::RunnerError::DataQuality(_)),
+            "{step}: {err}"
+        );
+        assert!(
+            text.contains("different base types")
+                && text.contains("Code.Method")
+                && text.contains("Code.Function"),
+            "{step}: {text}"
+        );
+        let count = now
+            .connection()
+            .query_row(
+                "SELECT count(*) FROM temp.sqlite_schema WHERE name='mm_temporal_pairs'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+        old.connection()
+            .execute(
+                "DELETE FROM mm_members WHERE canonical_type='Code.Function'",
+                [],
+            )
+            .unwrap();
+    }
 }

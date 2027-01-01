@@ -2,7 +2,9 @@
 use crate::{Result, RunnerError};
 use rusqlite::Connection;
 use siv_ir::ir::previous_type;
+use siv_lang::TypeEnv;
 use siv_store::FactStore;
+use std::collections::BTreeSet;
 
 /// Keep the paired projection local to this run. A failed or superseded
 /// assembly must not leave matching data from an earlier candidate.
@@ -16,12 +18,37 @@ pub(crate) fn clear_pairs(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+// Projection includes ancestors. Compare the entire root set, including
+// all roots of a fused object, while allowing different subset labels.
+fn base_memberships<'env>(
+    statement: &mut rusqlite::Statement<'_>,
+    entity: &str,
+    env: &'env TypeEnv,
+) -> Result<BTreeSet<&'env str>> {
+    let mut rows = statement.query([entity])?;
+    let mut roots = BTreeSet::new();
+    while let Some(row) = rows.next()? {
+        let ty = row
+            .get_ref(0)?
+            .as_str()
+            .map_err(|e| RunnerError::DataQuality(e.to_string()))?;
+        let base = env.root_entity.get(ty).ok_or_else(|| {
+            RunnerError::DataQuality(format!(
+                "unknown projected type '{ty}' for temporal entity '{entity}'"
+            ))
+        })?;
+        roots.insert(base.as_str());
+    }
+    Ok(roots)
+}
+
 /// Link explicit (current ID, previous ID, semantic change) triples. No
 /// current or previous row may be paired more than once. Callers must
 /// validate raw records against the producer schema before projection.
 pub fn link_previous_projection<'a>(
     current: &mut FactStore,
     previous: &FactStore,
+    env: &TypeEnv,
     pairs: impl IntoIterator<Item = (&'a str, &'a str, bool)>,
 ) -> Result<()> {
     let db = current.connection_mut();
@@ -46,6 +73,9 @@ pub fn link_previous_projection<'a>(
     ) WITHOUT ROWID;",
     )?;
     {
+        const MEMBERS: &str = "SELECT canonical_type FROM mm_members WHERE entity_id=?1";
+        let mut current_members = tx.prepare(MEMBERS)?;
+        let mut previous_members = previous.connection().prepare(MEMBERS)?;
         let mut entity = tx.prepare("SELECT 1 FROM mm_entities WHERE id=?1")?;
         let mut old = previous
             .connection()
@@ -65,6 +95,13 @@ pub fn link_previous_projection<'a>(
             if let Some(issue) = issue {
                 return Err(RunnerError::DataQuality(format!(
                     "temporal pair '{current_id}' → '{previous_id}': {issue}"
+                )));
+            }
+            let now = base_memberships(&mut current_members, current_id, env)?;
+            let then = base_memberships(&mut previous_members, previous_id, env)?;
+            if now != then {
+                return Err(RunnerError::DataQuality(format!(
+                    "temporal pair '{current_id}' → '{previous_id}': different base types (current {now:?}, previous {then:?})"
                 )));
             }
         }
