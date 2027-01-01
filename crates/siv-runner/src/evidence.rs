@@ -70,7 +70,7 @@ pub fn evaluate_project(
     options.verification_root = canonical_root(&options.verification_root)?;
     options.system_root = canonical_root(&options.system_root)?;
     let parent = options.temp_dir.clone().unwrap_or_else(std::env::temp_dir);
-    let scratch = ScratchDirectory::new(&parent).map_err(RunProjectError::error)?;
+    let scratch = ScratchDirectory::new(&parent).map_err(RunProjectError::loading_error)?;
     let (report, baseline_state, model, evidence) = run_loaded_project(
         project,
         &options,
@@ -89,7 +89,7 @@ pub fn evaluate_project(
 
 fn canonical_root(root: &Path) -> std::result::Result<PathBuf, RunProjectError> {
     root.canonicalize()
-        .map_err(|error| RunProjectError::error(format!("{}: {error}", root.display())))
+        .map_err(|error| RunProjectError::loading_error(format!("{}: {error}", root.display())))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

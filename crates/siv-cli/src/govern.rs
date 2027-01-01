@@ -173,10 +173,21 @@ pub fn cmd(project: &Path, fmt: CliFormat, args: Govern) -> Result<ExitCode> {
     }
 }
 pub fn combined(project: &Path, fmt: CliFormat, args: EvaluateArgs, allow_stale: bool) -> ExitCode {
-    finish(
-        local(project, fmt, args, Invocation::Run { allow_stale }),
-        fmt,
-    )
+    match local(project, fmt, args, Invocation::Run { allow_stale }) {
+        Err(error) if matches!(fmt, CliFormat::Json) => {
+            println!(
+                "{}",
+                super::report::json::aborted(
+                    ExitCode::Error,
+                    "governance",
+                    None,
+                    &format!("{error:#}")
+                )
+            );
+            ExitCode::Error
+        }
+        result => finish(result, fmt),
+    }
 }
 
 enum Invocation {
@@ -225,14 +236,25 @@ fn local(
     };
     data["status"] = json!(status);
     save(args.report.as_deref(), &data)?;
-    let mut validation = ExitCode::Pass;
-    if matches!(invocation, Invocation::Run { .. })
-        && let Some(report) = &result.validation
-    {
-        validation = report.exit_code;
+    let mut exit = ExitCode::Pass;
+    if matches!(invocation, Invocation::Run { .. }) {
+        let validation = result
+            .validation
+            .as_ref()
+            .map_or(ExitCode::NoEvidence, |r| r.exit_code);
+        exit = combined_exit(validation, code);
+        data["exit_code"] = json!(exit);
         if matches!(fmt, CliFormat::Json) {
-            data["validation"] = json!(report);
-        } else {
+            data["validation"] = match &result.validation {
+                Some(report) => json!(super::report::json::completed(report)),
+                None => super::report::json::aborted(
+                    validation,
+                    "governance",
+                    None,
+                    &result.report.diagnostics.join("\n"),
+                ),
+            };
+        } else if let Some(report) = &result.validation {
             print!("{}", super::report::human::render(report));
         }
     }
@@ -243,14 +265,18 @@ fn local(
         status,
         result.report.validation_exit_code,
     );
-    if matches!(invocation, Invocation::Evaluate) {
-        return Ok(ExitCode::Pass);
+    Ok(exit)
+}
+
+// Numeric exit codes are an external protocol, not a severity ordering.
+fn combined_exit(validation: ExitCode, governance: ExitCode) -> ExitCode {
+    use ExitCode::*;
+    match (validation, governance) {
+        (Error, _) | (_, Error) => Error,
+        (Fail, _) | (_, Fail) => Fail,
+        (NoEvidence, _) | (_, NoEvidence) => NoEvidence,
+        (Pass, Pass) => Pass,
     }
-    Ok(if validation.as_i32() > code.as_i32() {
-        validation
-    } else {
-        code
-    })
 }
 
 fn save(path: Option<&Path>, data: &Value) -> Result<()> {
@@ -343,5 +369,16 @@ impl EvaluateArgs {
             || self.report.is_some()
             || self.reference_path.is_some()
             || self.proposed_path.is_some()
+    }
+}
+
+#[test]
+fn combined_run_uses_verdict_precedence_in_both_directions() {
+    use ExitCode::*;
+    let states = [Pass, NoEvidence, Fail, Error];
+    for (i, validation) in states.iter().enumerate() {
+        for (j, governance) in states.iter().enumerate() {
+            assert_eq!(combined_exit(*validation, *governance), states[i.max(j)]);
+        }
     }
 }

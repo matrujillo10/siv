@@ -1,3 +1,24 @@
+// A closed downstream reader must not replace a verification result with a
+// printing panic. Other stdout failures are technical errors.
+fn write_output(args: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    if let Err(error) = io::stdout().lock().write_fmt(args)
+        && error.kind() != io::ErrorKind::BrokenPipe
+    {
+        let _ = writeln!(io::stderr(), "error writing stdout: {error}");
+        process::exit(ExitCode::Error.as_i32());
+    }
+}
+
+macro_rules! print {
+    ($($arg:tt)*) => { crate::write_output(format_args!($($arg)*)) };
+}
+
+macro_rules! println {
+    () => { print!("\n") };
+    ($($arg:tt)*) => { print!("{}\n", format_args!($($arg)*)) };
+}
+
 mod baseline_cmd;
 mod doctor;
 mod emit_rules;
@@ -26,6 +47,7 @@ use std::process;
 #[command(
     name = "siv",
     version,
+    long_version = option_env!("SIV_LONG_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
     about = "System Invariant Verifier — portable, verifiable engineering rules across code, data, infra, and deployment"
 )]
 struct Cli {
@@ -240,9 +262,11 @@ fn dispatch(cli: Cli) -> ExitCode {
                 return govern::combined(&cli.project, cli.format, evaluation, allow_stale);
             }
             if evaluation.governance_only() {
-                emit_cli_error(
+                emit_run_error(
                     format,
                     ExitCode::Error,
+                    "arguments",
+                    None,
                     "governance arguments require --govern",
                 );
                 return ExitCode::Error;
@@ -909,6 +933,21 @@ fn cmd_cache_clear(project_root: &Path, format: OutputFormat, extractor: Option<
     ExitCode::Pass
 }
 
+fn emit_run_error(
+    format: OutputFormat,
+    code: ExitCode,
+    phase: &str,
+    extractor: Option<&str>,
+    message: &str,
+) {
+    match format {
+        OutputFormat::Json => {
+            println!("{}", report::json::aborted(code, phase, extractor, message))
+        }
+        OutputFormat::Human => eprintln!("error: {message}"),
+    }
+}
+
 fn cmd_run(
     opts: RunOptions,
     format: CliFormat,
@@ -924,7 +963,10 @@ fn cmd_run(
     match run(&opts) {
         Ok(report) => {
             match format {
-                CliFormat::Json => println!("{}", serde_json::to_string_pretty(&report).unwrap()),
+                CliFormat::Json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report::json::completed(&report)).unwrap()
+                ),
                 CliFormat::Human | CliFormat::Markdown => {
                     print!("{}", report::human::render(&report))
                 }
@@ -937,7 +979,13 @@ fn cmd_run(
         }
         Err(err) => {
             match format {
-                CliFormat::Json => emit_cli_error(OutputFormat::Json, err.exit_code, &err.message),
+                CliFormat::Json => emit_run_error(
+                    OutputFormat::Json,
+                    err.exit_code,
+                    err.phase,
+                    err.extractor.as_deref(),
+                    &err.message,
+                ),
                 CliFormat::Human | CliFormat::Markdown => {
                     emit_cli_error(OutputFormat::Human, err.exit_code, &err.message)
                 }

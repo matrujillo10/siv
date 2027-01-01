@@ -29,6 +29,15 @@ Use the [baseline commands](baselines.md) to track known violations separately f
 - `json` provides structured results for automation. Inspect coverage and blind spots alongside verdicts.
 - `sarif` exports SARIF 2.1.0 from `siv run`. Add `--include-baselined` to include known violations as suppressed results.
 
+### Reading a JSON run
+
+Check `status` before reading the version 2 report. Both outcomes include `schema_version`, `exit_code` and `build.version`. A source checkout also supplies `build.revision` when Git can resolve HEAD at build time. Use `siv --version` to inspect the binary.
+
+- `completed` means SIV produced a report. Check `exit_code` and `verdicts` for violations, missing evidence and technical errors.
+- `aborted` means the pipeline stopped before producing a report. Read `phase` and `errors[]`. Each entry includes a message and the extractor alias when available. The top-level `message` remains available. There are no verdicts.
+
+For `run --govern`, the outer `status` remains the governance decision. The candidate run is under `validation`. An error that prevents governance itself from producing a report returns a top-level abort. Saved governance evaluation files keep their own schema.
+
 ## 3. Semantic exit codes
 
 | Exit | Meaning | Next step |
@@ -37,6 +46,8 @@ Use the [baseline commands](baselines.md) to track known violations separately f
 | 1 | Violation, stale baseline or consistency conflict | Inspect the reported rule and affected entities. |
 | 2 | Missing evidence, unclassified entities under a blocking policy or invalid command usage | Read the diagnostic and check inputs and arguments. |
 | 3 | Technical error | Inspect syntax, extractor failures, timeouts and solver availability. |
+
+When combining validation and governance, technical errors take precedence over violations, then missing evidence, then success. The combined `exit_code` can differ from the individual `validation.exit_code`. Closing a report pipe early preserves the computed exit code.
 
 ## Verdicts and coverage
 

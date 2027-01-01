@@ -165,10 +165,11 @@ fn bootstrap_and_local_enforcement_are_distinct_from_ci_authorization() {
         r.cli(&["run", "--govern", "--against", "HEAD"], 0)["status"],
         "PASSED"
     );
-    assert_eq!(
-        r.cli(&["run", "--govern", "--against", "unavailable"], 2)["status"],
-        "INCONCLUSIVE"
-    );
+    let unavailable = r.cli(&["run", "--govern", "--against", "unavailable"], 2);
+    assert_eq!(unavailable["status"], "INCONCLUSIVE");
+    assert_eq!(unavailable["exit_code"], 2);
+    assert_eq!(unavailable["validation"]["status"], "aborted");
+    assert!(unavailable["validation"].get("verdicts").is_none());
     r.file(
         "siv/governance.siv",
         "governance p { governance_changes allow }",
@@ -437,6 +438,8 @@ fn ci_authorization_applies_opt_in_validation_to_the_compared_candidate() {
         let combined = r.cli(&["run", "--govern", flag, "--against", "HEAD"], code);
         assert_eq!(combined["validation_options"], options);
         assert_eq!(combined["validation"]["exit_code"], code);
+        assert_eq!(combined["validation"]["status"], "completed");
+        assert_eq!(combined["exit_code"], code);
     }
 }
 
@@ -1068,4 +1071,18 @@ print('{"kind":"relation","name":"dummy.Node.edge","from":"shadow","to":["shadow
         );
         check(&r.evaluate());
     }
+}
+
+#[test]
+fn candidate_violation_takes_precedence_over_incomplete_comparison() {
+    let r = extracted_project("mixed-exit");
+    // The reference cannot run. The repaired candidate produces a real violation.
+    r.file("helper.py", "raise RuntimeError('reference unavailable')\n");
+    r.commit();
+    r.file("helper.py", "def emit(fact): return True\n");
+    let run = r.cli(&["run", "--govern", "--against", "HEAD"], 1);
+    assert_eq!(run["status"], "INCONCLUSIVE", "{run}");
+    assert_eq!(run["validation"]["status"], "completed");
+    assert_eq!(run["validation"]["exit_code"], 1);
+    assert_eq!(run["exit_code"], 1);
 }

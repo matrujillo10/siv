@@ -74,11 +74,25 @@ impl RunOptions {
 pub struct RunProjectError {
     pub exit_code: ExitCode,
     pub message: String,
+    /// Stable pipeline stage for machine-readable diagnostics.
+    pub phase: &'static str,
+    /// Configured extractor alias when a failure belongs to one extractor.
+    pub extractor: Option<String>,
 }
 
 impl RunProjectError {
-    pub(crate) fn error(message: impl ToString) -> Self {
+    pub(crate) fn loading_error(message: impl ToString) -> Self {
+        Self::at("project_loading", message)
+    }
+
+    fn error(message: impl ToString) -> Self {
+        Self::at("evaluation", message)
+    }
+
+    fn at(phase: &'static str, message: impl ToString) -> Self {
         Self {
+            phase,
+            extractor: None,
             exit_code: ExitCode::Error,
             message: message.to_string(),
         }
@@ -122,7 +136,7 @@ fn run_project_inner(
         };
         RunProjectError {
             exit_code,
-            message: err.to_string(),
+            ..RunProjectError::loading_error(err)
         }
     })?;
 
@@ -149,26 +163,26 @@ pub(crate) fn run_loaded_project(
     let comparable = scratch.is_some();
     let subprocess_tmp = scratch.map(|path| path.join("tmp"));
     if let Some(path) = &subprocess_tmp {
-        std::fs::create_dir(path).map_err(RunProjectError::error)?;
+        std::fs::create_dir(path).map_err(RunProjectError::loading_error)?;
     }
 
     // Committed baselines (ADR-013): invalid or unknown-schema files fail before any extractor runs.
     let mut baseline_state = BaselineState {
-        files: load_baselines(project_root).map_err(RunProjectError::error)?,
+        files: load_baselines(project_root).map_err(RunProjectError::loading_error)?,
         ..BaselineState::default()
     };
 
     // Fail closed on misconfigured extractors between siv/deps.toml and siv/runtime.toml (ADR-009 / ADR-012)
     for dep_ext in project.deps.extractors.keys() {
         if !project.runtime.extractors.contains_key(dep_ext) {
-            return Err(RunProjectError::error(format!(
+            return Err(RunProjectError::loading_error(format!(
                 "extractor '{dep_ext}' is declared under [extractors] in siv/deps.toml but has no [extractors.{dep_ext}] entry in siv/runtime.toml"
             )));
         }
     }
     for rt_ext in project.runtime.extractors.keys() {
         if !project.extractors.contains_key(rt_ext) {
-            return Err(RunProjectError::error(format!(
+            return Err(RunProjectError::loading_error(format!(
                 "extractor '{rt_ext}' is configured in siv/runtime.toml but was not found in siv/deps.toml, bundled rulesets, or siv/extractors/"
             )));
         }
@@ -178,19 +192,19 @@ pub(crate) fn run_loaded_project(
     // before opening or mutating `.siv/cache/facts.db` (ADR-012 amendment 10).
     project
         .check_extractor_identities()
-        .map_err(RunProjectError::error)?;
+        .map_err(RunProjectError::loading_error)?;
 
     // External extractors (git / outside-the-repo path / bundled in such rulesets) never run
     // without an explicit `trusted = true` (ADR-012 amendment 3). Checked here, in the library
     // entry point, before any extractor can spawn.
     project
         .check_extractor_trust()
-        .map_err(RunProjectError::error)?;
+        .map_err(RunProjectError::loading_error)?;
     // External `formal` subprocess Back-ends similarly require explicit `trusted = true` under
     // `[backends."<ruleset>/<backend_id>"]` in `siv/runtime.toml` (ADR-005).
     project
         .check_backend_trust()
-        .map_err(RunProjectError::error)?;
+        .map_err(RunProjectError::loading_error)?;
 
     // Run the full read-only preflight across ALL active extractors (targets, containment,
     // `file_patterns`, executable resolution, scope inventory, file hashing, and direct/indirect
@@ -218,7 +232,12 @@ pub(crate) fn run_loaded_project(
                 )
             };
             let mut prepared = prepared.map_err(|err| {
-                format_extractor_store_error(ext_name, &ext_pkg.manifest.package.name, err)
+                format_extractor_store_error(
+                    "preflight",
+                    ext_name,
+                    &ext_pkg.manifest.package.name,
+                    err,
+                )
             })?;
             if let Some(schema) = &ext_pkg.schema_file {
                 prepared.set_schema(ExtractorSchema::from_file(schema));
@@ -242,7 +261,7 @@ pub(crate) fn run_loaded_project(
         Some(dir) => FactStore::open(&evaluation_db_path(dir)),
         None => FactStore::open_project(project_root),
     }
-    .map_err(RunProjectError::error)?;
+    .map_err(|err| RunProjectError::at("store_open", err))?;
 
     // Check read-only for exact `(extractor_id, scope_key)` collisions between manual
     // (`siv ingest`) entries and either active or removed automatic extractors BEFORE spawning
@@ -258,18 +277,18 @@ pub(crate) fn run_loaded_project(
         let active_scopes = prepared.active_scope_keys();
         store
             .check_automatic_manual_collisions(pkg_name, &active_scopes)
-            .map_err(|err| format_extractor_store_error(ext_name, pkg_name, err))?;
+            .map_err(|err| format_extractor_store_error("store_open", ext_name, pkg_name, err))?;
     }
     store
         .check_unconfigured_manual_collisions(&active_extractor_ids)
-        .map_err(RunProjectError::error)?;
+        .map_err(|err| RunProjectError::at("store_open", err))?;
 
     // Run configured external CLI extractors (per-extractor atomic commits via `replace_scopes_and_prune`)
     timings.stage("store_open");
     for (preflight, ext_name, pkg_name, prepared) in prepared_extractors {
         let start = Instant::now();
         let stats = execute_prepared_extractor(prepared, &mut store, no_cache)
-            .map_err(|err| format_extractor_store_error(ext_name, pkg_name, err))?;
+            .map_err(|err| format_extractor_store_error("extraction", ext_name, pkg_name, err))?;
         timings
             .extractors
             .push((stats, preflight + start.elapsed()));
@@ -279,7 +298,7 @@ pub(crate) fn run_loaded_project(
     // after active extractors succeed (preserving manual `siv ingest` scopes).
     store
         .prune_unconfigured_extractors(&active_extractor_ids)
-        .map_err(RunProjectError::error)?;
+        .map_err(|err| RunProjectError::at("extraction", err))?;
 
     timings.stage("extraction");
     // Collect rule & opaque declarations, metadata, and any custom Back-ends from packages
@@ -342,7 +361,7 @@ pub(crate) fn run_loaded_project(
         &project.resolved_binder,
         project.exceptions.as_ref(),
     )
-    .map_err(RunProjectError::error)?;
+    .map_err(|err| RunProjectError::at("model_merge", err))?;
 
     timings.stage("model_merge");
     let proj = project_binder(
@@ -351,7 +370,7 @@ pub(crate) fn run_loaded_project(
         &project.resolved_binder,
         comparable,
     )
-    .map_err(RunProjectError::error)?;
+    .map_err(|err| RunProjectError::at("binding", err))?;
     let mut evidence = RunEvidence::default();
     let mut exceptions = Exceptions::new(&merged, project.exceptions.as_ref());
     if comparable {
@@ -546,7 +565,8 @@ pub(crate) fn run_loaded_project(
     }
 
     // Extractors that ran, their declared blind spots, and which rules they can affect.
-    let facts = attribution::extractor_facts(&store).map_err(RunProjectError::error)?;
+    let facts = attribution::extractor_facts(&store)
+        .map_err(|err| RunProjectError::at("reporting", err))?;
     let mut declared: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut extractor_reports = Vec::new();
     for (ext_name, ext_pkg) in &project.extractors {
@@ -842,11 +862,12 @@ fn run_custom_backends(
 }
 
 fn format_extractor_store_error(
+    phase: &'static str,
     ext_name: &str,
     package_name: &str,
     err: siv_store::StoreError,
 ) -> RunProjectError {
-    match err {
+    let message = match err {
         siv_store::StoreError::TargetEscapesProject { .. }
         | siv_store::StoreError::TargetInaccessible { .. }
         | siv_store::StoreError::OverlappingTargets { .. }
@@ -854,9 +875,13 @@ fn format_extractor_store_error(
         | siv_store::StoreError::ManualScopeCollision { .. }
             if ext_name != package_name =>
         {
-            RunProjectError::error(format!("[extractors.{ext_name}]: {err}"))
+            format!("[extractors.{ext_name}]: {err}")
         }
-        other => RunProjectError::error(other),
+        other => other.to_string(),
+    };
+    RunProjectError {
+        extractor: Some(ext_name.to_owned()),
+        ..RunProjectError::at(phase, message)
     }
 }
 
