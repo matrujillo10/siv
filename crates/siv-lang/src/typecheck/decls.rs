@@ -197,6 +197,12 @@ pub(super) fn check_rule(
     let resolver = Resolver::new(env, used);
     let mut scope = Scope::new(&active);
     scope.temporal = rule.temporal;
+    if rule.temporal && rule.allow_baseline {
+        errors.push(LangError::Type {
+            span: rule.span.clone(),
+            message: "a temporal rule cannot declare `allow baseline`. A standing waiver would outlive the change it was meant to cover".into(),
+        });
+    }
     let mut for_vars = Vec::new();
     // Parameters and invariant variables share one scope, so they share one name table.
     let mut scope_spans: HashMap<String, Span> = HashMap::new();

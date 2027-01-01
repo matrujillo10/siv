@@ -20,6 +20,7 @@ temporal rule code.preserve on Code {
   invariant { for f: previous.Function assert not deleted(f) }
 }
 rule code.limit on Code {
+  allow baseline
   summary "Regular candidate rule"
   docs "limit.md"
   invariant { for f: Function assert f.complexity <= 15 }
@@ -329,6 +330,80 @@ fn baseline_maintenance_for_ordinary_rules_can_select_temporal_inputs_explicitly
     let removed = maintain("prune", &["--against", "HEAD"]);
     assert!(removed.status.success(), "{removed:?}");
     assert!(!path.exists());
+}
+
+#[test]
+fn temporal_rules_cannot_grant_themselves_standing_baselines() {
+    let r = Repo::new("permission");
+    for clause in [
+        "allow baseline",
+        "allow baseline when f.complexity <= baseline.f.complexity",
+    ] {
+        r.write(
+            "checks/rules.siv",
+            &RULES.replace(
+                "summary \"No regression\"",
+                &format!("{clause}\n summary \"No regression\""),
+            ),
+        );
+        let report = r.run(&[], 3);
+        assert!(
+            report.to_string().contains("temporal rule cannot declare"),
+            "{report}"
+        );
+    }
+}
+
+#[test]
+fn a_ceiling_never_masks_a_regression_from_the_actual_review_base() {
+    let r = Repo::new("ratchet");
+    r.write(
+        "checks/rules.siv",
+        &RULES
+            .replace(
+                "allow baseline",
+                "allow baseline when f.complexity <= baseline.f.complexity",
+            )
+            .replace("complexity <= 15", "complexity <= 10"),
+    );
+    let freeze = r.cmd(env!("CARGO_BIN_EXE_siv"), &["baseline", "freeze"]);
+    assert!(freeze.status.success(), "{freeze:?}");
+    let path = r.0.join("siv/baselines/code.limit.json");
+    let first = fs::read(&path).unwrap();
+    let saved: Value = serde_json::from_slice(&first).unwrap();
+    assert_eq!(saved["entries"][0]["frozen"]["f.complexity"], 15);
+    // Compare each candidate to the named revision, not the higher frozen value.
+    for (base, rows) in [
+        (
+            12,
+            &[
+                (11, "BASELINED", "PASS", 0),
+                (12, "BASELINED", "PASS", 0),
+                (13, "BASELINED", "FAIL", 1),
+                (15, "BASELINED", "FAIL", 1),
+                (16, "FAIL", "FAIL", 1),
+            ][..],
+        ),
+        (10, &[(13, "BASELINED", "FAIL", 1)][..]),
+    ] {
+        r.write("src/app.fn", &format!("original {base} original\n"));
+        r.git(&["add", "src", "checks", "siv/baselines"]);
+        r.git(&["commit", "-qm", "reviewed improvement"]);
+        for &(current, debt, regression, exit) in rows {
+            r.write("src/app.fn", &format!("original {current} original\n"));
+            r.git(&["add", "src/app.fn"]);
+            for args in [
+                &["--against", "HEAD"][..],
+                &["--against", "HEAD", "--staged"][..],
+                &["--against", "HEAD", "--no-cache"][..],
+            ] {
+                let report = r.run(args, exit);
+                assert_eq!(verdict(&report, "code.limit")["status"], debt);
+                assert_eq!(verdict(&report, "code.ratchet")["status"], regression);
+                assert_eq!(fs::read(&path).unwrap(), first);
+            }
+        }
+    }
 }
 
 #[test]

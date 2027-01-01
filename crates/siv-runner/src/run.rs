@@ -277,7 +277,11 @@ pub(crate) fn run_loaded_project(
     };
     let comparable = matches!(input, Input::Governance(_));
     let fixture = matches!(input, Input::Fixture(_));
-    let project_exceptions = if fixture { None } else { project.exceptions.as_ref() };
+    let project_exceptions = if fixture {
+        None
+    } else {
+        project.exceptions.as_ref()
+    };
     if fixture && paired::configured(project) {
         return Err(RunProjectError::at(
             "integration",
