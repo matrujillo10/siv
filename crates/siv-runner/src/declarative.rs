@@ -255,7 +255,7 @@ fn query_rule(
     timing: &mut crate::profile::Breakdown,
 ) -> Result<DeclarativeEvaluation> {
     let sql = ctx.build_violation_query(rule)?;
-    let (coverage_kind, coverage) = ctx.build_coverage_query(rule)?;
+    let (mut coverage_kind, coverage) = ctx.build_coverage_query(rule)?;
     let raw_domain_check = if rule.exception_indices.is_empty() {
         None
     } else {
@@ -282,6 +282,7 @@ fn query_rule(
             Err(e)
                 if ctx.deferred && raw_domain_check.is_none() && overflow_detail(&e).is_some() =>
             {
+                coverage_kind = CoverageKind::Unknown;
                 None
             }
             other => Some(other?),
@@ -1034,13 +1035,21 @@ impl<'a> SqlCtx<'a> {
                 };
                 // Strict bivalued semantics: any comparison touching an absent optional field (NULL)
                 // evaluates to false (0) rather than propagating SQL NULL into NOT/FORALL.
-                let cmp = format!("(COALESCE(({raw_cmp}), 0) != 0)");
-                if self.deferred {
-                    Ok(format!(
-                        "(CASE WHEN siv_pending(({sl})) OR siv_pending(({sr})) THEN NULL ELSE {cmp} END)"
-                    ))
+                let fallible = |term: &CoreTerm| {
+                    matches!(
+                        term,
+                        CoreTerm::Arith { .. }
+                            | CoreTerm::Scale { .. }
+                            | CoreTerm::Count { .. }
+                            | CoreTerm::Aggregate { .. }
+                    )
+                };
+                if self.deferred && (fallible(left) || fallible(right)) {
+                    // Only integer terms can produce the marker. Each operand
+                    // occurs once, even for filters inside nested aggregates.
+                    Ok(format!("siv_try_cmp('{sql_op}', ({sl}), ({sr}))"))
                 } else {
-                    Ok(cmp)
+                    Ok(format!("(COALESCE(({raw_cmp}), 0) != 0)"))
                 }
             }
         }
@@ -1375,6 +1384,10 @@ mod tests {
 
     /// The violation SQL the declarative back-end generates for `invariant` over a small metamodel.
     fn violation_sql(invariant: &str) -> String {
+        violation_sql_mode(invariant, false)
+    }
+
+    fn violation_sql_mode(invariant: &str, deferred: bool) -> String {
         let src = format!(
             "metamodel M {{\n  entity N {{ w: Int }}\n  subset S of N\n  relation N.calls(N)\n}}\n\
              rule m.r on M {{\n  summary \"s\"\n  docs \"d\"\n  invariant {{ {invariant} }}\n}}\n"
@@ -1383,7 +1396,18 @@ mod tests {
         let env = siv_lang::typecheck_files(std::slice::from_ref(&file)).unwrap();
         let merged = siv_solver::merge_l0_package(&env, &[file]).unwrap();
         let mut ctx = SqlCtx::new(&merged, "", "");
+        ctx.deferred = deferred;
         ctx.build_violation_query(&merged.rules[0]).unwrap()
+    }
+
+    #[test]
+    fn deferred_comparisons_emit_each_nested_aggregate_once() {
+        let sql = violation_sql_mode(
+            "assert count(x: N where count(y: N where y.w + 1 > x.w) > 0) > 0",
+            true,
+        );
+        assert_eq!(sql.matches("siv_try_sum(").count(), 2, "{sql}");
+        assert_eq!(sql.matches("siv_try_add(").count(), 1, "{sql}");
     }
 
     #[test]

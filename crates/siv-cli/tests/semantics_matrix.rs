@@ -3248,7 +3248,7 @@ fn overflow_only_blocks_when_the_formula_is_undecided() {
                         siv_ir::verdict::ErrorKind::IntegerOverflow
                     );
                 } else if inv == "assert exists u: U where u.n + 1 > 0" {
-                    assert_eq!(verdict.coverage_kind, CoverageKind::Witnesses);
+                    assert_eq!(verdict.coverage_kind, CoverageKind::Unknown);
                     assert_eq!(verdict.entities_evaluated, None);
                 }
             }
@@ -3288,5 +3288,31 @@ fn outer_only_aggregate_arguments_still_reduce_the_inner_rows() {
                 assert_eq!(try_sql(&compile_rule(&inv), data), Ok(true), "{inv}");
             }
         }
+    }
+}
+
+#[test]
+fn decisive_links_agree_across_rules_and_filters_after_overflow() {
+    let world = [tf("t1", &[("f", Int(i64::MAX))])];
+    let data = facts_jsonl(&world, "M", false);
+    for (cond, got) in [
+        ("f + 1 > 0 or f > 0", true),
+        ("f > 0 or f + 1 > 0", true),
+        ("f + 1 > 0 and f < 0", false),
+        ("f < 0 and f + 1 > 0", false),
+        ("f + 1 < f < 0", false),
+    ] {
+        let inv = format!("for t: T assert {}", cond.replace('f', "t.f"));
+        assert_eq!(try_sql(&compile_rule(&inv), &data), Ok(got), "{inv}");
+        assert_eq!(
+            run_filter(FilterForm::BindWhere, cond, &world).contains("t1"),
+            got,
+            "{cond}"
+        );
+        assert_eq!(
+            run_filter(FilterForm::OverrideExclude, cond, &world).contains("t1"),
+            !got,
+            "{cond}"
+        );
     }
 }

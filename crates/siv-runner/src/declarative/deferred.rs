@@ -25,6 +25,30 @@ fn binary(ctx: &Context<'_>, op: fn(i64, i64) -> Option<i64>) -> Result<Value> {
     }
 }
 
+fn compare(ctx: &mut Context<'_>) -> Result<Option<bool>> {
+    if pending(ctx, 1) || pending(ctx, 2) {
+        return Ok(None);
+    }
+    let (Some(a), Some(b)) = (checked_operand(ctx, 1)?, checked_operand(ctx, 2)?) else {
+        return Ok(Some(false));
+    };
+    Ok(Some(
+        match ctx
+            .get_raw(0)
+            .as_str()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?
+        {
+            "=" => a == b,
+            "!=" => a != b,
+            "<" => a < b,
+            "<=" => a <= b,
+            ">" => a > b,
+            ">=" => a >= b,
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        },
+    ))
+}
+
 #[derive(Clone, Copy)]
 enum Fold {
     Sum,
@@ -78,7 +102,7 @@ pub(super) fn register(conn: &Connection) -> Result<()> {
     conn.create_scalar_function("siv_try_add", 2, flags, |c| binary(c, i64::checked_add))?;
     conn.create_scalar_function("siv_try_sub", 2, flags, |c| binary(c, i64::checked_sub))?;
     conn.create_scalar_function("siv_try_mul", 2, flags, |c| binary(c, i64::checked_mul))?;
-    conn.create_scalar_function("siv_pending", 1, flags, |c| Ok(pending(c, 0)))?;
+    conn.create_scalar_function("siv_try_cmp", 3, flags, compare)?;
     conn.create_scalar_function("siv_undecided", 0, flags, |_| -> Result<bool> {
         Err(rusqlite::Error::UserFunctionError(
             IntOverflow("undecided predicate".into()).into(),

@@ -1070,16 +1070,41 @@ fn eval_filter(
     attrs: &BTreeMap<String, serde_json::Value>,
 ) -> std::result::Result<bool, FilterError> {
     Ok(match &expr.kind {
-        ExprKind::Or(a, b) => eval_filter(env, a, attrs)? || eval_filter(env, b, attrs)?,
-        ExprKind::And(a, b) => eval_filter(env, a, attrs)? && eval_filter(env, b, attrs)?,
+        ExprKind::Or(a, b) | ExprKind::And(a, b) => {
+            let decisive = matches!(expr.kind, ExprKind::Or(..));
+            return match eval_filter(env, a, attrs) {
+                Ok(v) if v == decisive => Ok(v),
+                Ok(_) => eval_filter(env, b, attrs),
+                Err(err) => match eval_filter(env, b, attrs) {
+                    Ok(v) if v == decisive => Ok(v),
+                    _ => Err(err),
+                },
+            };
+        }
         ExprKind::Not(a) => !eval_filter(env, a, attrs)?,
         ExprKind::Literal(Literal::Bool(b)) => *b,
         ExprKind::Has { field, .. } => attrs.get(field).is_some_and(|v| !v.is_null()),
         ExprKind::CmpChain { first, rest } => {
-            let mut prev_expr = first.as_ref();
-            let mut prev = eval_attr_val(env, first, attrs)?;
+            // A comparison chain is a conjunction of adjacent links.
+            // Preserve undecided links until a false link settles the chain.
+            let mut pending = None;
+            let mut eval = |term: &Expr| match eval_attr_val(env, term, attrs) {
+                Ok(value) => Some(value),
+                Err(err) => {
+                    pending.get_or_insert(err);
+                    None
+                }
+            };
+            let mut last_expr = first.as_ref();
+            let mut last = eval(first);
             for (op, rhs) in rest {
-                let rv = eval_attr_val(env, rhs, attrs)?;
+                let prev_expr = last_expr;
+                let left = last;
+                last_expr = rhs;
+                last = eval(rhs);
+                let (Some(prev), Some(rv)) = (left, last.as_ref()) else {
+                    continue;
+                };
                 // `==` / `!=` with a boolean formula on either side compares two Bool values, and
                 // an absent Bool attribute is `false` there (as in rules: `b` is `b == true`, and
                 // comparisons over an absent attribute are false), so `has(x) == b` is total.
@@ -1112,8 +1137,9 @@ fn eval_filter(
                 if !ok {
                     return Ok(false);
                 }
-                prev = rv;
-                prev_expr = rhs;
+            }
+            if let Some(err) = pending {
+                return Err(err);
             }
             true
         }
