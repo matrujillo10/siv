@@ -66,7 +66,7 @@ impl<'a> Scope<'a> {
             names: HashMap::new(),
             implicit_receiver: None,
             present: BTreeSet::new(),
-            require_presence: false,
+            require_presence: true,
         }
     }
 
@@ -151,9 +151,6 @@ impl<'a> Scope<'a> {
 pub(super) struct Typed {
     pub(super) ty: Ty,
     node: Node,
-    /// When this expression is a direct optional `Bool` attribute (`x.opt_b`, or bare `opt_b`
-    /// in an exception guard), its `(receiver_name, field_name)` for diagnostics.
-    opt_bool_attr: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -168,7 +165,6 @@ impl Typed {
         Self {
             ty: Ty::Prim(PrimType::Bool),
             node: Node::Formula(f),
-            opt_bool_attr: None,
         }
     }
 
@@ -176,7 +172,6 @@ impl Typed {
         Self {
             ty,
             node: Node::Term(t),
-            opt_bool_attr: None,
         }
     }
 
@@ -425,6 +420,7 @@ impl<'e> Resolver<'e> {
             ExprKind::Count { var, filter } => {
                 let mut inner = scope.clone();
                 let binding = self.bind_quantified(scope, &mut inner, var)?;
+                inner.require_presence = true;
                 let filter = match filter {
                     Some(f) => Some(Box::new(self.formula(&inner, f)?)),
                     None => None,
@@ -445,10 +441,14 @@ impl<'e> Resolver<'e> {
             } => {
                 let mut inner = scope.clone();
                 let binding = self.bind_quantified(scope, &mut inner, var)?;
+                inner.require_presence = true;
                 let filter = match filter {
                     Some(f) => Some(Box::new(self.formula(&inner, f)?)),
                     None => None,
                 };
+                // Aggregates already specify which values contribute. Missing
+                // values are skipped. Their filters still use ordinary guards.
+                inner.require_presence = false;
                 let (vt, value_term) = self.int_term(&inner, value)?;
                 if vt != Ty::Prim(PrimType::Int) {
                     return Err(LangError::Type {
@@ -490,16 +490,13 @@ impl<'e> Resolver<'e> {
                             if finfo.optional {
                                 scope.check_presence(*id, target, field, &expr.span)?;
                             }
-                            let opt_bool_attr = (finfo.optional
-                                && finfo.ty == Ty::Prim(PrimType::Bool))
-                            .then(|| (target.clone(), field.clone()));
+
                             Ok(Typed {
                                 ty: finfo.ty.clone(),
                                 node: Node::Term(RTerm::Attr {
                                     var: *id,
                                     field: field.clone(),
                                 }),
-                                opt_bool_attr,
                             })
                         }
                         Binding::Param(p) => Err(LangError::Type {
@@ -564,7 +561,6 @@ impl<'e> Resolver<'e> {
                 Ok(Typed {
                     ty: Ty::List(Box::new(first_ty)),
                     node: Node::List(core),
-                    opt_bool_attr: None,
                 })
             }
             ExprKind::Literal(lit) => {
@@ -618,15 +614,13 @@ impl<'e> Resolver<'e> {
         if finfo.optional {
             scope.check_presence(*id, recv, name, span)?;
         }
-        let opt_bool_attr = (finfo.optional && finfo.ty == Ty::Prim(PrimType::Bool))
-            .then(|| (recv.clone(), name.to_string()));
+
         Ok(Typed {
             ty: finfo.ty.clone(),
             node: Node::Term(RTerm::Attr {
                 var: *id,
                 field: name.to_string(),
             }),
-            opt_bool_attr,
         })
     }
 
@@ -655,19 +649,6 @@ impl<'e> Resolver<'e> {
                         CoreCmpOp::Ne
                     };
                     if prev.is_formula() || rhs_t.is_formula() {
-                        if let Some((var, field)) = prev
-                            .opt_bool_attr
-                            .as_ref()
-                            .filter(|_| rhs_t.is_formula())
-                            .or_else(|| rhs_t.opt_bool_attr.as_ref().filter(|_| prev.is_formula()))
-                        {
-                            return Err(LangError::Type {
-                                span,
-                                message: format!(
-                                    "cannot compare optional Bool field '{var}.{field}' directly with a boolean expression; guard with 'has({var}.{field})' or compare against a Bool literal or parameter"
-                                ),
-                            });
-                        }
                         RFormula::BoolCmp {
                             op: core_op,
                             left: Box::new(into_formula(prev.clone())),
@@ -903,9 +884,7 @@ impl<'e> Resolver<'e> {
                 });
             }
             if let Some(ty) = predicate_scalar(&param.ty) {
-                let mut caller = scope.clone();
-                caller.require_presence = true;
-                let actual = self.expr(&caller, &arg.value)?;
+                let actual = self.expr(scope, &arg.value)?;
                 if actual.ty != Ty::Prim(ty) {
                     return Err(LangError::Type {
                         span: arg.span.clone(),

@@ -10,6 +10,7 @@ This roadmap tracks planned technical milestones for `siv`. The sections below d
 **Status:** done. CI, verifier honesty and strict projection landed in PRs #1–#5; the clean `v1` surface, binder import fixes, the mandatory `done` record, blocking `NO_EVIDENCE` for opaque rules and real L2 tiers landed in the follow-up that closes this milestone.
 
 - **CI & Test Hygiene:** GitHub Actions workflow (`cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` with `SIV_REQUIRE_Z3=1`, `.wat` WASM test fixtures requiring no `wasm32-wasip1` target, Python SDK `unittest` + vendorized SDK parity check).
+- **Typed predicate arguments:** Accept scalar values and require explicit `has()` guards before optional reads in logical expressions.
 - **Language Safety:** Stop subset-cycle hangs, prevent rule parameters from capturing bound variables or leaking into inlined predicates, turn silent lowering fallbacks into hard errors, and reject relation arity $\neq 1$ until n-ary relations are supported.
 - **L0/L1 Solver Honesty:** Non-vacuity probes for every rule and quantified entity/subset type, `unknown` reported as `Inconclusive` (exit code `3`), span-free structural exception matching with no silent fallback plus `except <rule> for <binding_name>`, and runtime usage checks for exceptions independent of solver queries.
 - **Strict Projection, Optional Fields (`field?: Type`), & Cache Integrity:**
@@ -71,7 +72,6 @@ The consuming project owns the policy in `siv/governance.siv`. Use the [governan
 
 - **`siv-stdlib` `Api` surface:** Framework extractors (FastAPI/Flask, Express/NestJS, Gin/`net/http`).
 - **`siv-stdlib` Terraform / HCL extractor:** `hcl-rs` companion binary for `Infra`.
-- **Flow-sensitive `has(x.f)` lint:** Advisory check warning when an optional field is compared without an explicit `has(x.f)` guard.
 
 ---
 

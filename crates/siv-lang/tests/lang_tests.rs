@@ -1030,9 +1030,7 @@ predicate pred_false(e: E) = not true
             .expect_err(&format!("`{body}` must be rejected at typecheck time"))
             .to_string();
         assert!(
-            err.contains(
-                "cannot compare optional Bool field 'x.opt_b' directly with a boolean expression"
-            ) && err.contains("has(x.opt_b)"),
+            err.contains("explicit has(x.opt_b)"),
             "`{body}`: unexpected error: {err}"
         );
     }
@@ -1051,13 +1049,14 @@ predicate pred_false(e: E) = not true
     }
 
     let accepted_bodies = [
-        "x.opt_b == false",
-        "x.opt_b == p_bool",
-        "x.opt_b == y.opt_b",
+        "has(x.opt_b) and x.opt_b == false",
+        "has(x.opt_b) and x.opt_b == p_bool",
+        "has(x.opt_b) and has(y.opt_b) and x.opt_b == y.opt_b",
+        "has(x.opt_b) and x.opt_b == pred_false(x)",
         "x.req_b == (not true)",
         "has(x.opt_b) == (not true)",
-        "x.opt_b",
-        "not x.opt_b",
+        "has(x.opt_b) and x.opt_b",
+        "has(x.opt_b) and not x.opt_b",
     ];
     for body in accepted_bodies {
         let src = format!(
@@ -1387,5 +1386,49 @@ rule r on M {{
     ] {
         let e = check(bad).unwrap_err();
         assert!(e.to_string().contains("explicit has("), "{bad}: {e}");
+    }
+}
+
+#[test]
+fn optional_comparisons_and_filters_require_positive_presence() {
+    let check = |body| {
+        let src = format!(
+            r#"
+metamodel M {{ entity T {{ n?: Int tag?: String b?: Bool }} }}
+rule r on M {{
+    summary "s"
+    docs "d"
+    invariant {{ for t: T {body} }}
+}}
+"#
+        );
+        typecheck_files(&[parse_file("guard.siv", &src).unwrap()])
+    };
+    for good in [
+        "when has(t.n) assert 0 < t.n < 10",
+        "assert has(t.n) and has(t.tag) and (t.n > 0 or t.tag == \"other\")",
+        "assert not (has(t.tag) and t.tag in [\"other\"])",
+        "assert has(t.b) and t.b",
+        "assert count(u: T where has(u.n) and u.n > 0) > 0",
+        "assert sum(u.n for u: T where has(u.b) and u.b) > 0",
+        "assert exists u: T where (has(u.n) and u.n > 0)",
+    ] {
+        check(good).unwrap_or_else(|e| panic!("{good}: {e}"));
+    }
+    for bad in [
+        "assert t.n > 0",
+        "assert has(t.n) == true and t.n > 0",
+        "assert t.tag in [\"other\"]",
+        "assert not t.b",
+        "assert sum(u.n for u: T where u.b) > 0",
+        "assert (has(t.n) or true) and t.n > 0",
+        "when has(t.n) assert forall t: T where t.n > 0",
+        "when has(t.n) assert count(u: T where u.n > 0) > 0",
+    ] {
+        let error = check(bad).unwrap_err();
+        assert!(
+            error.to_string().contains("explicit has("),
+            "{bad}: {error}"
+        );
     }
 }
