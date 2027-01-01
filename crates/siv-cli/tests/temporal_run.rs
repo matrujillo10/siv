@@ -437,3 +437,33 @@ fn repeated_shared_nodes_produce_one_temporal_correspondence() {
         "{err}"
     );
 }
+
+#[test]
+fn invalid_extractor_output_has_a_named_fixture_report_for_test_and_certify() {
+    let r = Repo::new("fixture-report");
+    r.write(
+        "audit/l2/fixtures/rename/input/current/app.fn",
+        "renamed 10 absent\n",
+    );
+    r.write(
+        "audit/l2/fixtures/rename/input/previous/app.fn",
+        "original 15\n",
+    );
+    r.write("audit/l2/fixtures/rename/expected.facts.jsonl", "");
+    for (command, status) in [("test", "passed"), ("certify", "certified")] {
+        let out = r.cmd(
+            env!("CARGO_BIN_EXE_siv"),
+            &["--format", "json", command, "audit"],
+        );
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report[status], false);
+        let fixture = &report["fixtures"][0];
+        assert_eq!(fixture["size"], "rename");
+        assert_eq!(fixture["passed"], false);
+        assert!(
+            fixture["detail"].as_str().unwrap().contains("absent"),
+            "{report}"
+        );
+    }
+}

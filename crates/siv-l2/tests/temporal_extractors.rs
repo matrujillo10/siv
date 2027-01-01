@@ -130,11 +130,54 @@ fn actual_and_expected_rows_have_the_same_closed_grammar() {
     );
     p.sample("expected.facts.jsonl", EXPECTED);
     p.write("script.py", &SCRIPT.replace("\"modified\"", "\"changed\""));
+    let report = certify_extractor_package(&p.0).unwrap();
+    assert!(!report.certified);
+    assert_eq!(report.selected_files, 2);
+    assert_eq!(report.fixtures[0].expected_entities, 2);
+    assert_eq!(report.fixtures[0].expected_relations, 1);
+    assert!(!report.fixtures[0].passed);
+    assert!(report.fixtures[0].detail.contains("change:"));
+    assert!(report.fixtures[0].detail.contains("changed"));
+}
+
+#[test]
+fn bad_pair_fails_one_fixture_and_later_fixtures_still_run() {
+    let p = Package::new("broken-pair");
+    p.write("l2/fixtures/valid/input/previous/app.fn", "f");
+    p.write("l2/fixtures/valid/input/current/app.fn", "g");
+    p.write("l2/fixtures/valid/options.json", r#"{"calls":true}"#);
+    p.write("l2/fixtures/valid/expected.facts.jsonl", EXPECTED);
+    p.sample("input/previous/app.fn", "different");
+    p.write(
+        "script.py",
+        &SCRIPT.replace(r#""previous_id":old"#, r#""previous_id":"f""#),
+    );
+    let report = certify_extractor_package(&p.0).unwrap();
+    assert!(!report.certified);
+    assert_eq!(report.selected_files, 4);
+    assert!(!report.fixtures[0].passed);
+    assert!(report.fixtures[0].detail.contains("previous"), "{report:?}");
+    assert!(report.fixtures[1].passed);
+    assert!(report.coverage_gaps.is_empty());
+    assert_eq!(report.incremental_determinism_passed, Some(true));
+}
+
+#[test]
+fn invalid_output_on_replay_only_is_a_failed_determinism_check() {
+    let p = Package::new("malformed-replay");
+    p.write(
+        "script.py",
+        &format!("{SCRIPT}if 'fixtures' not in pathlib.Path(file).parts: print('bad-row')\n"),
+    );
+    let report = certify_extractor_package(&p.0).unwrap();
+    assert!(report.fixtures[0].passed);
+    assert!(!report.certified);
+    assert_eq!(report.incremental_determinism_passed, Some(false));
     assert!(
-        certify_extractor_package(&p.0)
-            .unwrap_err()
-            .to_string()
-            .contains("changed")
+        report
+            .incremental_determinism_detail
+            .unwrap()
+            .contains("temporal replay")
     );
 }
 
