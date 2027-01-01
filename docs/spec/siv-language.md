@@ -116,6 +116,7 @@ temporal rule code.ratchet on Code {
 - Optional fields require their own presence test on the relevant side. For example, `when exists(previous.f) and has(previous.f.annotation)` makes `previous.f.annotation` available. A current-side guard does not prove past presence. Aggregate values retain the usual missing-value handling.
 - `added(f)` abbreviates `not exists(previous.f)`. `deleted(f)` abbreviates `not exists(f)`. To forbid deletions, use `temporal prohibition rule` with `for f: previous.Function when deleted(f)`.
 - Quantifiers and aggregates accept a previous domain. For instance, `sum(previous.f.complexity for f: previous.Function)` reads every previous function, including deletions. Historical scalar values use the `previous.` prefix. Relations describe the current model.
+- Project exceptions cannot target temporal rules. A persistent exemption for one increase could hide another increase or become unused in the next comparison. This applies to both fingerprints and predicates.
 - The solver checks the current policy once over both snapshots. Its scope bounds the union of logical identities. One pair consumes one slot. An addition and a deletion consume two slots, even if they share a name.
 
 ### Cross-Layer Arithmetic & Multi-Metamodel Rules

@@ -749,6 +749,15 @@ pub(super) fn check_exceptions(
             });
             continue;
         };
+        // Both fingerprint and predicate exemptions outlive the comparison.
+        // Neither can safely exempt a change relative to a moving predecessor.
+        if sig.temporal {
+            errors.push(LangError::Type {
+                span: item.rule.span.clone(),
+                message: format!("exception cannot target temporal rule '{rname}'. An exemption would survive the change it was intended to cover"),
+            });
+            continue;
+        }
         // A fingerprint names a concrete observation. It has no formula to typecheck.
         if item.fingerprint.is_some() {
             continue;
