@@ -179,12 +179,22 @@ pub struct RuntimeManifest {
     /// Select a producer for unqualified raw selectors in imported binders and presets.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub binding_sources: BTreeMap<String, String>,
+    /// Manual producer IDs need not be portable filenames.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ingest: BTreeMap<String, IngestConfig>,
     #[serde(default)]
     pub solver: SolverRuntimeConfig,
     #[serde(default)]
     pub extractors: BTreeMap<String, ExtractorRuntimeConfig>,
     #[serde(default)]
     pub backends: BTreeMap<String, BackendRuntimeConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IngestConfig {
+    /// Relative to the project root.
+    pub schema: String,
 }
 
 /// Runtime trust configuration for a Back-end (`[backends."<ruleset>/<backend_id>"]` in `siv/runtime.toml`).

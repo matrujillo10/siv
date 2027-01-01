@@ -168,3 +168,27 @@ fn manual_short_relations_must_resolve_uniquely_and_local_types_ignore_record_or
     p.write("data/jobs.jsonl", &canonical.replace("A.Group", "B.Group"));
     assert!(p.cli(&ingest, 3).to_string().contains("expects target"));
 }
+
+#[test]
+fn explicit_schema_preserves_non_filename_ids_and_rejects_ambiguous_paths() {
+    let p = Project::new("custom");
+    let ingest = ["ingest", "data/jobs.jsonl", "--extractor", "ci/coverage"];
+    let config = "[ingest.'ci/coverage']\nschema='siv/schemas/jobs.siv'\n";
+    p.write("siv/schemas/jobs.siv", SCHEMA);
+    assert!(p.cli(&ingest, 3).to_string().contains("runtime.toml"));
+    p.write("siv/runtime.toml", config);
+    p.cli(&ingest, 0);
+    p.cli(&["run"], 1);
+    p.write("siv/runtime.toml", "");
+    p.cli(&["run"], 3);
+    p.write("siv/runtime.toml", config);
+    p.cli(&["run"], 1);
+    p.write(
+        "siv/runtime.toml",
+        &config.replace("siv/schemas", "../siv/schemas"),
+    );
+    p.cli(&ingest, 3);
+    p.write("siv/runtime.toml", &config.replace("ci/coverage", "jobs"));
+    p.write("siv/ingest/jobs.siv", SCHEMA);
+    assert!(p.cli(&ingest, 3).to_string().contains("already declared"));
+}

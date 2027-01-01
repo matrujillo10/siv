@@ -36,7 +36,8 @@ impl<'a> Sources<'a> {
             let (id, scope) = row?;
             if !sources.manual.contains_key(id.as_str()) {
                 return Err(StoreError::FactSchema(format!(
-                    "stored manual producer '{id}' requires a schema in siv/ingest/{id}.siv"
+                    "stored {}",
+                    siv_pkg::loader::missing_ingest_schema(&id)
                 )));
             }
             sources.scopes.entry(id).or_default().insert(scope);
