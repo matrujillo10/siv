@@ -1,11 +1,10 @@
 use crate::error::Result;
 use crate::merger::MergedModel;
-use crate::smt::{
-    SmtEncoder, attr_sym, bc_sym, cartesian_slots, exc_toggle_sym, has_sym, in_sym, rel_sym, smt_or,
-};
+use crate::smt::{SmtEncoder, attr_sym, bc_sym, cartesian_slots, has_sym, in_sym, rel_sym, smt_or};
 use crate::z3::{SatStatus, SolverConfig, Z3Session};
 use serde::{Deserialize, Serialize};
 use siv_ir::ast::{PrimType, ScenarioDecl};
+use siv_ir::ir::{previous_base, previous_type};
 use siv_ir::profile::SolverQueryProfile;
 use siv_lang::typecheck::Ty;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,8 +33,6 @@ pub enum FindingKind {
     VacuousType,
     DeadAntecedent,
     RedundantRule,
-    DeadException,
-    /// An `except` item targets a rule that the project's `ruleset` does not enable.
     InactiveException,
     Inconclusive,
 }
@@ -56,6 +53,7 @@ pub struct AnalysisReport {
     pub rules_checked: usize,
     pub opaque_rules: Vec<String>,
     pub bound_classes_checked: usize,
+    /// Statically checked declarations, including inactive predicates and fingerprints.
     pub exceptions_checked: usize,
     pub findings: Vec<AnalysisFinding>,
 }
@@ -93,7 +91,7 @@ pub struct SynthesisModel {
 /// Runs ADR-008 Queries 1, 2, and 3 over a single incremental Z3 session:
 /// 1. Global satisfiability (`FAIL` on UNSAT + minimal unsat core)
 /// 2. Redundancy sweep (`WARN`, `--strict` -> `FAIL`)
-/// 3. Dead bound classes & dead rule antecedents (`FAIL` against vacuous truth) + unnecessary exceptions (`WARN`)
+/// 3. Dead bound classes & dead rule antecedents (`FAIL` against vacuous truth)
 pub fn analyze_model(
     model: &MergedModel,
     level: VerificationLevel,
@@ -110,7 +108,22 @@ pub fn analyze_model_with_profile(
     cfg: &SolverConfig,
     queries: Option<&mut Vec<SolverQueryProfile>>,
 ) -> Result<AnalysisReport> {
-    analyze(model, level, cfg, queries, true)
+    let mut report = analyze(model, level, cfg, queries, true)?;
+    // A static declaration check, independent of Z3 and of any runtime
+    // consistency cache. The runner reports inactive usage separately.
+    for e in &model.inactive_exceptions {
+        report.findings.push(AnalysisFinding {
+            kind: FindingKind::InactiveException,
+            severity: FindingSeverity::Warn,
+            subject: e.id.clone(),
+            message: format!(
+                "Exception '{}' on line {} has no effect because rule '{}' is disabled (reason: {})",
+                e.id, e.line, e.rule_name, e.because
+            ),
+            unsat_core: Vec::new(),
+        });
+    }
+    Ok(report)
 }
 
 /// Check the composed model during a run. Implication between rules is an
@@ -154,7 +167,17 @@ fn analyze(
             _ => None,
         })
         .collect();
-    let banned = |ty: &str| total_bans.iter().any(|t| model.env.is_subtype(ty, t));
+    // The type environment stores ancestry once. A total ban covers
+    // subsets on its own snapshot only.
+    let banned = |ty: &str| {
+        total_bans
+            .iter()
+            .any(|parent| match (previous_base(ty), previous_base(parent)) {
+                (Some(ty), Some(parent)) => model.env.is_subtype(ty, parent),
+                (None, None) => model.env.is_subtype(ty, parent),
+                _ => false,
+            })
+    };
 
     // Encode probes before taking the encoder's lazy reachability declarations.
     struct AntecedentProbe {
@@ -192,7 +215,12 @@ fn analyze(
             // subset need not witness it. Keep the composition check for
             // cross-root fusions through related types (e.g. golden-set invoices).
             for (vname, vty) in &rule.for_vars {
+                let old = previous_base(vty);
+                let vty = old.unwrap_or(vty);
                 for bc in &model.bound_classes {
+                    if old.is_some() && !bc.temporal {
+                        continue;
+                    }
                     if bc
                         .targets
                         .iter()
@@ -202,17 +230,19 @@ fn analyze(
                             .iter()
                             .any(|t| root_of(model, t) != root_of(model, vty))
                     {
+                        let previous = old.map(|_| previous_type(&bc.id));
+                        let id = previous.as_deref().unwrap_or(&bc.id);
                         let probe = enc.encode_exists_tuple(
                             &rule.for_vars,
-                            Some((vname.as_str(), bc.id.as_str())),
+                            Some((vname.as_str(), id)),
                             Some(guard),
                         )?;
                         antecedent_probes.push(AntecedentProbe {
                             rule_idx,
-                            subject: format!("{} @ {}", rule.name, bc.id),
+                            subject: format!("{} @ {id}", rule.name),
                             desc: format!(
                                 "bound class '{}' matching '{}' when-guard",
-                                bc.id, rule.name
+                                id, rule.name
                             ),
                             rule_label: rule_label.clone(),
                             probe_smt: probe,
@@ -234,16 +264,19 @@ fn analyze(
     }
 
     let mut groups = Vec::new();
+    let temporal = model.has_temporal_rules();
     for bc in &model.bound_classes {
-        let any = (0..cfg.scope)
-            .map(|i| bc_sym(&bc.id, i))
-            .collect::<Vec<_>>();
-        groups.push((
-            FindingKind::DeadBoundClass,
-            bc.id.clone(),
-            smt_or(&any),
-            bc.targets.iter().any(|t| banned(t)),
-        ));
+        let mut probe = |id: String, waived| {
+            let any = (0..cfg.scope).map(|i| bc_sym(&id, i)).collect::<Vec<_>>();
+            groups.push((FindingKind::DeadBoundClass, id, smt_or(&any), waived));
+        };
+        probe(bc.id.clone(), bc.targets.iter().any(|t| banned(t)));
+        if temporal && bc.temporal {
+            probe(
+                previous_type(&bc.id),
+                bc.targets.iter().any(|t| banned(&previous_type(t))),
+            );
+        }
     }
     for ty in quantified_types {
         let any = (0..cfg.scope).map(|i| in_sym(&ty, i)).collect::<Vec<_>>();
@@ -255,12 +288,6 @@ fn analyze(
         ));
     }
 
-    let mut exception_probes: Vec<(String, String, String)> = Vec::new();
-    for exc in &model.exceptions {
-        let probe = enc.encode_exception_probe(exc)?;
-        exception_probes.push((exc.id.clone(), exc.rule_name.clone(), probe));
-    }
-
     let extra_decls = enc.take_pending_decls();
 
     let mut z3 = Z3Session::start(cfg)?;
@@ -268,20 +295,6 @@ fn analyze(
     z3.send(&extra_decls)?;
 
     let mut findings = Vec::new();
-
-    // An exception on a rule the ruleset leaves out is accepted but has no effect; say so.
-    for inactive in &model.inactive_exceptions {
-        findings.push(AnalysisFinding {
-            kind: FindingKind::InactiveException,
-            severity: FindingSeverity::Warn,
-            subject: inactive.id.clone(),
-            message: format!(
-                "Exception '{}' targets rule '{}', which the ruleset does not enable, so it has no effect (because: {})",
-                inactive.id, inactive.rule_name, inactive.because
-            ),
-            unsat_core: Vec::new(),
-        });
-    }
 
     let enabled = queries.is_some();
     let mut check = |z3: &mut Z3Session, start: Option<Instant>, kind: &str, subject: &str| {
@@ -313,9 +326,6 @@ fn analyze(
         }
         let start = enabled.then(Instant::now);
         z3.push()?;
-        for idx in &rule.exception_indices {
-            z3.send(&format!("(assert (not {}))", exc_toggle_sym(*idx)))?;
-        }
         z3.send(&format!("(assert (not {expr}))"))?;
         match check(&mut z3, start, "prohibition_domain", &rule.name)? {
             SatStatus::Unsat => findings.push(AnalysisFinding {
@@ -331,16 +341,11 @@ fn analyze(
         z3.pop()?;
     }
 
-    // Base frame with all rules asserted + all exceptions enabled
+    // Base frame with all rules asserted without project exceptions
     let start = enabled.then(Instant::now);
     z3.push()?;
     for (smt_name, _, smt_expr) in &encoded_rules {
         z3.send(&format!("(assert (! {smt_expr} :named {smt_name}))"))?;
-    }
-    // Exception toggles are plain (unnamed) assertions: enabling an exception only ever relaxes a
-    // rule, so naming the toggle would only add noise to unsat cores.
-    for idx in 0..model.exceptions.len() {
-        z3.send(&format!("(assert {})", exc_toggle_sym(idx)))?;
     }
 
     // --- Query 1: Global Satisfiability ---
@@ -368,7 +373,7 @@ fn analyze(
                 rules_checked: model.rules.len(),
                 opaque_rules: model.opaque_rules.clone(),
                 bound_classes_checked: model.bound_classes.len(),
-                exceptions_checked: model.exceptions.len(),
+                exceptions_checked: model.exception_count,
                 findings,
             });
         }
@@ -381,82 +386,57 @@ fn analyze(
                 rules_checked: model.rules.len(),
                 opaque_rules: model.opaque_rules.clone(),
                 bound_classes_checked: model.bound_classes.len(),
-                exceptions_checked: model.exceptions.len(),
+                exceptions_checked: model.exception_count,
                 findings,
             });
         }
         SatStatus::Sat => {}
     }
 
-    // --- Query 3c: Dead Exceptions (bound class + exception `when` guard must be satisfiable) ---
-    for (exc_id, rule_name, probe_smt) in &exception_probes {
-        let start = enabled.then(Instant::now);
-        z3.push()?;
-        z3.send(&format!("(assert {probe_smt})"))?;
-        match check(&mut z3, start, "exception", exc_id)? {
-            SatStatus::Unsat => {
-                let core: Vec<String> = z3
-                    .get_unsat_core()?
-                    .into_iter()
-                    .map(|s| enc.human_label(&s))
-                    .collect();
-                let message = if core.is_empty() {
-                    format!(
-                        "Exception '{exc_id}' on rule '{rule_name}' has a self-contradictory `when` guard (within scope {})",
-                        cfg.scope
-                    )
-                } else {
-                    format!(
-                        "Exception '{exc_id}' on rule '{rule_name}' is dead (impossible within scope {}): no instance can match its bound class and `when` guard under active rules",
-                        cfg.scope
-                    )
-                };
-                findings.push(AnalysisFinding {
-                    kind: FindingKind::DeadException,
-                    severity: FindingSeverity::Fail,
-                    subject: exc_id.clone(),
-                    message,
-                    unsat_core: core,
-                });
-            }
-            SatStatus::Unknown => {
-                findings.push(inconclusive_finding(
-                    exc_id,
-                    &format!("dead-exception check for '{exc_id}'"),
-                    cfg,
-                ));
-            }
-            SatStatus::Sat => {}
-        }
-        z3.pop()?;
+    // Permission belongs to the rule. Neither actual baselines nor project
+    // exceptions are premises for reachability or redundancy.
+    let eligible = |name: &str| model.env.rules.get(name).is_some_and(|s| s.allow_baseline);
+    // Probe the full policy first. Recheck blocked selections without bans,
+    // then retry only explicit guards blocked by another eligible rule.
+    #[derive(PartialEq)]
+    enum Frame {
+        Full,
+        Ordinary,
+        GuardRetry,
     }
-
-    // Probe the full policy first. Retry only unreachable selections against
-    // ordinary constraints to catch independent contradictions hidden by a ban.
     let mut blocked = BTreeMap::new();
+    let mut retry = BTreeSet::new();
     let has_prohibitions = model.rules.iter().any(|r| r.is_prohibition);
-    for ordinary_only in [false, true] {
-        if ordinary_only {
-            if !has_prohibitions {
-                break;
-            }
+    for frame in [Frame::Full, Frame::Ordinary, Frame::GuardRetry] {
+        if frame == Frame::Ordinary && !has_prohibitions {
+            continue;
+        }
+        if frame == Frame::GuardRetry && retry.is_empty() {
+            break;
+        }
+        if frame != Frame::Full {
             z3.push()?;
             for (rule, (name, _, expr)) in model.rules.iter().zip(&encoded_rules) {
-                if !rule.is_prohibition {
+                if !rule.is_prohibition && (frame != Frame::GuardRetry || !eligible(&rule.name)) {
                     z3.send(&format!("(assert (! {expr} :named {name}))"))?;
                 }
-            }
-            for idx in 0..model.exceptions.len() {
-                z3.send(&format!("(assert {})", exc_toggle_sym(idx)))?;
             }
         }
         // --- Query 3b: Dead Rule Antecedents (and BoundClass x When-Guard intersections) ---
         for (idx, probe) in antecedent_probes.iter().enumerate() {
-            if ordinary_only && !blocked.contains_key(&idx) {
+            if (frame == Frame::Ordinary && !blocked.contains_key(&idx))
+                || (frame == Frame::GuardRetry && !retry.contains(&idx))
+            {
                 continue;
             }
             let start = enabled.then(Instant::now);
             z3.push()?;
+            let rule = &model.rules[probe.rule_idx];
+            if frame == Frame::GuardRetry && eligible(&rule.name) {
+                // A rule's own permission cannot excuse a self-contradiction.
+                let (name, _, expr) = &encoded_rules[probe.rule_idx];
+                z3.send(&format!("(assert (! {expr} :named {name}))"))?;
+            }
             z3.send(&format!("(assert {})", probe.probe_smt))?;
             match check(&mut z3, start, "antecedent", &probe.subject)? {
                 SatStatus::Unsat => {
@@ -465,8 +445,21 @@ fn analyze(
                         .into_iter()
                         .map(|s| enc.human_label(&s))
                         .collect();
-                    if has_prohibitions && !ordinary_only {
+                    if has_prohibitions && frame == Frame::Full {
                         blocked.insert(idx, core);
+                        z3.pop()?;
+                        continue;
+                    }
+                    if frame != Frame::GuardRetry
+                        && rule.when_guard.is_some()
+                        && core.iter().any(|label| {
+                            label != &probe.rule_label
+                                && label.strip_prefix("rule:").is_some_and(eligible)
+                        })
+                    {
+                        retry.insert(idx);
+                        // Keep the full core for the obligation check below.
+                        blocked.entry(idx).or_insert(core);
                         z3.pop()?;
                         continue;
                     }
@@ -482,10 +475,12 @@ fn analyze(
                             probe.desc, cfg.scope
                         )
                     } else {
-                        let constraints = if ordinary_only {
-                            "the ordinary rules"
-                        } else {
-                            "all active rules"
+                        let constraints = match frame {
+                            Frame::Full => "all active rules",
+                            Frame::Ordinary => "the ordinary rules",
+                            Frame::GuardRetry => {
+                                "the rule and ordinary rules that disallow baselines"
+                            }
                         };
                         format!(
                             "Conflict on {}: within scope {}, no instance can satisfy both this condition and {constraints}",
@@ -509,8 +504,10 @@ fn analyze(
             z3.pop()?;
         }
 
+        // Every type and bound class must still admit an instance under all
+        // ordinary rules, even when some of those rules allow baselines.
         for (kind, subject, expr, waived) in &groups {
-            if *waived != ordinary_only {
+            if frame == Frame::GuardRetry || *waived != (frame == Frame::Ordinary) {
                 continue;
             }
             let (label, query) = if *kind == FindingKind::DeadBoundClass {
@@ -534,13 +531,12 @@ fn analyze(
             }
             z3.pop()?;
         }
-        // First pop the global frame, then (if needed) the ordinary-rule frame.
         z3.pop()?;
     }
 
-    // A prohibition that independently excludes a guard can make the rule
-    // redundant. If removing the rule restores the guard, its body conflicts
-    // with the rest of the policy, even if the global model is satisfiable.
+    // A guard made unreachable by another rule can still be valid. If
+    // removing the rule under test restores its guard, its own obligation
+    // conflicts with the full policy, even if the global model is satisfiable.
     for (idx, core) in blocked {
         let probe = &antecedent_probes[idx];
         if !core.contains(&probe.rule_label) {
@@ -548,9 +544,6 @@ fn analyze(
         }
         let start = enabled.then(Instant::now);
         z3.push()?;
-        for idx in 0..model.exceptions.len() {
-            z3.send(&format!("(assert {})", exc_toggle_sym(idx)))?;
-        }
         for (j, (_, _, expr)) in encoded_rules.iter().enumerate() {
             if j != probe.rule_idx {
                 z3.send(&format!("(assert {expr})"))?;
@@ -578,30 +571,35 @@ fn analyze(
     if check_redundancy && !has_conflicts && encoded_rules.len() >= 2 {
         // Share closed formulas within this sweep. Keep :named labels on the
         // individual assertions so the unsat core still identifies each rule.
-        for (idx, (_, _, expr)) in encoded_rules.iter().enumerate() {
+        // A project can tolerate existing violations of a baseline-eligible
+        // rule. It cannot justify removing another obligation, such as a
+        // temporal ratchet. Keep it as a candidate, and in all consistency
+        // checks above. This depends only on the author's declaration.
+        let mut premises = Vec::new();
+        for (idx, (name, rule, expr)) in encoded_rules.iter().enumerate() {
             z3.send(&format!("(define-fun siv_sweep_{idx} () Bool {expr})"))?;
+            if !eligible(rule) {
+                premises.push((idx, name));
+            }
         }
-        for idx in 0..model.exceptions.len() {
-            z3.send(&format!("(assert {})", exc_toggle_sym(idx)))?;
-        }
-        for i in 0..encoded_rules.len() {
+        for (i, (_, candidate, _)) in encoded_rules.iter().enumerate() {
             let start = enabled.then(Instant::now);
             z3.push()?;
-            for (j, (name, _, _)) in encoded_rules.iter().enumerate() {
+            for &(j, name) in &premises {
                 if j != i {
                     z3.send(&format!("(assert (! siv_sweep_{j} :named {name}))"))?;
                 }
             }
             z3.send(&format!("(assert (not siv_sweep_{i}))"))?;
-            match check(&mut z3, start, "redundancy", &encoded_rules[i].1)? {
+            match check(&mut z3, start, "redundancy", candidate)? {
                 SatStatus::Unsat => {
                     findings.push(AnalysisFinding {
                         kind: FindingKind::RedundantRule,
                         severity: FindingSeverity::Warn,
-                        subject: encoded_rules[i].1.clone(),
+                        subject: candidate.clone(),
                         message: format!(
-                            "Rule '{}' is already implied by the remaining active rules (within scope {})",
-                            encoded_rules[i].1, cfg.scope
+                            "Rule '{}' is already implied by the remaining rules that disallow baselines (within scope {})",
+                            candidate, cfg.scope
                         ),
                         unsat_core: z3.get_unsat_core()?.into_iter().map(|s| enc.human_label(&s)).collect(),
                     });
@@ -610,8 +608,8 @@ fn analyze(
                     // An unknown implication cannot establish redundancy.
                     // Consistency was determined independently above.
                     let mut warning = inconclusive_finding(
-                        &encoded_rules[i].1,
-                        &format!("redundancy check for rule '{}'", encoded_rules[i].1),
+                        candidate,
+                        &format!("redundancy check for rule '{}'", candidate),
                         cfg,
                     );
                     warning.severity = FindingSeverity::Warn;
@@ -629,13 +627,13 @@ fn analyze(
         rules_checked: model.rules.len(),
         opaque_rules: model.opaque_rules.clone(),
         bound_classes_checked: model.bound_classes.len(),
-        exceptions_checked: model.exceptions.len(),
+        exceptions_checked: model.exception_count,
         findings,
     })
 }
 
 /// Query 5 (ADR-008): Derived Obligations — checks whether a concrete `.siv` `scenario`
-/// can exist under all active rules + Binder + Exceptions (`siv verify --can-exist`).
+/// can exist under all active rules + Binder (`siv check --can-exist`).
 pub fn check_can_exist(
     model: &MergedModel,
     scenario: &ScenarioDecl,
@@ -663,9 +661,6 @@ pub fn check_can_exist(
     z3.send(&extra_decls)?;
     for (smt_name, smt_expr) in &encoded_rules {
         z3.send(&format!("(assert (! {smt_expr} :named {smt_name}))"))?;
-    }
-    for idx in 0..model.exceptions.len() {
-        z3.send(&format!("(assert {})", exc_toggle_sym(idx)))?;
     }
     z3.send(&format!(
         "(assert (! {scenario_smt} :named target_scenario))"
@@ -814,12 +809,18 @@ pub fn synthesize_models(
     let mut non_empty = Vec::new();
     // Symmetry breaking: live slots of each root entity type form a prefix — only sound when slots
     // cannot belong to multiple distinct root entities (e.g., L0 or non-overlapping L1 bindings).
-    let emit_prefix_axioms = !has_multi_root_overlap(model);
+    // Prefixing both versions can force an addition and a deletion into a
+    // single (paired) slot. Distinct temporal identities need disjoint slots.
+    let temporal = model.has_temporal_rules();
+    let emit_prefix_axioms = !temporal && !has_multi_root_overlap(model);
     let mut prefix_axioms = Vec::new();
     for mm in model.env.metamodels.values() {
         for ent in mm.entities.values() {
             for i in 0..cfg.scope {
                 non_empty.push(in_sym(&ent.canonical, i));
+                if temporal {
+                    non_empty.push(in_sym(&previous_type(&ent.canonical), i));
+                }
                 if emit_prefix_axioms && i > 0 {
                     prefix_axioms.push(format!(
                         "(=> {} {})",
@@ -834,9 +835,6 @@ pub fn synthesize_models(
     let mut z3 = Z3Session::start(cfg)?;
     z3.send(&prelude)?;
     z3.send(&extra_decls)?;
-    for idx in 0..model.exceptions.len() {
-        z3.send(&format!("(assert {})", exc_toggle_sym(idx)))?;
-    }
     let absence_allowed = !negate_rules && model.rules.iter().any(|r| r.is_prohibition);
     if !non_empty.is_empty() && !absence_allowed {
         z3.send(&format!("(assert {})", smt_or(&non_empty)))?;
@@ -870,13 +868,29 @@ pub fn synthesize_models(
                 });
             }
         }
-        let assignments = observe_world(&mut z3, model, cfg.scope)?;
-        let blocking = observable_blocking_clause(model, cfg.scope, &assignments);
-        results.push(SynthesisModel { assignments });
-        match blocking {
-            Some(clause) => z3.send(&format!("(assert {clause})"))?,
-            None => break,
+        let mut assignments = observe_world(&mut z3, model, cfg.scope)?;
+        let (mut diff, codes) = observable_blocking_clause(model, cfg.scope, &assignments);
+        // Equal IDs denote the same string. Its text signature is observable
+        // only when that ID belongs to a live, present string field.
+        let symbols = enc.text_symbols(&codes);
+        if !symbols.is_empty() {
+            let responses = z3.get_values(&symbols)?;
+            for name in symbols {
+                let value = responses
+                    .get(&name)
+                    .and_then(|v| v.parse::<bool>().ok())
+                    .ok_or_else(|| crate::SolverError::ProtocolError {
+                        output: format!("missing or invalid text bit {name}"),
+                    })?;
+                diff.push(differs_bool(&name, value));
+            }
+            assignments.extend(responses);
         }
+        results.push(SynthesisModel { assignments });
+        if diff.is_empty() {
+            break;
+        }
+        z3.send(&format!("(assert {})", smt_or(&diff)))?;
     }
 
     Ok(results)
@@ -908,16 +922,23 @@ fn is_true(assignments: &BTreeMap<String, String>, sym: &str) -> bool {
 
 /// `in_<type>_<slot>` for every entity and subset of every metamodel.
 pub fn membership_symbols(model: &MergedModel, scope: usize) -> Vec<String> {
+    let temporal = model.has_temporal_rules();
     let mut syms = Vec::new();
     for mm in model.env.metamodels.values() {
         for ent in mm.entities.values() {
             for slot in 0..scope {
                 syms.push(in_sym(&ent.canonical, slot));
+                if temporal {
+                    syms.push(in_sym(&previous_type(&ent.canonical), slot));
+                }
             }
         }
         for sub in mm.subsets.values() {
             for slot in 0..scope {
                 syms.push(in_sym(&sub.canonical, slot));
+                if temporal {
+                    syms.push(in_sym(&previous_type(&sub.canonical), slot));
+                }
             }
         }
     }
@@ -958,21 +979,36 @@ pub fn live_detail_symbols(
     }
 
     let mut syms = Vec::new();
+    let temporal = model.has_temporal_rules();
+    if temporal {
+        for slot in 0..scope {
+            syms.push(format!("modified_{slot}"));
+        }
+    }
     for mm in model.env.metamodels.values() {
         for ent in mm.entities.values() {
-            for slot in 0..scope {
-                if !live_roots.contains(&(ent.canonical.clone(), slot)) {
-                    continue;
-                }
-                for (fname, finfo) in &ent.fields {
-                    if finfo.optional {
-                        syms.push(has_sym(&ent.canonical, fname, slot));
+            let previous = temporal.then(|| previous_type(&ent.canonical));
+            for root in std::iter::once(ent.canonical.as_str()).chain(previous.as_deref()) {
+                for slot in 0..scope {
+                    let live = if root == ent.canonical {
+                        live_roots.contains(&(ent.canonical.clone(), slot))
+                    } else {
+                        is_true(membership, &in_sym(root, slot))
+                    };
+                    if !live {
+                        continue;
                     }
-                    if matches!(
-                        &finfo.ty,
-                        Ty::Prim(PrimType::Bool | PrimType::Int | PrimType::String) | Ty::Enum(_)
-                    ) {
-                        syms.push(attr_sym(&ent.canonical, fname, slot));
+                    for (fname, finfo) in &ent.fields {
+                        if finfo.optional {
+                            syms.push(has_sym(root, fname, slot));
+                        }
+                        if matches!(
+                            &finfo.ty,
+                            Ty::Prim(PrimType::Bool | PrimType::Int | PrimType::String)
+                                | Ty::Enum(_)
+                        ) {
+                            syms.push(attr_sym(root, fname, slot));
+                        }
                     }
                 }
             }
@@ -1011,8 +1047,8 @@ fn differs_int(sym: &str, val: i64) -> String {
     format!("(not (= {sym} {lit}))")
 }
 
-/// Builds the clause "the next world is observably different from `assignments`" (`None` when
-/// the model declares nothing observable).
+/// Returns disjuncts for the clause "the next world is observably different
+/// from `assignments`" and the string IDs that contribute to the world.
 ///
 /// The observable projection is exactly what a Back-end can see once the model is decoded into
 /// facts: the membership of every `(type, slot)`, every binary relation tuple whose endpoints are
@@ -1025,7 +1061,8 @@ fn observable_blocking_clause(
     model: &MergedModel,
     scope: usize,
     assignments: &BTreeMap<String, String>,
-) -> Option<String> {
+) -> (Vec<String>, BTreeSet<i64>) {
+    let mut codes = BTreeSet::new();
     let is_true = |sym: &str| is_true(assignments, sym);
     let int_of = |sym: &str| -> i64 {
         assignments
@@ -1035,30 +1072,46 @@ fn observable_blocking_clause(
     };
 
     let mut diff = Vec::new();
+    let temporal = model.has_temporal_rules();
+    if temporal {
+        for slot in 0..scope {
+            let sym = format!("modified_{slot}");
+            diff.push(differs_bool(&sym, is_true(&sym)));
+        }
+    }
     for mm in model.env.metamodels.values() {
         for ent in mm.entities.values() {
-            for slot in 0..scope {
-                let live = is_true(&in_sym(&ent.canonical, slot));
-                diff.push(differs_bool(&in_sym(&ent.canonical, slot), live));
-                if !live {
-                    continue;
-                }
-                for (fname, finfo) in &ent.fields {
-                    if finfo.optional {
-                        let hsym = has_sym(&ent.canonical, fname, slot);
-                        let present = is_true(&hsym);
-                        diff.push(differs_bool(&hsym, present));
-                        if !present {
-                            continue;
-                        }
+            let previous = temporal.then(|| previous_type(&ent.canonical));
+            for root in std::iter::once(ent.canonical.as_str()).chain(previous.as_deref()) {
+                for slot in 0..scope {
+                    let live = is_true(&in_sym(root, slot));
+                    diff.push(differs_bool(&in_sym(root, slot), live));
+                    if !live {
+                        continue;
                     }
-                    let asym = attr_sym(&ent.canonical, fname, slot);
-                    match &finfo.ty {
-                        Ty::Prim(PrimType::Bool) => diff.push(differs_bool(&asym, is_true(&asym))),
-                        Ty::Prim(PrimType::Int | PrimType::String) | Ty::Enum(_) => {
-                            diff.push(differs_int(&asym, int_of(&asym)));
+                    for (fname, finfo) in &ent.fields {
+                        if finfo.optional {
+                            let hsym = has_sym(root, fname, slot);
+                            let present = is_true(&hsym);
+                            diff.push(differs_bool(&hsym, present));
+                            if !present {
+                                continue;
+                            }
                         }
-                        _ => {}
+                        let asym = attr_sym(root, fname, slot);
+                        match &finfo.ty {
+                            Ty::Prim(PrimType::Bool) => {
+                                diff.push(differs_bool(&asym, is_true(&asym)))
+                            }
+                            Ty::Prim(PrimType::Int | PrimType::String) | Ty::Enum(_) => {
+                                let value = int_of(&asym);
+                                if finfo.ty == Ty::Prim(PrimType::String) {
+                                    codes.insert(value);
+                                }
+                                diff.push(differs_int(&asym, value));
+                            }
+                            _ => {}
+                        }
                     }
                 }
             }
@@ -1067,6 +1120,10 @@ fn observable_blocking_clause(
             for slot in 0..scope {
                 let sym = in_sym(&sub.canonical, slot);
                 diff.push(differs_bool(&sym, is_true(&sym)));
+                if temporal {
+                    let prior = in_sym(&previous_type(&sub.canonical), slot);
+                    diff.push(differs_bool(&prior, is_true(&prior)));
+                }
             }
         }
         for rel in &mm.relations {
@@ -1085,9 +1142,5 @@ fn observable_blocking_clause(
         }
     }
 
-    if diff.is_empty() {
-        None
-    } else {
-        Some(smt_or(&diff))
-    }
+    (diff, codes)
 }

@@ -54,6 +54,9 @@
 //! (`0` disables the limit). JVM/Node based tools reserve large virtual ranges; raise or disable
 //! the limit for them.
 
+mod verifier;
+pub use verifier::{ResolvedPart, VerifierPart};
+
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -149,7 +152,7 @@ pub enum AddressSpaceLimit {
 
 impl AddressSpaceLimit {
     /// Resolves to a concrete byte limit (`None` = unlimited).
-    fn resolve(self) -> Option<u64> {
+    pub fn resolve(self) -> Option<u64> {
         match self {
             Self::Bytes(b) => Some(b),
             Self::Unlimited => None,
@@ -208,6 +211,16 @@ impl SubprocessSpec {
             max_stderr_bytes: DEFAULT_MAX_STDERR_BYTES,
             address_space_limit: AddressSpaceLimit::Default,
         }
+    }
+
+    /// Environment visible to the child after applying the launch policy.
+    /// These values may contain secrets and should never be logged.
+    pub fn child_environment(&self) -> Vec<(OsString, OsString)> {
+        collect_env(
+            &self.env,
+            std::env::vars_os(),
+            std::env::var(ENV_PASSTHROUGH).ok().as_deref(),
+        )
     }
 
     pub fn cwd(mut self, dir: impl Into<PathBuf>) -> Self {
@@ -597,11 +610,7 @@ fn stderr_text(cap: &mut Capture, max: usize) -> (String, bool) {
 /// same way rather than as `EACCES`). The symlink chain is not followed: callers that need the
 /// identity of the file canonicalize the returned path.
 pub fn resolve_program(spec: &SubprocessSpec) -> Result<PathBuf, SubprocessError> {
-    let env = collect_env(
-        &spec.env,
-        std::env::vars_os(),
-        std::env::var(ENV_PASSTHROUGH).ok().as_deref(),
-    );
+    let env = spec.child_environment();
     let path = env
         .iter()
         .rev()
@@ -644,11 +653,7 @@ pub fn run_subprocess(spec: &SubprocessSpec) -> Result<SubprocessOutput, Subproc
         source,
     };
 
-    let env = collect_env(
-        &spec.env,
-        std::env::vars_os(),
-        std::env::var(ENV_PASSTHROUGH).ok().as_deref(),
-    );
+    let env = spec.child_environment();
     let limit = if rlimit_as_supported() {
         spec.address_space_limit.resolve()
     } else {

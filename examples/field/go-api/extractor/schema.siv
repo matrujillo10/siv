@@ -1,0 +1,1 @@
+metamodel Source { entity Method { arity: Int signature: String } }

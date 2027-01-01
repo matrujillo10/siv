@@ -11,6 +11,21 @@ pub enum L2Error {
     #[error("{0}")]
     Lang(#[from] siv_lang::LangError),
 
+    #[error("unknown rule '{0}' in this package (use its full dotted name)")]
+    UnknownRule(String),
+
+    /// Technical abort after identifying custom backend artifacts. The CLI must
+    /// revoke these exact keys even though no complete report can be returned.
+    #[error("{source}")]
+    CertificationAborted {
+        #[source]
+        source: Box<L2Error>,
+        artifact_keys: Vec<String>,
+    },
+
+    #[error("L0 consistency analysis failed: {0}")]
+    Consistency(String),
+
     #[error("{0}")]
     Solver(#[from] siv_solver::SolverError),
 
@@ -27,6 +42,9 @@ pub enum L2Error {
         "refusing to run external formal backend '{backend}' without a trusted project context"
     )]
     UntrustedExternalFormalBackend { backend: String },
+
+    #[error("cannot replay original extractor fixtures across a change of temporal input mode")]
+    IncompatibleFixtureMode,
 
     #[error("invalid fixture options file '{path}': {detail}")]
     InvalidFixtureOptions { path: PathBuf, detail: String },

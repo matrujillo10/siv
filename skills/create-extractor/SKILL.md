@@ -26,8 +26,9 @@ canonical tools are installed.
 **Check `stdlib_recommendations` before writing anything.** `siv doctor` lists the first-party
 `siv-stdlib` extractors that already cover SQL (`siv-extract-sql`), Kubernetes manifests
 (`siv-extract-k8s`) and Python/TypeScript/Go code through SCIP indexes (`siv-extract-scip`),
-whether their binaries are on `PATH`, the install command and a `deps_toml` / `runtime_toml`
-snippet that loads as written. If one covers the surface, use it (and its starter ruleset
+whether the companion binaries are installed beside this `siv` executable,
+the install command and `deps_toml` / `runtime_toml` snippets. Check the
+reported executable path when several builds are installed. If one covers the surface, use it (and its starter ruleset
 `siv-stdlib-data`, `siv-stdlib-infra` or `siv-stdlib-code`) instead of authoring a new extractor;
 write one only for what they declare as blind spots or for a repo-specific format.
 
@@ -73,6 +74,11 @@ All three locations use the **exact same self-contained package format**:
 ---
 
 ## Step 3: Design `schema.siv` First (Schema-First)
+
+Expose raw names as `String` when the choice of names belongs to policy.
+A binder filter such as `where ends_with(name, "Middleware")` can then
+select a subset without encoding that convention in the extractor. Test a
+matching name, a near miss and any permitted absence.
 
 Every producer requires a schema. A missing required field fails the run even when a binder filter would omit the entity. Use a canonical `Metamodel.Receiver.relation` name to avoid ambiguity. For manual JSONL, declare `siv/ingest/<id>.siv` before calling `siv ingest --extractor <id>`.
 
@@ -168,9 +174,24 @@ Use this manifest with the source build. Omit `dependencies` on the packaged v0.
 
 ---
 
+### If the rule needs two revisions
+
+For a temporal producer set `temporal = true` and `cache_scope = "per_target"`.
+Read the candidate and previous inputs supplied by the host. Match entities
+using a documented domain key and emit explicit one-to-one pairs with their
+`modified` flag. Use the same declared schema on both sides. Test an addition,
+a deletion, a modification and an unchanged item. Include a rename to show
+whether it preserves identity. Matching IDs alone do not establish a pair.
+Use `targets[0].files` for the candidate and `targets[0].previous.files`
+for the base. Emit one JSON line per fact with `snapshot` and `fact`.
+Matched current entities also carry `pair.previous_id` and `pair.modified`.
+Omit the ordinary header. The Python mini-SDK below writes ordinary facts.
+Follow [the paired protocol](../../docs/reference/extractor-contract.md#temporal-inputs)
+and the Python, Go and complexity drivers in `examples/field` for paired output.
+
 ## Step 5: Implement the Extractor Using the Wire Protocol (or Mini-SDK)
 
-### Protocol Contract (`stdin` → `stdout`)
+### Single-snapshot protocol (`stdin` → `stdout`)
 - **Illustrative `stdin` JSON payload v1** sent by `siv` (ADR-012 amendment 5):
   ```json
   {
@@ -198,8 +219,10 @@ Use this manifest with the source build. Omit `dependencies` on the packaged v0.
   - Sort all emitted entities and relations deterministically (never depend on `os.walk` or hash-map iteration order).
   - Never print debug logs to `stdout` (write diagnostics to `stderr` only).
 
-### Python Mini-SDK (`sdk/python/siv_extractor.py`)
+### Single-snapshot Python mini-SDK (`sdk/python/siv_extractor.py`)
 For the schema and manifest above, copy `sdk/python/siv_extractor.py` next to `src/extract.py`. Save this runnable example as `src/extract.py`. It parses each file independently and emits both endpoints before connecting them.
+The SDK checks the shape of the options object. The extractor must reject
+unknown keys and invalid values. This example accepts no options.
 
 ```python
 import ast
@@ -210,6 +233,8 @@ from siv_extractor import ExtractionError, ExtractorContext, run_extractor
 
 
 def extract_target(ctx: ExtractorContext, abs_path: str, rel_path: str) -> None:
+    if ctx.options:
+        raise ExtractionError("This extractor takes no options", file=rel_path, line=1)
     try:
         with tokenize.open(abs_path) as stream:
             tree = ast.parse(stream.read(), filename=rel_path)
@@ -232,7 +257,9 @@ if __name__ == "__main__":
 ```
 
 Choose a Python interpreter that can parse the project's syntax. Check
-`python3 --version` against the project's Python requirement. Pin the
+the exact interpreter used in the manifest against the project's Python
+requirement. A `python3` probe in `siv doctor` can detect a versioned
+executable that differs from your shell's `python3 --version`. Pin the
 interpreter in `command` when needed, and exercise a fixture that uses
 the newest syntax you rely on. Report parse failures as extraction errors.
 
@@ -270,7 +297,7 @@ if sym:
 
 ---
 
-## Step 6: Build Representative L2 Fixtures & Certify (`siv test-l2`)
+## Step 6: Build Representative L2 Fixtures & Certify (`siv certify`)
 
 Exercise all emitted entity types and relations across the suite. Include
 at least one matching input file. A case for ignored files can select zero.
@@ -278,25 +305,33 @@ Use unique IDs within a fixture. Compare locations and attributes as well as
 IDs when investigating the first difference. Reference-only types belong
 to the producer that emits them.
 
-For compatibility with hosts that discover only the following names, use these cases under `l2/fixtures/`. Confirm every expected case appears by name in the certification output.
+Name each fixture under `l2/fixtures/` for the case it exercises. Confirm
+every expected case appears in the certification output. Three useful sizes
+are listed below. Other fixture names work too.
 - **`small/`:** minimal happy-path file (1–3 entities).
 - **`medium/`:** edge cases (e.g., `ALTER`/`DROP`, nested scopes, multiple documents, comments, ignored files that do not match `file_patterns`).
 - **`large/`** — Use multiple files, repeated names in different scopes and deterministic ordering. Exercise relations if the model has them.
 
-If the extractor's behaviour depends on `options`, give a fixture an `options.json` (a JSON object next to `input/`); `siv test-l2` sends it as the payload's `options` for that fixture.
+If the extractor's behaviour depends on `options`, give a fixture an `options.json` (a JSON object next to `input/`); `siv certify` sends it as the payload's `options` for that fixture.
+
+For a temporal fixture, keep both `input/previous/` and `input/current/`
+and include snapshot labels and pair information in `expected.facts.jsonl`.
+Use an ignored marker file to track an otherwise empty directory in Git.
 
 From the consumer root, certify the sample local extractor (adjust the path for your package).
 
 ```bash
-siv test-l2 siv/extractors/sample
+siv test siv/extractors/sample
+siv certify siv/extractors/sample
 ```
 
-`siv test-l2` automatically verifies:
+`siv certify` automatically verifies:
 1. **`[schema conformance] PASS`:** every emitted entity type, attribute name/type, and relation endpoint matches `schema.siv`.
 2. **`[fixture PASS]`** for each discovered fixture against `expected.facts.jsonl`.
-3. **`[incremental determinism] PASS`** checks identity across clean roots,
-   file creation orders and cache states for both scopes. Only `per_file`
-   also exercises individual file edits against clean runs.
+3. Determinism checks compare clean roots and file creation orders. Ordinary
+   producers also exercise cache states, and `per_file` producers exercise
+   individual edits. Paired replay compares both snapshots and their
+   correspondences in fresh roots without using the cache.
 
 ---
 
@@ -324,7 +359,7 @@ siv test-l2 siv/extractors/sample
 3. Bind both endpoint types explicitly. A relationship never adds membership. A missing, excluded or incompatible endpoint stops the run after assembly. If another producer supplies an endpoint type, declare its canonical name in the extractor manifest's `reference_types` list. When several producers emit the same name, qualify the source with the producer alias.
 4. Map its technology types and relations in `siv/binder.siv` (or a reusable Preset), then run:
    ```bash
-   siv verify --strict
+   siv check --strict
    siv run --static
    siv facts --stats   # raw counts only
    ```
@@ -332,7 +367,10 @@ siv test-l2 siv/extractors/sample
    to update them. Use `siv emit-rules --check` in CI to detect drift.
 
 Measure cold, unchanged and one-file runs, including indexing time. After
-an edit, rename, deletion and helper change, compare fact IDs, attributes,
-relations, findings and coverage with a clean index and `siv run --no-cache`.
+an edit, rename, deletion and helper change, compare findings and coverage
+with a clean index and `siv run --no-cache`. The latter leaves the stored
+facts unchanged. `siv facts --stats` shows stored counts only. Compare
+producer output with the exact expected facts in fixtures for IDs,
+attributes and relations.
 Tell the user which work was reused, what forced a rebuild and what remains
 unmeasured.

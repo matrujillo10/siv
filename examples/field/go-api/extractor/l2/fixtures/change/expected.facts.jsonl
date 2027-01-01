@@ -1,0 +1,2 @@
+{"snapshot":"previous","fact":{"kind":"entity","type":"Source.Method","id":"Router.HandlerFunc","attrs":{"arity":3,"signature":"(string,string,http.HandlerFunc) -> ()"},"source_file":"router.go","line":7}}
+{"snapshot":"current","pair":{"previous_id":"Router.HandlerFunc","modified":true},"fact":{"kind":"entity","type":"Source.Method","id":"Router.HandlerFunc","attrs":{"arity":3,"signature":"(string,string,func(http.ResponseWriter, *http.Request)) -> ()"},"source_file":"router.go","line":7}}

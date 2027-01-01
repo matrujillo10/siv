@@ -139,6 +139,7 @@ fn authorize_in_child(path: PathBuf) {
         head_sha: "b".repeat(40),
         merge_sha: Some("c".repeat(40)),
     });
+    report.validation_options.l1 = true;
     report.validation_exit_code = Some(ExitCode::Pass);
     report.requests.push(Request::new(
         &report.context,

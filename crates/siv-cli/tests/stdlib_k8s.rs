@@ -72,10 +72,10 @@ fn stdlib_k8s_package_is_l2_certified() {
     let pkg = tmp.join("k8s");
     copy_dir(&k8s_package(), &pkg);
     let out = Command::new(siv_bin())
-        .args(["test-l2", pkg.to_str().unwrap()])
+        .args(["certify", pkg.to_str().unwrap()])
         .env("PATH", path_with(&extractor_dir()))
         .output()
-        .expect("failed to execute siv test-l2");
+        .expect("failed to execute siv certify");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(
         out.status.code(),

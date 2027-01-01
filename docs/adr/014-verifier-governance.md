@@ -9,7 +9,7 @@
 
 A developer or coding agent can change both the application and the verifier that judges it. A pull request can turn a failing check green by fixing the code, narrowing a binding, changing an extractor dependency, relaxing a rule or waiving existing debt. The final verdict alone cannot distinguish these actions. This creates an incentive for reward hacking.
 
-Governance answers three questions. What changed in the verifier or in the debt the project accepts? Which guarantees could the change affect? Who, if anyone, authorized that change? Ordinary rules still describe the system. `siv verify` still checks logical consistency, `siv test-l2` certifies packages and `siv run` checks the application. Approval cannot convert a failing application invariant into a pass.
+Governance answers three questions. What changed in the verifier or in the debt the project accepts? Which guarantees could the change affect? Who, if anyone, authorized that change? Ordinary rules still describe the system. `siv check` still checks logical consistency, `siv certify` certifies packages and `siv run` checks the application. Approval cannot convert a failing application invariant into a pass.
 
 ## Decision
 
@@ -204,6 +204,8 @@ Apply at least `strict` to external programmatic and formal backends and opaque 
 
 Require review at every level for removing or disabling a rule, relaxing or removing an unclassified gate, enabling trust or changing the solver. Apply project defaults to global settings. At behavioral and strict, also review effective binder changes and changes to parameters, targets, options and pass_env affecting a rule. An observational policy checks evidence losses for those changes. Formatting and annotations do not change effective bindings.
 
+Strict review tracks changes to a rule’s `allow baseline` declaration and its measured field even before any debt is frozen. Creating or expanding an actual grant is governed independently by the `baselines` policy.
+
 Finite evidence has limits. A nonempty suite can miss a weakening. Teams that need review of every verifier change can select `strict`. Added failures can still block ordinary validation. General proofs of semantic equivalence or weakening via Z3 are outside v1.
 
 ### 5. L2 replay
@@ -218,15 +220,19 @@ Separate loading a suite, replaying it and certifying a package in `siv-l2`. Sha
 
 **Rule scenarios.** Return scenario identity, category, expected and actual verdicts, pass status and backend evidence. Compare within scenario, rule and backend using the universal violation fingerprint. A negative case that goes from three violating tables to one still reports `FAIL`, yet two protected identities disappeared. Require approval for these losses. New violations alone do not trigger weakening review. A separate certification failure remains a failure.
 
-Count negative evidence for an exact rule and backend only if the base produced FAIL and the original case was either a legacy `negative` or `mutants` case or a shared `l2/scenarios/` case with an authored FAIL for that rule. A package-wide failure is insufficient.
+Count negative evidence only for a rule and backend that actually failed on the protected base. In `l2/scenarios/`, the case must also specify FAIL for that rule. During migration, a case in the retired `negative/` or `mutants/` bucket needs only that observed failure. A package-wide failure alone gives no credit to any individual rule.
 
-Replay affected packages and extractors, widening when impact is uncertain. Protect edits and deletions of existing `negative`, `mutants` and `scenarios` files equally. Protection includes pass-only shared scenarios because editing one file can change expectations across the package. A pass-only scenario supplies no negative evidence. Validate named expectations against the original declarations. When replaying the original facts on the candidate, retain the expectations for surviving rules even if another rule was removed. Use the original failing rule/backend pairs to attribute the edit. When attribution is ambiguous, include all possible consumers. A deliberately removed rule or backend loses its original evidence and can be reviewed. A missing result for a still-active check remains inconclusive. Allow additional scenarios. A recognized incompatible metamodel change that prevents replay needs explicit review. Unexpected replay errors are inconclusive. Keep synthetic Z3 worlds in ordinary certification only.
+Replay affected packages and extractors, widening when impact is uncertain. Protect edits and deletions of existing `l2/scenarios/` files, including author-supplied regression mutants. During migration, read the protected base’s retired `positive/`, `negative/` and `mutants/` buckets for replay only. Preserve their paths and replay the same original facts on both verifiers. Compare the original finding fingerprints for each failing rule/backend pair. Moving or removing a witness remains reviewable. New test and certification runs still reject retired buckets and bare failures. Protection includes pass-only shared scenarios because editing one file can change expectations across the package. A pass-only scenario supplies no negative evidence. Validate named expectations against the original declarations. When replaying the original facts on the candidate, retain the expectations for surviving rules even if another rule was removed. Use the original failing rule/backend pairs to attribute the edit. When attribution is ambiguous, include all possible consumers. A deliberately removed rule or backend loses its original evidence and can be reviewed. A missing result for a still-active check remains inconclusive. Allow additional scenarios. A recognized incompatible metamodel change that prevents replay needs explicit review. Unexpected replay errors are inconclusive. Keep synthetic Z3 worlds in ordinary certification only.
 
 **Extractor fixtures.** Partition comparisons by extractor and fixture identity. Replay the original inputs and options against both extractors. Retain complete fact records temporarily so the comparison can explain changes to IDs, types, attributes and relations, including their endpoints. Compare by content independently of emission order. Added facts can also weaken a check. Under behavioral protection, any such addition, removal or modification requires review. For example, changing `requests.post` from `external_io` to `function` can hide an I/O violation while preserving every entity ID and both counts.
 
+For a paired extractor, both verifiers read the original fixture’s `input/previous/`, `input/current/`, options and oracle. Each runs with its own project root and PATH. Partition fact identity by snapshot as well as owner. A predecessor ID or `modified` flag change modifies the current entity even when all facts are otherwise identical. Large samples may omit the raw payload but retain snapshot and correspondence evidence, hashing lengthy predecessor IDs. A change between ordinary and paired input modes cannot replay the same contract and makes the comparison inconclusive. Fixture replay supplies package evidence only. A project that needs temporal extraction still lacks comparable project execution and remains inconclusive.
+
 Under behavioral or strict protection, changes to or deletion of existing fixtures, including expected facts, require review. A changed extractor with no original fixtures also needs review. Newly supplied fixtures cannot substitute for missing protected evidence. New fixtures are allowed. Keep the fixture verdict against `expected.facts.jsonl` separate from the cross-revision comparison. Derive fingerprints for review and retain only the relevant differences in the report. Ignore standalone line and source_file hints when ownership is unchanged. An ID or owning scope change remains significant.
 
-In `siv test-l2` only, for both `per_target` and `per_file` extractors, select the fixture with the most input files and check identity across clean roots, reversed file creation order and cached/uncached executions with fixed dependencies and options. IDs, types and relation endpoints must agree.
+**Consumer integration cases.** `siv test --integration` deliberately omits project waivers, baselines and manual facts so an exemption cannot hide a broken binding. These are project assertions, separate from protected package L2 evidence. Neither behavioral nor strict governance replays the consumer suite. Run the command in CI and review changes to `siv/integration/` as project tests. Deleting a consumer case alone does not require a governance authorization.
+
+In `siv test` and `siv certify`, for both `per_target` and `per_file` extractors, select the fixture with the most input files and check identity across clean roots, reversed file creation order and cached/uncached executions with fixed dependencies and options. IDs, types and relation endpoints must agree.
 
 ### 6. Exceptions and accepted debt
 
@@ -249,7 +255,7 @@ exceptions payments {
 }
 ```
 
-Support a specific violation fingerprint or a predicate scope. Evaluate every predicate independently in SQL against raw violations. Overlapping matches count once for disposition and separately for staleness. The report counts distinct violation fingerprints per declaration in `exception_usage` and across declarations in `exempted_violations`. It retains each backend observation in `exempted_findings`. A fingerprint exception matches a concrete finding after evaluation and is excluded from Z3. Opaque rules support only fingerprints. All findings with the same rule and backend-reported entity ID share a fingerprint. Govern newly exempted identities per rule and backend even when the exceptions file is unchanged. Report concrete scope impact. Permanent exceptions are valid. Metadata is arbitrary key/value data. `expires` is informational for possible reminders. There is no expiration state, ticket field or date-based enforcement. Comments are editable history and cannot authorize a change.
+Support a specific violation fingerprint or a predicate scope. Evaluate every predicate independently in SQL against raw violations. Overlapping matches count once for disposition and separately for staleness. The report counts distinct violation fingerprints per declaration in `exception_usage` and across declarations in `exempted_violations`. It retains each backend observation in `exempted_findings`. A fingerprint exception matches a concrete finding after evaluation. All exceptions are excluded from Z3. Opaque rules support only fingerprints. All findings with the same rule and backend-reported entity ID share a fingerprint. Govern newly exempted identities per rule and backend even when the exceptions file is unchanged. Report concrete scope impact. Permanent exceptions are valid. Metadata is arbitrary key/value data. `expires` is informational for possible reminders. There is no expiration state, ticket field or date-based enforcement. Comments are editable history and cannot authorize a change.
 
 | Operation | Governance treatment |
 |---|---|
@@ -261,7 +267,7 @@ Support a specific violation fingerprint or a predicate scope. Evaluate every pr
 | Create or grow a baseline | One debt-acceptance operation for newly admitted fingerprints, even if total size falls |
 | Only remove baseline entries | No reapproval |
 
-A stale exception matches no raw violation on a conclusive run and blocks both validation and governance until cleaned up. A predicate requires a nonempty raw domain to establish staleness. For example, the absence of any delete operation in a billing sample tells us nothing about a retention predicate for deletes. An exact fingerprint can be checked directly against the complete raw findings. This differs from a logically impossible exception detected by consistency analysis. Never infer staleness from incomplete evidence. While the raw violation exists, its exemption preserves any prior baseline entry and prevents recording a new one (ADR-013). Governance approval does not bypass the independent `siv baseline check` command or ordinary stale-entry checks.
+A stale exception matches no raw violation on a conclusive run and blocks both validation and governance until cleaned up. A predicate requires a nonempty raw domain to establish staleness. For example, the absence of any delete operation in a billing sample tells us nothing about a retention predicate for deletes. An exact fingerprint can be checked directly against the complete raw findings. Exception guards are type-checked. Only runtime evidence establishes whether they matched. Report exceptions for inactive rules separately. They have no effect and cannot become stale until their rules are evaluated. Never infer staleness from incomplete evidence. While the raw violation exists, its exemption preserves any prior baseline entry and prevents recording a new one (ADR-013). Governance approval does not bypass the independent `siv baseline check` command or ordinary stale-entry checks.
 
 ### 7. Approval requests and provider behavior
 
@@ -333,14 +339,14 @@ siv init --ci github
 siv run
 siv run --govern --against origin/main
 siv govern
-siv govern evaluate --against "$BASE_SHA" --l1 --report governance-report.json
+siv govern evaluate --against "$BASE_SHA" --report governance-report.json
 
 siv govern authorize governance-report.json \
   --provider github --repository acme/payments --pr 42 \
   --mode enforce --format markdown --report governance-result.json
 ```
 
-- `siv govern` aliases `siv govern evaluate`. Evaluation supports `--project`, `--against`, `--no-cache` and `--report`. As with `siv run`, select `--l1` in the protected workflow to check consistency during the candidate execution. L1 requires Z3. It can show local requirements without credentials. `siv run --govern` still reports and enforces ordinary validation failures.
+- `siv govern` aliases `siv govern evaluate`. Evaluation supports `--project`, `--against`, `--no-cache` and `--report`. Candidate consistency is mandatory in the protected workflow and in `siv run --govern`. The historical `--l1` argument on `govern evaluate` is accepted for deployed workflows. A passing evaluation produced without consistency checks cannot authorize a change or supply approval evidence. Regenerate it with the current verifier. The reference verifier only supplies comparison evidence. Comparisons use isolated stores and cannot reuse a local L1 result. L1 requires Z3. It can show local requirements without credentials. `siv run --govern` still reports and enforces ordinary validation failures.
 - `authorize` requires the evaluation report. Resolve provider, repository and PR independently from trusted CI context or explicit arguments. Never infer them solely from the report. Verify live base and head SHAs. Missing context or a mismatch prevents authorization and requires corrected context or fresh evaluation.
 - Both governance commands support `--format human|json|markdown` with `human` by default. `--report <path>` writes JSON independently of console format. Keep machine-readable output free of progress logs. SARIF stays with `siv run`.
 - Only `authorize` takes `--mode audit|enforce`. Default to `enforce`. Audit preserves the actual decision in the report.
@@ -462,6 +468,12 @@ Install the [evaluation](../../crates/siv-cli/templates/siv-governance-evaluate.
 
 ## Deferred work
 
+When an executable manifest targets a declarative rule, migrate the verifier with the previous SIV version first. Review removal of the extra backend or its replacement with a distinct opaque rule under the existing governance policy. After the migration reaches the protected base, upgrade SIV. The new loader rejects retired executable targets in either snapshot. Reading legacy scenario data for replay grants no permission to run a retired verifier.
+
 Before enabling governance on an existing project, migrate both revisions to manifests with explicit extractor dependencies. Retain legacy unnamed predicates for compatibility. New fingerprint exceptions require names. Cross-session caches, automatic runtime provisioning, installed-package inventories, historical comment recovery, hostile native code isolation, exceptional termination cleanup and signed provenance remain outside v1. Measure multi-variable domains before adding specialized fast paths. Revisit changes to the violation fingerprint only as a versioned migration.
 
 Future extensions include semantic diff via Z3, sandboxed extractor access, cross-session cache reuse, an official reusable GitHub Action and stronger artifact provenance. See the [roadmap](../roadmap.md).
+
+## Migration across the baseline permission change
+
+A repair may delete a legacy baseline that lacks author permission. The protected reference warns and evaluates raw findings. The proposed verifier must pass the ordinary permission check. If it restores permission while retaining entries, they are subject to the protected growth policy in ADR-013.

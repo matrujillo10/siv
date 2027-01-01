@@ -20,11 +20,16 @@ Use the bundled examples with a packaged binary. For this guide, build from the 
 1. The package's `siv.ruleset.toml` lists the metamodel and rule files. Declare the dependency in `siv/deps.toml`. Enable the individual rules with `use` in `siv/ruleset.siv`. Check the expected rule names in the run report. A package test can succeed before any consumer enables that rule.
 2. Each producer needs a [schema and runtime configuration](extractor-contract.md). Use `per_target` for analysis across files in one target and `per_file` only for independent files. Declare application environment inputs with `pass_env` in that extractor's `siv/runtime.toml` entry. Inspect `cache_env` with `siv --format json run --profile`. Keep executable lookup and host dependencies stable too.
 3. Inspect `siv --format json binder --resolved`. Qualify ambiguous raw selectors with their producer alias, e.g. `api.raw.Node`. For two classifications of the same selection, use one binding with multiple targets like `as DataModel.DataRecord, StorageAsset.StoredFile`. Use separate named bindings for distinct filters. A `bind relation` has no `where` clause. Bind its endpoints and scope the rule to a subset, or emit a distinct relation when the producer knows which edges qualify.
-4. Run `siv verify --strict` with Z3 to check the logical model. Run `siv run` to evaluate facts. Use `siv run --l1` to include consistency checks and skip the redundancy sweep. An ordinary run does not invoke Z3 for consistency. If Z3 answers `unknown` on a consistency probe, analysis fails. An `unknown` answer on a redundancy probe produces a warning that `verify --strict` treats as a failure. Run `siv test-l2` against the package for fixture-based certification.
+4. Run `siv check --strict` with Z3 to check the logical model. Run `siv run` to evaluate facts and require consistency at the project scope. Install Z3 on your `PATH` or set `[solver].binary` in `siv/runtime.toml`. Remove the old `--l1` flag from run scripts. The redundancy sweep remains separate. If Z3 answers `unknown` on a consistency probe, analysis fails. An `unknown` answer on a redundancy probe produces a warning that `check --strict` treats as a failure. Run `siv certify` against the package for fixture-based certification.
 
 ### Choosing an exception selector
 
-The Golden Set binds invoice objects with `where prefix == "invoices/"`. In an exception, use the binding label or repeat the source and its exact `where` filter. That filter identifies the bound class. Add `when status == Lifecycle.ExpiredRetention` to restrict the exception to members meeting that condition at evaluation time. Changing the binding filter in the exception alone can make it unresolvable.
+The analysis report counts statically checked declarations in `exceptions_checked`, including fingerprints. Exceptions never change the solver verdict. An exception targeting a disabled rule yields `inactive_exception`, a warning that blocks under `--strict`. Ordinary runs mark its `exception_usage` entry with `inactive: true` and continue. Active rules with incomplete evaluation still report undetermined usage.
+
+**Migration.** The solver no longer reports `dead_exception` for impossible guards. Inspect `stale_exceptions` after evaluating relevant subjects and use `undetermined_exception_rules` to identify incomplete evaluations. A permanent policy boundary belongs in the rule or binding. See the [Golden Set example](../tutorial.md#explore-the-golden-set).
+
+
+In the Golden Set, the permanent retention policy belongs in the `PurgeEligible` binding. It selects expired invoices. For a temporary deviation, see `legacy_archive` in the language specification. That exception names the `invoice_pdfs` binding and uses `when path == "invoices/legacy.pdf"` to excuse one missing purge during a migration. Use the binding label or repeat the exact source and `where` filter. The `when` condition narrows the exception within that binding.
 
 For a single known finding, use a named exception with the full fingerprint from the report. The illustrative form is `except name on rule.id fingerprint "sha256:…" because "reason"`. Copy all 64 hex digits. This matches a finding's identity, so a change to a measurement outside that identity can leave the exception in effect.
 
@@ -34,20 +39,115 @@ For a single known finding, use a named exception with the full fingerprint from
 |---|---|
 | `siv init` | Create the initial project configuration. |
 | `siv doctor` | Inspect the local environment and extractor availability. |
-| `siv run` | Evaluate configured rules against extracted facts and print a Guarantee Report. Static analysis is the default. |
+| `siv run` | Check composed consistency with Z3, evaluate configured rules against extracted facts and print a Guarantee Report. |
+| `siv run --jobs 1` | Run extractors and Z3 serially. The automatic limit is the available CPU parallelism capped at two. |
+| `siv run --explain` | Trace quantified failures to matching entities and their compared values. |
 | `siv run --profile` | Include timings, scope reuse and fact counts in the Guarantee Report. |
 | `siv run --no-cache` | Re-extract without reading or storing automatic results. |
-| `siv run --invalidate-cache` | Clear automatic facts after preflight and repopulate them. |
+| `siv run --invalidate-cache` | Clear automatic facts, verification evidence and cached L1 success after preflight, then repopulate them. |
 | `siv ingest <file-or-dash> [--extractor <id>] [--scope <key>]` | Validate Fact IR JSONL against the declared manual producer schema and replace one manual scope. |
 | `siv facts --stats` | Inspect combined automatic and manual facts. |
-| `siv cache clear [--extractor <name>]` | Clear automatic facts. Manual input survives. |
+| `siv cache clear [--extractor <name>]` | Clear automatic facts, verification evidence and L1 success. A named extractor clears only its facts. Manual input survives. |
 | `siv binder --resolved` | Inspect the effective binder and its raw producers. JSON `binding_sources.entities` and `binding_sources.relations` map each flattened selector to its producer alias, extractor ID, manual flag and canonical name. Use the alias field directly, since aliases can contain punctuation. |
 | `siv emit-rules --check` | Check whether the generated rule documentation is current. |
-| `siv verify --strict` | Check rule consistency with Z3 and treat warnings as blocking. |
-| `siv run --l1` | Check composed consistency. Use `siv verify` for redundancy diagnostics. |
-| `siv test-l2` | Run certification checks for a rule or extractor package. |
+| `siv check --strict` | Check rule consistency with Z3 and treat warnings as blocking. |
+| `siv test [PACKAGE] [--rule NAME]` | Run author examples or extractor fixtures. A fully qualified rule name selects a single rule in a ruleset. |
+| `siv test --integration` | Exercise consumer source fixtures against the project’s extractors, binder and active rules. |
+| `siv certify [PACKAGE]` | Certify an entire ruleset or extractor package. |
+
+### Migrating verification scripts
+
+This source build requires Z3 for `siv run`, `siv run --govern`, `siv govern evaluate`, `siv baseline freeze` and `siv baseline prune`. Install it on the local and CI paths or set `[solver].binary` in `siv/runtime.toml`. Remove the former `--l1` flag from `siv run`. Passing it now returns usage error 2. Existing protected workflows may still pass `--l1` to `siv govern evaluate`. It has no effect because consistency is mandatory. A logical contradiction blocks verification even if no current facts match the conflicting rules.
+
+The human report marks reused L1 evidence with `(cached)`. JSON exposes `l1.cache_hit` and SARIF exposes `runs[0].properties.siv.l1.cacheHit`. They are available without `--profile`. To require a fresh solver pass, run `siv run --no-cache` and check that L1 passed with the flag false.
+
+### Test a rule and certify its package
+
+Use a source build from this checkout. Migrate scripts from `siv verify` to
+`siv check` and from `siv test-l2` to `siv certify`. Both old spellings are
+retired. `check` analyzes the rules themselves. Use `run` to evaluate a
+project’s facts and `test` for quick feedback without changing certificates.
+The human summary of `check` now labels the exception count `exceptions_checked=`.
+Use `--format json` for automation.
+From the repository root, run the following commands with Z3 installed.
+
+```bash
+siv test examples/python-layers/policy --rule arch.queries_in_db
+siv test examples/python-layers/policy
+siv certify examples/python-layers/policy
+```
+
+The first command checks two scenarios. One allows SQL in the database
+layer and one rejects SQL in a service. The second also checks the import
+rule, including a third scenario for a cross-module import. The last command
+runs the full suite, package consistency, redundancy and internal SMT/SQL checks.
+An opaque-only ruleset needs author examples and an executable backend.
+It skips the declarative solver. Extractor packages run fixture, schema,
+coverage and determinism checks with either command.
+
+- `test` does not run Z3 or issue, revoke or refresh certificates. Its JSON
+  uses `passed`. A ruleset test with no applicable scenarios fails.
+  Inspect `missing_expectations`, `opaque_without_backend` and `backends`
+  for failure details. Each backend reports scenario counts, technical
+  errors, structured discrepancies and its own `passed` flag. Extractor
+  tests report `fixtures`, `selected_files`, schema and coverage results.
+  Test results never claim a certification tier or an artifact key.
+- `--rule` typechecks the whole package, executes only the selected rule
+  and runs shared cases that name it or say `expect pass`.
+- Write ruleset cases in `l2/scenarios/*.siv`. Name every expected failure,
+  e.g. `expect { arch.controller_imports: fail }`. Move all cases out of
+  `l2/positive/`, `l2/negative/` and `l2/mutants/`. Keep each regression,
+  including mutants. Replace bare `expect fail` with the named failures and
+  remove the retired directories before testing or
+  certifying. See the [scenario syntax](../spec/siv-language.md).
+- `certify` accepts no rule selector. Its JSON uses `certified`.
+  The consumer selected by `--project` supplies solver scope and per-query
+  timeout, and stores opaque backend artifacts under `.siv/cache/l2/`.
+  Previous certificate formats are invalid. Changing an expectation
+  invalidates the previous tier. Re-run certification
+  in each consumer that needs it.
+- The positional path selects the package. If omitted, both commands use
+  the project root. Neither command evaluates the consumer's source files.
 
 Use the [baseline commands](baselines.md) to track known violations separately from new ones.
+
+### Test a project from source files
+
+Run `siv --project examples/python-layers test --integration` with a source build.
+Each `siv/integration/*.toml` describes a separate source tree. For example,
+the [inline query fixture](../../examples/python-layers/siv/integration/inline-query.toml)
+makes the same call in two places and expects only the service call to violate the rule.
+
+- `[files]` maps project-relative paths to inline UTF-8 text or the bytes of a
+  sibling fixture file. For example, `"app/index.scip" = { from = "shop.bin" }`
+  reads `siv/integration/shop.bin`. Use forward slashes in destination paths.
+  The `from` name must be a single regular file beside the TOML document.
+  Directories and symlinks are rejected. Pick a suffix excluded by your real
+  extraction patterns to keep test data out of production facts.
+- Include inputs for all required targets. Adding a target requires updating
+  cases that omit it. The same binary fixture can serve multiple cases.
+  This catches mistakes in the complete configuration, including a missing
+  second target when the first one still selects files. Every case needs
+  at least one selected file. Use `siv test PACKAGE` for isolated unit tests.
+- `[expect]` maps fully qualified rule names to `"pass"`, `"fail"` or
+  `{ fail = [["source-id", "destination-id"]] }`. The last form checks the exact
+  set of violating tuples. ID order follows the rule's `for` variables. A global
+  finding has an empty tuple. A backend with a single ID uses a one-element tuple.
+- Name at least one active rule. An unexpected violation of any other rule
+  also fails the case. Test a known violation alongside a compliant example
+  to detect filters that accidentally remove all subjects.
+- Each case runs in a fresh directory and Fact Store. It uses the project’s
+  real extractor configuration and trust checks, bindings and rule parameters.
+  No manual facts, baseline entries or project waivers apply to these fixtures.
+  Review extractor code before execution. A temporary directory isolates inputs
+  and provides no OS sandbox.
+- `--format json` reports cases in file-name order. Each case lists `errors`
+  with the phase, underlying exit code, message and extractor diagnostics,
+  including `timeout_key` when available. Each item in `mismatches` names the
+  rule, expected and observed statuses, and the `missing` and `unexpected`
+  subject tuples. A mismatch exits 1. Invalid
+  input, a missing suite, an inactive rule expectation or an inconclusive check
+  exits 3 even if a different case mismatches. No certificates change.
 
 ## 2. Output formats (`--format`)
 
@@ -63,6 +163,24 @@ Run JSON now uses schema version 3. Check `status` before reading the report. Bo
 - `aborted` means the pipeline stopped before producing a report. Read `phase` and `diagnostics[]`. Each entry includes a message and the extractor alias when available. The top-level `message` remains available. There are no verdicts.
 
 For `run --govern`, the outer `status` remains the governance decision. The candidate run is under `validation`. If governance fails before it can produce an evaluation, the outer status is `ERROR` and the run abort is under `validation`. A missing comparison revision produces `INCONCLUSIVE` and exit 2. A candidate extractor crash preserves the extractor alias, phase and exit 3. An aborted candidate has no verdict, so the governance field `validation_exit_code` stays null. The live run reports the error under `validation.exit_code` and in its combined exit code. Saved governance evaluation files keep their own schema and authorization policy.
+
+### Evidence for global findings
+
+For a failed global comparison such as `assert sum(i.cost for i: Item) <= 40`, the message includes the observed values. The JSON finding includes `evidence.comparison` with `left`, `operator`, `right` and `expected`. The expected truth value is false for a forbidden comparison. SQL returns both integer values from the same evaluation. Compound conditions do not trigger extra queries to obtain missing operands.
+
+For a failed top-level `acyclic` assertion, `evidence.cycles[]` contains the relation and a complete closed list of node IDs, even when the displayed cycle is abbreviated. The first witness node with a path and a positive line supplies `source_file` and `line` on the finding itself. Human output, SARIF and baseline hints reuse this location, which may change across runs. If no node qualifies, the finding stays unlocated and SARIF keeps a logical location. Global identity stays `__system__` with an empty tuple. Measurements, paths and witness IDs are excluded from the violation fingerprint.
+
+### Explaining quantifier witnesses
+
+`--explain` can reuse previously collected witnesses, including partial evidence from overflow or the collection limit. Partial results retain their warning and are recomputed if an exception or baseline changes which findings receive priority. A missing explanation or a previous query failure requires rebuilding the temporary projection and rerunning only the affected rules. The cache stores witnesses separately from ordinary decisions. A plain run skips the witness payload, even when it refreshes another rule. `--invalidate-cache` clears both. A missing or damaged witness payload leaves the ordinary decisions usable.
+
+Use `siv --format json run --explain` to investigate a violation without rewriting the rule. For example, a rule that forbids an operation when a matching call exists reports one violation for that operation. The finding's `evidence.quantifiers[]` lists each matching call under `matches`, ordered by entity ID. A universal assertion reports counterexamples. If a required witness is absent, the match list is empty.
+
+- Each entry names the quantifier, the variable and its canonical entity type. Matches carry `entity_id`, any compared attribute `values` and any `nested` evidence for that match. A presence test alone never includes the value. Treat the output as project data.
+- Human and SARIF messages show up to 12 matches per finding across all nested quantifiers and include counts for omitted matches. Use `--format json` for all collected evidence. Each rule can collect up to 16,384 matches across all findings and nested quantifiers. Blocking findings receive this budget before exempted or baselined findings. Check `evidence.incomplete` before interpreting a list as exhaustive. Reaching the limit preserves all violations and the exit code. With `--govern` this detail applies to the candidate report. The approval inputs stay the same.
+- Ordinary queries can stop at the first decisive witness. Expanding a finding can cost more time and memory, especially for nested quantifiers. A decisive witness still counts when another candidate overflows. Read `evidence.incomplete` for the reason and treat the listed matches as partial. An overflow that prevents the original decision remains an error with either command.
+
+This explains quantifiers in the logical condition of a failed declarative rule. It does not enumerate aggregate inputs or paths through `reaches`. Finding tuples, counts, exception matches, baseline fingerprints and exit status stay the same.
 
 ### Exception usage
 
@@ -83,7 +201,9 @@ For a predicate, `where` identifies an existing filtered binding. Its expression
 | 2 | Missing evidence, unclassified entities under a blocking policy or invalid command usage | Read the diagnostic and check inputs and arguments. |
 | 3 | Technical error | Inspect syntax, extractor failures, timeouts and solver availability. |
 
-An inconclusive redundancy check warns by default. In `verify --strict` it is a technical error (exit 3). A proven redundancy alone blocks strict verification with exit 1. An inconclusive consistency check always returns 3.
+SIV checks global satisfiability across all active declarative rules. Baseline eligibility leaves type and bound-class occupancy and unguarded tuple checks unchanged. When a rule that allows baselines blocks another rule’s explicit `when` guard, SIV rechecks the guard without that premise. The rule being checked keeps its own obligation. A contradiction still blocks the run. When deciding whether other rules imply a rule, SIV excludes rules that allow baselines from the premises. See [baseline permissions](../spec/siv-language.md#permission-to-record-existing-violations).
+
+An inconclusive redundancy check warns by default. In `check --strict` it is a technical error (exit 3). A proven redundancy alone blocks strict verification with exit 1. An inconclusive consistency check always returns 3.
 
 When combining validation and governance, technical errors take precedence over violations, then missing evidence, then success. The combined `exit_code` can differ from the individual `validation.exit_code`. Closing a report pipe early preserves the computed exit code.
 
@@ -95,7 +215,7 @@ Both the human report and the JSON `diagnostics` array list the failures in alia
 
 ## Verdicts and coverage
 
-**Migration.** Remove `--strict-coverage` from local hooks, CI and governance jobs. Required target selection and endpoint integrity are enforced on every run. If a nonempty population is a project requirement, state it in a rule or check your expected domain in a fixture. Test a known violation to catch an empty filter or extractor regression. The solver’s `verify --strict` and governance’s strict protection level are independent settings.
+**Migration.** Remove `--strict-coverage` from local hooks, CI and governance jobs. Required target selection and endpoint integrity are enforced on every run. If a nonempty population is a project requirement, state it in a rule or check your expected domain in a fixture. Test a known violation to catch an empty filter or extractor regression. The solver’s `check --strict` and governance’s strict protection level are independent settings.
 
 Each configured target must select at least one file. If a required target selects zero, SIV aborts preflight (exit 3) before opening the cache or running extractors. Check the pattern base first. A pattern containing `/` is relative to the project root for `per_file` and the target for `per_target`.
 
@@ -147,20 +267,56 @@ siv --format json run --profile
 
 Compare a cold run, a second run in the same worktree and a run after one edit. Use a release binary. Measure CLI startup and output separately when budgeting hook latency.
 
+The `--jobs N` limit (a positive integer) covers extraction and L1 together.
+In ordinary projects, full batches use the entire limit for extraction. On a consistency
+cache miss, Z3 can use a spare slot in the last batch. With three extractors
+and two jobs, the first two extractors can run together, then the third
+can run alongside Z3. With two extractors and two jobs, the solver runs
+after extraction.
+Temporal producers write two stores and execute serially within a batch.
+Consecutive ordinary producers in a mixed project remain eligible for parallel execution.
+With one job extraction and L1 never overlap. The solver only reads the
+logical model. If extraction fails, SIV waits for the solver to finish,
+reports the extraction error and discards any new solver result.
+SIV joins each batch before parsing outputs and committing each producer atomically
+in alias order. A failed producer blocks verification. Other successful producers can
+still refresh their caches. A shared storage error stops subsequent writes and batches.
+Projects migrating from serial extraction should pass `--jobs 1` to
+`siv run`, `siv baseline freeze` and `siv baseline prune` when an extractor
+needs exclusive access to a resource or high peak memory. All three commands
+have the same default and accept the same override. Library callers can set
+`RunOptions.jobs`. Baseline migration and comparison do not run extractors.
+The limit controls concurrent jobs. It does not cap total memory or threads inside
+an extractor. Governance evaluation stays serial and `--jobs` conflicts with `--govern`.
+Individual extractor timings can overlap, so use the extraction stage for wall time.
+
 The default output stays unchanged. With `--profile`, the human report lists all extractors and the ten slowest rules. JSON adds an optional `profile` object to the existing report, including all rules. Timings use a monotonic clock and appear as decimal milliseconds in JSON. They have no effect on the verdict or exit code. The flag is unavailable with governance or SARIF.
 
 | Field | Interpretation |
 |---|---|
 | `total_ms` | Runner wall time from loading the project through report construction, excluding CLI startup, formatting and printing. |
-| `stages` | Project loading, discovery, hashing, store opening and validation, extraction, model merge, binding, evaluation, reporting and optional L1. Hashing includes extractor fingerprints and resolving physical input paths. |
+| `stages` | Project loading, discovery, hashing, store opening and validation, model merge, extraction, binding, evaluation, reporting and L1 consistency. Hashing includes extractor fingerprints and resolving physical input paths. |
 | `extractors[]` | Name, elapsed time including discovery and hashing, matched files, cached, extracted and removed scopes, current entity and relation counts, and counts written this run. Totals can include manual scopes sharing the package name. |
 | `extractors[].cache_env` | Environment inputs to the cache key, sorted by name. A present name maps to `true` even when its value is empty. An unset name requested in `pass_env` maps to `false`. Values are never included in this field. See [environment inputs](extractor-contract.md#environment-inputs). |
 | `extractors[].git_fingerprints` | Legacy counter, always zero. SIV hashes worktree bytes for every matched file. |
 | `hit_rate` | Hits divided by hits plus extracted scopes, or `null` for no active scopes. A directory can cover many files with one scope. |
 | `rules[]` | Name, elapsed time, reported subject count (possibly unknown), findings after exemptions and baselines, and timings for each backend that ran. Backend times are included in rule time. |
-| `binding_ms` | Reads of raw entities and relations, creation of empty tables and indexes, entity projection, relation resolution and writes, attribute writes and validation, and commit. SQLite maintains each index during writes, so `schema_and_indexes` measures DDL only. |
+| `binding_ms` | Reads of raw entities and relations, creation of empty tables and indexes, entity projection, relation resolution and writes, attribute writes and validation, and commit. The initial DDL is in `schema_and_indexes`. Building both relation indexes after inserting the edges is included in `write_relations`. |
 | `rules[].sql_ms` | SQL generation, graph preparation, fetching violations (including decoding findings), coverage, and any exception-domain or witness work. Missing phases did not run. |
-| `solver_queries[]` | With `--l1`, each incremental probe from pushing its frame through the satisfiability reply. Includes kind, subject and result. Encoding, startup, unsat-core retrieval and teardown contribute to the overall L1 stage. The human report lists the ten slowest probes. |
+| `l1_overlap_ms` | Wall time counted in both extraction and L1 when concurrent. Subtract it once from their sum to get the combined time. |
+| `projection_skipped` | All required evidence was reusable, so the runner skipped reconstruction of the model. |
+| `rules[].cache_hit` | The runner reused raw results for every backend of this rule and applied current project policy. A cached query has no SQL timings. |
+| `binding_ms.fact_fingerprints` | Time spent checking the current verification inputs, including hashing raw facts and looking up prior evidence. |
+| `l1_cache_hit` | True when the last complete consistency success applies to this run. |
+| `solver_queries[]` | On a miss, each incremental probe from pushing its frame through the satisfiability reply. Includes kind, subject and result. Encoding, startup, unsat-core retrieval and teardown contribute to the overall L1 stage. The human report lists the ten slowest probes. |
+
+On an unchanged project, `siv run` can skip binding and evaluation even if it had to extract a file whose facts stayed identical. File paths and line numbers count as changes to facts. A fact change rebuilds and validates the model. If only one rule reads the affected types or relations, other rules can still reuse their evidence. The runner follows subset ancestors and chains of relationship bindings. It checks all inputs when it cannot separate producers or a typed exception adds dependencies. A changed rule parameter triggers fresh evaluation of that rule. Project exceptions and baselines are always applied to the current evidence. A change to a typed exception guard can require a new query. Opaque backends run each time by default. Protected governance evaluation uses a separate store.
+
+A pure opaque backend can opt into reuse with `cacheable = true` in its `backend.toml`. This promises deterministic results, no required side effects and no undeclared inputs. Keep the default for tools that rely on the clock, services, installed libraries that can change independently, or files outside the backend package and explicit file arguments. SIV rechecks the package, executable, invocation, environment, projected inputs and current certification tier before reuse. If it cannot establish that identity, the backend runs.
+
+Ordinary human output marks cached results. JSON includes `projection_skipped` and `verdicts[].backends[].cache_hit`, even without `--profile`. In SARIF look for `projectionSkipped` and `cachedBackends` in `runs[].properties.siv`. A reused failure can still be blocked or exempted by current policy.
+
+Use `--no-cache` to compare a fresh report without writing to the automatic cache. Use `--invalidate-cache` to clear and repopulate it. Combining both clears it and leaves it empty. Manual inputs survive all four combinations.
 
 These breakdowns are included in the corresponding stage and backend durations. Adding them to `stages` would count work twice. Teardown and instrumentation can leave a remainder. Query times reflect the order in which the engine executed them, including any first-use costs.
 
@@ -175,7 +331,41 @@ python3 crates/siv-cli/benches/worktree.py --files 5000 --padding 4096 --runs 11
 python3 crates/siv-cli/benches/worktree.py --files 1000 --runs 11 --memory --l1
 ```
 
-`--memory` samples the process tree in a separate run per scenario on Linux. Summed RSS can count shared pages more than once and miss short peaks between samples. `--l1` adds a separate warm solver profile and compares it to an unprofiled L1 run. Record the fixture revision along with the reported binary hashes, workload, Z3 version and scope when comparing builds. These synthetic measurements exercise the golden set and make no claim about other project sizes.
+`--memory` samples the process tree in a separate run per scenario on Linux. Summed RSS can count shared pages more than once and miss short peaks between samples. `--l1` asks the benchmark to profile an additional uncached run with individual solver queries and compare it to the ordinary report. Record the fixture revision along with the reported binary hashes, workload, Z3 version and scope when comparing builds. These synthetic measurements exercise the golden set and make no claim about other project sizes.
+
+## Comparing source snapshots
+
+A [temporal producer](extractor-contract.md#temporal-inputs) receives two sets of files. The project loads one verifier from the candidate. Its rules, extractor code, bindings and schema apply to both sides. Ordinary rules evaluate the candidate only.
+
+Choose the revision in `siv/runtime.toml` with this illustrative fragment.
+
+```toml
+[temporal]
+against = "origin/main"
+```
+
+| Run | Candidate | Previous snapshot |
+| --- | --- | --- |
+| `siv run` | Working tree | Merge base of HEAD and configured revision |
+| `siv run --staged` | Complete Git index | Same as above |
+| `siv run --against HEAD` | Working tree | HEAD |
+| `siv run --staged --against origin/main` | Complete Git index | Merge base of HEAD and `origin/main` |
+
+The CLI overrides the configured revision. Both forms require a unique merge base. Use a local branch, remote-tracking ref or commit ID available in the checkout. In CI fetch both histories and check out the candidate head. Comparing the target branch with itself cannot detect a regression in a PR. A missing revision, absent common ancestor or ambiguous merge base stops verification. Use `--against` with a temporal producer. Verifier governance has a separate contract and uses an exact protected revision.
+
+For ordinary rules in a project with a temporal extractor, `siv baseline freeze --against origin/main` and `siv baseline prune --against origin/main` select inputs exactly as `siv run --against origin/main` does. Both use the project default if omitted. Temporal rules remain ineligible for baselines. The separate `siv baseline check --against origin/main` compares baseline files to the exact revision without extracting facts.
+
+A pre-commit hook can use `siv run --staged` even for ordinary projects. This reads the entire staged project, including rules, exceptions, baselines and runtime settings. Stage all local dependencies. Declare local package paths relative to `siv/deps.toml` and keep them in the indexed repository. A staged sibling package can use `../../checks` from a nested project. Keep links in verifier packages, exceptions, baselines, command scripts and declared extractor helpers inside the snapshot. Use bare command names such as `python3` for tools installed on `PATH`. Pin Git dependencies to full commit SHAs, using all 40 or 64 hex digits of the repository’s object format. A path to the live working tree would let an unstaged edit change the result. The index and the reference use Git's stored bytes. Working-tree comparisons preserve local bytes and apply Git's built-in text and ident checkout conversions to the base. For a selected input with a custom filter or `working-tree-encoding`, use a staged comparison. SIV never launches a checkout filter to build the base.
+
+For a repository-local solver wrapper set `[solver].binary` in `siv/runtime.toml` to an explicit relative path such as `./tools/solver`. Project `check`, `run` and `certify` resolve it from the selected project root, even when invoked from another directory. A staged run uses the indexed wrapper. Each governance verifier uses its own checkout and search path. A bare `z3` uses PATH. Absolute paths stay absolute.
+
+Staged verification reads local L2 certificates from the original project’s `.siv/cache/l2/`. It computes each key from the indexed package, backend, scenarios and settings. An unstaged edit cannot change this key. If no certificate matches, the backend reports `uncertified`.
+
+The JSON report includes `snapshots.base_commit` for paired runs, `snapshots.staged_tree` for index runs, and `snapshots.previous_targets` with previous file counts per temporal producer. Current counts are in `extractors`.
+
+- Staged runs use a fresh store and reject manual ingestion configuration and `--invalidate-cache`. Local temporal runs follow the [extraction cache controls](#extraction-cache-controls) and retain local manual inputs for ordinary domains.
+- Temporal rules cannot take exceptions or baselines. Ordinary rules in the same project keep their usual behavior.
+- The governance evaluator can replay paired producer fixtures, including changes to entity correspondence. Full project comparisons with temporal producers remain inconclusive. Keep `--govern` separate from staged or temporal runs.
 
 ## Worktree fingerprints
 
@@ -185,6 +375,15 @@ Changes to `TZ`, `LANG`, `LANGUAGE`, `LC_*`, `SIV_*`, `pass_env` or variables fo
 
 ## Extraction cache controls
 
+The following options also control reuse of the last successful L1 consistency analysis.
+A hit requires the same active declarative rules and parameters, metamodels, logical
+bindings, SIV version and analysis generation, solver path and executable bytes,
+scope and timeout. Fact edits, exception changes and baseline edits do not change this
+key. SIV still validates those inputs and evaluates the current facts. A failed or
+inconclusive check cannot populate this cache. A missing solver is an error even on
+an unchanged project. The cache assumes a trusted local store and a self-contained
+solver. If a custom wrapper depends on other inputs, use `--no-cache`.
+
 | Command | Read automatic results | Clear existing automatic results | Store new automatic results |
 |---|---|---|---|
 | `siv run` | Yes | No | Yes |
@@ -192,9 +391,13 @@ Changes to `TZ`, `LANG`, `LANGUAGE`, `LC_*`, `SIV_*`, `pass_env` or variables fo
 | `siv run --invalidate-cache` | No | Yes | Yes |
 | `siv run --invalidate-cache --no-cache` | No | Yes | No |
 
-All four modes load manual input and run binding and evaluation. Bypass uses a temporary store so `siv facts --stats` still describes persisted facts. SIV checks for legacy manual scopes even when bypassing the cache. Invalidation clears automatic facts only after preflight and collision checks, before starting extractors. A later failure can leave the cache empty or partly repopulated. Governance already uses isolated stores and rejects `--invalidate-cache`.
+All four modes load manual input and apply current project policy. Ordinary runs can reuse sufficient [evidence](#profiling-an-ordinary-run) when automatic results are available. Bypass uses a temporary store so `siv facts --stats` still describes persisted facts. SIV checks for legacy manual scopes even when bypassing the cache. Invalidation clears automatic facts, verification results and L1 success only after preflight and collision checks, before starting extractors. A later failure can leave the cache empty or partly repopulated. Governance already uses isolated stores and rejects `--invalidate-cache`.
 
 If SIV cannot decode a stored payload, it stops before evaluating rules. Rebuild automatic data with `siv run --invalidate-cache`. Restore damaged manual data from the original JSONL with `siv ingest`, using the same producer and scope. An unreadable database can contain legacy manual scopes. If SIV cannot inspect those scopes, back up both databases and restore the damaged store before retrying, even with `--no-cache`. An external index still needs to be regenerated after source changes.
+
+For local temporal producers, a hit requires the same selected inputs and content on **both** sides. A changed base can force extraction even when you have no local edits. Two branches with identical relevant inputs can share work. Previous facts and correspondence metadata are private to the paired cache. Only current facts appear in `siv facts --stats`. SIV validates both models and evaluates every rule again on a hit, including ordinary rules in a mixed run. A successful L1 check can still be reused. In `--explain` output, `previous.complexity` on a witness denotes its earlier value, even across a rename. Use `--profile` to inspect `cache_hits`, `scopes_extracted` and `scopes_removed`.
+
+A damaged paired entry stops extraction. Rebuild it with `siv run --invalidate-cache` or clear its producer with `siv cache clear --extractor <package-name>`. Both commands discard cached history for the affected entries. The Git index and extractor certification always use disposable snapshots.
 
 ## Manual inputs and cache lifetime
 
@@ -226,7 +429,7 @@ siv run --no-cache
 
 The last two commands preserve the manual inventory. Re-ingesting the same extractor and scope replaces its contents, including when the new input is empty. The default scope is the input path or `-` for stdin. Choose different scopes for distinct streams. Automatic and manual facts cannot own the same extractor and scope pair.
 
-- `.siv/cache/facts.db` holds rebuildable extraction results after migration.
+- `.siv/cache/facts.db` holds rebuildable extraction results and the last successful L1 key after migration.
 - `.siv/data/ingest.db` holds local manual inputs. Keep the original JSONL for recovery or for a fresh worktree. Deleting `.siv/` also deletes these inputs. Exclude `.siv/data/` from shared caches.
 - Before deleting a pre-upgrade cache, back it up and run `siv facts --stats` with the new binary. This migrates schema-v2 manual scopes automatically. If the command fails, preserve both files and resolve the reported conflict first. Older layouts with manual inputs require recovery with the original tool.
 - Governance continues to use fresh isolated databases. It does not load local manual inputs.
@@ -235,15 +438,19 @@ The last two commands preserve the manual inventory. Re-ingesting the same extra
 
 Use a source build that includes `siv govern`. The packaged 0.1.1 CLI predates governance. Before comparing revisions, update the [extractor manifests](extractor-contract.md) on both sides.
 
+**Upgrade order for governed projects.** If an executable `backend.toml` targets a declarative rule, remove the extra manifest or move the distinct check to its own opaque rule first. Remove the retired `error_direction` field. Every backend must satisfy both passing and failing expectations. Review and merge the manifest migration under the previous SIV version, including any required approvals. Upgrade the binary once the protected base also meets the new contract. The new loader rejects retired manifests on either side of the comparison. Re-certify opaque replacements with passing and failing scenarios.
+
 `siv init` creates the project policy in `siv/governance.siv`. In a Git checkout, run `siv govern --against origin/main` to see which changes require approval. Both verifiers inspect the same candidate code. Use `siv run --govern` to include this check in local validation. Ordinary `siv run` skips governance.
 
-For CI, `siv init --ci github` installs two optional workflow templates. Keep approval credentials in the authorization workflow. Add any required validation flags directly to the protected evaluation command. The following example requires L1 consistency. Install Z3 in the evaluation job first.
+Both `siv run --govern` and `siv govern evaluate` require L1 on the candidate. Regenerate earlier evaluation reports that skipped L1 before authorization. Both forms use isolated comparison stores.
+
+For CI, `siv init --ci github` installs two optional workflow templates. Keep approval credentials in the authorization workflow. The evaluation template installs Z3. Add any extractor dependencies the two snapshots require before running the protected command.
 
 ```sh
-siv govern evaluate --l1 --report governance-report.json
+siv govern evaluate --report governance-report.json
 ```
 
-Both flags are optional and work with `siv govern` and `siv run --govern` too. A separate run can give a different verdict. Only the checks selected during evaluation contribute to the application verdict used for authorization.
+The legacy `--l1` flag is accepted for compatibility. A separate application run can give a different verdict. Authorization checks the candidate result recorded during evaluation.
 
 - `siv govern evaluate --report governance-report.json` records both the governance comparison and the application exit code from the same candidate run. Exit 0 means the report was produced. Check `validation_options` and `validation_exit_code` even when the comparison status is `PASSED`.
 - `siv govern authorize governance-report.json` checks that application verdict, the live PR and its approvals. A vote cannot override a failing application. Regenerate reports missing the options or verdict. In the default enforcement mode, only `PASSED` exits 0. Pending or denied requests exit 1, incomplete evidence exits 2 and technical errors exit 3.
@@ -283,15 +490,15 @@ siv govern authorize [OPTIONS] <EVALUATION>
   --provider <PROVIDER> --repository <REPOSITORY> --pr <PR> --mode <MODE> --report <REPORT>
 siv binder [OPTIONS]
   --resolved
-siv verify [OPTIONS]
+siv check [OPTIONS]
   --strict --scope <SCOPE> --can-exist <CAN_EXIST>
 siv run [OPTIONS]
-  --static --against <AGAINST> --report <REPORT> --reference-path <REFERENCE_PATH> --proposed-path <PROPOSED_PATH> --no-cache --l1 --govern --invalidate-cache --allow-stale --include-baselined --profile
+  --static --against <AGAINST> --report <REPORT> --reference-path <REFERENCE_PATH> --proposed-path <PROPOSED_PATH> --no-cache --govern --staged --invalidate-cache --jobs <JOBS> --allow-stale --include-baselined --explain --profile
 siv baseline [OPTIONS] <COMMAND>
 siv baseline freeze [OPTIONS]
-  --rule <RULE> --allow-grow
+  --against <AGAINST> --rule <RULE> --allow-grow --jobs <JOBS>
 siv baseline prune [OPTIONS]
-  --rule <RULE>
+  --against <AGAINST> --rule <RULE> --jobs <JOBS>
 siv baseline migrate [OPTIONS]
   --rule <RULE>
 siv baseline check [OPTIONS] --against <AGAINST>
@@ -305,5 +512,7 @@ siv emit-rules [OPTIONS]
   --check
 siv ingest [OPTIONS] <SOURCE>
   --extractor <EXTRACTOR> --scope <SCOPE>
-siv test-l2 [OPTIONS] [PATH]
+siv test [OPTIONS] [PACKAGE]
+  --integration --rule <RULE>
+siv certify [OPTIONS] [PACKAGE]
 ```

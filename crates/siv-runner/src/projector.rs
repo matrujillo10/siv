@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 /// Maximum number of individual entity examples retained per `(canonical_type, field)` data-quality group.
 pub const MAX_DQ_EXAMPLES: usize = 5;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ProjectionResult {
     pub projected_entities: usize,
     pub projected_relations: usize,
@@ -138,6 +138,7 @@ pub(crate) fn project_binder(
     timing.mark("read_relations");
 
     let conn = store.connection_mut();
+    crate::temporal::clear_pairs(conn)?;
     let schema = if comparable { "main" } else { "temp" };
     // Projected tables are rebuilt every run. Keep one B-tree per primary key
     // instead of maintaining a second copy indexed by an unused SQLite rowid.
@@ -182,8 +183,6 @@ pub(crate) fn project_binder(
             from_id TEXT NOT NULL,
             to_id TEXT NOT NULL
         );
-        CREATE INDEX {schema}.idx_mm_rels_lookup ON mm_rels (canonical_rel, from_id, to_id);
-        CREATE INDEX {schema}.idx_mm_rels_rev ON mm_rels (canonical_rel, to_id, from_id);
         "#
     ))?;
 
@@ -592,6 +591,17 @@ pub(crate) fn project_binder(
         }
     }
 
+    drop(insert_relation);
+    // No reads of mm_rels occur during assembly. Let SQLite sort each
+    // index once instead of maintaining two B-trees for every inserted edge.
+    // Both indexes must exist before the projection transaction commits.
+    tx.execute_batch(&format!(
+        r#"
+        CREATE INDEX {schema}.idx_mm_rels_lookup ON mm_rels (canonical_rel, from_id, to_id);
+        CREATE INDEX {schema}.idx_mm_rels_rev ON mm_rels (canonical_rel, to_id, from_id);
+        "#
+    ))?;
+
     let unbound_relations = unbound_relation_diagnostics(env, binder, unbound);
 
     timing.mark("write_relations");
@@ -696,13 +706,7 @@ pub(crate) fn project_binder(
     let data_quality_errors: Vec<DataQualityGroup> = dq_groups.into_values().collect();
 
     timing.mark("attributes_and_validation");
-    drop((
-        insert_entity,
-        insert_member,
-        insert_class,
-        insert_relation,
-        insert_attr,
-    ));
+    drop((insert_entity, insert_member, insert_class, insert_attr));
     tx.commit()?;
     timing.mark("commit");
     Ok(ProjectionResult {
@@ -1052,18 +1056,6 @@ pub fn validate_attr_filter(expr: &Expr) -> Result<()> {
     }
 }
 
-/// Whether `expr` is a boolean formula (as opposed to an attribute, a literal or arithmetic).
-fn is_bool_formula(expr: &Expr) -> bool {
-    matches!(
-        expr.kind,
-        ExprKind::Or(..)
-            | ExprKind::And(..)
-            | ExprKind::Not(_)
-            | ExprKind::Has { .. }
-            | ExprKind::CmpChain { .. }
-    )
-}
-
 /// Evaluates an expression already accepted by [`validate_attr_filter`].
 fn eval_filter(
     env: &TypeEnv,
@@ -1084,6 +1076,13 @@ fn eval_filter(
         }
         ExprKind::Not(a) => !eval_filter(env, a, attrs)?,
         ExprKind::Literal(Literal::Bool(b)) => *b,
+        ExprKind::Call { .. } => {
+            let (op, field, pattern) = siv_lang::text_filter(expr).expect("validated text filter");
+            attrs
+                .get(field)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|value| op.matches_text(value, pattern))
+        }
         ExprKind::Has { field, .. } => attrs.get(field).is_some_and(|v| !v.is_null()),
         ExprKind::CmpChain { first, rest } => {
             // A comparison chain is a conjunction of adjacent links.
@@ -1103,8 +1102,7 @@ fn eval_filter(
                 let left = last;
                 last_expr = rhs;
                 last = eval(rhs);
-                let bool_link = matches!(op, CmpOp::Eq | CmpOp::Ne)
-                    && (is_bool_formula(prev_expr) || is_bool_formula(rhs));
+                let bool_link = siv_lang::filter_formula_peer(*op, prev_expr, rhs).is_some();
                 // Missing operands settle ordinary comparisons even when
                 // the other side is still undecided.
                 if !bool_link && (matches!(left, Some(None)) || matches!(last, Some(None))) {
@@ -1260,6 +1258,7 @@ fn eval_attr_val(
         | ExprKind::And(..)
         | ExprKind::Not(_)
         | ExprKind::Has { .. }
+        | ExprKind::Call { .. }
         | ExprKind::CmpChain { .. } => Some(AttrVal::Bool(eval_filter(env, expr, attrs)?)),
         other => unreachable!(
             "binder filter operand {other:?} passed validation but has no evaluator; \

@@ -31,6 +31,31 @@ fn golden_project() -> siv_pkg::LoadedProject {
     siv_pkg::load_project(&root).expect("golden set should load")
 }
 
+// Recreate the original conflicting policy, which banned even mandatory purges.
+// Re-resolve the amended source so lowering never reuses the new guard.
+fn conflicting_golden_project() -> siv_pkg::LoadedProject {
+    let mut project = golden_project();
+    let mut files = Vec::new();
+    for package in project.rulesets.values_mut() {
+        for file in &mut package.files {
+            for declaration in &mut file.declarations {
+                if let Declaration::Rule(rule) = declaration
+                    && rule.name.as_dotted() == "multi_tenant.no_physical_delete"
+                {
+                    assert!(rule.invariant.when.take().is_some());
+                }
+            }
+            files.push(file.clone());
+        }
+    }
+    project.type_env = typecheck_files(&files).unwrap();
+    project
+        .resolved_binder
+        .bindings
+        .retain(|b| !b.targets.iter().any(|t| t == "DataModel.PurgeEligible"));
+    project
+}
+
 fn golden_model(project: &siv_pkg::LoadedProject) -> siv_solver::MergedModel {
     let mut all_rules: Vec<RuleDecl> = Vec::new();
     let mut all_opaques: Vec<OpaqueRuleDecl> = Vec::new();
@@ -58,7 +83,7 @@ fn golden_model(project: &siv_pkg::LoadedProject) -> siv_solver::MergedModel {
 }
 
 // Under ADR-008, L1 looks for *some* witness for the purge guard. Probe two
-// specific invoices too, since only one may be allowed by the exception.
+// specific invoices too, including one named by a narrow runtime exception.
 fn assert_expired_invoices(
     model: &siv_solver::MergedModel,
     cfg: &SolverConfig,
@@ -87,7 +112,7 @@ fn golden_set_without_exception_catches_l1_collision_on_invoice_pdfs() {
     if !require_z3() {
         return;
     }
-    let mut project = golden_project();
+    let mut project = conflicting_golden_project();
     project.exceptions = None;
     let model = golden_model(&project);
     let cfg = SolverConfig {
@@ -141,7 +166,7 @@ fn golden_set_without_exception_catches_l1_collision_on_invoice_pdfs() {
 }
 
 #[test]
-fn golden_set_with_exception_passes_l1_cleanly() {
+fn golden_set_explicit_retention_policy_passes_l1_without_exceptions() {
     if !require_z3() {
         return;
     }
@@ -158,11 +183,11 @@ fn golden_set_with_exception_passes_l1_cleanly() {
     );
     assert_eq!(report.rules_checked, 4);
     assert_expired_invoices(&model, &cfg, [true, true]);
-    assert_eq!(report.exceptions_checked, 1);
+    assert_eq!(report.exceptions_checked, 0);
 }
 
 #[test]
-fn golden_set_distinguishes_a_dead_guard_from_a_single_allowed_witness() {
+fn runtime_exceptions_cannot_repair_an_impossible_retention_obligation() {
     if !require_z3() {
         return;
     }
@@ -170,13 +195,12 @@ fn golden_set_distinguishes_a_dead_guard_from_a_single_allowed_witness() {
         scope: 4,
         ..Default::default()
     };
-    let mut project = golden_project();
-    for (guard, expected) in [
-        ("status == Lifecycle.Active", [false, false]),
-        (
-            r#"status == Lifecycle.ExpiredRetention and path == "invoices/only-one.pdf""#,
-            [true, false],
-        ),
+    let mut project = conflicting_golden_project();
+    for guard in [
+        "status == Lifecycle.Active",
+        "status == Lifecycle.ExpiredRetention",
+        "true",
+        r#"status == Lifecycle.ExpiredRetention and path == "invoices/only-one.pdf""#,
     ] {
         let source = format!(
             r#"
@@ -203,23 +227,23 @@ exceptions acme_billing {{
                 .any(|f| f.kind == FindingKind::GlobalUnsat),
             "{guard}: {report:?}"
         );
-        let reachable = expected.contains(&true);
-        assert_eq!(
-            report.has_failures(false),
-            !reachable,
-            "{guard}: {report:?}"
-        );
-        assert_eq!(
+        assert_eq!(report.exceptions_checked, 1);
+        assert_eq!(model.exceptions.len(), 1);
+        assert!(
             report
                 .findings
                 .iter()
                 .any(|f| f.kind == FindingKind::DeadAntecedent
                     && f.subject.contains("invoice_pdfs")
                     && f.severity == FindingSeverity::Fail),
-            !reachable,
             "{guard}: {report:?}"
         );
-        assert_expired_invoices(&model, &cfg, expected);
+        assert!(
+            analyze_runtime_l1(&model, &cfg, None)
+                .unwrap()
+                .has_failures(false)
+        );
+        assert_expired_invoices(&model, &cfg, [false, false]);
     }
 }
 
@@ -234,8 +258,9 @@ fn can_exist_blocks_inverted_timeouts_and_allows_valid_chain() {
         ..Default::default()
     };
 
-    let bad_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/golden-set/packages/timeout-chain/l2/negative/inverted_timeouts.siv");
+    let bad_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+        "../../examples/golden-set/packages/timeout-chain/l2/scenarios/inverted_timeouts.siv",
+    );
     let bad_src = std::fs::read_to_string(&bad_path).unwrap();
     let bad_file = parse_file("inverted.siv", &bad_src).unwrap();
     let Declaration::Scenario(bad_sc) = &bad_file.declarations[0] else {
@@ -713,7 +738,7 @@ exceptions app {
 }
 
 #[test]
-fn data_waiver_exception_passes_strict_while_dead_exception_fails() {
+fn runtime_waivers_never_change_analysis_or_scenario_witnesses() {
     if !require_z3() {
         return;
     }
@@ -781,7 +806,20 @@ exceptions app {
         "data-waiver exception must pass --strict cleanly, got: {rep_ok:#?}"
     );
 
-    // 2. Impossible/dead exception (`timeout_ms < 0 and timeout_ms > 10`): must FAIL as DeadException
+    let scenario = parse_file(
+        "scenario.siv",
+        r#"scenario legacy on M expect pass {
+      Svc webhook { timeout_ms: 500 }
+    }"#,
+    )
+    .unwrap();
+    let Declaration::Scenario(scenario) = &scenario.declarations[0] else {
+        panic!("expected scenario")
+    };
+    let result = check_can_exist(&m_ok, scenario, &cfg).unwrap();
+    assert!(!result.can_exist && !result.inconclusive, "{result:?}");
+
+    // A well-typed, impossible guard is reported by runtime usage checks only.
     let dead_exc_src = r#"
 exceptions app {
   except m.min_timeout
@@ -804,20 +842,8 @@ exceptions app {
     )
     .unwrap();
     let rep_dead = analyze_model(&m_dead, VerificationLevel::L1, &cfg).unwrap();
-    assert!(
-        rep_dead.has_failures(false),
-        "dead exception must fail L1, got: {rep_dead:#?}"
-    );
-    let dead_finding = rep_dead
-        .findings
-        .iter()
-        .find(|f| f.kind == FindingKind::DeadException && f.severity == FindingSeverity::Fail)
-        .expect("expected DeadException FAIL");
-    assert!(
-        dead_finding.message.contains("self-contradictory"),
-        "expected self-contradictory guard message, got: {}",
-        dead_finding.message
-    );
+    assert_eq!(rep_dead.findings, rep_ok.findings);
+    assert_eq!(rep_dead.exceptions_checked, 1);
 
     // 3. `implies` in a `when` guard: bare fields are qualified on both sides by the merger.
     let implies_exc = |when: &str| {
@@ -840,20 +866,9 @@ exceptions app {
         analyze_model(&m, VerificationLevel::L1, &cfg).unwrap()
     };
     let live = implies_exc("timeout_ms > 10 implies timeout_ms == 500");
-    assert!(
-        !live
-            .findings
-            .iter()
-            .any(|f| f.kind == FindingKind::DeadException),
-        "satisfiable `implies` guard must not be dead: {live:#?}"
-    );
     let dead = implies_exc("timeout_ms > 10 and (timeout_ms > 10 implies timeout_ms < 0)");
-    assert!(
-        dead.findings
-            .iter()
-            .any(|f| f.kind == FindingKind::DeadException && f.severity == FindingSeverity::Fail),
-        "contradictory `implies` guard must be a dead exception: {dead:#?}"
-    );
+    assert_eq!(live.findings, rep_ok.findings);
+    assert_eq!(dead.findings, rep_ok.findings);
 }
 
 #[test]
@@ -958,12 +973,15 @@ scenario absent on M expect pass {
 
     // 6-case NULL/optional bivalued matrix verified against Z3 when `t1.x` is absent
     let cases = [
-        ("for t: T assert t.x > 0", false),
-        ("for t: T assert t.x != 0", false),
-        ("for t: T assert not (t.x == 0)", true),
-        ("for t: T forbid t.x <= 0", true),
-        ("for t: T assert forall c: C where t.x < c.y", false),
-        ("assert forall t: T where t.x > 0", false),
+        ("for t: T assert has(t.x) and t.x > 0", false),
+        ("for t: T assert has(t.x) and t.x != 0", false),
+        ("for t: T assert not (has(t.x) and t.x == 0)", true),
+        ("for t: T forbid has(t.x) and t.x <= 0", true),
+        (
+            "for t: T assert forall c: C where (has(t.x) and t.x < c.y)",
+            false,
+        ),
+        ("assert forall t: T where (has(t.x) and t.x > 0)", false),
     ];
 
     for (inv_body, expected_can_exist) in cases {
@@ -1369,7 +1387,7 @@ fn binder_from_decl(decl: &siv_ir::ast::BinderDecl) -> siv_ir::ir::ResolvedBinde
 }
 
 #[test]
-fn multi_target_exception_guard_mixes_fields_from_both_targets_in_smt() {
+fn multi_target_exception_guard_is_lowered_without_solver_probes() {
     if !require_z3() {
         return;
     }
@@ -1432,22 +1450,14 @@ exceptions ex {{
     };
     for targets in ["M1.A, M2.B", "M2.B, M1.A"] {
         let model = build(targets, "");
-        let mut enc = siv_solver::smt::SmtEncoder::new(&model, 2);
-        enc.emit_prelude().unwrap();
-        let probe = enc.encode_exception_probe(&model.exceptions[0]).unwrap();
-        assert!(
-            probe.contains(&siv_solver::smt::has_sym("M1.A", "opt_a", 0))
-                && probe.contains(&siv_solver::smt::has_sym("M2.B", "opt_b", 0)),
-            "probe must emit exact optional symbols for both targets ({targets}): {probe}"
-        );
+        assert!(model.exceptions[0].when_guard.is_some());
         let rep = analyze_model(&model, VerificationLevel::L1, &cfg).unwrap();
         assert!(
             !rep.has_failures(false),
             "multi-target exception guard must pass L1 for '{targets}': {rep:#?}"
         );
 
-        // If the second target's optional field is forced absent by another rule, the exception
-        // MUST be detected as dead (proving `has(x.opt_b)` did not falsely encode as `true`).
+        // Even when the guard is unreachable, the obligation is unchanged.
         let kill_opt_b = r#"
 rule m.no_opt_b on M2 {
   summary "s"
@@ -1457,13 +1467,7 @@ rule m.no_opt_b on M2 {
 "#;
         let dead_model = build(targets, kill_opt_b);
         let dead_rep = analyze_model(&dead_model, VerificationLevel::L1, &cfg).unwrap();
-        assert!(
-            dead_rep
-                .findings
-                .iter()
-                .any(|f| f.kind == FindingKind::DeadException),
-            "expected DeadException when opt_b is forbidden for '{targets}': {dead_rep:#?}"
-        );
+        assert!(dead_rep.findings.is_empty(), "{dead_rep:?}");
     }
 }
 
@@ -1912,6 +1916,7 @@ fn total_prohibition_allows_empty_bound_subsets_but_cannot_mask_other_contradict
             {more}"#
         ));
         model.bound_classes.push(siv_solver::merger::BoundClass {
+            temporal: false,
             id: "legacy".into(),
             source_type: "x.Func".into(),
             targets: vec!["M.Legacy".into()],
@@ -1961,6 +1966,7 @@ fn guard_may_have_witnesses_outside_a_bound_subtype() {
     let l0 = analyze_model(&model, VerificationLevel::L0, &cfg).unwrap();
     assert!(!l0.has_failures(true), "{l0:#?}");
     model.bound_classes.push(siv_solver::merger::BoundClass {
+        temporal: false,
         id: "safe".into(),
         source_type: "x.Func".into(),
         targets: vec!["M.Safe".into()],
@@ -2043,6 +2049,7 @@ fn ban_on_a_fused_target_preserves_the_ordinary_cross_package_collision_check() 
         "#
         ));
         model.bound_classes.push(siv_solver::merger::BoundClass {
+            temporal: false,
             id: "fused".into(),
             source_type: "x.Host".into(),
             targets: vec!["M.A".into(), "M.B".into()],
@@ -2081,6 +2088,7 @@ fn cross_root_conflict_survives_subsetting_either_side_of_the_binding() {
         "#
         ));
         model.bound_classes.push(siv_solver::merger::BoundClass {
+            temporal: false,
             id: "fused".into(),
             source_type: "x.Host".into(),
             targets: vec![format!("M.{target}"), "M.B".into()],
@@ -2179,4 +2187,206 @@ done
     let runtime = analyze_runtime_l1(&model, &cfg, None).unwrap();
     assert!(runtime.findings.is_empty());
     std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn a_baseline_eligible_limit_cannot_make_temporal_progress_redundant() {
+    if !require_z3() {
+        return;
+    }
+    let source = r#"
+metamodel Code { entity Function { complexity: Int } }
+rule code.limit on Code {
+  summary "Limit" docs "d.md"
+  ALLOW
+  invariant { for f: Function assert f.complexity <= 10 }
+}
+temporal rule code.progress on Code {
+  summary "Progress" docs "d.md"
+  invariant {
+    for f: Function when exists(previous.f)
+    assert f.complexity <= 10 or f.complexity <= previous.f.complexity
+  }
+}"#;
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    for guarded in [false, true] {
+        let rule = if guarded {
+            source
+                .replace(
+                    "exists(previous.f)",
+                    "exists(previous.f) and f.complexity > 10",
+                )
+                .replace("f.complexity <= 10 or ", "")
+        } else {
+            source.to_owned()
+        };
+        for eligibility in [
+            "",
+            "allow baseline",
+            "allow baseline when f.complexity <= baseline.f.complexity",
+        ] {
+            let mut model = synth_model(&rule.replace("ALLOW", eligibility));
+            for _ in 0..2 {
+                let report = analyze_model(&model, VerificationLevel::L0, &cfg).unwrap();
+                let runtime = analyze_runtime_l1(&model, &cfg, None).unwrap();
+                assert_eq!(
+                    runtime.has_failures(false),
+                    eligibility.is_empty() && guarded,
+                    "{runtime:#?}"
+                );
+                if eligibility.is_empty() {
+                    let [finding] = report.findings.as_slice() else {
+                        panic!("{report:#?}")
+                    };
+                    let kind = if guarded {
+                        FindingKind::DeadAntecedent
+                    } else {
+                        FindingKind::RedundantRule
+                    };
+                    assert_eq!(finding.kind, kind);
+                    assert_eq!(finding.subject, "code.progress");
+                } else {
+                    // A frozen ceiling of 15 tolerates 12 -> 13, while progress rejects it.
+                    assert!(!report.has_failures(true), "{report:#?}");
+                }
+                model.rules.reverse();
+            }
+        }
+    }
+}
+
+#[test]
+fn hard_rules_still_imply_both_hard_and_baseline_eligible_rules() {
+    if !require_z3() {
+        return;
+    }
+    let model = synth_model(
+        r#"
+metamodel M { entity Job { retries: Int } }
+rule m.tight on M { summary "tight" docs "d" allow baseline invariant { for j: Job assert j.retries <= 1 } }
+rule m.limit on M { summary "limit" docs "d" invariant { for j: Job assert j.retries <= 2 } }
+rule m.weak on M { summary "weak" docs "d" invariant { for j: Job assert j.retries <= 3 } }
+rule m.loose on M { summary "loose" docs "d" allow baseline invariant { for j: Job assert j.retries <= 4 } }
+"#,
+    );
+    let report = analyze_model(&model, VerificationLevel::L0, &SolverConfig::default()).unwrap();
+    let mut subjects = Vec::new();
+    for finding in &report.findings {
+        assert_eq!(finding.kind, FindingKind::RedundantRule, "{report:#?}");
+        assert!(
+            finding
+                .message
+                .contains("remaining rules that disallow baselines")
+        );
+        assert!(!finding.unsat_core.is_empty());
+        assert!(
+            finding
+                .unsat_core
+                .iter()
+                .all(|r| r == "rule:m.limit" || r == "rule:m.weak")
+        );
+        subjects.push(finding.subject.as_str());
+    }
+    subjects.sort_unstable();
+    assert_eq!(subjects, ["m.loose", "m.weak"]);
+}
+
+#[test]
+fn consistency_still_rejects_contradictions_with_baseline_eligible_rules() {
+    if !require_z3() {
+        return;
+    }
+    let model = synth_model(
+        r#"
+metamodel M { entity Job { retries: Int } }
+rule m.limit on M { summary "limit" docs "d" allow baseline invariant { for j: Job assert j.retries <= 1 } }
+rule m.floor on M { summary "floor" docs "d" invariant { for j: Job assert j.retries > 1 } }
+"#,
+    );
+    let cfg = SolverConfig::default();
+    for report in [
+        analyze_model(&model, VerificationLevel::L0, &cfg).unwrap(),
+        analyze_runtime_l1(&model, &cfg, None).unwrap(),
+    ] {
+        assert!(report.has_failures(false), "{report:#?}");
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.kind == FindingKind::VacuousType
+                    && f.unsat_core.iter().any(|s| s == "rule:m.limit")
+                    && f.unsat_core.iter().any(|s| s == "rule:m.floor")),
+            "{report:#?}"
+        );
+    }
+}
+
+#[test]
+fn eligible_limits_never_hide_invalid_guards_or_conflicting_obligations() {
+    if !require_z3() {
+        return;
+    }
+    let source = r#"
+metamodel M { entity Job { retries: Int } }
+rule m.limit on M { summary "limit" docs "d" allow baseline invariant { for j: Job assert j.retries <= 10 } }
+rule m.guard on M { summary "guard" docs "d" allow baseline invariant { for j: Job when CONDITION } }
+"#;
+    for ban in [
+        "",
+        r#"prohibition rule m.ban on M { summary "ban" docs "d" invariant { for j: Job when j.retries == 42 } }"#,
+    ] {
+        for (condition, dead) in [
+            ("j.retries > 10 assert j.retries < 20", false),
+            (
+                "j.retries > 10 and j.retries < 10 assert j.retries < 20",
+                true,
+            ),
+            // The target itself permits baselines. Its own obligation still applies.
+            ("j.retries > 10 assert j.retries <= 10", true),
+            // A subject with retries == 10 can enter the guard under the limit.
+            // It is the obligation, not the guard, that contradicts the limit.
+            ("j.retries >= 10 assert j.retries > 10", true),
+        ] {
+            let model = synth_model(&(source.replace("CONDITION", condition) + ban));
+            let report = analyze_runtime_l1(&model, &SolverConfig::default(), None).unwrap();
+            assert_eq!(
+                report.has_failures(false),
+                dead,
+                "{condition}, {ban}, {report:#?}"
+            );
+            assert_eq!(
+                report
+                    .findings
+                    .iter()
+                    .any(|f| f.kind == FindingKind::DeadAntecedent && f.subject == "m.guard"),
+                dead,
+                "{report:#?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn permission_does_not_relax_an_unconditional_tuple_domain() {
+    if !require_z3() {
+        return;
+    }
+    let model = synth_model(
+        r#"
+metamodel M { entity A { n: Int } entity B { n: Int } }
+rule m.bound on M { summary "limit" docs "d" allow baseline invariant { assert count(a: A) + count(b: B) <= 1 } }
+rule m.cross on M { summary "tuple" docs "d" invariant { for a: A, b: B assert a.n >= b.n } }
+"#,
+    );
+    let report = analyze_runtime_l1(&model, &SolverConfig::default(), None).unwrap();
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.kind == FindingKind::DeadAntecedent && f.subject == "m.cross"),
+        "{report:#?}"
+    );
 }

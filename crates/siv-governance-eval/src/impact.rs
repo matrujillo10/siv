@@ -228,9 +228,7 @@ fn command_inputs(
         );
         Ok(())
     };
-    if Path::new(name).components().count() > 1
-        || (extractor.is_none() && env.verifier_file(package, name).is_some())
-    {
+    if Path::new(name).components().count() > 1 {
         local(&program)?;
     }
     let mut digests = vec![siv_store::hash_file_streaming(&program)?];
@@ -260,7 +258,7 @@ pub fn graph(
     let env = FormalEnvironment {
         verification_root: &p.root,
         system_root: &p.root,
-        scratch: cache,
+        scratch: Some(cache),
         path,
     };
     let mut rules = vec![];
@@ -394,6 +392,13 @@ pub fn graph(
         for (file, digest) in &suites[alias] {
             edges.insert(format!("scenario:{alias}:{file}"), digest.clone());
         }
+        // Permission to freeze future debt is a structural change, even
+        // before there is a file. A grant of actual debt is governed separately.
+        let signature = &p.type_env.rules[&name];
+        edges.insert(
+            "baseline_permission".into(),
+            hash(&(signature.allow_baseline, &signature.baseline_limit)),
+        );
         let scope = if let Some(rule) = merged.rules.iter().find(|r| r.name == name) {
             // The core formula contains all transitive predicate bodies after resolution.
             let ast = rules

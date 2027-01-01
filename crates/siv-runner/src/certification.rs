@@ -1,6 +1,6 @@
 //! Real L2 certification artifacts (ADR-007 / ADR-010).
 //!
-//! `siv test-l2` persists one artifact per certified programmatic/formal Back-end under
+//! `siv certify` persists one artifact per certified programmatic/formal Back-end under
 //! `<project>/.siv/cache/l2/<key>.json`, where `<key>` is the SHA-256 of every input the
 //! certification depends on ([`CertificationInputs`]). `siv run` recomputes the key from the
 //! Back-end package and rule *as they are now*, loads the file with that name, and checks its
@@ -15,13 +15,13 @@ use siv_ir::manifest::{BackendExecution, BackendManifest};
 use siv_ir::verdict::L2Tier;
 use siv_lang::TypeEnv;
 use siv_pkg::loader::ScenarioSuite;
-use siv_process::{EnvPolicy, SubprocessError, SubprocessSpec, resolve_program};
+use siv_process::SubprocessError;
 use siv_solver::merger::MergedRule;
 use siv_store::{StoreError, fingerprint_package_dir, sha256_hex};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
@@ -40,11 +40,12 @@ use thiserror::Error;
 /// * `5` / `6`: replay all sibling subset memberships during differential
 ///   certification. Keep the separate Apple Silicon interpreter key.
 /// * `7` / `8`: bind the actual scenario suite, scope and synthesis budget.
+/// * `9` / `10`: require named failures and exercised per-rule evidence in every package.
 pub const CERTIFICATION_FORMAT_VERSION: u32 =
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        8
+        10
     } else {
-        7
+        9
     };
 
 fn lock_digest() -> &'static str {
@@ -81,7 +82,7 @@ pub enum RuleKind {
     Opaque,
 }
 
-/// The rule a Back-end is attached to, as seen by the caller (`siv test-l2` or `siv run`).
+/// The rule a Back-end is attached to, as seen by the caller (`siv certify` or `siv run`).
 #[derive(Debug, Clone, Copy)]
 pub enum RuleSubject<'a> {
     /// Formal rule: bound to its lowered formula, quantifier variables, `when` guard and resolved params.
@@ -115,21 +116,19 @@ pub struct CertificationEvidence {
 
 impl CertificationEvidence {
     pub fn new(suite: &ScenarioSuite, solver_scope: usize, models_per_polarity: usize) -> Self {
-        // Preserve source lines and bucket/filename, which affect facts and replay.
+        // Preserve source lines and filename, which affect facts and replay.
         // Keep checkout paths, mtimes, documentation and generated files out of the key.
         let files: Vec<_> = suite
             .files
             .iter()
             .map(|file| {
                 (
-                    file.bucket,
                     file.path.file_name().unwrap_or_default().as_encoded_bytes(),
                     sha256_hex(file.source.as_bytes()),
                 )
             })
             .collect();
-        let encoded = serde_json::to_vec(&(suite.per_rule, files))
-            .expect("scenario digest inputs always serialize");
+        let encoded = serde_json::to_vec(&files).expect("scenario digest inputs always serialize");
         Self {
             scenario_digest: sha256_hex(&encoded),
             solver_scope,
@@ -167,7 +166,7 @@ pub struct CertificationInputs {
 }
 
 #[derive(Serialize)]
-struct FormalRuleSemantics<'a> {
+pub(crate) struct FormalRuleSemantics<'a> {
     // An ordinary rule may lower to the same formula, but it requires
     // different certification evidence. Preserve existing ordinary digests.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -176,6 +175,18 @@ struct FormalRuleSemantics<'a> {
     for_vars: &'a [(String, String)],
     formula: &'a siv_ir::ir::CoreFormula,
     when_guard: &'a Option<siv_ir::ir::CoreFormula>,
+}
+
+impl<'a> From<&'a MergedRule> for FormalRuleSemantics<'a> {
+    fn from(rule: &'a MergedRule) -> Self {
+        Self {
+            is_prohibition: rule.is_prohibition,
+            metamodels: &rule.metamodels,
+            for_vars: &rule.for_vars,
+            formula: &rule.formula,
+            when_guard: &rule.when_guard,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -195,7 +206,8 @@ impl CertificationInputs {
         Self::compute_in(evidence, backend_dir, manifest, subject, env, None)
     }
 
-    fn compute_in(
+    /// Use the same verifier and file resolution as the formal backend launch.
+    pub fn compute_in(
         evidence: &CertificationEvidence,
         backend_dir: &Path,
         manifest: &BackendManifest,
@@ -211,13 +223,7 @@ impl CertificationInputs {
         let (rule_kind, rule_digest, params) = match subject {
             RuleSubject::Formal(r) => (
                 RuleKind::Formal,
-                sha256_hex(&serde_json::to_vec(&FormalRuleSemantics {
-                    is_prohibition: r.is_prohibition,
-                    metamodels: &r.metamodels,
-                    for_vars: &r.for_vars,
-                    formula: &r.formula,
-                    when_guard: &r.when_guard,
-                })?),
+                sha256_hex(&serde_json::to_vec(&FormalRuleSemantics::from(r))?),
                 r.params.clone(),
             ),
             RuleSubject::Opaque { metamodels, .. } => (
@@ -311,57 +317,40 @@ fn backend_fingerprint(
     manifest: &BackendManifest,
     environment: Option<&FormalEnvironment<'_>>,
 ) -> Result<String, CertificationError> {
-    if let (Some(environment), BackendExecution::Formal { command }) =
-        (environment, &manifest.execution)
-        && let Some((program, args)) = command.split_first()
-    {
-        let referenced: Vec<_> =
-            std::iter::once(environment.resolve_verifier_program(backend_dir, program)?)
-                .chain(
-                    args.iter()
-                        .filter_map(|arg| environment.verifier_file(backend_dir, arg)),
-                )
-                .collect();
-        return Ok(fingerprint_package_dir(backend_dir, &referenced)?);
-    }
-    backend_fingerprint_with_env(backend_dir, manifest, &EnvPolicy::default())
-}
-
-fn backend_fingerprint_with_env(
-    backend_dir: &Path,
-    manifest: &BackendManifest,
-    env_policy: &EnvPolicy,
-) -> Result<String, CertificationError> {
-    let referenced: Vec<PathBuf> = match &manifest.execution {
-        BackendExecution::Declarative => Vec::new(),
-        BackendExecution::Programmatic { entry } => vec![backend_dir.join(entry)],
-        // Resolve a bare `command[0]` through `PATH` (same lookup as `run_subprocess`), and
-        // fingerprint every file argument (relative to the package or absolute) so upgrading a
-        // `PATH`-resolved checker (e.g. `z3`) or editing an external script invalidates the key.
-        BackendExecution::Formal { command } => command
-            .iter()
-            .enumerate()
-            .map(|(i, a)| {
-                let p = Path::new(a.as_str());
-                if p.is_absolute() {
-                    return p.to_path_buf();
-                }
-                let is_bare_name = {
-                    let mut comps = p.components();
-                    matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
-                };
-                if i == 0 && is_bare_name {
-                    let spec = SubprocessSpec::new(a.as_str(), Vec::<std::ffi::OsString>::new())
-                        .env(env_policy.clone());
-                    if let Ok(resolved) = resolve_program(&spec) {
-                        return resolved.canonicalize().unwrap_or(resolved);
-                    }
-                }
-                backend_dir.join(p)
-            })
-            .collect(),
+    let dir = backend_dir.canonicalize();
+    let dir = dir.as_deref().unwrap_or(backend_dir);
+    let BackendExecution::Formal { command } = &manifest.execution else {
+        let files = match &manifest.execution {
+            BackendExecution::Programmatic { entry } => vec![dir.join(entry)],
+            _ => Vec::new(),
+        };
+        return Ok(fingerprint_package_dir(dir, &files)?);
     };
-    Ok(fingerprint_package_dir(backend_dir, &referenced)?)
+
+    // The manifest fixes the order and spelling of arguments. Bind each
+    // file to its argument position and its actual bytes. Keep scratch roots
+    // out of the key, including for inputs shared across packages.
+    let standalone = FormalEnvironment::project(dir);
+    let env = environment.unwrap_or(&standalone);
+    let mut inputs = Vec::new();
+    for (i, name) in command.iter().enumerate() {
+        let file = if i == 0 {
+            let resolved = env.resolve_verifier_program(dir, name)?;
+            resolved.canonicalize().unwrap_or(resolved)
+        } else if let Some(file) = env.verifier_file(dir, name) {
+            file
+        } else {
+            continue;
+        };
+        inputs.push((
+            i,
+            name,
+            file.starts_with(dir),
+            siv_store::hash_file_streaming(&file)?,
+        ));
+    }
+    let package = fingerprint_package_dir(dir, &[])?;
+    Ok(sha256_hex(&serde_json::to_vec(&(package, inputs))?))
 }
 
 /// Persisted certification (`<project>/.siv/cache/l2/<key>.json`).
@@ -375,7 +364,7 @@ pub struct CertificationArtifact {
     pub inputs: CertificationInputs,
 }
 
-/// Tiers that a custom Back-end can earn through `siv test-l2`.
+/// Tiers that a custom Back-end can earn through `siv certify`.
 pub fn is_certifiable_tier(tier: L2Tier) -> bool {
     matches!(
         tier,
@@ -383,7 +372,7 @@ pub fn is_certifiable_tier(tier: L2Tier) -> bool {
     )
 }
 
-/// Tiers that a custom Back-end can earn through `siv test-l2` for a given [`RuleKind`].
+/// Tiers that a custom Back-end can earn through `siv certify` for a given [`RuleKind`].
 /// Opaque rules have no formal oracle, so they may only earn [`L2Tier::Empirical`].
 fn is_tier_valid_for_rule_kind(tier: L2Tier, rule_kind: RuleKind) -> bool {
     match rule_kind {
@@ -529,6 +518,14 @@ pub(crate) fn resolve_backend_tier_in(
             )));
         }
     };
+    resolve_artifact(project_root, manifest, inputs)
+}
+
+pub(crate) fn resolve_artifact(
+    project_root: &Path,
+    manifest: &BackendManifest,
+    inputs: CertificationInputs,
+) -> TierResolution {
     let key = inputs.key();
     let path = artifact_path(project_root, &key);
     let raw = match fs::read_to_string(&path) {
@@ -543,7 +540,7 @@ pub(crate) fn resolve_backend_tier_in(
     };
     let invalid = |why: &str| {
         TierResolution::uncertified(Some(format!(
-            "ignoring invalid L2 certification artifact '{}' for Back-end '{}': {why} (re-run `siv test-l2`)",
+            "ignoring invalid L2 certification artifact '{}' for Back-end '{}': {why} (re-run `siv certify`)",
             path.display(),
             manifest.id
         )))
@@ -606,6 +603,7 @@ mod tests {
 
     fn manifest() -> BackendManifest {
         BackendManifest {
+            cacheable: false,
             id: "b1".into(),
             rule: "pkg.r".into(),
             execution: BackendExecution::Programmatic {
@@ -613,7 +611,6 @@ mod tests {
             },
             regime: Regime::ExactStatic,
             blind_spots: Vec::new(),
-            error_direction: None,
             timeout_ms: 1000,
             memory_limit_mb: None,
         }
@@ -648,9 +645,9 @@ mod tests {
         let b = tmp("suite_b");
         let suite = |root: &Path| ScenarioSuite::load(root).unwrap();
         let digest = |root: &Path| CertificationEvidence::new(&suite(root), 3, 4);
-        let read = |root: &Path, file: &str| root.join("l2/positive").join(file);
+        let read = |root: &Path, file: &str| root.join("l2/scenarios").join(file);
         for root in [&a, &b] {
-            fs::create_dir_all(root.join("l2/positive")).unwrap();
+            fs::create_dir_all(root.join("l2/scenarios")).unwrap();
         }
         let source = "scenario ok on M expect pass {}";
         for name in ["a.siv", "b.siv"] {
@@ -665,18 +662,13 @@ mod tests {
         assert_ne!(original, CertificationEvidence::new(&suite(&a), 4, 4));
         assert_ne!(original, CertificationEvidence::new(&suite(&a), 3, 3));
 
-        // An empty opt-in directory changes the package certification requirements.
-        fs::create_dir_all(a.join("l2/scenarios")).unwrap();
-        assert_ne!(original, digest(&a));
-        fs::remove_dir(a.join("l2/scenarios")).unwrap();
         let tested = suite(&a);
         fs::write(read(&a, "a.siv"), "changed after discovery").unwrap();
         assert!(tested.files[0].parse().is_ok());
         assert_eq!(original, CertificationEvidence::new(&tested, 3, 4));
         assert_ne!(original, digest(&a));
 
-        fs::create_dir_all(b.join("l2/mutants")).unwrap();
-        fs::rename(read(&b, "b.siv"), b.join("l2/mutants/b.siv")).unwrap();
+        fs::rename(read(&b, "b.siv"), read(&b, "renamed.siv")).unwrap();
         assert_ne!(original, digest(&b));
     }
 
@@ -1220,15 +1212,16 @@ mod tests {
         m.execution = BackendExecution::Formal {
             command: vec!["siv-fake-checker".into()],
         };
-        let env_policy = EnvPolicy::default().set("PATH", &bin_dir);
-        let before = backend_fingerprint_with_env(&d, &m, &env_policy).unwrap();
+        let mut execution = FormalEnvironment::project(&d);
+        execution.path = Some(bin_dir.as_os_str());
+        let before = backend_fingerprint(&d, &m, Some(&execution)).unwrap();
         assert_eq!(
             before,
-            backend_fingerprint_with_env(&d, &m, &env_policy).unwrap()
+            backend_fingerprint(&d, &m, Some(&execution)).unwrap()
         );
         // Updating the executable resolved via PATH must change the fingerprint.
         fs::write(&exe, b"#!/bin/sh\necho v2\n").unwrap();
-        let after = backend_fingerprint_with_env(&d, &m, &env_policy).unwrap();
+        let after = backend_fingerprint(&d, &m, Some(&execution)).unwrap();
         assert_ne!(
             before, after,
             "upgrading a PATH-resolved formal binary must invalidate certification"

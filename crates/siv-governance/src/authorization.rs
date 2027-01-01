@@ -300,6 +300,12 @@ pub fn authorize(
     if !report.complete {
         result.block(Status::Inconclusive, "evaluation evidence is incomplete");
     }
+    if !report.validation_options.l1 {
+        result.block(
+            Status::Inconclusive,
+            "candidate consistency was not required. Regenerate the evaluation with L1",
+        );
+    }
     // A vote covers a verifier change, never a failing application invariant.
     match report.validation_exit_code {
         Some(ExitCode::Pass) => {}

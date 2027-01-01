@@ -13,3 +13,13 @@ rule core.ir_is_a_leaf on Workspace {
     forbid exists other: Crate where c.depends(other)
   }
 }
+
+rule core.extractors_use_sdk on Workspace {
+  summary "Use the shared fact emitter from each first-party extractor"
+  docs "README.md"
+  invariant {
+    for c: Crate
+    when starts_with(c.name, "siv-extract-")
+    assert exists sdk: Crate where (sdk.name == "siv-extractor-sdk" and c.depends(sdk))
+  }
+}

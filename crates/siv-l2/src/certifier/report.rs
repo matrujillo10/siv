@@ -40,6 +40,7 @@ pub struct DiscrepancySample {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScenarioOutcome {
     pub name: String,
+    /// Retained in the report for existing readers. New suites always use `scenarios`.
     pub bucket: String,
     pub expected: String,
     /// Explicit author expectations. Unlisted failures block without earning test credit.
@@ -47,9 +48,50 @@ pub struct ScenarioOutcome {
     pub expected_rules: std::collections::BTreeMap<String, VerdictStatus>,
     pub actual: VerdictStatus,
     pub passed: bool,
-    /// Actual executions, independent of the author's package-wide expectation.
+    /// Actual executions, independent of the author’s expectations.
     #[serde(default)]
     pub observations: Vec<ScenarioObservation>,
+}
+
+/// Test feedback cannot be persisted as a certificate or used to revoke one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuleTestReport {
+    pub package: String,
+    pub rule: Option<String>,
+    pub scenarios: Vec<ScenarioOutcome>,
+    pub warnings: Vec<String>,
+    pub missing_expectations: Vec<String>,
+    pub opaque_without_backend: Vec<String>,
+    pub backends: Vec<BackendTestSummary>,
+    pub passed: bool,
+}
+
+/// Scenario checks only. A test cannot claim a tier or an artifact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackendTestSummary {
+    pub backend_id: String,
+    pub rule: String,
+    pub scenarios_run: usize,
+    pub scenarios_failed: usize,
+    pub scenarios_skipped: usize,
+    pub technical_errors: usize,
+    pub discrepancies: Vec<DiscrepancySample>,
+    pub passed: bool,
+}
+
+impl From<BackendL2Summary> for BackendTestSummary {
+    fn from(check: BackendL2Summary) -> Self {
+        Self {
+            backend_id: check.backend_id,
+            rule: check.rule,
+            scenarios_run: check.scenarios_run,
+            scenarios_failed: check.scenarios_failed,
+            scenarios_skipped: check.scenarios_skipped,
+            technical_errors: check.technical_errors,
+            discrepancies: check.discrepancies,
+            passed: check.certified,
+        }
+    }
 }
 
 /// Measurements from a single rule evaluation on a hand-authored scenario.
@@ -90,10 +132,9 @@ pub struct BackendL2Summary {
     /// Technical errors count as failed comparisons instead.
     #[serde(default)]
     pub scenarios_skipped: usize,
-    /// Distinct observable worlds (Z3 positive/negative worlds and oracle-checked mutants) on
-    /// which the Back-end was compared against the oracle.
+    /// Legacy external comparison count. Current packages always report zero.
     pub differential_worlds_tested: usize,
-    /// Of `differential_worlds_tested`: Z3 positive worlds, of which `..._exercising_guard`
+    /// Z3 positive worlds, of which `..._exercising_guard`
     /// contain at least one tuple of the rule's `for` domain satisfying its `when` guard
     /// (measured on the SQL oracle's coverage, not assumed from the SMT query).
     #[serde(default)]
@@ -112,11 +153,11 @@ pub struct BackendL2Summary {
     pub certified: bool,
     /// Key (`.siv/cache/l2/<key>.json`) of the certification artifact this run entitles the
     /// Back-end to. `None` unless the whole package certified, this Back-end certified, and it
-    /// ran at least one scenario or differential world (no vacuous certification).
+    /// matched the required scenario evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_key: Option<String>,
     /// What the artifact key is bound to (custom Back-ends whose rule exists in the package).
-    /// Used by `siv test-l2` to write the artifact, or revoke a stale one when certification fails.
+    /// Used by `siv certify` to write the artifact, or revoke a stale one when certification fails.
     #[serde(skip)]
     pub certification: Option<CertificationInputs>,
 }
@@ -137,6 +178,9 @@ impl BackendL2Summary {
 pub struct L2Report {
     pub package: String,
     pub l0_passed: bool,
+    /// No L0 solver query is needed for a purely opaque package.
+    #[serde(default)]
+    pub l0_scope: Option<usize>,
     pub l0_messages: Vec<String>,
     /// Non-blocking diagnostics, separate from consistency and certification evidence.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -178,4 +222,35 @@ pub struct ExtractorL2Report {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incremental_determinism_detail: Option<String>,
     pub certified: bool,
+}
+
+/// The extractor checks are shared, but a test never claims certification.
+#[derive(Debug, Serialize)]
+pub struct ExtractorTestReport<'a> {
+    pub package: &'a str,
+    pub selected_files: usize,
+    pub coverage_gaps: &'a [String],
+    pub schema_checked: bool,
+    pub schema_violations: &'a [String],
+    pub fixtures: &'a [ExtractorFixtureSummary],
+    pub incremental_determinism_passed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incremental_determinism_detail: Option<&'a str>,
+    pub passed: bool,
+}
+
+impl ExtractorL2Report {
+    pub fn as_test_report(&self) -> ExtractorTestReport<'_> {
+        ExtractorTestReport {
+            package: &self.package,
+            selected_files: self.selected_files,
+            coverage_gaps: &self.coverage_gaps,
+            schema_checked: self.schema_checked,
+            schema_violations: &self.schema_violations,
+            fixtures: &self.fixtures,
+            incremental_determinism_passed: self.incremental_determinism_passed,
+            incremental_determinism_detail: self.incremental_determinism_detail.as_deref(),
+            passed: self.certified,
+        }
+    }
 }

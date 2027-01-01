@@ -54,8 +54,8 @@ pub struct RulesetManifest {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RulesetL2Config {
-    /// Map of `<rule_name> -> { <param_name>: <literal> }` used by `siv verify` (L0) and
-    /// `siv test-l2` when certifying a standalone ruleset package whose rules omit defaults.
+    /// Map of `<rule_name> -> { <param_name>: <literal> }` used by `siv check` (L0) and
+    /// `siv certify` when certifying a standalone ruleset package whose rules omit defaults.
     #[serde(default)]
     pub params: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
 }
@@ -99,6 +99,9 @@ pub struct ExtractorManifest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExtractorConfig {
+    /// Compare two file sets in one invocation and return explicitly paired facts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub temporal: bool,
     /// Helper files, directories and lockfiles relative to the extractor package.
     pub dependencies: Vec<String>,
     /// Path override for the required schema.siv producer contract (ADR-012).
@@ -176,6 +179,9 @@ pub struct DepSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeManifest {
+    /// Project default PR comparison revision. Read from the candidate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temporal: Option<TemporalConfig>,
     /// Select a producer for unqualified raw selectors in imported binders and presets.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub binding_sources: BTreeMap<String, String>,
@@ -188,6 +194,12 @@ pub struct RuntimeManifest {
     pub extractors: BTreeMap<String, ExtractorRuntimeConfig>,
     #[serde(default)]
     pub backends: BTreeMap<String, BackendRuntimeConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemporalConfig {
+    pub against: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,12 +348,13 @@ pub struct BackendManifest {
     pub rule: String,
     #[serde(flatten)]
     pub execution: BackendExecution,
+    /// Opaque backend promises a pure function of the projected input, package
+    /// bytes and explicit invocation. Omitted by default, so the backend always runs.
+    #[serde(default)]
+    pub cacheable: bool,
     pub regime: Regime,
     #[serde(default)]
     pub blind_spots: Vec<String>,
-    /// For `soundy_static` Back-ends: expected direction of approximation (`fn` or `fp`, ADR-007).
-    #[serde(default)]
-    pub error_direction: Option<ErrorDirection>,
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
     /// Linear-memory budget, in MiB, of a `programmatic` (WASM) Back-end instance. Exceeding it
@@ -364,13 +377,4 @@ pub enum BackendExecution {
         /// Subprocess command.
         command: Vec<String>,
     },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ErrorDirection {
-    /// May miss true violations (false negatives), must have zero false positives.
-    Fn,
-    /// May over-report (false positives), must have zero false negatives.
-    Fp,
 }

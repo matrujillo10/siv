@@ -40,12 +40,12 @@ def tree_rss_kib(pid, preexisting):
     return sum(rss.get(p, 0) for p in seen) * os.sysconf("SC_PAGE_SIZE") / 1024
 
 
-def run(binary, project, profile=False, l1=False, memory=False):
+def run(binary, project, profile=False, uncached=False, memory=False):
     command = [binary, "--project", project, "--format", "json", "run"]
     if profile:
         command.append("--profile")
-    if l1:
-        command.append("--l1")
+    if uncached:
+        command.append("--no-cache")
     if memory:
         # Measure separately so polling can't distort the latency distribution.
         # A full stat scan can take longer than a warm run on busy hosts.
@@ -103,7 +103,17 @@ def comparable(report):
         raise RuntimeError("Expected a v2 or v3 verification report")
     if report.get("status", "completed" if version == 2 else None) != "completed":
         raise RuntimeError("Expected a completed verification")
-    return {k: v for k, v in report.items() if k not in ("build", "status", "schema_version")}
+    comparable = {k: v for k, v in report.items() if k not in ("build", "status", "schema_version")}
+    comparable.pop("projection_skipped", None)
+    comparable["verdicts"] = [
+        dict(v, backends=[{k: x for k, x in b.items() if k != "cache_hit"}
+                          for b in v["backends"]])
+        for v in report["verdicts"]
+    ]
+    # Evidence provenance varies by design between warm and uncached runs.
+    if "l1" in comparable:
+        comparable["l1"] = {k: v for k, v in report["l1"].items() if k != "cache_hit"}
+    return comparable
 
 
 def check(result, expected, label):
@@ -127,8 +137,7 @@ def measure(root, binaries, runs, count, padding, memory, l1):
     for binary in binaries:
         identify(binary)
         identify(binary.with_name("siv-extract-sql"))
-    if l1:
-        print(subprocess.check_output(["z3", "--version"], text=True).strip())
+    print(subprocess.check_output(["z3", "--version"], text=True).strip())
     # Each build needs its own warm cache. Switching fingerprint algorithms in
     # the same database would turn each comparison into a cache miss.
     projects = {b: prepare(root / str(i), count, padding) for i, b in enumerate(binaries)}
@@ -150,8 +159,8 @@ def measure(root, binaries, runs, count, padding, memory, l1):
                 reverse_rules(project)
             check(result, expected, f"profile {order} with {binary}")
         if l1:
-            _, baseline = run(binary, project, l1=True)
-            _, result = run(binary, project, profile=True, l1=True)
+            _, baseline = run(binary, project)
+            _, result = run(binary, project, profile=True, uncached=True)
             print("Solver", binary, "scope", result["l1"]["scope"],
                   json.dumps(result.pop("profile").get("solver_queries", "unavailable")))
             check(result, baseline, f"L1 profile with {binary}")
@@ -196,7 +205,7 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/siv")
     parser.add_argument("--compare", type=Path, help="Optional compatible reference binary")
     parser.add_argument("--memory", action="store_true", help="Sample process tree RSS on Linux")
-    parser.add_argument("--l1", action="store_true", help="Also profile a warm L1 run with Z3")
+    parser.add_argument("--l1", action="store_true", help="Also profile an uncached L1 analysis with Z3")
     options = parser.parse_args()
     if options.memory and not Path("/proc/self/stat").is_file():
         parser.error("--memory needs Linux /proc")

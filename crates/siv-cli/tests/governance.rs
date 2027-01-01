@@ -93,8 +93,8 @@ impl Repo {
         self.rule("first", "!=", "bad");
         self.rule("second", "!=", "forbidden");
         self.file(
-            "pkg/l2/negative/bad.siv",
-            r#"scenario bad on M expect fail { T t { name: "bad" } }"#,
+            "pkg/l2/scenarios/bad.siv",
+            r#"scenario bad on M expect { app.first: fail } { T t { name: "bad" } }"#,
         );
     }
     fn rule(&self, rule: &str, op: &str, value: &str) {
@@ -102,6 +102,7 @@ impl Repo {
             &format!("pkg/{rule}.siv"),
             &format!(
                 r#"rule app.{rule} on M {{
+            allow baseline
             summary "check name" docs "./rule.md"
             invariant {{ for t: T assert t.name {op} "{value}" }}
         }}"#
@@ -134,8 +135,8 @@ fn prohibition_migration_reads_the_intermediate_ordinary_assertion() {
             "[package]\nname='other-name'\nversion='1.0.0'\n[ruleset]\nrules=['first.siv']\n",
         );
         r.file(
-            "pkg/l2/negative/bad.siv",
-            "scenario bad on M expect fail { T t { bad: true } }",
+            "pkg/l2/scenarios/bad.siv",
+            "scenario bad on M expect { app.first: fail } { T t { bad: true } }",
         );
         let rule = |prefix: &str, body: &str| {
             format!(
@@ -242,8 +243,8 @@ fn original_negative_must_witness_the_exact_rule_and_mutants_are_protected() {
     let r = Repo::new("negative");
     r.package();
     r.file(
-        "pkg/l2/mutants/mutant.siv",
-        r#"scenario mutant on M expect fail { T x { name: "bad" } }"#,
+        "pkg/l2/scenarios/mutant.siv",
+        r#"scenario mutant on M expect { app.first: fail } { T x { name: "bad" } }"#,
     );
     r.commit();
     r.rule("first", "!=", "bad");
@@ -263,7 +264,7 @@ fn original_negative_must_witness_the_exact_rule_and_mutants_are_protected() {
     assert_eq!(cases["negative_evidence"], true, "{v}");
     assert_eq!(cases["losses"].as_object().unwrap().len(), 2);
     r.rule("first", "!=", "bad");
-    fs::remove_file(r.0.join("pkg/l2/mutants/mutant.siv")).unwrap();
+    fs::remove_file(r.0.join("pkg/l2/scenarios/mutant.siv")).unwrap();
     let v = r.evaluate();
     assert!(
         v["affected"][0]["reasons"]
@@ -463,7 +464,7 @@ esac
 
 #[cfg(unix)]
 #[test]
-fn ci_authorization_applies_opt_in_validation_to_the_compared_candidate() {
+fn ci_authorization_requires_consistency_even_on_an_empty_candidate_domain() {
     // Both rules pass on an empty domain. L1 still detects the contradiction.
     let (flag, code, status) = ("--l1", 1, "DENIED");
     let r = Repo::new(flag);
@@ -475,13 +476,10 @@ fn ci_authorization_applies_opt_in_validation_to_the_compared_candidate() {
         "allow_stale": false,
     });
     let plain = r.evaluate();
-    assert_eq!(plain["validation_exit_code"], 0, "{plain}");
-    assert_eq!(
-        plain["validation_options"],
-        json!({"l1":false,"allow_stale":false})
-    );
+    assert_eq!(plain["validation_exit_code"], code, "{plain}");
+    assert_eq!(plain["validation_options"], options);
     let evaluated = checked(
-        cmd.args([flag, "--format", "json", "--report", "evaluation.json"])
+        cmd.args(["--format", "json", "--report", "evaluation.json"])
             .output()
             .unwrap(),
         0,
@@ -496,7 +494,7 @@ fn ci_authorization_applies_opt_in_validation_to_the_compared_candidate() {
 
     let alias = r.cli(&["govern", flag, "--against", "HEAD"], 0);
     assert_eq!(alias["validation_exit_code"], code);
-    let combined = r.cli(&["run", "--govern", flag, "--against", "HEAD"], code);
+    let combined = r.cli(&["run", "--govern", "--against", "HEAD"], code);
     assert_eq!(combined["validation_options"], options);
     assert_eq!(combined["validation"]["exit_code"], code);
     assert_eq!(combined["validation"]["status"], "completed");
@@ -632,6 +630,38 @@ fn helper_change_invalidates_cache_and_cannot_hide_an_application_violation() {
     assert!(example["entity_id"].is_string(), "{v}");
 }
 #[test]
+fn strict_review_distinguishes_permission_from_a_grant_of_debt() {
+    let r = Repo::new("permission");
+    r.package();
+    r.file(
+        "siv/governance.siv",
+        r#"governance p { default { protection strict } ruleset "security" { baselines deny } }"#,
+    );
+    let path = "pkg/first.siv";
+    let eligible = fs::read_to_string(r.0.join(path)).unwrap();
+    let original = eligible.replace("allow baseline", "");
+    r.file(path, &original);
+    r.commit();
+
+    for rule in [&eligible, &original] {
+        r.file(path, rule);
+        let doc = r.evaluate();
+        assert_eq!(doc["status"], "PENDING_APPROVAL", "{doc}");
+        let requests = doc["requests"].as_array().unwrap();
+        assert_eq!(requests.len(), 1, "{doc}");
+        assert_eq!(requests[0]["operation"], "verifier_weakening", "{doc}");
+        assert!(
+            requests[0]["change"]["baseline_permission"]["before"].is_string(),
+            "{doc}"
+        );
+        r.commit();
+    }
+    // Reformatting alone has no policy impact.
+    r.file(path, &format!("\n{original}\n"));
+    assert_eq!(r.evaluate()["requests"], json!([]));
+}
+
+#[test]
 fn newly_accepted_debt_is_governed_even_when_the_rule_does_not_change() {
     let r = extracted_project("baselines");
     r.file(
@@ -650,6 +680,124 @@ fn newly_accepted_debt_is_governed_even_when_the_rule_does_not_change() {
     assert_eq!(v["requests"].as_array().unwrap().len(), 1, "{v}");
     assert_eq!(v["requests"][0]["operation"], "baselines");
     assert_eq!(v["requests"][0]["evidence"]["accepted"]["count"], 1);
+}
+
+#[test]
+fn changing_the_kind_of_baseline_grant_requires_policy_review_on_the_same_identity() {
+    let r = extracted_project("measurement-transition");
+    r.file(
+        "siv/governance.siv",
+        r#"governance p { ruleset "security" { baselines deny } }"#,
+    );
+    r.file(
+        "pkg/metamodel.siv",
+        "metamodel M { entity T { name: String n: Int m: Int } }",
+    );
+    r.file(
+        "extractor/schema.siv",
+        "metamodel raw { entity Thing { name: String n: Int m: Int } }",
+    );
+    r.file("data/rows.jsonl",r#"{"kind":"entity","type":"raw.Thing","id":"same","attrs":{"name":"bad","n":15,"m":9},"source_file":"data/rows.jsonl","line":1}"#);
+    r.cli(&["baseline", "freeze", "--rule", "app.first"], 0);
+    let baseline = r.0.join("siv/baselines/app.first.json");
+    let rule = fs::read_to_string(r.0.join("pkg/first.siv")).unwrap();
+    let initial: Value = serde_json::from_slice(&fs::read(&baseline).unwrap()).unwrap();
+    let fingerprint = initial["entries"][0]["fingerprint"].clone();
+    r.commit();
+    for condition in [" when t.n <= baseline.t.n", " when t.m <= baseline.t.m", ""] {
+        r.file(
+            "pkg/first.siv",
+            &rule.replace("allow baseline", &format!("allow baseline{condition}")),
+        );
+        // Author changes and explicit re-freeze are submitted together.
+        fs::remove_file(&baseline).unwrap();
+        r.cli(&["baseline", "freeze", "--rule", "app.first"], 0);
+        let check = r.cli(&["baseline", "check", "--against", "HEAD"], 1);
+        let change = &check["grown"][0];
+        assert_eq!(change["added"], json!([]));
+        assert_eq!(change["reconfigured"][0]["fingerprint"], fingerprint);
+        let review = r.evaluate();
+        assert_eq!(review["status"], "DENIED", "{review}");
+        let request = review["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["operation"] == "baselines")
+            .unwrap();
+        assert_eq!(request["evidence"]["accepted"]["count"], 1);
+        r.commit();
+        let after = r.evaluate();
+        assert!(
+            after["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|q| q["operation"] != "baselines"),
+            "{after}"
+        );
+    }
+}
+
+#[test]
+fn governed_legacy_baseline_can_be_removed_but_reauthorization_is_reviewed() {
+    let r = extracted_project("legacy-debt");
+    r.file(
+        "siv/governance.siv",
+        r#"governance p { ruleset "security" { baselines deny } }"#,
+    );
+    r.cli(&["baseline", "freeze", "--rule", "app.first"], 0);
+    let path = r.0.join("siv/baselines/app.first.json");
+    let legacy = fs::read_to_string(&path).unwrap();
+    let permitted = fs::read_to_string(r.0.join("pkg/first.siv")).unwrap();
+    r.file("pkg/first.siv", &permitted.replace("allow baseline", ""));
+    r.commit();
+
+    // Permission cannot be inferred from the presence of a committed file.
+    r.cli(&["run"], 3);
+    let broken = r.evaluate();
+    assert_eq!(broken["complete"], false, "{broken}");
+    assert!(
+        broken.to_string().contains("candidate execution"),
+        "{broken}"
+    );
+
+    // Removing the stale file makes ordinary validation actionable again.
+    fs::remove_file(&path).unwrap();
+    let repair = r.evaluate();
+    let warns = |doc: &serde_json::Value| {
+        doc["diagnostics"].as_array().unwrap().iter().any(|d| {
+            d.as_str().is_some_and(|s| {
+                s.contains("reference: ignored siv/baselines/app.first.json")
+                    && s.contains("allow baseline")
+            })
+        })
+    };
+    assert!(warns(&repair), "{repair}");
+    assert_eq!(repair["complete"], true, "{repair}");
+    assert_eq!(repair["validation_exit_code"], 1, "{repair}");
+    assert!(
+        repair["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["operation"] != "baselines")
+    );
+
+    // Restoring the permission activates previously unauthorized debt.
+    r.file("pkg/first.siv", &permitted);
+    fs::write(path, legacy).unwrap();
+    let report = r.evaluate();
+    assert!(warns(&report), "{report}");
+    assert_eq!(report["complete"], true, "{report}");
+    assert_eq!(report["status"], "DENIED", "{report}");
+    assert!(
+        report["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["operation"] == "baselines" && v["evidence"]["accepted"]["count"] == 1),
+        "{report}"
+    );
 }
 
 #[test]
@@ -790,9 +938,11 @@ fn monorepo_uses_the_same_project_subdirectory_and_ignores_nonsemantic_edits() {
 fn fixture_replay_explains_an_attribute_change_without_a_count_change() {
     let r = Repo::new("replay-attribute");
     r.extractor();
-    r.commit();
     let path = "extractor/src/extract.py";
-    let source = fs::read_to_string(r.0.join(path)).unwrap();
+    let mut source = fs::read_to_string(r.0.join(path)).unwrap();
+    source.push_str("assert os.path.isfile('siv/runtime.toml')\n");
+    r.file(path, &source);
+    r.commit();
     r.file(
         path,
         &source.replace(
@@ -806,8 +956,83 @@ fn fixture_replay_explains_an_attribute_change_without_a_count_change() {
     assert_eq!(changes["count"], 1, "{v}");
     let record = &changes["sample"][0];
     assert_eq!(record["kind"], "modified", "{v}");
+    assert!(record["before"].get("snapshot").is_none());
+    assert!(record["after"].get("pair").is_none());
     assert!(record["before"].to_string().contains("alpha"), "{v}");
     assert!(record["after"].to_string().contains("beta"), "{v}");
+}
+
+#[test]
+fn paired_fixture_evidence_survives_inconclusive_project_execution() {
+    for level in ["behavioral", "strict"] {
+        let r = Repo::new(&format!("paired-{level}"));
+        r.extractor();
+        r.file(
+            "siv/governance.siv",
+            &format!("governance p {{ default {{ protection {level} }} }}"),
+        );
+        let manifest = "extractor/siv.extractor.toml";
+        r.file(
+            manifest,
+            &fs::read_to_string(r.0.join(manifest)).unwrap().replace(
+                "cache_scope='per_file'",
+                "cache_scope='per_target'\ntemporal=true",
+            ),
+        );
+        let fixture = "extractor/l2/fixtures/small";
+        fs::remove_file(r.0.join(fixture).join("input/a.txt")).unwrap();
+        let mut oracle = String::new();
+        // Cover full evidence and digest-only fact samples.
+        let text = "alpha".repeat(if level == "strict" { 500 } else { 1 });
+        for side in ["previous", "current"] {
+            r.file(&format!("{fixture}/input/{side}/a.txt"), &text);
+            let mut row = json!({"snapshot": side, "fact": {"kind": "entity", "type": "Demo.Item",
+                "id": "item", "attrs": {"text": text}, "source_file": "a.txt", "line": 1}});
+            if side == "current" {
+                row["pair"] = json!({"previous_id": "item", "modified": false});
+            }
+            oracle.push_str(&format!("{row}\n"));
+        }
+        r.file(&format!("{fixture}/expected.facts.jsonl"), &oracle);
+        let script = "extractor/src/extract.py";
+        let source = r#"import json, pathlib, sys
+assert pathlib.Path("siv/runtime.toml").is_file() or pathlib.Path("a.txt").is_file()
+target, = json.load(sys.stdin)["targets"]
+for side, inputs in [("previous", target["previous"]), ("current", target)]:
+    file, = inputs["files"]
+    row = {"snapshot": side, "fact": {"kind": "entity", "type": "Demo.Item", "id": "item",
+        "attrs": {"text": pathlib.Path(file).read_text()}, "source_file": file, "line": 1}}
+    if side == "current": row["pair"] = {"previous_id":"item", "modified":False}
+    print(json.dumps(row))
+"#;
+        r.file(script, source);
+        assert_eq!(r.cli(&["certify", "extractor"], 0)["certified"], true);
+        r.commit();
+        r.file(script, &source.replace("False", "True"));
+        let report = r.evaluate();
+        assert_eq!(report["status"], "INCONCLUSIVE", "{report}");
+        assert!(
+            report["diagnostics"]
+                .to_string()
+                .contains("governance cannot replay temporal producers"),
+            "{report}"
+        );
+        let fixture = &report["requests"][0]["evidence"]["l2"]["extractors"]["toy"]["small"];
+        assert_eq!(fixture["count"], 1, "{report}");
+        let change = &fixture["sample"][0];
+        assert_eq!(change["before_digest"].is_string(), level == "strict");
+        assert_eq!(change["kind"], "modified");
+        assert_eq!(change["before"]["snapshot"], "current");
+        assert_eq!(change["after"]["snapshot"], "current");
+        assert_eq!(
+            change["before"]["pair"],
+            json!({"previous_id":"item","modified":false})
+        );
+        assert_eq!(
+            change["after"]["pair"],
+            json!({"previous_id":"item","modified":true})
+        );
+    }
 }
 
 #[test]
@@ -931,7 +1156,7 @@ fn only_the_rule_witnessed_by_the_deleted_scenario_needs_review() {
     let r = Repo::new("scenario-attribution");
     r.package();
     r.commit();
-    fs::remove_file(r.0.join("pkg/l2/negative/bad.siv")).unwrap();
+    fs::remove_file(r.0.join("pkg/l2/scenarios/bad.siv")).unwrap();
     let v = r.evaluate();
     assert_eq!(v["complete"], true, "{v}");
     assert_eq!(v["requests"].as_array().unwrap().len(), 1, "{v}");
@@ -1058,24 +1283,32 @@ fn authorization_persists_validation_errors_without_calling_the_provider() {
 }
 
 #[test]
-fn removing_the_formal_half_of_a_hybrid_rule_is_reviewable() {
-    let r = extracted_project("hybrid-removed");
+fn removing_one_of_two_opaque_backends_is_reviewable() {
+    let r = extracted_project("opaque-backend-removed");
     r.file(
-        "pkg/backends/native/backend.toml",
-        r#"id = "native"
-rule = "app.first"
+        "pkg/second.siv",
+        r#"opaque rule app.second on M { summary "second" reason "external" docs "d" }"#,
+    );
+    for id in ["native", "other"] {
+        r.file(
+            &format!("pkg/backends/{id}/backend.toml"),
+            &format!(
+                r#"id = "{id}"
+rule = "app.second"
 kind = "formal"
 regime = "exact_static"
 command = ["sh", "check.sh"]
 timeout_ms = 3000
-"#,
-    );
-    r.file(
-        "pkg/backends/native/check.sh",
-        r#"cat >/dev/null
+"#
+            ),
+        );
+        r.file(
+            &format!("pkg/backends/{id}/check.sh"),
+            r#"cat >/dev/null
 printf '%s\n' '{"kind":"done","status":"pass"}'
 "#,
-    );
+        );
+    }
     r.commit();
     let control = r.evaluate();
     assert_eq!(control["status"], "PASSED", "{control}");
@@ -1087,22 +1320,6 @@ printf '%s\n' '{"kind":"done","status":"pass"}'
     assert_eq!(exempt["requests"].as_array().unwrap().len(), 1, "{exempt}");
     assert_eq!(exempt["requests"][0]["backend"], "declarative", "{exempt}");
     r.file("siv/exceptions.siv", "exceptions p {}");
-    // A hybrid verdict merges the sources of ordinary findings. Never
-    // attribute a rule-level location to a specific backend.
-    r.file(
-        "helper.py",
-        "def emit(fact): return fact['attrs']['name'] != 'bad'\n",
-    );
-    let lost = r.evaluate();
-    let row = lost["affected"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["rule"] == "app.first" && e["backend"] == "declarative")
-        .unwrap();
-    assert_eq!(row["delta"]["violations"]["lost"]["count"], 1, "{lost}");
-    assert_eq!(row["lost_examples"], json!([]), "{lost}");
-    r.file("helper.py", "def emit(fact): return True\n");
     fs::remove_dir_all(r.0.join("pkg/backends/native")).unwrap();
     let v = r.evaluate();
     assert_eq!(v["status"], "PENDING_APPROVAL", "{v}");
@@ -1464,7 +1681,7 @@ fn report_a_rule_edit_without_observed_loss_and_keep_the_approval_decision() {
 fn shared_scenario_witness_is_protected_and_only_the_failing_rule_gets_credit() {
     let r = Repo::new("shared-scenario");
     r.package();
-    fs::remove_file(r.0.join("pkg/l2/negative/bad.siv")).unwrap();
+    fs::remove_file(r.0.join("pkg/l2/scenarios/bad.siv")).unwrap();
     let path = "pkg/l2/scenarios/mixed.siv";
     r.file(path, r#"scenario mixed on M expect { app.first: fail, app.second: pass } { T t { name: "bad" } }"#);
     r.commit();
@@ -1494,7 +1711,7 @@ fn scenario_cli_identifies_unlisted_failures_even_when_the_package_verdict_match
         T b { name: "forbidden" }
     }"#,
     );
-    let json = r.cli(&["test-l2", "pkg"], 1);
+    let json = r.cli(&["certify", "pkg"], 1);
     assert_eq!(json["certified"], false);
     let sc = json["scenarios"]
         .as_array()
@@ -1505,11 +1722,117 @@ fn scenario_cli_identifies_unlisted_failures_even_when_the_package_verdict_match
     assert_eq!(sc["expected_rules"], json!({"app.first":"FAIL"}));
     assert_eq!(sc["expected"], sc["actual"]);
     assert_eq!(sc["passed"], false);
-    let output = r.command().args(["test-l2", "pkg"]).output().unwrap();
+    let output = r.command().args(["certify", "pkg"]).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(
         text.contains("app.second / declarative:app.second reported an undeclared FAIL"),
         "{text}"
+    );
+}
+
+#[test]
+fn migrated_legacy_witness_still_protects_the_original_failing_rule() {
+    let r = Repo::new("legacy-witness");
+    r.package();
+    let current = "pkg/l2/scenarios/bad.siv";
+    let legacy = "pkg/l2/negative/bad.siv";
+    fs::remove_file(r.0.join(current)).unwrap();
+    r.file(
+        legacy,
+        r#"scenario bad on M expect fail { T t { name: "bad" } }"#,
+    );
+    r.file(
+        "pkg/l2/mutants/mutant.siv",
+        r#"scenario mutant on M expect fail { T x { name: "bad" } }"#,
+    );
+    r.file(
+        "pkg/l2/positive/good.siv",
+        r#"scenario good on M expect pass { T t { name: "ok" } }"#,
+    );
+    r.commit();
+
+    // Replay the protected inputs, even when the candidate has removed the witnesses.
+    r.rule("first", "!=", "other");
+    fs::remove_dir_all(r.0.join("pkg/l2")).unwrap();
+    r.file(
+        current,
+        r#"scenario bad on M expect { app.first: fail } { T t { name: "other" } }"#,
+    );
+    let v = r.evaluate();
+    assert_eq!(v["complete"], true, "{v}");
+    let item = v["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["rule"] == "app.first")
+        .unwrap();
+    let cases = &item["evidence"]["l2"]["scenarios"];
+    assert_eq!(cases["negative_evidence"], true, "{v}");
+    assert_eq!(cases["losses"]["negative/bad"]["count"], 1, "{v}");
+    assert_eq!(cases["losses"]["mutants/mutant"]["count"], 1, "{v}");
+
+    // Restore the other protected paths and move just the original negative.
+    r.git(&["restore", "pkg"]);
+    fs::remove_file(r.0.join(legacy)).unwrap();
+    r.file(
+        current,
+        r#"scenario bad on M expect { app.first: fail } { T t { name: "bad" } }"#,
+    );
+    let v = r.evaluate();
+    assert_eq!(v["complete"], true, "{v}");
+    assert_eq!(v["requests"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["requests"][0]["rule"], "app.first", "{v}");
+}
+
+#[test]
+fn comparison_help_distinguishes_temporal_targets_from_protected_revisions() {
+    let help = |cmd: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_siv"))
+            .args(cmd)
+            .arg("--help")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    for path in [&["govern"][..], &["govern", "evaluate"][..]] {
+        let text = help(path);
+        assert!(text.contains("Exact protected revision"), "{text}");
+        assert!(
+            text.contains("merge base with the default branch"),
+            "{text}"
+        );
+        assert!(!text.contains("Temporal run target"), "{text}");
+    }
+    let run = help(&["run"]);
+    assert!(run.contains("Temporal run target (merge base)"), "{run}");
+    assert!(
+        run.contains("exact protected revision with --govern"),
+        "{run}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_protected_exception_link_must_stay_inside_its_own_snapshot() {
+    let r = Repo::new("exception-link");
+    r.package();
+    let file = r.0.join("siv/exceptions.siv");
+    fs::rename(&file, r.0.join("old.siv")).unwrap();
+    std::os::unix::fs::symlink(r.0.join("old.siv"), &file).unwrap();
+    r.commit();
+    fs::remove_file(&file).unwrap();
+    fs::copy(r.0.join("old.siv"), &file).unwrap();
+    let report = r.evaluate();
+    assert_eq!(report["complete"], false, "{report}");
+    let diagnostic = report["diagnostics"].to_string();
+    assert!(
+        diagnostic.contains("base") && diagnostic.contains("outside the Git snapshot"),
+        "{report}"
     );
 }

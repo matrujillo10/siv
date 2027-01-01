@@ -1,0 +1,1 @@
+binder app { bind methods: Source.Method as PublicAPI.Method }

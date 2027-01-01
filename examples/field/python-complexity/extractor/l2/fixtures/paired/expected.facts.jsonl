@@ -1,0 +1,2 @@
+{"snapshot":"previous","fact":{"kind":"entity","type":"Python.Function","id":"price.py:discount","attrs":{"complexity":3},"source_file":"price.py","line":1}}
+{"snapshot":"current","fact":{"kind":"entity","type":"Python.Function","id":"price.py:discount","attrs":{"complexity":2},"source_file":"price.py","line":1},"pair":{"previous_id":"price.py:discount","modified":true}}

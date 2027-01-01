@@ -5,7 +5,7 @@ use crate::declarative::{
     CoverageDomain, coverage_domain, overflow_detail, read_count, register_checked_arithmetic,
 };
 use crate::error::{Result, RunnerError};
-use crate::run::{RunProjectError, run_loaded_project};
+use crate::run::{Input, RunProjectError, run_loaded_project};
 use rusqlite::{Connection, params};
 use serde::Serialize;
 use siv_ir::verdict::{BackendVerdict, Finding, GuaranteeReport};
@@ -33,8 +33,15 @@ pub struct EvaluationOptions {
     pub temp_dir: Option<PathBuf>,
     /// Search path for subprocesses of this verifier.
     pub path: Option<OsString>,
+    /// Governance's protected reference alone may be evaluated with legacy
+    /// unpermitted baseline files excluded. The candidate always validates them.
+    pub governance_reference: bool,
     pub allow_stale: bool,
+    /// Collect witnesses for declarative failures after the verdict is decided.
+    pub explain: bool,
     pub l1: bool,
+    /// Only ordinary project runs opt in to concurrent extraction.
+    pub(crate) jobs: std::num::NonZeroUsize,
 }
 
 impl EvaluationOptions {
@@ -44,8 +51,11 @@ impl EvaluationOptions {
             system_root: system_root.into(),
             temp_dir: None,
             path: None,
+            governance_reference: false,
             allow_stale: false,
+            explain: false,
             l1: false,
+            jobs: std::num::NonZeroUsize::MIN,
         }
     }
 }
@@ -72,7 +82,8 @@ pub fn evaluate_project(
     let (report, baseline_state, model, evidence) = run_loaded_project(
         project,
         &options,
-        Some(&scratch.0),
+        &options.verification_root,
+        Input::Governance(&scratch.0),
         true,
         false,
         &mut crate::profile::Timings::new(),
@@ -84,6 +95,77 @@ pub fn evaluate_project(
         evidence,
         scratch,
     })
+}
+
+/// Run an end-to-end source fixture through the project's extractor configuration,
+/// bindings and rules. No ordinary facts, waivers or persistent stores participate.
+pub fn evaluate_fixture(
+    project: &LoadedProject,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> std::result::Result<GuaranteeReport, RunProjectError> {
+    use std::io::Write;
+    let scratch =
+        ScratchDirectory::new(&std::env::temp_dir()).map_err(RunProjectError::loading_error)?;
+    let system = scratch.0.join("source");
+    fs::create_dir(&system).map_err(RunProjectError::loading_error)?;
+    for (key, bytes) in files {
+        // Keep fixture names portable. No symlinks or pre-existing files can be
+        // supplied by the fixture. Reject path aliases before invoking any code.
+        if key.contains(['\\', ':'])
+            || key
+                .split('/')
+                .any(|part| matches!(part, "" | "." | ".." | ".git" | ".siv"))
+        {
+            return Err(RunProjectError::loading_error(format!(
+                "invalid fixture file path {key:?}. Use a project-relative file name with / separators"
+            )));
+        }
+        let path = system.join(key);
+        let write = || -> io::Result<()> {
+            fs::create_dir_all(path.parent().expect("fixture path has a parent"))?;
+            fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&path)?
+                .write_all(bytes)
+        };
+        write().map_err(|err| {
+            RunProjectError::loading_error(format!("cannot write fixture file {key:?}: {err}"))
+        })?;
+    }
+    let options = EvaluationOptions::new(canonical_root(&project.root)?, system);
+    let (report, state, _, _) = run_loaded_project(
+        project,
+        &options,
+        &options.verification_root,
+        Input::Fixture(&scratch.0),
+        true,
+        false,
+        &mut crate::profile::Timings::new(),
+    )?;
+    // Use precisely the same conclusive backend evidence as the runtime. A
+    // matching violation cannot conceal a failure of a second backend.
+    let mut invalid = Vec::new();
+    for verdict in &report.verdicts {
+        if !state.conclusive.contains(&verdict.rule) || !verdict.errors.is_empty() {
+            invalid.push(format!(
+                "{}: inconclusive {} {:?}",
+                verdict.rule, verdict.status, verdict.errors
+            ));
+        }
+    }
+    for missing in &report.data_quality_unattributed {
+        invalid.push(format!("unattributed projection error: {missing:?}"));
+    }
+    for issue in &report.unclassified {
+        if issue.policy == siv_ir::ast::UnclassifiedPolicy::Fail {
+            invalid.push(format!("unclassified entity '{}'", issue.entity_id));
+        }
+    }
+    if !invalid.is_empty() {
+        return Err(RunProjectError::error(invalid.join("\n")));
+    }
+    Ok(report)
 }
 
 fn canonical_root(root: &Path) -> std::result::Result<PathBuf, RunProjectError> {
@@ -156,13 +238,14 @@ impl RunEvidence {
             CREATE TABLE comparison_baselines (
                 rule TEXT NOT NULL,
                 identity BLOB NOT NULL,
+                measured_field TEXT,
                 PRIMARY KEY (rule, identity)
             ) WITHOUT ROWID;",
         )?;
         let tx = conn.unchecked_transaction()?;
         {
             let mut insert =
-                tx.prepare("INSERT INTO comparison_baselines(rule, identity) VALUES (?1, ?2)")?;
+                tx.prepare("INSERT INTO comparison_baselines(rule, identity, measured_field) VALUES (?1, ?2, ?3)")?;
             for (rule, file) in &baselines.files {
                 for entry in &file.entries {
                     let identity =
@@ -171,7 +254,7 @@ impl RunEvidence {
                                 "invalid baseline fingerprint for rule '{rule}'"
                             ))
                         })?;
-                    insert.execute(params![rule, identity.as_slice()])?;
+                    insert.execute(params![rule, identity.as_slice(), file.frozen_field()])?;
                 }
             }
         }
@@ -346,6 +429,12 @@ pub fn compare_evaluations(
         .chain(candidate.baseline_state.files.keys())
         .collect();
     for rule in rules {
+        if let (Some(old), Some(current)) = (
+            base.baseline_state.files.get(rule),
+            candidate.baseline_state.files.get(rule),
+        ) {
+            current.check_frozen(old)?;
+        }
         report
             .baselines
             .insert(rule.clone(), compare_stored(&store, rule, None, false)?);
@@ -373,12 +462,19 @@ fn compare_stored(
             read_count,
         )
     };
+    // Compare the field on the grant only. Violation identity and the
+    // approval evidence sample keep the canonical rule/tuple fingerprint.
+    let same_grant = if backend.is_none() {
+        "AND b.measured_field IS a.measured_field"
+    } else {
+        ""
+    };
     let delta = |source, target| {
         store.summarize(
             &format!(
                 "SELECT a.identity FROM {source}.{table} a WHERE a.rule = ?1 {filter}
                  AND NOT EXISTS (SELECT 1 FROM {target}.{table} b WHERE b.identity = a.identity
-                 AND b.rule = ?1 {filter})"
+                 AND b.rule = ?1 {filter} {same_grant})"
             ),
             rusqlite::params_from_iter(args.iter()),
             SAMPLE_LIMIT,

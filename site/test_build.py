@@ -240,8 +240,8 @@ class BuildTest(unittest.TestCase):
             self.assertIn(f"docs/architecture.html#{level}", targets)
         visible = html.unescape(re.sub(r"</?span[^>]*>", "", architecture))
         for term in ("app/users/service.py:5", "arch.queries_in_db", "arch.module_imports",
-                     "siv --project policy verify --strict", "siv verify --strict",
-                     "siv run --l1", "siv test-l2 policy", "siv test-l2 extractor",
+                     "siv --project policy check --strict", "siv check --strict",
+                     "siv run --profile", "siv test policy --rule arch.queries_in_db", "siv certify policy", "siv certify extractor",
                      "L2 CERTIFIED · policy", "L2 CERTIFIED · extractor", "L2 FAILED · extractor"):
             self.assertIn(term, visible)
         fixture = visible.split('data-lang="jsonl"', 1)[1].split("<code>", 1)[1].split("</code>", 1)[0]
@@ -331,11 +331,17 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn("installs nothing", pages)
         self.assertNotIn("simulated flow", pages.lower())
         links = re.findall(r'href="https://github[.]com/matrujillo10/siv/(blob|tree)/main/([^"]+)"', pages)
-        self.assertEqual((len(links), len(set(links))), (114, 84))
-        for folder in ("", "go/", "javascript/", "python/"):
+        self.assertEqual((len(links), len(set(links))), (126, 91))
+        self.assertIn(("blob", "skills/discover-rules/SKILL.md"), links)
+        self.assertIn(("blob", "siv/README.md"), links)
+        self.assertIn("skills/discover-rules/SKILL.md", (self.dist / "index.html").read_text())
+        self.assertIn("examples/field/python-complexity/README.md", (self.dist / "docs/baselines.html").read_text())
+        self.assertIn(("blob", "examples/python-layers/siv/integration/inline-query.toml"), links)
+        self.assertIn(("tree", "examples/python-layers/siv/integration"), links)
+        for folder in ("", "go/", "go-api/", "javascript/", "python/", "python-api/", "python-complexity/"):
             self.assertIn(("blob", f"examples/field/{folder}README.md"), links)
         self.assertIn('href="examples/index.html#field"', (self.dist / "index.html").read_text())
-        self.assertEqual(sum(kind == "tree" for kind, _ in links), 19)
+        self.assertEqual(sum(kind == "tree" for kind, _ in links), 20)
         self.assertIn(("tree", "examples/governance"), links)
         self.assertIn('href="docs/cli.html#verifier-governance"', (self.dist / "index.html").read_text())
         self.assertIn("validation_exit_code", (self.dist / "docs/cli.html").read_text())

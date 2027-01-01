@@ -9,31 +9,25 @@ use siv_pkg::loader::ScenarioSuite;
 use std::collections::{BTreeMap, HashMap};
 
 /// Share discovery and migration checks between certification and protected replay.
-pub(crate) fn scenario_files(suite: ScenarioSuite) -> Result<Vec<(&'static str, SivFile)>> {
+pub(crate) fn scenario_files(suite: ScenarioSuite) -> Result<Vec<SivFile>> {
     let mut files = Vec::new();
     for entry in suite.files {
-        let bucket = entry.bucket;
         let file = entry.parse()?;
         for declaration in &file.declarations {
             let Declaration::Scenario(sc) = declaration else {
                 continue;
             };
-            let message = match (&sc.expect, bucket) {
-                (ScenarioExpect::Fail, "scenarios") => {
-                    "name the failing rules with 'expect { rule.name: fail }' in l2/scenarios/"
+            if matches!(sc.expect, ScenarioExpect::Fail) {
+                return Err(siv_lang::LangError::Type {
+                    span: sc.span.clone(),
+                    message:
+                        "name the failing rules with 'expect { rule.name: fail }' in l2/scenarios/"
+                            .into(),
                 }
-                (ScenarioExpect::Rules(_), "positive" | "negative" | "mutants") => {
-                    "put scenarios with per-rule expectations in l2/scenarios/"
-                }
-                _ => continue,
-            };
-            return Err(siv_lang::LangError::Type {
-                span: sc.span.clone(),
-                message: message.into(),
+                .into());
             }
-            .into());
         }
-        files.push((bucket, file));
+        files.push(file);
     }
     Ok(files)
 }
@@ -41,7 +35,6 @@ pub(crate) fn scenario_files(suite: ScenarioSuite) -> Result<Vec<(&'static str, 
 /// Named expectations constrain each backend independently of the package verdict.
 pub(crate) fn expectations(
     sc: &ScenarioDecl,
-    category: &str,
     env: &TypeEnv,
     active_rules: Option<&std::collections::BTreeSet<String>>,
 ) -> (VerdictStatus, BTreeMap<String, VerdictStatus>) {
@@ -49,7 +42,7 @@ pub(crate) fn expectations(
     let mut rules = BTreeMap::new();
     let mut package = VerdictStatus::Pass;
     match &sc.expect {
-        ScenarioExpect::Pass if category == "scenarios" => {
+        ScenarioExpect::Pass => {
             rules.extend(
                 env.rules
                     .keys()
@@ -57,7 +50,6 @@ pub(crate) fn expectations(
                     .map(|name| (name.clone(), VerdictStatus::Pass)),
             );
         }
-        ScenarioExpect::Pass => (),
         ScenarioExpect::Fail => package = VerdictStatus::Fail,
         ScenarioExpect::Rules(items) => {
             for (name, status) in items {
@@ -83,9 +75,6 @@ pub(crate) fn matches_rules<'a>(
     expected: &BTreeMap<String, VerdictStatus>,
     observed: impl Iterator<Item = (&'a str, VerdictStatus)>,
 ) -> bool {
-    if expected.is_empty() {
-        return true;
-    }
     let mut pending = expected
         .keys()
         .map(String::as_str)
@@ -101,11 +90,67 @@ pub(crate) fn matches_rules<'a>(
 
 /// Lowers a human-auditable `.siv` `scenario` block directly into `FactRecord`s (ADR-007).
 pub fn scenario_to_facts(env: &TypeEnv, sc: &ScenarioDecl) -> Result<Vec<FactRecord>> {
+    if sc.temporal.is_some() {
+        return Err(siv_lang::LangError::Type {
+            span: sc.span.clone(),
+            message: format!(
+                "cannot flatten temporal scenario '{}' to one set of facts",
+                sc.name
+            ),
+        }
+        .into());
+    }
+    snapshot_facts(env, sc, &sc.items)
+}
+
+/// Previous facts have their own binder for preserving overlapping subsets
+/// in generated worlds. Pair keys are current IDs.
+#[derive(Debug, Clone)]
+pub struct PreviousFacts {
+    pub records: Vec<FactRecord>,
+    pub binder: siv_ir::ir::ResolvedBinder,
+    pub pairs: BTreeMap<String, (String, bool)>,
+}
+
+pub(crate) fn scenario_world(
+    env: &TypeEnv,
+    sc: &ScenarioDecl,
+    needs_history: bool,
+) -> Result<(Vec<FactRecord>, Option<PreviousFacts>)> {
+    let previous = if let Some(history) = &sc.temporal {
+        Some(PreviousFacts {
+            records: snapshot_facts(env, sc, &history.previous)?,
+            binder: crate::certifier::empty_binder(),
+            pairs: history
+                .pairs
+                .iter()
+                .map(|p| (p.current.clone(), (p.previous.clone(), p.modified)))
+                .collect(),
+        })
+    } else if needs_history {
+        return Err(siv_lang::LangError::Type {
+            span: sc.span.clone(),
+            message: format!(
+                "scenario '{}' evaluates temporal rules. Declare previous {{ ... }} and current {{ ... }} blocks before activating temporal rules. Use previous {{}} for an intentionally empty base",
+                sc.name
+            ),
+        }.into());
+    } else {
+        None
+    };
+    Ok((snapshot_facts(env, sc, &sc.items)?, previous))
+}
+
+fn snapshot_facts(
+    env: &TypeEnv,
+    sc: &ScenarioDecl,
+    items: &[ScenarioItem],
+) -> Result<Vec<FactRecord>> {
     let active_mms: Vec<String> = sc.metamodels.iter().map(|m| m.as_dotted()).collect();
     let mut records = Vec::new();
     let mut inst_types: HashMap<String, String> = HashMap::new();
 
-    for item in &sc.items {
+    for item in items {
         if let ScenarioItem::Instance(inst) = item {
             let canon_ty = env.resolve_entity_or_subset(&active_mms, &inst.ty)?;
             let mut attrs = BTreeMap::new();
@@ -123,7 +168,7 @@ pub fn scenario_to_facts(env: &TypeEnv, sc: &ScenarioDecl) -> Result<Vec<FactRec
         }
     }
 
-    for item in &sc.items {
+    for item in items {
         if let ScenarioItem::RelFact(rf) = item {
             let recv_ty = inst_types
                 .get(&rf.receiver)

@@ -27,7 +27,29 @@ actually mandates. Show the user which edit this design avoids.
 **Test the property.** Pair a harmless lookalike with a violation that
 evades a syntax check. Identify which facts distinguish them.
 
+### When a requirement compares two revisions
+
+Write the ordinary limit separately from a temporal obligation. For a
+function that improved from 15 to 12, a fixed ceiling of 15 cannot detect
+a rise to 13. Use `allow baseline when f.complexity <= baseline.f.complexity`
+only on the ordinary rule. Declare the comparison as a `temporal rule`,
+guard a read of `previous.f.complexity` with `exists(previous.f)`, and
+decide what a newly added function should satisfy. Standing exceptions
+and baselines cannot waive a temporal obligation.
+
+Include a passing pair, a regression, a recovery, and the case where the
+function previously met the limit. Assert both rules separately in the
+shared scenario. Keep both rules even if the raw limit logically implies
+the progress check. The limit can be baselined, so `check --strict` cannot
+use it to prove the progress check redundant. Certification uses the raw limit. Verify the governed
+result separately against a real Git base. The complete example lives in
+`examples/field/python-complexity` in the SIV source tree.
+
 ## 2. Build the package
+
+Leave baselining disabled unless the author explicitly wants to allow reviewed legacy violations.
+In that case add `allow baseline` alongside `summary` in the rule body. Removing permission
+later requires reviewing and removing any committed baseline for that rule.
 
 Extend the appropriate ruleset when possible. Preserve names, parameters,
 existing scenarios and unrelated files. For a new package, use the
@@ -52,6 +74,15 @@ parameters, relations, subsets and graph predicates.
   population. Use `exists t: Test where ...` when the witness must satisfy
   a condition. For a configurable ratio, put the `Int` parameter on the
   left of `*`, as in `count(t: Test) <= limit * count(j: Job)`.
+- **Shared scalar checks** — Use positional `String`, `Int` and `Bool`
+  arguments, such as `predicate read(m: String) = m in ["GET", "HEAD"]`.
+  For an optional attribute, choose `when has(r.method)` to limit the
+  population or `assert has(r.method) and read(r.method)` to require the
+  field. Include an absent-field case that distinguishes those policies.
+- **Text** — Use `starts_with`, `ends_with` or `contains` for a literal or
+  resolved rule parameter. For example, `when starts_with(c.name, "sdk-")`
+  limits the rule to one family of crates. Test a near miss and a real
+  member. Matching is case-sensitive. Patterns have no wildcards.
 - **Quantifier scope** — Group each compound body, as in
   `exists t: Test where (t.enabled and t.passes)`. To combine the
   result with a separate condition, use
@@ -69,10 +100,14 @@ parameters, relations, subsets and graph predicates.
 
 ## 3. Prove the rule catches the intended case
 
-Add `l2/positive/*.siv` and `l2/negative/*.siv` scenarios with
-`expect pass` and `expect fail`. Exercise each independent condition and
-a nearby allowed case. `expect fail` checks the whole package. Start with
-a passing scenario and change one fact so only the intended rule fails.
+Write scenarios in `l2/scenarios/*.siv`. Use `expect pass` for a clean
+model or list explicit outcomes, for example
+`expect { arch.controller_imports: fail }`. The same input may legitimately
+violate multiple rules. Name every expected failure and add a passing example
+for each rule. An unlisted violation blocks the suite. When migrating, move
+every case, including authored mutants, to the shared directory. Remove
+the retired directories and replace every bare `expect fail` with a map,
+even for a single rule. Re-run the full certification.
 For ordinary subject rules, include a passing scenario that exercises the
 guard. Check that Z3 exercised it in a passing world too.
 For prohibitions, show a passing scenario with zero matches and a failing
@@ -83,14 +118,20 @@ With Z3 available, run from the consumer root when integrating a package.
 
 ```bash
 pkg=./policy  # replace with the ruleset directory
-siv --project "$pkg" verify --strict
-siv test-l2 "$pkg"
+siv test "$pkg" --rule arch.controller_imports  # replace with the full rule name
+siv test "$pkg"
+siv --project "$pkg" check --strict
+siv certify "$pkg"
 ```
+
+Run the first two commands for fast feedback without Z3. Check the
+scenario names and expected outcomes. A focused test never certifies
+the package. Use `certify` for a complete run after updating examples.
 
 The positional path selects the package. The project supplies solver settings
 and stores backend certificates in `.siv/cache/l2/`. Without a consumer, use
-`siv --project "$(mktemp -d)" test-l2 "$pkg"` for a standalone check and
-repeat `siv test-l2 "$pkg"` in each consumer that needs the certificate.
+`siv --project "$(mktemp -d)" certify "$pkg"` for a standalone check and
+repeat `siv certify "$pkg"` in each consumer that needs the certificate.
 
 Report the files, L0 outcome, scenario results, certification tier and
 unresolved assumptions. Package tests alone cannot establish coverage in

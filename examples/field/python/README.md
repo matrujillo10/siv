@@ -12,6 +12,11 @@ names ending in `Middleware`, except the configuration class named exactly
 `Middleware`. The rule evaluates the declared signature of each selected
 class. A missing method therefore produces a finding at the class definition.
 
+The extractor emits each class name as written. The [binder](siv/binder.siv)
+owns the convention `ends_with(name, "Middleware") and name != "Middleware"`.
+A consumer can change which classes count as wrappers without re-extracting
+the Python source.
+
 ## Run the synthetic case
 
 From the SIV repository root, put `siv`, `python3` (3.12 tested) and `z3`
@@ -21,8 +26,8 @@ From the SIV repository root, put `siv`, `python3` (3.12 tested) and `z3`
 python3 examples/field/python/run.py
 ```
 
-The script creates a temporary project and runs `siv verify --strict`,
-`siv test-l2` for both packages, then `siv run --format json --profile`.
+The script creates a temporary project and runs `siv check --strict`,
+`siv certify` for both packages, then `siv run --format json --profile`.
 Expect a certified extractor with four facts and a certified rule with
 four scenarios. The final run deliberately fails on two of three wrappers,
 `SyncMiddleware` and `MissingMiddleware`. The script exits zero only when

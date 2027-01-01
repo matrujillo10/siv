@@ -1,4 +1,5 @@
 rule infra.resources_set(require_cpu_limit: Bool = false) on Infra {
+  allow baseline
   summary "Containers must declare CPU and memory requests and a memory limit"
   docs "./docs/resources_set.md"
 

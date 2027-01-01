@@ -70,7 +70,7 @@ fn run_golden_on_jsonl(jsonl: &str) -> (siv_ir::verdict::GuaranteeReport, ExitCo
 }
 
 #[test]
-fn golden_set_compliant_facts_pass_including_overrides_and_exceptions() {
+fn golden_set_compliant_facts_pass_including_overrides_and_explicit_purge_eligibility() {
     let jsonl = r#"
 {"kind":"entity","id":"tbl:invoices","type":"sql.Table","attrs":{"name":"invoices","schema":"public","rls_enabled":false,"rls_forced":false,"has_primary_key":true},"source_file":"db/001.sql","line":3}
 {"kind":"entity","id":"col:invoices.org_id","type":"sql.Column","attrs":{"name":"org_id","data_type":"text","nullable":false,"has_default":false,"primary_key":false,"unique":false,"indexed":true},"source_file":"db/001.sql","line":4}
@@ -117,6 +117,40 @@ fn golden_set_catches_missing_org_id_active_delete_and_inverted_timeout() {
     assert!(failed_rules.contains(&"multi_tenant.require_column"));
     assert!(failed_rules.contains(&"multi_tenant.no_physical_delete"));
     assert!(failed_rules.contains(&"timeout_chain.ordered"));
+}
+
+#[test]
+fn golden_set_eligibility_applies_only_to_expired_records_and_purge_is_still_required() {
+    let records = r#"
+{"kind":"entity","id":"expired","type":"storage.BucketObject","attrs":{"prefix":"invoices/","path":"invoices/a.pdf","status":"ExpiredRetention"},"source_file":"objects.json","line":1}
+{"kind":"entity","id":"active","type":"storage.BucketObject","attrs":{"prefix":"invoices/","path":"invoices/b.pdf","status":"Active"},"source_file":"objects.json","line":2}
+{"kind":"entity","id":"job","type":"StorageAsset.PurgeJob","attrs":{"name":"purge"},"source_file":"jobs.py","line":3}
+"#;
+    let (report, code) = run_golden_on_jsonl(records);
+    assert_eq!(code, ExitCode::Fail, "{report:#?}");
+    assert_eq!(report.failed, 1);
+    assert!(
+        report
+            .verdicts
+            .iter()
+            .any(|v| v.rule == "retention.purge_expired" && v.status == VerdictStatus::Fail)
+    );
+
+    let edges = r#"
+{"kind":"relation","name":"StorageAsset.PurgeJob.purges","from":"job","to":"expired","source_file":"jobs.py","line":4}
+{"kind":"relation","name":"StorageAsset.PurgeJob.purges","from":"job","to":"active","source_file":"jobs.py","line":5}
+"#;
+    let (report, code) = run_golden_on_jsonl(&format!("{records}{edges}"));
+    assert_eq!(code, ExitCode::Fail, "{report:#?}");
+    assert_eq!(report.failed, 1);
+    let failed = report
+        .verdicts
+        .iter()
+        .find(|v| v.status == VerdictStatus::Fail)
+        .unwrap();
+    assert_eq!(failed.rule, "multi_tenant.no_physical_delete");
+    assert_eq!(failed.findings.len(), 1);
+    assert_eq!(failed.findings[0].tuple, ["job", "active"]);
 }
 
 #[test]
@@ -335,6 +369,44 @@ fn aggregator_records_per_backend_tiers_and_the_opaque_flag() {
 }
 
 #[test]
+fn coverage_counts_only_explicit_subjects_before_a_universal_assertion() {
+    let src = r#"
+metamodel M {
+  entity Job { cost: Int }
+  entity Limit { cap: Int }
+}
+rule job.limited on M {
+  summary "Respect all limits" docs "limits.md"
+  invariant { for j: Job assert forall l: Limit where j.cost <= l.cap }
+}
+"#;
+    let file = siv_lang::parse_file("job.siv", src).unwrap();
+    let env = siv_lang::typecheck_files(std::slice::from_ref(&file)).unwrap();
+    let merged = merge_l0_package(&env, &[file]).unwrap();
+    for limits in [0, 1, 3] {
+        let mut jsonl = String::from(
+            r#"{"kind":"entity","id":"j","type":"M.Job","attrs":{"cost":12},"source_file":"job.json","line":1}"#,
+        );
+        for i in 0..limits {
+            jsonl.push('\n');
+            jsonl.push_str(&format!(
+                r#"{{"kind":"entity","id":"l{i}","type":"M.Limit","attrs":{{"cap":10}},"source_file":"limits.json","line":1}}"#
+            ));
+        }
+        let mut store = FactStore::open_in_memory().unwrap();
+        ingest_jsonl(&mut store, Cursor::new(jsonl), "test", "f").unwrap();
+        project_binder_to_sqlite(&mut store, &env, &empty_binder()).unwrap();
+        let v = eval_declarative_rule(store.connection(), &merged, &merged.rules[0], "s").unwrap();
+        assert_eq!(v.entities_evaluated, Some(1), "{limits} limits");
+        assert_eq!(v.coverage_kind, CoverageKind::Entities);
+        assert_eq!(v.findings.len(), usize::from(limits > 0));
+        if limits > 0 {
+            assert_eq!(v.findings[0].tuple, ["j"]);
+        }
+    }
+}
+
+#[test]
 fn coverage_counts_tuple_domain_and_when_guard_not_type_union() {
     let src = r#"
 metamodel Sys {
@@ -475,15 +547,21 @@ metamodel M {
 }
 "#;
     let cases = [
-        ("for t: T assert t.x > 0", VerdictStatus::Fail),
-        ("for t: T assert t.x != 0", VerdictStatus::Fail),
-        ("for t: T assert not (t.x == 0)", VerdictStatus::Pass),
-        ("for t: T forbid t.x <= 0", VerdictStatus::Pass),
+        ("for t: T assert has(t.x) and t.x > 0", VerdictStatus::Fail),
+        ("for t: T assert has(t.x) and t.x != 0", VerdictStatus::Fail),
         (
-            "for t: T assert forall c: C where t.x < c.y",
+            "for t: T assert not (has(t.x) and t.x == 0)",
+            VerdictStatus::Pass,
+        ),
+        ("for t: T forbid has(t.x) and t.x <= 0", VerdictStatus::Pass),
+        (
+            "for t: T assert forall c: C where (has(t.x) and t.x < c.y)",
             VerdictStatus::Fail,
         ),
-        ("assert forall t: T where t.x > 0", VerdictStatus::Fail),
+        (
+            "assert forall t: T where (has(t.x) and t.x > 0)",
+            VerdictStatus::Fail,
+        ),
     ];
 
     // Verify identically for BOTH omitted attribute and explicit JSON `null`
@@ -1032,6 +1110,23 @@ rule net.chain on Net {
     let projection = project_binder_to_sqlite(&mut store, &env, &binder).unwrap();
     assert_eq!(projection.projected_relations, 1);
     assert_eq!(projection.projected_entities, 2);
+
+    // A retry after a failed projection and a subsequent complete rebuild
+    // must both publish the same relation through both covering indexes.
+    for pass in 0..2 {
+        if pass == 1 {
+            project_binder_to_sqlite(&mut store, &env, &binder).unwrap();
+        }
+        for index in ["idx_mm_rels_lookup", "idx_mm_rels_rev"] {
+            let count: i64 = store.connection().query_row(
+                &format!("SELECT COUNT(*) FROM mm_rels INDEXED BY {index}
+                WHERE canonical_rel='Net.Gateway.fronts' AND from_id='gw1' AND to_id='ghost-worker'"),
+                [],
+                |row| row.get(0),
+            ).unwrap();
+            assert_eq!(count, 1, "{index} after rebuild {pass}");
+        }
+    }
 }
 
 #[test]
@@ -2222,6 +2317,111 @@ fn attrs_of(pairs: &[(&str, serde_json::Value)]) -> BTreeMap<String, serde_json:
 }
 
 #[test]
+fn text_filters_and_sql_agree_on_utf8_empty_needles_and_absent_values() {
+    use serde_json::json;
+    let words = [
+        "",
+        "x",
+        "xy",
+        "xyx",
+        "ž🐋",
+        "🐋",
+        "x🐋z",
+        "a\0x",
+        "\0",
+        "\u{10ffff}",
+        "é",
+        "e\u{301}",
+        "A'B",
+        "a%b",
+        "a_b",
+        "a*b",
+        "yX",
+    ];
+    let mut store = FactStore::open_in_memory().unwrap();
+    let mut input = String::new();
+    for (i, word) in words.iter().enumerate() {
+        input += &format!(
+            "{}\n",
+            json!({"kind":"entity","id":format!("id{i:02}"),"type":"M.T","attrs":{"tag":word},"source_file":"sample","line":i+1})
+        );
+    }
+    for (id, attrs) in [("missing", json!({})), ("null", json!({"tag":null}))] {
+        input += &format!(
+            "{}\n",
+            json!({"kind":"entity","id":id,"type":"M.T","attrs":attrs,"source_file":"sample","line":1})
+        );
+    }
+    ingest_jsonl(&mut store, Cursor::new(input), "test", "f").unwrap();
+    let model = "metamodel M { entity T { tag?: String } }";
+    let mm = siv_lang::parse_file("m.siv", model).unwrap();
+    let env = siv_lang::typecheck_files(&[mm]).unwrap();
+    project_binder_to_sqlite(&mut store, &env, &empty_binder()).unwrap();
+
+    for op in ["starts_with", "ends_with", "contains"] {
+        for needle in words {
+            let sql = format!(
+                r#"{model}
+            rule check_tag on M {{ summary "s" docs "d" invariant {{
+                for t: T when has(t.tag) forbid {op}(t.tag, "{needle}")
+            }} }}"#
+            );
+            let file = siv_lang::parse_file("match.siv", &sql).unwrap();
+            let checked = siv_lang::typecheck_files(std::slice::from_ref(&file)).unwrap();
+            let merged = merge_l0_package(&checked, &[file]).unwrap();
+            let verdict =
+                eval_declarative_rule(store.connection(), &merged, &merged.rules[0], "s").unwrap();
+            let filter = parse_filter_expr(&format!(r#"{op}(tag, "{needle}")"#));
+            let mut expected = Vec::new();
+            for (i, word) in words.iter().enumerate() {
+                let matched = match op {
+                    "starts_with" => word.starts_with(needle),
+                    "ends_with" => word.ends_with(needle),
+                    _ => word.contains(needle),
+                };
+                if matched {
+                    expected.push(format!("id{i:02}"));
+                }
+                let attrs = attrs_of(&[("tag", json!(word))]);
+                assert_eq!(
+                    siv_runner::eval_attr_filter(&env, &filter, &attrs).unwrap(),
+                    matched,
+                    "{op}({word:?}, {needle:?})"
+                );
+            }
+            for absent in [attrs_of(&[]), attrs_of(&[("tag", json!(null))])] {
+                assert!(!siv_runner::eval_attr_filter(&env, &filter, &absent).unwrap());
+            }
+            let found: Vec<_> = verdict
+                .findings
+                .iter()
+                .map(|f| f.entity_id.clone())
+                .collect();
+            assert_eq!(found, expected, "{op} {needle:?}");
+            assert_eq!(verdict.status, VerdictStatus::Fail);
+        }
+    }
+    let attrs = attrs_of(&[("tag", json!("abc"))]);
+    for valid in [
+        r#"not starts_with(tag,"b")"#,
+        r#"contains(t.tag,"b") == true"#,
+    ] {
+        assert!(siv_runner::eval_attr_filter(&env, &parse_filter_expr(valid), &attrs).unwrap());
+    }
+    for bad in [
+        r#"starts_with(tag)"#,
+        r#"contains(tag, tag)"#,
+        r#"ends_with(4, "x")"#,
+        r#"contains(tag, 1)"#,
+    ] {
+        assert!(
+            siv_runner::eval_attr_filter(&env, &parse_filter_expr(bad), &attrs).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn filter_boolean_expressions_are_comparison_operands() {
     use serde_json::json;
     let env = filter_env();
@@ -2407,7 +2607,7 @@ fn enum_attribute_equality_holds_across_spellings_in_rules_and_filters() {
 rule m.eq on M {
   summary "s"
   docs "d"
-  invariant { for t: T assert t.e == t.e2 }
+  invariant { for t: T assert has(t.e) and has(t.e2) and t.e == t.e2 }
 }
 "#;
     let file = siv_lang::parse_file("r.siv", &format!("{FILTER_MM}\n{rule_src}")).unwrap();

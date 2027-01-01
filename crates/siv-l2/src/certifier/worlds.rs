@@ -28,6 +28,7 @@ pub(super) enum WorldPolarity {
 pub(super) struct World {
     pub(super) source: String,
     pub(super) facts: Vec<FactRecord>,
+    pub(super) previous: Option<crate::scenario::PreviousFacts>,
     pub(super) binder: siv_ir::ir::ResolvedBinder,
     pub(super) polarity: Option<WorldPolarity>,
 }
@@ -94,7 +95,7 @@ pub(super) fn synthesize_worlds(
     if synth_count == 0 {
         return Ok(worlds);
     }
-    let max_scope = solver_cfg.scope.clamp(MIN_DIFF_SCOPE, MAX_DIFF_SCOPE);
+    let max_scope = solver_cfg.scope.min(MAX_DIFF_SCOPE);
     for (negate, polarity, label) in [
         (false, WorldPolarity::Positive, "positive"),
         (true, WorldPolarity::Negative, "negative"),
@@ -112,7 +113,7 @@ pub(super) fn synthesize_worlds(
                 models
                     .iter()
                     .map(|m| z3_model_to_facts(single_model, scope, m))
-                    .collect(),
+                    .collect::<siv_solver::Result<Vec<_>>>()?,
             ));
         }
         let mut picked = 0usize;
@@ -121,12 +122,22 @@ pub(super) fn synthesize_worlds(
                 let Some(facts) = list.get(round) else {
                     continue;
                 };
-                if !seen.insert(world_key(&facts.records)) {
+                let mut key = world_key(&facts.records);
+                if let Some(previous) = &facts.previous {
+                    key = serde_json::to_string(&(
+                        key,
+                        world_key(&previous.records),
+                        &previous.pairs,
+                    ))
+                    .expect("string world key");
+                }
+                if !seen.insert(key) {
                     continue;
                 }
                 worlds.push(World {
                     source: format!("z3:{label}@{scope}#{picked}"),
                     facts: facts.records.clone(),
+                    previous: facts.previous.clone(),
                     binder: facts.binder.clone(),
                     polarity: Some(polarity),
                 });
@@ -160,6 +171,7 @@ pub(super) fn oracle_checked_world(
         rule_summary,
         &world.facts,
         &world.binder,
+        world.previous.as_ref(),
     )?;
     if oracle.status == VerdictStatus::Error {
         // The runner evaluates `Int` arithmetic exactly over `i64` and answers `ERROR` when an
@@ -230,6 +242,7 @@ pub(super) fn single_rule_model(merged: &MergedModel, rule: &MergedRule) -> Merg
         bound_classes: Vec::new(),
         bound_relations: Vec::new(),
         exceptions: Vec::new(),
+        exception_count: 0,
         inactive_exceptions: Vec::new(),
         opaque_rules: Vec::new(),
     }

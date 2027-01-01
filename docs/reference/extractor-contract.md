@@ -18,7 +18,7 @@ The host provides the project root, cache scope, matched files and configured op
 
 ## 2. Distribution and trust
 
-Configure each standalone extractor declared in `siv/deps.toml` under the same alias in `siv/runtime.toml`. A missing runtime table blocks `siv verify` and `siv run` before binding. Locally discovered and bundled packages remain inactive until their runtime table is present.
+Configure each standalone extractor declared in `siv/deps.toml` under the same alias in `siv/runtime.toml`. A missing runtime table blocks `siv check` and `siv run` before binding. Locally discovered and bundled packages remain inactive until their runtime table is present.
 
 | Source | Runtime table example |
 | --- | --- |
@@ -26,7 +26,7 @@ Configure each standalone extractor declared in `siv/deps.toml` under the same a
 | Directory `siv/extractors/search` | `[extractors.search]` |
 | Extractor `sql` bundled in ruleset `checks` | `[extractors."checks/sql"]` |
 
-Review the command and its dependencies before setting `trusted = true` in that table. This setting is required for Git packages, packages whose directory or manifest resolves outside the project or into `.siv/git-cache`, and extractors bundled in external rulesets. Linking an external package under `siv/extractors/` keeps it external. You can use `siv verify` to analyze the rules without launching extractors.
+Review the command and its dependencies before setting `trusted = true` in that table. This setting is required for Git packages, packages whose directory or manifest resolves outside the project or into `.siv/git-cache`, and extractors bundled in external rulesets. Linking an external package under `siv/extractors/` keeps it external. You can use `siv check` to analyze the rules without launching extractors.
 
 When upgrading, review previously active symlinks. If a linked package resolves externally, explicitly authorize its alias or vendor the reviewed package inside the project. The setting `trusted = true` authorizes local code execution. The process can access files with the invoking user's permissions. Limit inherited environment variables and configure time and memory limits.
 
@@ -49,7 +49,7 @@ Set the value in the environment launching SIV. An unset name stays unset in the
 
 ## 3. Testing and certification
 
-Run `siv test-l2 <extractor-package>`. SIV checks every immediate directory under `l2/fixtures/` in name order. Use descriptive names or the recommended `small`, `medium` and `large` convention. Each directory needs `expected.facts.jsonl`. Put source files under `input/` and fixture-specific options in a sibling `options.json` object. In a flat fixture, SIV excludes both metadata files before selection.
+Run `siv certify <extractor-package>`. SIV checks every immediate directory under `l2/fixtures/` in name order. Use descriptive names or the recommended `small`, `medium` and `large` convention. Each directory needs `expected.facts.jsonl`. Put source files under `input/` and fixture-specific options in a sibling `options.json` object. In a flat fixture, SIV excludes both metadata files before selection.
 
 - The suite must select at least one input file across all fixtures. An individual fixture can select none. A fixture expecting zero facts can use an empty `expected.facts.jsonl`.
 - Across matching fixtures, demonstrate each declared output type and relation. Declare types supplied by other producers in `reference_types`. Test cross-file references when your extractor resolves them.
@@ -57,6 +57,39 @@ Run `siv test-l2 <extractor-package>`. SIV checks every immediate directory unde
 - Inspect the first reported difference before updating expectations. JSON reports include `selected_files`, `coverage_gaps` and each fixture's `detail`. The `size` field contains the directory name. Check a consumer project with known violations separately.
 
 Regenerate derived inputs such as SCIP indexes whenever the source changes. Bump `package.version` when behavior changes because of an external dependency outside the cache key, such as a shared library. A local `siv run --invalidate-cache` refreshes only that project’s cache.
+
+## Temporal inputs
+
+Use a temporal extractor when an invariant needs evidence from two snapshots. Set `temporal = true` and `cache_scope = "per_target"` in its `[extractor]` table. Configure [the comparison revision](cli.md#comparing-source-snapshots) in the consumer. The host runs the candidate extractor once per uncached target, with the same file patterns, options and schema for both snapshots. A local [cache hit](cli.md#extraction-cache-controls) requires matching inputs on both sides. Index runs and certification always extract afresh.
+
+The request carries `project_root` and `previous_project_root`. Read the single target's `path` and `files` for the candidate and its nested `previous.path` and `previous.files` for the base. Use the provided lists even when a directory is absent. A deletion can have zero current files. An addition can have zero previous files. An empty side must produce no facts. The target must exist on at least one side. Only an explicitly optional target may select zero files on both sides.
+
+Return JSON Lines. Each row labels one entity or relation with its snapshot. These illustrative rows pair a renamed function and report a change.
+
+```jsonl
+{"snapshot":"previous","fact":{"kind":"entity","type":"raw.Function","id":"old","attrs":{"complexity":15}}}
+{"snapshot":"current","pair":{"previous_id":"old","modified":true},"fact":{"kind":"entity","type":"raw.Function","id":"new","attrs":{"complexity":12}}}
+```
+
+The extractor decides identity and semantic modification. Include `pair` on each matched current entity, even when its ID stayed the same. Omit it for an addition. Leave a deleted entity unpaired on the previous side. Pairings must be one-to-one between entities of the same type in one target. Multiple targets may report the same shared entity once each, provided the full facts and pairing metadata agree, including source locations. Select a common parent if functions can move between its subdirectories. Relations and previous entities cannot carry a pair. Report source locations relative to each side or use the supplied paths.
+
+SIV validates and binds each model independently, then connects corresponding entities for [temporal rules](../spec/siv-language.md#temporal-rules). Use only temporal producers to populate any domain that a rule compares across snapshots. Other domains may use ordinary extractors. A previous-side relationship must resolve within that model. Ordinary current facts cannot supply a missing previous endpoint.
+
+### Certifying temporal producers
+
+Use `siv test <extractor-package>` for feedback and `siv certify <extractor-package>` for the complete suite. Both read paired fixtures without needing Git. Use the following layout for a rename case.
+
+```text
+l2/fixtures/rename/
+  input/previous/before.fn
+  input/current/after.fn
+  expected.facts.jsonl
+  options.json
+```
+
+Keep both input directories present. For an addition or deletion, an otherwise empty directory can contain a tracked marker that your file patterns ignore. The optional `options.json` applies to both snapshots. In `expected.facts.jsonl`, include the same labeled rows as the producer, including `pair` and `modified`. Source locations are relative to each side. Equal IDs may occur once per side. Omitting a pair explicitly models independent entities.
+
+Counts include both sides. Only matching fixtures earn coverage for output types and relations. The suite needs at least one selected file. SIV repeats the fixture with the most selected files in two fresh roots, reversing creation order in one, and compares all facts and correspondences. Temporal replay is uncached.
 
 ## Migrating cross-file extractors
 

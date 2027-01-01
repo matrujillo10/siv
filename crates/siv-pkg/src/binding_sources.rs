@@ -100,7 +100,7 @@ impl BindingSources {
             if let Some(first) = selectors.insert(key, binding.defined_in.clone()) {
                 return Err(PkgError::BinderConflict {
                     message: format!(
-                        "conflicting binding for '{}' from producer '{}', combine targets with `as A, B`",
+                        "conflicting binding for '{}' from producer '{}'. Remove the duplicate or combine distinct targets with `as A, B`. Check references to named bindings before combining",
                         source.name, source.alias
                     ),
                     first,
@@ -292,6 +292,31 @@ fn check_fields(
         Ok(())
     };
     let ty = match &expr.kind {
+        ExprKind::Call { args, .. } => {
+            let Some((op, field, _)) = siv_lang::text_filter(expr) else {
+                return Err(invalid(&expr.span, "invalid producer text filter".into()).into());
+            };
+            // Attribute spelling and nominal types are producer-specific.
+            // Equal enum spellings must not give an enum String semantics.
+            let attr = &args[0].value;
+            expect(attr, visit(attr)?, PrimType::String)?;
+            if matches!(&attr.kind, ExprKind::FieldAccess{target,..} if model.has_enum_named(&[],target))
+                || !matches!(
+                    schema.field_info(&source.name, field).map(|f| &f.ty),
+                    Some(siv_lang::typecheck::Ty::Prim(PrimType::String))
+                )
+            {
+                return Err(invalid(
+                    &attr.span,
+                    format!(
+                        "{op} expects a String attribute on '{}.{}', found '{field}'",
+                        source.alias, source.name
+                    ),
+                )
+                .into());
+            }
+            PrimType::Bool
+        }
         ExprKind::Or(a, b) | ExprKind::And(a, b) => {
             visit(a)?;
             visit(b)?;
@@ -319,6 +344,20 @@ fn check_fields(
                     expect(prev, lhs, PrimType::Int)?;
                 }
                 expect(rhs, ty, lhs)?;
+                // The producer may have optional fields absent from every
+                // projected type. Check the raw attribute before filtering.
+                if lhs == PrimType::Bool
+                    && let Some(attr) = siv_lang::filter_formula_peer(*op, prev, rhs)
+                    && let ExprKind::Var(field) | ExprKind::FieldAccess { field, .. } = &attr.kind
+                    && schema
+                        .field_info(&source.name, field)
+                        .is_some_and(|info| info.optional)
+                {
+                    return Err(invalid(&attr.span, format!(
+                        "cannot compare optional Bool field '{field}' from producer '{}' directly with a boolean expression. Compare the field to true or false explicitly",
+                        source.alias
+                    )).into());
+                }
                 prev = rhs;
                 lhs = ty;
             }

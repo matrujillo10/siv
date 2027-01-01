@@ -180,6 +180,77 @@ fn shared_optional_attribute_presence_is_equated_across_bound_targets() {
 }
 
 #[test]
+fn previous_shared_attributes_preserve_values_and_presence_without_pinning_current_values() {
+    if !require_z3() {
+        return;
+    }
+    let check = |first: &str, second: &str| {
+        let src = format!(
+            "metamodel M1 {{ entity A {{ n: Int x?: Int y?: Int }} }}\n\
+             metamodel M2 {{ entity B {{ n: Int x?: Int y: Int }} }}\n\
+             temporal {}temporal {}",
+            rule(
+                "m1.first",
+                "M1",
+                &format!("for a: A when exists(previous.a) assert {first}")
+            ),
+            rule(
+                "m2.second",
+                "M2",
+                &format!("for b: B when exists(previous.b) assert {second}")
+            ),
+        );
+        let model = l1_model(&src, &[("both", "src.Thing", &["M1.A", "M2.B"])]);
+        analyze_model(&model, VerificationLevel::L1, &cfg(3)).unwrap()
+    };
+
+    let valid = check("previous.a.n == 1", "b.n == 2");
+    assert!(!valid.has_failures(false), "{valid:#?}");
+    for (first, second) in [
+        ("previous.a.n == 1", "previous.b.n == 2"),
+        ("has(previous.a.x)", "not has(previous.b.x)"),
+        ("not has(previous.a.y)", "previous.b.y > 0"),
+    ] {
+        let rep = check(first, second);
+        assert!(
+            rep.findings
+                .iter()
+                .any(|f| f.kind == FindingKind::DeadAntecedent
+                    && f.subject.ends_with("@ app.both")
+                    && f.unsat_core
+                        .iter()
+                        .any(|label| label == "binder_shared_attrs:app.both")),
+            "{first}, {second}: {rep:#?}"
+        );
+    }
+}
+
+#[test]
+fn total_previous_prohibition_covers_only_subsets_on_that_snapshot() {
+    if !require_z3() {
+        return;
+    }
+    let check = |domain: &str, body: &str| {
+        let src = format!(
+            "metamodel M {{ entity A {{ n: Int }} subset S of A }}\n\
+             temporal prohibition {}temporal {}",
+            rule("m.ban", "M", &format!("for a: {domain}")),
+            rule("m.sub", "M", body),
+        );
+        analyze_model(&l0_model(&src), VerificationLevel::L0, &cfg(2)).unwrap()
+    };
+    let rep = check("previous.A", "for s: previous.S assert previous.s.n > 0");
+    assert!(!rep.has_failures(false), "{rep:#?}");
+    for (domain, body) in [
+        ("A", "for s: previous.S assert false"),
+        ("previous.A", "for s: S assert false"),
+    ] {
+        let rep = check(domain, body);
+        assert!(rep.has_failures(false), "{domain}: {rep:#?}");
+    }
+}
+
+#[test]
 fn shared_field_with_incompatible_types_is_a_hard_error_naming_class_types_and_field() {
     let src = shared_level_src("String");
     let err = try_l1_model(&src, &[("both", "src.Thing", &["M1.A", "M2.B"])])
@@ -794,4 +865,506 @@ fn exists_type_and_parameter_scale_preserve_smt_and_consistency() {
             "size {size}: {report:#?}"
         );
     }
+}
+
+#[test]
+fn a_temporal_prohibition_cannot_depend_on_a_modified_unpaired_entity() {
+    if !require_z3() {
+        return;
+    }
+    for (domain, change) in [("A", "added(a)"), ("previous.A", "deleted(a)")] {
+        for guard in [change.to_owned(), format!("{change} and modified(a)")] {
+            let src = format!(
+                "metamodel M {{ entity A {{ n: Int }} }}\ntemporal prohibition {}",
+                rule("m.ban", "M", &format!("for a: {domain} when {guard}")),
+            );
+            let report = analyze_model(&l0_model(&src), VerificationLevel::L0, &cfg(2)).unwrap();
+            if guard == change {
+                assert!(!report.has_failures(false), "{report:#?}");
+            } else {
+                assert!(
+                    report
+                        .findings
+                        .iter()
+                        .any(|f| f.kind == FindingKind::DeadAntecedent
+                            && f.severity == FindingSeverity::Fail
+                            && f.subject == "m.ban"),
+                    "{report:#?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn literal_text_constraints_are_exact_even_when_disjunctive() {
+    if !require_z3() {
+        return;
+    }
+    let check = |test: &str| {
+        let src = format!(
+            "metamodel M {{ entity X {{ name: String alias: String }} }}\n{}",
+            rule(
+                "m.test",
+                "M",
+                &format!(
+                    "for x: X when starts_with(x.name, \"ab\") or ends_with(x.name, \"ab\") assert {test}"
+                )
+            ),
+        );
+        let model = l0_model(&src);
+        !synthesize_models(&model, 1, false, &cfg(1))
+            .unwrap()
+            .is_empty()
+    };
+    assert!(check(
+        r#"contains(x.name, "a") and starts_with(x.name, "x")"#
+    ));
+    assert!(check(
+        r#"ends_with(x.name, "b") and starts_with(x.name, "abx")"#
+    ));
+    for impossible in [
+        r#"not contains(x.name, "b")"#,
+        r#"not starts_with(x.name, "a") and not ends_with(x.name, "b")"#,
+        r#"starts_with(x.name, "z") and starts_with(x.name, "y")"#,
+        r#"ends_with(x.name, "a") and ends_with(x.name, "b")"#,
+        r#"contains(x.name, "xyz") and not contains(x.name, "y")"#,
+        r#"x.name == x.alias and not contains(x.alias, "ab")"#,
+        r#"not starts_with(x.name, "") or not ends_with(x.name, "") or not contains(x.name, "")"#,
+        r#"not contains("abc", "bc")"#,
+    ] {
+        assert!(!check(impossible), "{impossible}");
+    }
+}
+
+#[test]
+fn text_predicates_pin_new_scenario_literals_on_both_snapshots() {
+    if !require_z3() {
+        return;
+    }
+    let src = format!(
+        "metamodel M {{ entity X {{ name: String }} }}\ntemporal {}",
+        rule(
+            "m.keep",
+            "M",
+            r#"for x: X when exists(previous.x) and starts_with(previous.x.name, "🚀") assert ends_with(x.name, "é") and contains(x.name, "𝄞")"#
+        ),
+    );
+    let model = l0_model(&src);
+    for (old, now, allowed) in [
+        ("🚀old", "new𝄞é", true),
+        ("🚀old", "new𝄞e\u{301}", false),
+        ("🚀old", "newé", false),
+        ("other", "new", true),
+        ("🚀𝄞é", "🚀𝄞é", true),
+        ("🚀!", "🚀!", false),
+    ] {
+        let scenario = format!(
+            r#"scenario s on M expect pass {{
+            previous {{ X before {{ name: "{old}" }} }}
+            current {{ X after {{ name: "{now}" }} }}
+            pair after with before modified true
+        }}"#
+        );
+        let f = parse_file("case.siv", &scenario).unwrap();
+        let Declaration::Scenario(sc) = &f.declarations[0] else {
+            unreachable!()
+        };
+        let result = check_can_exist(&model, sc, &cfg(1)).unwrap();
+        assert!(!result.inconclusive);
+        assert_eq!(result.can_exist, allowed, "{old:?} → {now:?}");
+    }
+}
+
+#[test]
+fn fresh_text_ids_decode_distinct_unicode_witnesses_and_check_their_bits() {
+    if !require_z3() {
+        return;
+    }
+    // Keep two fields equal and require every slot to hold a distinct string
+    // with the very same signature. No input literal satisfies all three tests.
+    let src = format!(
+        "metamodel M {{ entity X {{ name: String alias: String }} }}\n{}{}{}",
+        rule(
+            "m.names",
+            "M",
+            "for x: X assert x.name == x.alias and starts_with(x.name, \"a🚀\") and ends_with(x.name, \"🚀a\") and contains(x.name, \"\0\u{10ffff}\") and not contains(x.name, \"🚀🚀\")"
+        ),
+        rule(
+            "m.unique",
+            "M",
+            "for x: X, y: X when x != y assert x.name != y.name"
+        ),
+        rule("m.size", "M", "assert count(x: X) == 6"),
+    );
+    let model = l0_model(&src);
+    let mut enc = SmtEncoder::new(&model, 6);
+    let prelude = enc.emit_prelude().unwrap();
+    assert!(prelude.contains("(set-logic QF_LIA)"));
+    assert!(!prelude.contains("str."));
+    // Only 'name' is tested. 'alias' can still reuse its ID. Reserving
+    // signatures for every field would double this prelude's symbol count.
+    assert_eq!(prelude.matches("(declare-const text_").count(), 4 * 6);
+    let unrestricted = enc.strings.n_literals() as i64 + 6;
+    assert!(
+        enc.decode_string("M.X", "name", unrestricted, &Default::default())
+            .is_err()
+    );
+    assert!(
+        enc.decode_string("M.X", "alias", unrestricted, &Default::default())
+            .is_ok()
+    );
+    let worlds = synthesize_models(&model, 1, false, &cfg(6)).unwrap();
+    let values = &worlds[0].assignments;
+    let mut names = std::collections::BTreeSet::new();
+    for slot in 0..6 {
+        let id = values[&attr_sym("M.X", "name", slot)]
+            .parse::<i64>()
+            .unwrap();
+        assert_eq!(values[&attr_sym("M.X", "alias", slot)], id.to_string());
+        let name = enc.decode_string("M.X", "name", id, values).unwrap();
+        assert!(
+            name.starts_with("a🚀")
+                && name.ends_with("🚀a")
+                && name.contains("\0\u{10ffff}")
+                && !name.contains("🚀🚀")
+        );
+        assert!(names.insert(name));
+        assert!(
+            enc.decode_string("M.X", "name", id, &Default::default())
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn untested_fields_can_alias_distinct_fresh_text_ids_beyond_the_slot_count() {
+    if !require_z3() {
+        return;
+    }
+    // One slot requires three fresh IDs. Two carry text predicates and
+    // their aliases must decode identically. The third can use the remaining pool.
+    let src = format!(
+        "metamodel M {{ entity X {{ a: String b: String c: String d: String e: String }} }}\n{}",
+        rule(
+            "m.aliases",
+            "M",
+            r#"for f: X assert f.a == f.b and f.c == f.d
+                and starts_with(f.a, "x") and starts_with(f.c, "y")
+                and f.a != "x" and f.c != "y"
+                and f.e != f.b and f.e != f.d and f.e != "x" and f.e != "y""#
+        )
+    );
+    let model = l0_model(&src);
+    let enc = SmtEncoder::new(&model, 1);
+    let worlds = synthesize_models(&model, 1, false, &cfg(1)).unwrap();
+    let values = &worlds[0].assignments;
+    let decode = |field| {
+        let id = values[&attr_sym("M.X", field, 0)].parse().unwrap();
+        enc.decode_string("M.X", field, id, values).unwrap()
+    };
+    let [a, b, c, d, e] = ["a", "b", "c", "d", "e"].map(decode);
+    assert_eq!(a, b);
+    assert_eq!(c, d);
+    assert!(a.starts_with('x') && a != "x");
+    assert!(c.starts_with('y') && c != "y");
+    assert!(e != b && e != d && e != "x" && e != "y");
+}
+
+#[test]
+fn two_observable_signatures_on_one_fresh_id_produce_two_worlds() {
+    if !require_z3() {
+        return;
+    }
+    let src = format!(
+        "metamodel M {{ entity X {{ name: String }} }}\n{}",
+        rule(
+            "m.changes",
+            "M",
+            r#"for x: X assert x.name != "z" and (contains(x.name, "z") or not contains(x.name, "z"))"#
+        )
+    );
+    let model = l0_model(&src);
+    let enc = SmtEncoder::new(&model, 1);
+    let worlds = synthesize_models(&model, 4, false, &cfg(1)).unwrap();
+    assert_eq!(worlds.len(), 2, "{worlds:?}");
+    let values: Vec<_> = worlds
+        .iter()
+        .map(|w| enc.decode_string("M.X", "name", 1, &w.assignments).unwrap())
+        .collect();
+    assert_ne!(values[0].contains('z'), values[1].contains('z'));
+    // Neither witness becomes a positive prefix/suffix by a missing gap.
+    let src = format!(
+        "metamodel M {{ entity X {{ name: String }} }}\n{}",
+        rule(
+            "m.inner",
+            "M",
+            r#"for x: X assert contains(x.name, "ab") and not starts_with(x.name, "a") and not ends_with(x.name, "b")"#
+        )
+    );
+    let model = l0_model(&src);
+    let enc = SmtEncoder::new(&model, 1);
+    let world = synthesize_models(&model, 1, false, &cfg(1)).unwrap();
+    let id = world[0].assignments[&attr_sym("M.X", "name", 0)]
+        .parse()
+        .unwrap();
+    let value = enc
+        .decode_string("M.X", "name", id, &world[0].assignments)
+        .unwrap();
+    assert!(value.contains("ab") && !value.starts_with('a') && !value.ends_with('b'));
+}
+
+#[test]
+fn text_signatures_follow_one_root_while_bound_targets_still_share_values() {
+    if !require_z3() {
+        return;
+    }
+    for (other, blocked) in [("xyz", false), ("abc", true)] {
+        let src = format!(
+            "metamodel M {{ entity A {{ name: String }} subset Active of A entity B {{ name: String }} entity Spare {{ name: String }} }}\n{}{}",
+            rule(
+                "m.a",
+                "M",
+                r#"for a: Active assert starts_with(a.name, "xy") and a.name != "xy""#
+            ),
+            rule(
+                "m.b",
+                "M",
+                &format!("for b: B assert b.name == \"{other}\"")
+            ),
+        );
+        let model = l1_model(&src, &[("both", "raw.Item", &["M.Active", "M.B"])]);
+        let mut enc = SmtEncoder::new(&model, 2);
+        // B shares the value through the binding. Spare only shares the field name.
+        // Neither type needs additional signatures.
+        assert_eq!(
+            enc.emit_prelude()
+                .unwrap()
+                .matches("(declare-const text_")
+                .count(),
+            2
+        );
+        let unrestricted = enc.strings.n_literals() as i64 + 2;
+        assert!(
+            enc.decode_string("M.A", "name", unrestricted, &Default::default())
+                .is_err()
+        );
+        assert!(
+            enc.decode_string("M.B", "name", unrestricted, &Default::default())
+                .is_ok()
+        );
+        let rep = analyze_model(&model, VerificationLevel::L1, &cfg(2)).unwrap();
+        assert_eq!(rep.has_failures(false), blocked, "{rep:#?}");
+        if blocked {
+            assert!(
+                rep.findings
+                    .iter()
+                    .any(|f| f.kind == FindingKind::DeadBoundClass
+                        && f.subject == "app.both"
+                        && f.unsat_core
+                            .iter()
+                            .any(|c| c == "binder_shared_attrs:app.both")),
+                "{rep:#?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn temporal_subset_aliases_decode_shared_text_ids_across_snapshots() {
+    if !require_z3() {
+        return;
+    }
+    let src = format!(
+        "metamodel M {{ entity X {{ name: String alias: String }} subset Public of X entity Spare {{ name: String }} }}\ntemporal {}{}{}",
+        rule(
+            "m.old",
+            "M",
+            r#"for x: previous.Public when exists(x) assert starts_with(previous.x.name, "🚀") and previous.x.name != "🚀" and previous.x.name == x.alias"#
+        ),
+        rule(
+            "m.now",
+            "M",
+            r#"for x: Public assert ends_with(x.name, ".txt") and x.name != ".txt""#
+        ),
+        rule("m.size", "M", "assert count(x: Public) == 1"),
+    );
+    let model = l0_model(&src);
+    let mut enc = SmtEncoder::new(&model, 1);
+    // Two patterns on one root field, one slot on each side.
+    assert_eq!(
+        enc.emit_prelude()
+            .unwrap()
+            .matches("(declare-const text_")
+            .count(),
+        4
+    );
+    let worlds = synthesize_models(&model, 1, false, &cfg(1)).unwrap();
+    let values = &worlds[0].assignments;
+    let decode = |ty, field| {
+        let id = values[&attr_sym(ty, field, 0)].parse().unwrap();
+        enc.decode_string("M.X", field, id, values).unwrap()
+    };
+    let previous = siv_ir::ir::previous_type("M.X");
+    let old = decode(&previous, "name");
+    assert!(old.starts_with('🚀') && old != "🚀");
+    assert_eq!(old, decode("M.X", "alias"));
+    let now = decode("M.X", "name");
+    assert!(now.ends_with(".txt") && now != ".txt");
+}
+
+#[test]
+fn aggregate_text_filters_shadow_the_outer_variable_only_inside_the_filter() {
+    if !require_z3() {
+        return;
+    }
+    // The inner and outer names both need a fresh ID, despite using the
+    // same spelling for the variable and attribute.
+    let src = format!(
+        "metamodel M {{ entity A {{ name: String }} entity B {{ name: String }} }}\n{}",
+        rule(
+            "m.names",
+            "M",
+            r#"for x: A assert
+            count(x: B where starts_with(x.name, "b") and x.name != "b") > 0
+            and starts_with(x.name, "a") and x.name != "a""#
+        ),
+    );
+    let model = l0_model(&src);
+    let mut enc = SmtEncoder::new(&model, 1);
+    assert_eq!(
+        enc.emit_prelude()
+            .unwrap()
+            .matches("(declare-const text_")
+            .count(),
+        4
+    );
+    let worlds = synthesize_models(&model, 1, false, &cfg(1)).unwrap();
+    let values = &worlds[0].assignments;
+    for (ty, prefix) in [("M.A", "a"), ("M.B", "b")] {
+        let id = values[&attr_sym(ty, "name", 0)].parse().unwrap();
+        let name = enc.decode_string(ty, "name", id, values).unwrap();
+        assert!(name.starts_with(prefix) && name != prefix);
+    }
+}
+
+#[test]
+fn temporal_fusion_probes_prior_membership_and_guard_even_without_a_pair() {
+    if !require_z3() {
+        return;
+    }
+    let report = |other: &str| {
+        let src = format!(
+            "metamodel M {{ entity A {{ n: Int }} entity B {{ n: Int }} subset V of B }}\n\
+             temporal {}temporal {}",
+            rule("m.first", "M", "for a: previous.A assert previous.a.n > 0"),
+            rule("m.second", "M", other),
+        );
+        let model = l1_model(&src, &[("both", "src.Thing", &["M.A", "M.V"])]);
+        analyze_model(&model, VerificationLevel::L1, &cfg(2)).unwrap()
+    };
+    for (body, kind, subject) in [
+        (
+            "for b: previous.B assert previous.b.n <= 0",
+            FindingKind::DeadBoundClass,
+            "previous:app.both",
+        ),
+        (
+            "for b: previous.B when previous.b.n <= 0 assert previous.b.n >= -5",
+            FindingKind::DeadAntecedent,
+            "m.second @ previous:app.both",
+        ),
+    ] {
+        let r = report(body);
+        assert!(
+            r.findings.iter().any(|f| f.subject == subject
+                && f.kind == kind
+                && f.severity == FindingSeverity::Fail
+                && f.unsat_core
+                    .iter()
+                    .any(|x| x == "binder_shared_attrs:app.both")),
+            "{r:#?}"
+        );
+    }
+    // No policy requiring a pair. A deletion and an addition are valid witnesses.
+    for body in [
+        "for b: B assert b.n <= 0",
+        "assert count(b: previous.B) <= 1",
+    ] {
+        let r = report(body);
+        assert!(!r.has_failures(false), "{r:#?}");
+    }
+}
+
+#[test]
+fn temporal_class_prohibition_waives_occupancy_on_its_side_only() {
+    if !require_z3() {
+        return;
+    }
+    for (domain, other, subject) in [
+        ("previous.A", "", "app.both"),
+        ("A", "previous.", "previous:app.both"),
+    ] {
+        let check = |extra: &str| {
+            let src = format!(
+                "metamodel M {{ entity A {{ n: Int }} entity B {{ n: Int }} subset V of A }}\n\
+                 temporal prohibition {}{extra}",
+                rule("m.ban", "M", &format!("for a: {domain}")),
+            );
+            let model = l1_model(&src, &[("both", "src.Thing", &["M.V", "M.B"])]);
+            analyze_model(&model, VerificationLevel::L1, &cfg(2)).unwrap()
+        };
+        let waived = check("");
+        assert!(!waived.has_failures(false), "{waived:#?}");
+        // Two conditional prohibitions on the opposite side force its class
+        // empty without declaring that intention.
+        let required = check(&format!(
+            "temporal prohibition {}temporal prohibition {}",
+            rule(
+                "m.low",
+                "M",
+                &format!("for b: {other}B when {other}b.n < 0")
+            ),
+            rule(
+                "m.high",
+                "M",
+                &format!("for b: {other}B when {other}b.n >= 0")
+            )
+        ));
+        assert!(
+            kinds(&required).contains(&(FindingKind::DeadBoundClass, subject.to_string())),
+            "{required:#?}"
+        );
+    }
+}
+
+#[test]
+fn baseline_permission_preserves_global_and_shared_class_conflicts() {
+    if !require_z3() {
+        return;
+    }
+    let src = shared_level_src("Int").replacen("invariant {", "allow baseline invariant {", 1);
+    let model = l1_model(&src, &[("both", "src.Thing", &["M1.A", "M2.B"])]);
+    let rep = analyze_model(&model, VerificationLevel::L1, &cfg(2)).unwrap();
+    assert!(
+        rep.findings
+            .iter()
+            .any(|f| f.kind == FindingKind::DeadBoundClass && f.subject == "app.both"),
+        "{rep:#?}"
+    );
+
+    let global = l0_model(
+        r#"
+metamodel M { entity A { n: Int } }
+rule m.empty on M { summary "empty" docs "d" allow baseline invariant { assert count(a: A) == 0 } }
+rule m.required on M { summary "required" docs "d" invariant { assert count(a: A) > 0 } }
+"#,
+    );
+    let rep = analyze_model(&global, VerificationLevel::L0, &cfg(2)).unwrap();
+    assert!(
+        rep.findings
+            .iter()
+            .any(|f| f.kind == FindingKind::GlobalUnsat),
+        "{rep:#?}"
+    );
 }

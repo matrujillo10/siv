@@ -1,7 +1,9 @@
 //! Least-privilege `BackendInput` construction (ADR-005, "Strict least-privilege projection").
 //!
-//! A programmatic (WASM) or formal Back-end is attached to **one** rule and receives only what
-//! that rule can observe, computed from the rule itself rather than from its metamodel:
+//! Executable backends attach only to opaque rules. They receive current facts from the
+//! declared metamodels. A temporal rule runs in the built-in engine and cannot be represented
+//! by the single-snapshot backend protocol. The formal scope calculation remains useful for
+//! dependency tracking and for inspecting ordinary declarative rules:
 //!
 //! * **entities**: those that are members of a type the rule quantifies over (`for`, `forall`,
 //!   `exists`, `count`, `sum`, ...), of the `avoiding` type of a `reaches`, or of an endpoint type
@@ -13,12 +15,11 @@
 //!   projected entities;
 //! * **params**: the rule's resolved parameters, unchanged.
 //!
-//! An `opaque` rule has no formula to narrow by: it receives everything its declared metamodels
-//! define (declared fields only). An empty metamodel list therefore yields an empty input.
+//! An `opaque` rule has no formula to narrow by. An empty metamodel list yields an empty input.
 //!
 //! The output is deterministic: entities by id, types and attributes by name, relation tuples by
-//! `(relation, from, to)`. The CLI (`siv run`) and the L2 certifier (Tier 1 scenarios and Tier 2
-//! Z3 worlds) all call [`build_least_privilege_input`] with the same [`RuleSubject`], so a
+//! `(relation, from, to)`. The CLI (`siv run`) and the L2 certifier call
+//! [`build_least_privilege_input`] with the same [`RuleSubject`], so a
 //! Back-end is certified on exactly the input shape it receives in production.
 
 use crate::certification::RuleSubject;
@@ -34,6 +35,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InputScope {
     types: BTreeSet<String>,
+    /// Current domains whose members need explicit cross-snapshot correspondence.
+    paired: BTreeSet<String>,
     attrs: BTreeMap<String, BTreeSet<String>>,
     /// Fields read through a variable whose type could not be resolved (never expected from a
     /// type-checked rule); granted to every projected entity so the scope can only over-share.
@@ -55,8 +58,7 @@ impl InputScope {
         let mut scope = Self::default();
         let mut vars: Vec<(String, String)> = Vec::new();
         for (var, ty) in &rule.for_vars {
-            scope.types.insert(ty.clone());
-            vars.push((var.clone(), ty.clone()));
+            scope.bind(&mut vars, var, ty);
         }
         scope.walk_formula(&rule.formula, &mut vars, env);
         if let Some(guard) = &rule.when_guard {
@@ -104,6 +106,29 @@ impl InputScope {
     /// Canonical types whose entities are projected.
     pub fn types(&self) -> &BTreeSet<String> {
         &self.types
+    }
+
+    pub(crate) fn paired_types(&self) -> impl Iterator<Item = &str> {
+        self.paired.iter().map(String::as_str)
+    }
+
+    /// Both snapshots use the candidate metamodel and bindings. Keep the
+    /// need for paired inputs distinct from the canonical dependency name.
+    fn bind(&mut self, vars: &mut Vec<(String, String)>, var: &str, ty: &str) {
+        let canonical = if let Some(base) = siv_ir::ir::previous_base(ty) {
+            self.paired.insert(base.to_owned());
+            base
+        } else {
+            ty
+        };
+        self.types.insert(canonical.to_owned());
+        vars.push((var.to_owned(), canonical.to_owned()));
+    }
+
+    fn require_pair(&mut self, vars: &[(String, String)], var: &str) {
+        if let Some((_, ty)) = vars.iter().rev().find(|(v, _)| v == var) {
+            self.paired.insert(ty.clone());
+        }
     }
 
     /// Canonical names of the relations whose tuples are projected.
@@ -155,8 +180,7 @@ impl InputScope {
                 self.walk_formula(b, vars, env);
             }
             CoreFormula::Forall { var, ty, body } | CoreFormula::Exists { var, ty, body } => {
-                self.types.insert(ty.clone());
-                vars.push((var.clone(), ty.clone()));
+                self.bind(vars, var, ty);
                 self.walk_formula(body, vars, env);
                 vars.pop();
             }
@@ -166,6 +190,11 @@ impl InputScope {
                 if let Some(av) = avoiding {
                     self.types.insert(av.clone());
                 }
+            }
+            CoreFormula::Temporal { var, .. } => self.require_pair(vars, var),
+            CoreFormula::HasPrevious { var, field } => {
+                self.require_pair(vars, var);
+                self.read_attr(vars, var, field)
             }
             CoreFormula::Has { var, field } => self.read_attr(vars, var, field),
             CoreFormula::Cmp { left, right, .. } => {
@@ -177,6 +206,10 @@ impl InputScope {
 
     fn walk_term(&mut self, t: &CoreTerm, vars: &mut Vec<(String, String)>, env: &TypeEnv) {
         match t {
+            CoreTerm::PreviousAttr { var, field } => {
+                self.require_pair(vars, var);
+                self.read_attr(vars, var, field)
+            }
             CoreTerm::Attr { var, field } => self.read_attr(vars, var, field),
             CoreTerm::Var(_) | CoreTerm::Literal(_) => {}
             CoreTerm::Arith { left, right, .. } => {
@@ -185,8 +218,7 @@ impl InputScope {
             }
             CoreTerm::Scale { term, .. } => self.walk_term(term, vars, env),
             CoreTerm::Count { var, ty, filter } => {
-                self.types.insert(ty.clone());
-                vars.push((var.clone(), ty.clone()));
+                self.bind(vars, var, ty);
                 if let Some(f) = filter {
                     self.walk_formula(f, vars, env);
                 }
@@ -199,8 +231,7 @@ impl InputScope {
                 filter,
                 ..
             } => {
-                self.types.insert(ty.clone());
-                vars.push((var.clone(), ty.clone()));
+                self.bind(vars, var, ty);
                 self.walk_term(value, vars, env);
                 if let Some(f) = filter {
                     self.walk_formula(f, vars, env);
@@ -221,6 +252,13 @@ pub fn build_least_privilege_input(
     env: &TypeEnv,
     params: BTreeMap<String, serde_json::Value>,
 ) -> Result<BackendInput> {
+    // Loading rejects executable manifests on every declarative rule. Direct library
+    // callers must not silently lose an entire snapshot when inspecting a formal rule.
+    if let RuleSubject::Formal(rule) = subject
+        && env.rules.get(&rule.name).is_some_and(|sig| sig.temporal)
+    {
+        return Err(crate::RunnerError::TemporalBackendInput(rule.name.clone()));
+    }
     let scope = InputScope::for_subject(subject, env);
 
     // Membership of each projected entity, restricted to the types the rule can see.

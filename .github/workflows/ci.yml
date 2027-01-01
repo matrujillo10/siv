@@ -56,8 +56,15 @@ jobs:
         run: |
           cargo build --locked -p siv-cli -p siv-extract-sql
           export PATH="$PWD/target/debug:$PATH"
-          siv --project examples/golden-set/project verify --strict --scope 4
+          siv --project examples/golden-set/project check --strict --scope 4
           siv --project examples/golden-set/project run --static --no-cache
+
+      - name: Exercise focused tests and whole-package certification
+        run: |
+          target/debug/siv test examples/python-layers/policy --rule arch.queries_in_db
+          target/debug/siv test examples/python-layers/policy
+          target/debug/siv --project examples/python-layers test --integration
+          target/debug/siv certify examples/python-layers/policy
 
       - name: Check the generated CLI reference
         run: python3 .github/scripts/cli_reference.py --check target/debug/siv
@@ -65,14 +72,14 @@ jobs:
       - name: Exercise the published tutorial and four adoption skills
         run: python3 .github/scripts/check_examples.py target/debug/siv
 
-      - name: Check timeout coverage and certify the optional WASM checker
+      - name: Check the timeout rule and certify its independent opaque WASM variant
         run: |
           export PATH="$PWD/target/debug:$PATH"
           python3 .github/scripts/check_timeout_wasm.py
 
-      - name: Certify the siv-stdlib packages (siv test-l2)
+      - name: Certify the siv-stdlib packages (siv certify)
         # The stdlib extractors resolve their `command` on PATH, so build the binaries and put
-        # target/debug first. test-l2 writes artifacts: run it on copies, never inside the repo.
+        # target/debug first. certify writes artifacts: run it on copies, never inside the repo.
         # Also certifies every package under stdlib/rulesets/*.
         run: |
           cargo build --locked -p siv-cli -p siv-extract-sql -p siv-extract-k8s -p siv-extract-scip
@@ -87,28 +94,28 @@ jobs:
           for pkg in $packages; do
             name="$(echo "$pkg" | tr / _)"
             cp -R "$pkg" "$work/$name"
-            echo "::group::siv test-l2 $pkg"
-            siv test-l2 "$work/$name"
+            echo "::group::siv certify $pkg"
+            siv certify "$work/$name"
             echo "::endgroup::"
           done
 
       - name: Check SIV's own workspace boundaries
         run: |
-          target/debug/siv test-l2 siv/cargo
-          target/debug/siv test-l2 siv/architecture
-          target/debug/siv verify --strict
+          target/debug/siv certify siv/cargo
+          target/debug/siv certify siv/architecture
+          target/debug/siv check --strict
           target/debug/siv run
           python3 siv/check.py target/debug/siv
 
-      - name: Certify the no-io-in-tx example packages (siv test-l2)
+      - name: Certify the no-io-in-tx example packages (siv certify)
         run: |
           export PATH="$PWD/target/debug:$PATH"
           work="$(mktemp -d)"
           for pkg in examples/no-io-in-tx examples/no-io-in-tx/extractors/python-transactions; do
             name="$(echo "$pkg" | tr / _)"
             cp -R "$pkg" "$work/$name"
-            echo "::group::siv test-l2 $pkg"
-            siv test-l2 --project "$work/$name" "$work/$name"
+            echo "::group::siv certify $pkg"
+            siv certify --project "$work/$name" "$work/$name"
             echo "::endgroup::"
           done
 
@@ -116,12 +123,15 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Test local fixtures for the three open source walkthroughs
+      - name: Test local fixtures for the open source walkthroughs
         run: |
           export PATH="$PWD/target/debug:$PATH"
           python3 examples/field/go/run.py
+          python3 examples/field/go-api/run.py
           python3 examples/field/javascript/run.py
           python3 examples/field/python/run.py
+          python3 examples/field/python-api/run.py
+          python3 examples/field/python-complexity/run.py
 
       - name: Run Python SDK unit & parity tests
         run: python3 -m unittest discover -s sdk/python -p 'test_*.py' -v

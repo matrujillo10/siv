@@ -78,10 +78,10 @@ fn stdlib_data_ruleset_is_l2_certified() {
     let pkg = tmp.join("data");
     copy_dir(&stdlib("rulesets/data"), &pkg);
     let out = Command::new(siv_bin())
-        .args(["test-l2", pkg.to_str().unwrap()])
+        .args(["certify", pkg.to_str().unwrap()])
         .env("PATH", path_with(&extractor_dir()))
         .output()
-        .expect("failed to execute siv test-l2");
+        .expect("failed to execute siv certify");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(
         out.status.code(),
@@ -415,8 +415,8 @@ fn sarif_report_is_valid_and_carries_the_findings() {
 
 #[test]
 fn the_example_project_passes_strict_verification() {
-    let proj = Project::new("verify");
-    let out = proj.siv(&["verify", "--strict"]);
+    let proj = Project::new("check");
+    let out = proj.siv(&["check", "--strict"]);
     assert_eq!(
         out.status.code(),
         Some(0),

@@ -30,6 +30,8 @@ pub struct Options {
     pub reference_path: Option<OsString>,
     pub proposed_path: Option<OsString>,
     pub validation_options: ValidationOptions,
+    /// Render candidate witnesses without changing comparison or approval inputs.
+    pub explain: bool,
 }
 #[derive(Debug)]
 pub struct PullRequest {
@@ -89,7 +91,12 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
         validation: None,
     };
     let report = &mut output.report;
-    report.validation_options = opts.validation_options;
+    // Candidate validation is the same policy as siv run, including
+    // library callers whose options predate mandatory consistency.
+    report.validation_options = ValidationOptions {
+        l1: true,
+        allow_stale: opts.validation_options.allow_stale,
+    };
     macro_rules! evidence {
         ($expr:expr) => {
             match $expr {
@@ -118,17 +125,25 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
     let mut projects = Vec::new();
     for (label, root, repo) in [
         ("base", &roots.reference, &roots.base_repo),
-        ("candidate", &proposed, &roots.repository),
+        (
+            "candidate",
+            &proposed,
+            if &proposed == system {
+                &roots.repository
+            } else {
+                &proposed
+            },
+        ),
     ] {
         let cache = temp.join(format!("{label}-deps"));
         // Validate syntax before attempting network access or running any verifier code.
         siv_pkg::loader::load_project_governance(&root.join("siv/governance.siv"))?;
-        evidence!(
-            snapshot::check_dependencies(root, repo)
-                .with_context(|| format!("{label} snapshot dependencies"))
-        );
         let project = match siv_pkg::loader::load_project_with_cache(root, &cache, Some(repo)) {
             Ok(p) => p,
+            Err(e @ siv_pkg::PkgError::SnapshotDependency(_)) => {
+                incomplete(report, format!("{label} snapshot dependencies: {e}"));
+                return Ok(output);
+            }
             Err(
                 e @ (siv_pkg::PkgError::ProducerBinding(_) | siv_pkg::PkgError::FactSchema { .. }),
             ) if label == "base" => {
@@ -145,10 +160,6 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
             }
             Err(e) => return Err(e).with_context(|| format!("loading {label} project")),
         };
-        evidence!(
-            snapshot::verify_loaded(&project, repo, &cache)
-                .with_context(|| format!("{label} loaded dependencies"))
-        );
         evidence!(project.check_extractor_trust());
         evidence!(project.check_backend_trust());
         let cat = catalog(&project);
@@ -203,14 +214,26 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
     ));
     let mut comparison = RunComparison::default();
     let mut run_a = EvaluationOptions::new(&base.root, system);
+    run_a.governance_reference = true;
     run_a.path = opts.reference_path.clone();
     run_a.temp_dir = Some(temp.clone());
     let mut run_b = EvaluationOptions::new(&candidate.root, system);
     run_b.path = opts.proposed_path.clone();
     run_b.temp_dir = Some(temp.clone());
     run_b.allow_stale = report.validation_options.allow_stale;
+    run_b.explain = opts.explain;
     run_b.l1 = report.validation_options.l1;
     let reference = evaluate_project(base, &run_a);
+    if let Ok(run) = &reference {
+        // Retain the protected side’s baseline decisions even on a repair
+        // with no approval request. These warnings do not invalidate evidence.
+        report.diagnostics.extend(
+            run.report
+                .baseline_warnings
+                .iter()
+                .map(|w| format!("reference: {w}")),
+        );
+    }
     let proposed_run = evaluate_project(candidate, &run_b);
     match (&reference, &proposed_run) {
         (Ok(a), Ok(b)) => match compare_evaluations(a, b) {

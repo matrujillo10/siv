@@ -99,7 +99,7 @@ fn cli_binder_resolved_human_and_json() {
     assert_eq!(json_out.status.code(), Some(0));
     let parsed: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
     assert_eq!(parsed["name"], "acme_billing");
-    assert_eq!(parsed["bindings"].as_array().unwrap().len(), 8);
+    assert_eq!(parsed["bindings"].as_array().unwrap().len(), 9);
 }
 
 #[test]
@@ -149,22 +149,22 @@ fn cli_missing_project_returns_exit_code_3() {
 }
 
 #[test]
-fn cli_verify_l1_l0_and_can_exist() {
+fn cli_check_l1_l0_and_can_exist() {
     if !require_z3() {
         return;
     }
-    // 1. L1 verify on Golden Set project -> exit 0
+    // 1. L1 check on Golden Set project -> exit 0
     let out = Command::new(siv_bin())
         .args([
             "--project",
             golden_project().to_str().unwrap(),
-            "verify",
+            "check",
             "--strict",
             "--scope",
             "4",
         ])
         .output()
-        .expect("failed to execute siv verify");
+        .expect("failed to execute siv check");
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -174,32 +174,33 @@ fn cli_verify_l1_l0_and_can_exist() {
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(stdout.contains("[L1 (Composed) PASS]"));
 
-    // 2. L0 verify inside a single ruleset package -> exit 0
+    // 2. L0 check inside a single ruleset package -> exit 0
     let pkg = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/golden-set/packages/multi-tenant");
     let out_l0 = Command::new(siv_bin())
-        .args(["--project", pkg.to_str().unwrap(), "verify", "--scope", "4"])
+        .args(["--project", pkg.to_str().unwrap(), "check", "--scope", "4"])
         .output()
-        .expect("failed to execute siv verify L0");
+        .expect("failed to execute siv check L0");
     assert_eq!(out_l0.status.code(), Some(0));
     let stdout_l0 = String::from_utf8(out_l0.stdout).unwrap();
     assert!(stdout_l0.contains("[L0 (Intrinsic) PASS]"));
 
     // 3. --can-exist on inverted_timeouts.siv -> exit 1 with blocking core
-    let bad_sc = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/golden-set/packages/timeout-chain/l2/negative/inverted_timeouts.siv");
+    let bad_sc = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+        "../../examples/golden-set/packages/timeout-chain/l2/scenarios/inverted_timeouts.siv",
+    );
     let out_ce = Command::new(siv_bin())
         .args([
             "--project",
             golden_project().to_str().unwrap(),
-            "verify",
+            "check",
             "--scope",
             "4",
             "--can-exist",
             bad_sc.to_str().unwrap(),
         ])
         .output()
-        .expect("failed to execute siv verify --can-exist");
+        .expect("failed to execute siv check --can-exist");
     assert_eq!(out_ce.status.code(), Some(1));
     let stdout_ce = String::from_utf8(out_ce.stdout).unwrap();
     assert!(stdout_ce.contains("[CAN-EXIST BLOCKED]"));
@@ -326,7 +327,7 @@ fn cli_ingest_run_and_emit_rules_check_workflow() {
     let rules_md = std::fs::read_to_string(proj_dir.join("rules.siv.md")).unwrap();
     assert!(rules_md.contains("`column_name = \"org_id\"`"));
     assert!(rules_md.contains("Shared read-only reference catalogs"));
-    assert!(rules_md.contains("Required by retention.purge_expired policy"));
+    assert!(rules_md.contains("Only purge-eligible records may be physically deleted"));
 
     let check_fresh = Command::new(siv_bin())
         .args([
@@ -343,25 +344,25 @@ fn cli_ingest_run_and_emit_rules_check_workflow() {
 }
 
 #[test]
-fn cli_test_l2_certifies_timeout_chain_in_configured_mode() {
+fn cli_certify_timeout_chain_in_configured_mode() {
     if !require_z3() {
         return;
     }
     let pkg = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/golden-set/packages/timeout-chain");
-    // `test-l2` persists certification artifacts under `<project>/.siv/cache/l2/`: use a scratch project.
-    let scratch = std::env::temp_dir().join(format!("siv_test_l2_scratch_{}", std::process::id()));
+    // `certify` persists certification artifacts under `<project>/.siv/cache/l2/`: use a scratch project.
+    let scratch = std::env::temp_dir().join(format!("siv_certify_scratch_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
     let out = Command::new(siv_bin())
         .args([
             "--project",
             scratch.to_str().unwrap(),
-            "test-l2",
+            "certify",
             pkg.to_str().unwrap(),
         ])
         .output()
-        .expect("failed to run siv test-l2");
+        .expect("failed to run siv certify");
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -371,27 +372,18 @@ fn cli_test_l2_certifies_timeout_chain_in_configured_mode() {
     );
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(stdout.contains("[L2 CERTIFIED] ruleset='timeout-chain'"));
-    assert!(stdout.contains("positive/valid_timeouts (expected=PASS, actual=PASS)"));
-    assert!(stdout.contains("negative/inverted_timeouts (expected=FAIL, actual=FAIL)"));
+    assert!(stdout.contains("scenarios/valid_timeouts (expected=PASS, actual=PASS)"));
+    assert!(stdout.contains("scenarios/inverted_timeouts (expected=FAIL, actual=FAIL)"));
     assert!(stdout.contains("FP=0, FN=0, ERR=0"));
-    if pkg
-        .join("backends/wasm-timeout-checker/backend.toml")
-        .is_file()
-    {
-        assert!(stdout.contains("wasm-timeout-checker"));
-        assert!(stdout.contains("tier=differential"), "{stdout}");
-        assert_eq!(artifact_files(&scratch).len(), 1);
-    } else {
-        assert!(stdout.contains("declarative:timeout_chain.ordered"));
-        assert!(stdout.contains("tier=declarative_exact"), "{stdout}");
-        assert!(!stdout.contains("wasm-timeout-checker"));
-        assert!(artifact_files(&scratch).is_empty());
-    }
+    assert!(stdout.contains("declarative:timeout_chain.ordered"));
+    assert!(stdout.contains("tier=declarative_exact"), "{stdout}");
+    assert!(!stdout.contains("wasm-timeout-checker"));
+    assert!(artifact_files(&scratch).is_empty());
     let _ = std::fs::remove_dir_all(&scratch);
 }
 
 #[test]
-fn cli_test_l2_certifies_external_reference_extractors() {
+fn cli_certify_external_reference_extractors() {
     let root = repo_root();
     let sql_path = path_with(&siv_extract_sql_dir());
     let scratch =
@@ -405,11 +397,11 @@ fn cli_test_l2_certifies_external_reference_extractors() {
         .args([
             "--project",
             scratch.to_str().unwrap(),
-            "test-l2",
+            "certify",
             root.join("stdlib/sql").to_str().unwrap(),
         ])
         .output()
-        .expect("failed running siv test-l2 on stdlib/sql");
+        .expect("failed running siv certify on stdlib/sql");
     assert_eq!(
         sql_out.status.code(),
         Some(0),
@@ -428,13 +420,13 @@ fn cli_test_l2_certifies_external_reference_extractors() {
         .args([
             "--project",
             scratch.to_str().unwrap(),
-            "test-l2",
+            "certify",
             root.join("examples/golden-set/extractors/topology-json-extractor")
                 .to_str()
                 .unwrap(),
         ])
         .output()
-        .expect("failed running siv test-l2 on topology-json-extractor");
+        .expect("failed running siv certify on topology-json-extractor");
     assert_eq!(
         topo_out.status.code(),
         Some(0),
@@ -487,13 +479,13 @@ fn cli_full_v0_golden_set_end_to_end_without_manual_jsonl() {
         std::fs::copy(golden_project().join(rel), proj.join(rel)).unwrap();
     }
 
-    // 1. L1 verify -> exit 0
+    // 1. L1 check -> exit 0
     if require_z3() {
         let ver = Command::new(siv_bin())
             .args([
                 "--project",
                 proj.to_str().unwrap(),
-                "verify",
+                "check",
                 "--strict",
                 "--scope",
                 "4",
@@ -519,8 +511,7 @@ fn cli_full_v0_golden_set_end_to_end_without_manual_jsonl() {
     let out1 = String::from_utf8(run1.stdout).unwrap();
     assert!(out1.contains("pass=4 fail=0"));
 
-    // 2b. The programmatic WASM Back-end is `uncertified` until `siv test-l2` certifies it in this
-    // project; the aggregate tier is the minimum over declarative_exact + the WASM Back-end.
+    // 2b. The built-in engine needs no separate artifact.
     if require_z3() {
         let tier_of = |proj: &std::path::Path| -> String {
             let out = Command::new(siv_bin())
@@ -543,18 +534,10 @@ fn cli_full_v0_golden_set_end_to_end_without_manual_jsonl() {
                 .to_string()
         };
         let pkg = gs_root.join("packages/timeout-chain");
-        let active = pkg
-            .join("backends/wasm-timeout-checker/backend.toml")
-            .is_file();
-        let (before, after) = if active {
-            ("uncertified", "differential")
-        } else {
-            ("declarative_exact", "declarative_exact")
-        };
-        assert_eq!(tier_of(&proj), before);
-        let (code, out) = test_l2(&proj, &pkg);
+        assert_eq!(tier_of(&proj), "declarative_exact");
+        let (code, out) = certify(&proj, &pkg);
         assert_eq!(code, Some(0), "{out}");
-        assert_eq!(tier_of(&proj), after);
+        assert_eq!(tier_of(&proj), "declarative_exact");
     }
 
     // 3. `siv emit-rules --check` -> exit 0
@@ -651,7 +634,7 @@ fn cli_checks_extractor_configuration_reports_empty_domains_and_preserves_ingest
 
     // 2. Extractor in deps.toml omitted from runtime.toml MUST fail with exit 3
     std::fs::write(proj.join("siv/runtime.toml"), "").unwrap();
-    for args in [&["run", "--static"][..], &["verify"]] {
+    for args in [&["run", "--static"][..], &["check"]] {
         let missing_rt = Command::new(siv_bin())
             .arg("--project")
             .arg(&proj)
@@ -771,112 +754,66 @@ fn cli_checks_extractor_configuration_reports_empty_domains_and_preserves_ingest
 }
 
 #[test]
-fn cli_passes_resolved_rule_params_to_custom_backend() {
-    let tmp = std::env::temp_dir().join(format!("siv_param_backend_{}", std::process::id()));
+fn executable_manifests_must_target_a_local_opaque_rule_before_dispatch() {
+    let tmp = std::env::temp_dir().join(format!("siv_backend_target_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let pkg = tmp.join("pkg");
-    let backend_dir = pkg.join("backends/param-echo");
-    let proj = tmp.join("project");
-    std::fs::create_dir_all(pkg.join("rules")).unwrap();
-    std::fs::create_dir_all(&backend_dir).unwrap();
-    std::fs::create_dir_all(proj.join("siv")).unwrap();
-
+    let backend = pkg.join("backends/min-checker");
+    let proj = tmp.join("consumer");
+    write_opaque_pkg(&pkg);
+    std::fs::create_dir_all(&backend).unwrap();
+    write_project(&proj, &pkg, "opq-pkg", "use opq_pkg.min_val");
+    std::fs::write(pkg.join("rules/min_val.siv"),
+      r#"rule opq_pkg.min_val(floor: Int = 10) on M { summary "floor" docs "x" invariant { for i: Item assert i.v >= floor } }"#).unwrap();
+    // Declarative parameters still resolve at the consumer.
+    ingest_item(&proj, &tmp, 20);
+    assert_eq!(run_json(&proj).0, Some(0));
+    write_project(&proj, &pkg, "opq-pkg", "use opq_pkg.min_val(floor: 42)");
+    assert_eq!(run_json(&proj).0, Some(1));
+    let marker = tmp.join("dispatched");
     std::fs::write(
-        pkg.join("siv.ruleset.toml"),
-        "[package]\nname = \"param-pkg\"\nversion = \"0.1.0\"\n\n[ruleset]\nmetamodel = \"metamodel.siv\"\nrules = [\"rules/min_val.siv\"]\n",
+        backend.join("check.py"),
+        format!("open({:?},'w').close()", marker.display().to_string()),
     )
     .unwrap();
-    std::fs::write(
-        pkg.join("metamodel.siv"),
-        "metamodel M { entity Item { v: Int } }\n",
-    )
-    .unwrap();
-    std::fs::write(
-        pkg.join("rules/min_val.siv"),
-        "rule param_pkg.min_val(floor: Int = 10) on M {\n  summary \"v >= floor\"\n  docs \"d.md\"\n  invariant {\n    for i: Item\n    assert i.v >= floor\n  }\n}\n",
-    )
-    .unwrap();
-    // Formal backend checks that `params.floor` was passed as 42 (overridden in ruleset.siv)
-    std::fs::write(
-        backend_dir.join("backend.toml"),
-        r#"id = "param-checker"
-rule = "param_pkg.min_val"
-kind = "formal"
-regime = "exact_static"
-command = ["python3", "-c", "import json, sys; d = json.load(sys.stdin); assert d['params'].get('floor') == 42, f'got {d[\"params\"]}'; bad = any(e['attrs'].get('v', 0) < 42 for e in d['entities']); print('{\"kind\":\"finding\",\"entity_id\":\"item:1\",\"message\":\"saw floor=42\"}') if bad else None; print('{\"kind\":\"done\",\"status\":\"' + ('fail' if bad else 'pass') + '\"}')"]
-timeout_ms = 5000
-"#,
-    )
-    .unwrap();
-
-    std::fs::write(
-        proj.join("siv/deps.toml"),
-        format!(
-            "[rulesets]\nparam-pkg = {{ path = \"{}\" }}\n",
-            pkg.display()
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        proj.join("siv/runtime.toml"),
-        "[backends.\"param-pkg/param-checker\"]\ntrusted = true\n",
-    )
-    .unwrap();
-    std::fs::write(
-        proj.join("siv/ruleset.siv"),
-        "ruleset consumer {\n  use param_pkg.min_val(floor: 42)\n}\n",
-    )
-    .unwrap();
-    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
-    std::fs::write(
-        proj.join("siv/ingest/manual.siv"),
-        "metamodel raw { entity Item { v: Int g?: Int } } metamodel M { entity Root {} }",
-    )
-    .unwrap();
-    std::fs::write(
-        proj.join("siv/binder.siv"),
-        "binder consumer {\n  bind items: raw.Item as M.Item\n}\n",
-    )
-    .unwrap();
-
-    let facts = tmp.join("facts.jsonl");
-    std::fs::write(
-        &facts,
-        "{\"kind\":\"entity\",\"id\":\"item:1\",\"type\":\"raw.Item\",\"attrs\":{\"v\":20},\"source_file\":\"x.py\",\"line\":1}\n",
-    )
-    .unwrap();
-    assert_eq!(
-        Command::new(siv_bin())
-            .args([
-                "--project",
-                proj.to_str().unwrap(),
-                "ingest",
-                facts.to_str().unwrap(),
-            ])
-            .status()
-            .unwrap()
-            .code(),
-        Some(0)
-    );
-
-    let run = Command::new(siv_bin())
-        .args(["--project", proj.to_str().unwrap(), "run", "--static"])
-        .output()
+    for execution in [
+        "kind='formal'\ncommand=['python3','check.py']",
+        "kind='programmatic'\nentry='unused.wasm'",
+    ] {
+        std::fs::write(
+            backend.join("backend.toml"),
+            format!(
+                "id='min-checker'\nrule='opq_pkg.min_val'\nregime='exact_static'\n{execution}\n"
+            ),
+        )
         .unwrap();
-    assert_eq!(
-        run.status.code(),
-        Some(1),
-        "expected FAIL (v=20 < floor=42), stdout={}, stderr={}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
-    let out_str = String::from_utf8_lossy(&run.stdout);
-    assert!(
-        out_str.contains("saw floor=42"),
-        "custom backend must receive overridden param floor=42, got: {out_str}"
-    );
-
-    let _ = std::fs::remove_dir_all(&tmp);
+        for cmd in ["test", "certify", "check", "run"] {
+            let mut command = Command::new(siv_bin());
+            command
+                .arg("--project")
+                .arg(&proj)
+                .args(["--format", "json", cmd]);
+            if matches!(cmd, "test" | "certify") {
+                command.arg(&pkg);
+            }
+            let out = command.output().unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(out.status.code(), Some(3), "{cmd}: {json}");
+            let text = json.to_string();
+            for part in [
+                "backend.toml",
+                "min-checker",
+                "opq_pkg.min_val",
+                "opaque",
+                "declarative",
+            ] {
+                assert!(text.contains(part), "{cmd}: {json}");
+            }
+            assert!(!marker.exists());
+            assert!(artifact_files(&proj).is_empty());
+        }
+    }
+    std::fs::remove_dir_all(tmp).unwrap();
 }
 
 #[test]
@@ -961,8 +898,8 @@ fn cli_rejects_flags_removed_from_v1_surface() {
     let cases: [&[&str]; 4] = [
         &["run", "--dynamic"],
         &["run", "--static", "--dynamic"],
-        &["verify", "--diff", "main"],
-        &["test-l2", "--formal"],
+        &["check", "--diff", "main"],
+        &["certify", "--formal"],
     ];
     for args in cases {
         let out = Command::new(siv_bin())
@@ -981,7 +918,7 @@ fn cli_rejects_flags_removed_from_v1_surface() {
 
 #[test]
 fn cli_help_omits_retired_and_deferred_flags() {
-    for sub in ["run", "verify", "test-l2", "govern", "govern evaluate"] {
+    for sub in ["run", "check", "certify", "govern", "govern evaluate"] {
         let out = Command::new(siv_bin())
             .args(sub.split_whitespace())
             .arg("--help")
@@ -1065,7 +1002,7 @@ fn cli_formal_backend_without_valid_done_record_is_error_exit_3() {
         .unwrap();
         std::fs::write(
             pkg.join("rules/min_val.siv"),
-            "rule proto_pkg.min_val(floor: Int = 10) on M {\n  summary \"v >= floor\"\n  docs \"d.md\"\n  invariant {\n    for i: Item\n    assert i.v >= floor\n  }\n}\n",
+            r#"opaque rule proto_pkg.min_val on M { summary "Protocol" docs "d" reason "external" }"#,
         )
         .unwrap();
         let backend_toml = format!(
@@ -1088,7 +1025,7 @@ fn cli_formal_backend_without_valid_done_record_is_error_exit_3() {
         .unwrap();
         std::fs::write(
             proj.join("siv/ruleset.siv"),
-            "ruleset consumer {\n  use proto_pkg.min_val()\n}\n",
+            "ruleset consumer {\n  use proto_pkg.min_val\n}\n",
         )
         .unwrap();
         std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
@@ -1259,12 +1196,12 @@ fn verdict_of<'a>(report: &'a serde_json::Value, rule: &str) -> &'a serde_json::
         .unwrap_or_else(|| panic!("no verdict for {rule}: {report}"))
 }
 
-fn test_l2(proj: &std::path::Path, pkg: &std::path::Path) -> (Option<i32>, String) {
+fn certify(proj: &std::path::Path, pkg: &std::path::Path) -> (Option<i32>, String) {
     let out = Command::new(siv_bin())
         .args([
             "--project",
             proj.to_str().unwrap(),
-            "test-l2",
+            "certify",
             pkg.to_str().unwrap(),
         ])
         .output()
@@ -1293,13 +1230,12 @@ fn artifact_files(proj: &std::path::Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn custom_backend_respects_guarded_exceptions_without_hiding_other_findings() {
+fn typed_exception_preserves_other_findings_with_shared_first_entity() {
     let tmp = std::env::temp_dir().join(format!("siv_waiver_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let pkg = tmp.join("pkg");
     let proj = tmp.join("project");
-    let backend = pkg.join("backends/min-checker");
-    std::fs::create_dir_all(&backend).unwrap();
+    std::fs::create_dir_all(&pkg).unwrap();
     std::fs::write(
         pkg.join("siv.ruleset.toml"),
         r#"[package]
@@ -1324,12 +1260,6 @@ rules = ["min.siv"]
     }"#,
     )
     .unwrap();
-    std::fs::write(
-        backend.join("backend.toml"),
-        backend_toml("min-checker", "check.min"),
-    )
-    .unwrap();
-    std::fs::write(backend.join("check.py"), MIN_CHECKER_PY).unwrap();
     write_project(&proj, &pkg, "min-pkg", "use check.min");
     std::fs::write(
         proj.join("siv/exceptions.siv"),
@@ -1344,14 +1274,9 @@ rules = ["min.siv"]
     assert_eq!(code, Some(0), "{report}");
     let verdict = verdict_of(&report, "check.min");
     assert_eq!(verdict["entities_evaluated"], 0);
-    assert_eq!(verdict["l2_tier"], "uncertified");
+    assert_eq!(verdict["l2_tier"], "declarative_exact");
     assert_eq!(verdict["findings"].as_array().unwrap().len(), 0);
 
-    // A waiver is not permission to discard failures the oracle cannot attribute.
-    std::fs::write(backend.join("check.py"), "import sys; sys.exit(1)").unwrap();
-    let (code, report, _) = run_json(&proj);
-    assert_eq!(code, Some(3), "{report}");
-    std::fs::write(backend.join("check.py"), MIN_CHECKER_PY).unwrap();
     let more = tmp.join("more.jsonl");
     std::fs::write(
         &more,
@@ -1373,15 +1298,10 @@ rules = ["min.siv"]
     let findings = verdict_of(&report, "check.min")["findings"]
         .as_array()
         .unwrap();
-    // The declarative and the custom Back-end report the same violation (tuple `[other]` /
-    // entity `other`): one finding, keeping both explanations.
     assert_eq!(findings.len(), 1, "{report}");
     assert_eq!(findings[0]["entity_id"], "other", "{report}");
     let message = findings[0]["message"].as_str().unwrap();
-    assert!(
-        message.contains("Minimum value") && message.contains("v below floor"),
-        "{report}"
-    );
+    assert!(message.contains("Minimum value"), "{report}");
 
     // Both tuples share the SAME first ID. Exempting only one second
     // argument must keep the finding for that first ID.
@@ -1396,11 +1316,6 @@ rules = ["min.siv"]
         summary "Minimum value" docs "d.md"
         invariant { for r: Root, i: Item assert i.v >= 10 }
     }"#,
-    )
-    .unwrap();
-    std::fs::write(
-        backend.join("check.py"),
-        MIN_CHECKER_PY.replace("e[\"id\"]", "'root'"),
     )
     .unwrap();
     let root = tmp.join("root.jsonl");
@@ -1420,19 +1335,17 @@ rules = ["min.siv"]
     let findings = verdict_of(&report, "check.min")["findings"]
         .as_array()
         .unwrap();
-    assert!(
-        findings.iter().any(|f| f["message"] == "v below floor"),
-        "{report}"
-    );
-    assert!(
-        findings.iter().all(|f| f["entity_id"] == "root"),
+    assert_eq!(findings.len(), 1, "{report}");
+    assert_eq!(
+        findings[0]["tuple"],
+        serde_json::json!(["root", "other"]),
         "{report}"
     );
     std::fs::remove_dir_all(tmp).unwrap();
 }
 
 #[test]
-fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
+fn cli_opaque_backend_tier_follows_real_l2_artifact() {
     if !require_z3() {
         return;
     }
@@ -1442,8 +1355,7 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
     let backend_dir = pkg.join("backends/min-checker");
     let proj = tmp.join("project");
     std::fs::create_dir_all(pkg.join("rules")).unwrap();
-    std::fs::create_dir_all(pkg.join("l2/positive")).unwrap();
-    std::fs::create_dir_all(pkg.join("l2/negative")).unwrap();
+    std::fs::create_dir_all(pkg.join("l2/scenarios")).unwrap();
     std::fs::create_dir_all(&backend_dir).unwrap();
     std::fs::write(
         pkg.join("siv.ruleset.toml"),
@@ -1457,22 +1369,22 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
     .unwrap();
     std::fs::write(
         pkg.join("rules/min_val.siv"),
-        "rule tier_pkg.min_val(floor: Int = 10) on M {\n  summary \"v >= floor\"\n  docs \"d.md\"\n  invariant {\n    for i: Item\n    assert i.v >= floor\n  }\n}\n",
+        r#"opaque rule tier_pkg.min_val on M { summary "Minimum" reason "External" docs "d.md" }"#,
     )
     .unwrap();
     std::fs::write(
-        pkg.join("l2/positive/ok.siv"),
+        pkg.join("l2/scenarios/ok.siv"),
         "scenario ok on M expect pass {\n  Item a { v: 20 }\n}\n",
     )
     .unwrap();
     std::fs::write(
-        pkg.join("l2/negative/low.siv"),
-        "scenario low on M expect fail {\n  Item a { v: 1 }\n}\n",
+        pkg.join("l2/scenarios/low.siv"),
+        "scenario low on M expect { tier_pkg.min_val: fail } {\n  Item a { v: 1 }\n}\n",
     )
     .unwrap();
     std::fs::write(
         backend_dir.join("backend.toml"),
-        backend_toml("min-checker", "tier_pkg.min_val"),
+        backend_toml("min-checker", "tier_pkg.min_val") + "cacheable = true\n",
     )
     .unwrap();
     std::fs::write(backend_dir.join("check.py"), MIN_CHECKER_PY).unwrap();
@@ -1480,7 +1392,7 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
     write_project(&proj, &pkg, "tier-pkg", "use tier_pkg.min_val");
     ingest_item(&proj, &tmp, 20);
 
-    // 1. No certification yet -> honest `uncertified` (min over declarative_exact + uncertified).
+    // 1. No certification yet -> honest `uncertified`.
     let (code, report, _) = run_json(&proj);
     assert_eq!(code, Some(0), "{report}");
     let v = verdict_of(&report, "tier_pkg.min_val");
@@ -1499,15 +1411,17 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
         String::from_utf8_lossy(&human.stdout)
     );
 
-    // 2. `siv test-l2` against the project writes `<project>/.siv/cache/l2/<sha256>.json`.
-    let (code, out) = test_l2(&proj, &pkg);
+    assert_eq!(run_json(&proj).1["projection_skipped"], true);
+
+    // 2. `siv certify` against the project writes `<project>/.siv/cache/l2/<sha256>.json`.
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("[L2 artifact] wrote"), "{out}");
     let files = artifact_files(&proj);
     assert_eq!(files.len(), 1, "{files:?}");
     let artifact: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&files[0]).unwrap()).unwrap();
-    assert_eq!(artifact["tier"], "differential");
+    assert_eq!(artifact["tier"], "empirical");
     assert_eq!(artifact["inputs"]["rule"], "tier_pkg.min_val");
     assert_eq!(artifact["inputs"]["backend_id"], "min-checker");
     assert_eq!(
@@ -1515,15 +1429,17 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
         artifact["key"].as_str().unwrap()
     );
 
-    // 3. Same project, same backend -> certified tier (min with declarative_exact = differential).
+    // 3. Same project, same backend -> certified tier.
     let (code, report, stderr) = run_json(&proj);
     assert_eq!(code, Some(0), "{report}");
     assert!(stderr.is_empty(), "no warnings expected: {stderr}");
     assert_eq!(
         verdict_of(&report, "tier_pkg.min_val")["l2_tier"],
-        "differential"
+        "empirical"
     );
 
+    assert_eq!(report["projection_skipped"], false);
+    assert_eq!(run_json(&proj).1["projection_skipped"], true);
     // 4. Editing the backend invalidates the certification.
     std::fs::write(
         backend_dir.join("check.py"),
@@ -1538,38 +1454,15 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
     );
 
     // 5. Re-certifying the edited backend restores a certified tier (new key, old file stays inert).
-    let (code, out) = test_l2(&proj, &pkg);
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(0), "{out}");
     let (_, report, _) = run_json(&proj);
     assert_eq!(
         verdict_of(&report, "tier_pkg.min_val")["l2_tier"],
-        "differential"
+        "empirical"
     );
 
-    // 6. Certification is bound to the rule's parameters: a project override is uncertified.
-    std::fs::write(
-        proj.join("siv/ruleset.siv"),
-        "ruleset consumer {\n  use tier_pkg.min_val(floor: 5)\n}\n",
-    )
-    .unwrap();
-    let (code, report, _) = run_json(&proj);
-    assert_eq!(code, Some(0), "{report}");
-    assert_eq!(
-        verdict_of(&report, "tier_pkg.min_val")["l2_tier"],
-        "uncertified"
-    );
-
-    // 7. A corrupt artifact is never trusted: back to uncertified with a warning.
-    std::fs::write(
-        proj.join("siv/ruleset.siv"),
-        "ruleset consumer {\n  use tier_pkg.min_val\n}\n",
-    )
-    .unwrap();
-    let (_, report, _) = run_json(&proj);
-    assert_eq!(
-        verdict_of(&report, "tier_pkg.min_val")["l2_tier"],
-        "differential"
-    );
+    // A corrupt artifact is never trusted.
     for f in artifact_files(&proj) {
         std::fs::write(f, "{ corrupt").unwrap();
     }
@@ -1584,13 +1477,15 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
         "{stderr}"
     );
 
-    // 8. Changing the metamodel the rule declares (here: a new optional field) invalidates the
-    //    certification even though the rule's formula is unchanged.
-    let (code, out) = test_l2(&proj, &pkg);
+    assert_eq!(report["projection_skipped"], false);
+    assert_eq!(run_json(&proj).1["projection_skipped"], false);
+
+    // A new optional field in the metamodel invalidates the certificate.
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(0), "{out}");
     assert_eq!(
         verdict_of(&run_json(&proj).1, "tier_pkg.min_val")["l2_tier"],
-        "differential"
+        "empirical"
     );
     std::fs::write(
         pkg.join("metamodel.siv"),
@@ -1604,7 +1499,7 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
         "uncertified"
     );
 
-    // 9. If artifacts cannot be persisted, `--format json` prints exactly one JSON document
+    // If artifacts cannot be persisted, `--format json` prints exactly one JSON document
     //    (the error), not the report followed by an error object.
     let _ = std::fs::remove_dir_all(proj.join(".siv/cache/l2"));
     std::fs::write(proj.join(".siv/cache/l2"), "not a directory").unwrap();
@@ -1614,7 +1509,7 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
             proj.to_str().unwrap(),
             "--format",
             "json",
-            "test-l2",
+            "certify",
             pkg.to_str().unwrap(),
         ])
         .output()
@@ -1652,6 +1547,168 @@ fn write_opaque_pkg(pkg: &std::path::Path) {
 }
 
 #[test]
+#[cfg(unix)]
+fn opaque_cache_rechecks_command_files_environment_and_current_authorization() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_opaque_cache_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    let proj = tmp.join("consumer");
+    let backend = pkg.join("backends/min-checker");
+    write_opaque_pkg(&pkg);
+    fs::create_dir_all(&backend).unwrap();
+    write_project(&proj, &pkg, "opq-pkg", "use opq_pkg.min_val");
+    ingest_item(&proj, &tmp, 10);
+    // Both the explicit executable and its file argument live outside the package.
+    let wrapper = tmp.join("checker");
+    let script = tmp.join("external.py");
+    fs::write(&wrapper, "#!/bin/sh\nexec python3 \"$@\"\n").unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(&script, MIN_CHECKER_PY).unwrap();
+    let manifest = backend.join("backend.toml");
+    let base = backend_toml("min-checker", "opq_pkg.min_val")
+        .replace("python3", wrapper.to_str().unwrap())
+        .replace("check.py", script.to_str().unwrap());
+    fs::write(&manifest, &base).unwrap();
+    let probe = |value: &str, args: &[&str], code, hit, memory: &str| {
+        let result = Command::new(siv_bin())
+            .args([
+                "--project",
+                proj.to_str().unwrap(),
+                "--format",
+                "json",
+                "run",
+                "--static",
+                "--profile",
+            ])
+            .args(args)
+            .env("SIV_SUBPROCESS_ENV_PASSTHROUGH", "FLOOR_OVERRIDE")
+            .env("SIV_SUBPROCESS_MEMORY_LIMIT_MB", memory)
+            .env("FLOOR_OVERRIDE", value)
+            .output()
+            .unwrap();
+        let out = String::from_utf8(result.stdout).unwrap();
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        assert_eq!(result.status.code(), Some(code), "{out}\n{stderr}");
+        let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let v = verdict_of(&report, "opq_pkg.min_val");
+        assert_eq!(v["backends"][0]["cache_hit"], hit, "{report}");
+        assert_eq!(report["projection_skipped"], hit, "{report}");
+        assert_eq!(report["profile"]["rules"][0]["cache_hit"], hit, "{report}");
+        assert!(!out.contains(value) && !stderr.contains(value));
+        let db = fs::read(proj.join(".siv/cache/facts.db")).unwrap();
+        assert!(!db.windows(value.len()).any(|s| s == value.as_bytes()));
+    };
+    let check = |v: &str, args: &[&str], code, hit| probe(v, args, code, hit, "2048");
+    let a = "override_for_first_probe";
+    let b = "override_for_second_probe";
+    check(a, &[], 0, false);
+    check(a, &[], 0, false);
+    fs::write(&manifest, format!("{base}cacheable = true\n")).unwrap();
+    check(a, &[], 0, false);
+    check(a, &[], 0, true);
+    check(a, &["--no-cache"], 0, false);
+    check(a, &[], 0, true);
+    probe(a, &[], 0, false, "1024");
+    probe(a, &[], 0, true, "1024");
+    check(a, &[], 0, false);
+    check(a, &[], 0, true);
+    // Changing the script can turn the reused pass into an actual failure.
+    fs::write(
+        &script,
+        MIN_CHECKER_PY.replace(
+            "floor = data[\"params\"].get(\"floor\", 10)",
+            "import os\nfloor = 11 if 'first' in os.environ['FLOOR_OVERRIDE'] else 10",
+        ),
+    )
+    .unwrap();
+    check(a, &[], 1, false);
+    check(a, &[], 1, true);
+    check(b, &[], 0, false);
+    check(b, &[], 0, true);
+    // An ignored build subdirectory can still carry an execution dependency.
+    fs::create_dir_all(backend.join("target")).unwrap();
+    fs::write(backend.join("target/input.txt"), "new settings").unwrap();
+    check(b, &[], 0, false);
+    check(b, &[], 0, true);
+    fs::write(&wrapper, "#!/bin/sh\nexit 12\n").unwrap();
+    check(b, &[], 3, false);
+    check(b, &[], 3, false);
+    fs::write(&wrapper, "#!/bin/sh\n# restored\nexec python3 \"$@\"\n").unwrap();
+    check(b, &[], 0, false);
+    check(b, &[], 0, true);
+    fs::write(&manifest, format!("{base}cacheable = false\n")).unwrap();
+    check(b, &[], 0, false);
+    check(b, &[], 0, false);
+    fs::write(&manifest, format!("{base}cacheable = true\n")).unwrap();
+    check(b, &[], 0, true);
+    // A directory argument has no file identity. A live run can still succeed.
+    let ambiguous = base.replace("external.py\"]", "external.py\", \".\"]");
+    fs::write(&manifest, format!("{ambiguous}cacheable = true\n")).unwrap();
+    check(b, &[], 0, false);
+    check(b, &[], 0, false);
+    fs::write(&manifest, format!("{base}cacheable = true\n")).unwrap();
+    check(b, &[], 0, false);
+    check(b, &[], 0, true);
+    fs::write(proj.join("siv/runtime.toml"), "").unwrap();
+    let (code, _, _) = run_json(&proj);
+    assert_eq!(code, Some(3));
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn opaque_cache_binds_wasm_module_to_the_current_projection() {
+    use std::fs;
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_opaque_wasm_cache_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    let proj = tmp.join("consumer");
+    let backend = pkg.join("backends/wasm");
+    write_opaque_pkg(&pkg);
+    fs::create_dir_all(&backend).unwrap();
+    write_project(&proj, &pkg, "opq-pkg", "use opq_pkg.min_val");
+    fs::write(
+        backend.join("backend.toml"),
+        r#"
+id = "wasm"
+rule = "opq_pkg.min_val"
+kind = "programmatic"
+entry = "checker.wat"
+regime = "exact_static"
+cacheable = true
+"#,
+    )
+    .unwrap();
+    let module = backend.join("checker.wat");
+    fs::write(&module, r#"(module
+  (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 64) "\00\04\00\00\1f\00\00\00")
+  (data (i32.const 1024) "{\"kind\":\"done\",\"status\":\"pass\"}\n")
+  (func (export "_start") (drop (call $write (i32.const 1) (i32.const 64) (i32.const 1) (i32.const 96)))))"#).unwrap();
+    for value in [11, 12] {
+        ingest_item(&proj, &tmp, value);
+        for hit in [false, true] {
+            let (code, report, stderr) = run_json(&proj);
+            assert_eq!(code, Some(0), "{report} {stderr}");
+            assert_eq!(report["projection_skipped"], hit, "{report}");
+        }
+    }
+    fs::write(&module, "invalid module").unwrap();
+    let (code, report, _) = run_json(&proj);
+    assert_eq!(code, Some(3), "{report}");
+    assert_eq!(report["projection_skipped"], false);
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
 fn cli_opaque_rule_without_backend_is_blocking_no_evidence() {
     let tmp = std::env::temp_dir().join(format!("siv_opaque_no_backend_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
@@ -1673,6 +1730,34 @@ fn cli_opaque_rule_without_backend_is_blocking_no_evidence() {
 }
 
 #[test]
+fn opaque_backend_cannot_opt_out_of_scenario_expectations() {
+    let tmp = std::env::temp_dir().join(format!("siv_backend_direction_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    let proj = tmp.join("project");
+    write_opaque_pkg(&pkg);
+    let backend = pkg.join("backends/min-checker");
+    std::fs::create_dir_all(&backend).unwrap();
+    write_project(&proj, &pkg, "opq-pkg", "use opq_pkg.min_val");
+    let manifest =
+        backend_toml("min-checker", "opq_pkg.min_val").replace("exact_static", "soundy_static");
+    for direction in ["fn", "fp"] {
+        std::fs::write(
+            backend.join("backend.toml"),
+            format!("{manifest}error_direction = '{direction}'\n"),
+        )
+        .unwrap();
+        let (code, out) = certify(&proj, &pkg);
+        assert_eq!(code, Some(3), "{out}");
+        for expected in ["error_direction", "backend.toml", "match every scenario"] {
+            assert!(out.contains(expected), "{out}");
+        }
+        assert!(artifact_files(&proj).is_empty());
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios() {
     if !require_z3() {
         return;
@@ -1686,7 +1771,7 @@ fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios()
     std::fs::create_dir_all(pkg.join("backends/min-checker")).unwrap();
     write_project(&proj, &pkg, "opq-pkg", "use opq_pkg.min_val");
 
-    let (code, out) = test_l2(&proj, &pkg);
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(1), "{out}");
     assert!(
         out.contains("NO_EVIDENCE") && out.contains("opq_pkg.min_val"),
@@ -1701,24 +1786,34 @@ fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios()
     )
     .unwrap();
     std::fs::write(dir.join("check.py"), MIN_CHECKER_PY).unwrap();
-    let (code, out) = test_l2(&proj, &pkg);
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(1), "{out}");
     assert!(
         out.contains("NO_EVIDENCE") && out.contains("scenarios=0/0"),
         "{out}"
     );
+    assert!(out.contains("no applicable scenarios"), "{out}");
+    assert!(
+        !out.contains("diff_worlds") && !out.contains("differential worlds"),
+        "{out}"
+    );
     assert!(artifact_files(&proj).is_empty());
 
     ingest_item(&proj, &tmp, 20);
-    let negative = pkg.join("l2/negative");
-    std::fs::create_dir_all(&negative).unwrap();
-    let scenario = negative.join("low.siv");
+    let suite = pkg.join("l2/scenarios");
+    std::fs::create_dir_all(&suite).unwrap();
     std::fs::write(
-        &scenario,
-        "scenario low on M expect fail { Item a { v: 1 } }",
+        suite.join("ok.siv"),
+        "scenario ok on M expect pass { Item a { v: 20 } }",
     )
     .unwrap();
-    let (code, out) = test_l2(&proj, &pkg);
+    let scenario = suite.join("low.siv");
+    std::fs::write(
+        &scenario,
+        "scenario low on M expect { opq_pkg.min_val: fail } { Item a { v: 1 } }",
+    )
+    .unwrap();
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("expected=FAIL, actual=FAIL"), "{out}");
     assert_eq!(artifact_files(&proj).len(), 1);
@@ -1735,18 +1830,36 @@ fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios()
     };
     std::fs::remove_file(&scenario).unwrap();
     assert_uncertified();
-    let (code, out) = test_l2(&proj, &pkg);
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(1), "{out}");
     assert_eq!(artifact_files(&proj), original);
 
     // A real PASS cannot satisfy an expected failure.
     std::fs::write(
         &scenario,
-        "scenario low on M expect fail { Item a { v: 20 } }",
+        "scenario low on M expect { opq_pkg.min_val: fail } { Item a { v: 20 } }",
     )
     .unwrap();
     assert_uncertified();
-    let (code, out) = test_l2(&proj, &pkg);
+    let output = Command::new(siv_bin())
+        .current_dir(&pkg)
+        .args(["test", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let test: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let backend = &test["backends"][0];
+    assert_eq!(backend["rule"], "opq_pkg.min_val", "{test}");
+    assert_eq!(backend["passed"], false, "{test}");
+    assert_eq!(backend["scenarios_failed"], 1, "{test}");
+    assert_eq!(
+        backend["discrepancies"][0]["backend_status"], "PASS",
+        "{test}"
+    );
+    assert!(backend.get("artifact_key").is_none());
+    assert!(backend.get("certified").is_none());
+    assert_eq!(artifact_files(&proj), original);
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(1), "{out}");
     assert!(
         out.contains("expected=FAIL, actual=PASS") && out.contains("FN=1"),
@@ -1757,7 +1870,7 @@ fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios()
 }
 
 #[test]
-fn cli_opaque_rule_backend_is_uncertified_until_test_l2_writes_empirical_artifact() {
+fn cli_opaque_rule_backend_is_uncertified_until_certify_writes_empirical_artifact() {
     if !require_z3() {
         return;
     }
@@ -1767,9 +1880,14 @@ fn cli_opaque_rule_backend_is_uncertified_until_test_l2_writes_empirical_artifac
     let backend_dir = pkg.join("backends/min-checker");
     let proj = tmp.join("project");
     write_opaque_pkg(&pkg);
-    std::fs::create_dir_all(pkg.join("l2/positive")).unwrap();
+    std::fs::create_dir_all(pkg.join("l2/scenarios")).unwrap();
     std::fs::write(
-        pkg.join("l2/positive/ok.siv"),
+        pkg.join("l2/scenarios/low.siv"),
+        "scenario low on M expect { opq_pkg.min_val: fail } { Item a { v: 1 } }",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("l2/scenarios/ok.siv"),
         "scenario ok on M expect pass {\n  Item a { v: 20 }\n}\n",
     )
     .unwrap();
@@ -1790,7 +1908,7 @@ fn cli_opaque_rule_backend_is_uncertified_until_test_l2_writes_empirical_artifac
     assert_eq!(v["blocking_no_evidence"], false);
     assert_eq!(v["l2_tier"], "uncertified");
 
-    let (code, out) = test_l2(&proj, &pkg);
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(0), "{out}");
     assert_eq!(artifact_files(&proj).len(), 1, "{out}");
 
@@ -1807,7 +1925,7 @@ fn cli_opaque_rule_backend_is_uncertified_until_test_l2_writes_empirical_artifac
         "import sys\nprint('{\"entity_id\": \"x\", \"message\": \"always fails\"}')\n",
     )
     .unwrap();
-    let (code, _) = test_l2(&proj, &pkg);
+    let (code, _) = certify(&proj, &pkg);
     assert_eq!(code, Some(1), "buggy backend must fail L2");
     let (_, report, _) = run_json(&proj);
     assert_eq!(
@@ -1855,7 +1973,7 @@ fn cli_l2_tier_follows_shared_scenarios_scope_and_schema() {
         );
         stderr
     };
-    let (code, out) = test_l2(&proj, &pkg);
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(0), "{out}");
     let files = artifact_files(&proj);
     let artifact: serde_json::Value =
@@ -1876,7 +1994,7 @@ fn cli_l2_tier_follows_shared_scenarios_scope_and_schema() {
     tier("uncertified");
     std::fs::write(&example, source.replace("v: 20", "v: 21")).unwrap();
     tier("uncertified");
-    let (code, out) = test_l2(&proj, &pkg);
+    let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(0), "{out}");
     assert_eq!(artifact_files(&proj).len(), 2);
     tier("empirical");
@@ -2008,7 +2126,7 @@ print('{"kind":"entity","id":"one","type":"Demo.Item","attrs":{"name":"one"},"so
     let config = "[extractors.link]\ntargets = ['src']\n";
     fs::write(&runtime, config).unwrap();
     if require_z3() {
-        let checked = invoke("verify");
+        let checked = invoke("check");
         assert!(checked.status.success(), "{checked:?}");
     }
     let refused = invoke("run");
@@ -2476,7 +2594,7 @@ fn cli_no_io_in_tx_example_reports_exact_violations_and_verifies() {
     let (tmp, proj) = no_io_in_tx_copy("exact");
 
     let verify = Command::new(siv_bin())
-        .args(["--project", proj.to_str().unwrap(), "verify", "--strict"])
+        .args(["--project", proj.to_str().unwrap(), "check", "--strict"])
         .output()
         .unwrap();
     assert_eq!(
@@ -2765,12 +2883,12 @@ impl BaselineFx {
         .unwrap();
         std::fs::write(
             pkg.join("rules/min.siv"),
-            "rule base.min(floor: Int = 10) on M {\n  summary \"v >= floor\"\n  docs \"d.md\"\n  invariant {\n    for i: Item\n    assert i.v >= floor\n  }\n}\n",
+            "rule base.min(floor: Int = 10) on M {\n  allow baseline\n  summary \"v >= floor\"\n  docs \"d.md\"\n  invariant {\n    for i: Item\n    assert i.v >= floor\n  }\n}\n",
         )
         .unwrap();
         std::fs::write(
             pkg.join("rules/pair.siv"),
-            "rule base.pair on M {\n  summary \"within a group v must not increase\"\n  docs \"d.md\"\n  invariant {\n    for a: Item, b: Item\n    when a.g == b.g\n    assert a.v >= b.v\n  }\n}\n",
+            "rule base.pair on M {\n  allow baseline\n  summary \"within a group v must not increase\"\n  docs \"d.md\"\n  invariant {\n    for a: Item, b: Item\n    when a.g == b.g\n    assert a.v >= b.v\n  }\n}\n",
         )
         .unwrap();
         write_project(&proj, &pkg, "base-pkg", use_lines);
@@ -2837,6 +2955,844 @@ impl BaselineFx {
     }
 }
 
+fn ceiling_fixture(tag: &str) -> BaselineFx {
+    let fx = BaselineFx::new(tag, "use base.min");
+    std::fs::write(
+        fx.tmp.join("pkg/rules/min.siv"),
+        r#"rule base.min on M {
+            allow baseline when i.v <= baseline.i.v
+            summary "Maximum 10"
+            docs "d.md"
+            invariant { for i: Item assert i.v <= 10 }
+        }"#,
+    )
+    .unwrap();
+    fx
+}
+
+#[test]
+fn explain_reserves_witnesses_for_a_ceiling_overrun_among_recorded_identities() {
+    let fx = ceiling_fixture("explain-ceiling");
+    std::fs::write(fx.tmp.join("pkg/rules/min.siv"),r#"rule base.min on M {
+        allow baseline when i.v <= baseline.i.v
+        summary "Calls by owner"
+        docs "d.md"
+        invariant { for i: Item forbid exists j: Item where (j.g == 0 and (exists k: Item where k.g == j.g)) }
+    }"#).unwrap();
+    let ids: Vec<_> = (0..32).map(|i| format!("id-{i:02}")).collect();
+    let mut items: Vec<_> = ids
+        .iter()
+        .map(|id| (id.as_str(), 12, 0, "src/a", 1))
+        .collect();
+    fx.ingest(&items);
+    let (code, out, err) = fx.cmd(&["baseline", "freeze"]);
+    assert_eq!(code, Some(0), "{out} {err}");
+    items[31].1 = 13;
+    fx.ingest(&items);
+    for hit in [false, true] {
+        let (code, r, err) = fx.run(&["--explain"]);
+        assert_eq!(code, Some(1), "{err}");
+        assert_eq!(r["projection_skipped"], hit);
+        let v = verdict_of(&r, "base.min");
+        assert_eq!(v["baselined_findings"].as_array().unwrap().len(), 31);
+        let f = &v["findings"][0];
+        assert_eq!(f["tuple"][0], "id-31");
+        assert_eq!(f["evidence"]["baseline"]["frozen"], 12);
+        assert!(f["evidence"]["incomplete"].is_null());
+        assert_eq!(
+            f["evidence"]["quantifiers"][0]["matches"]
+                .as_array()
+                .unwrap()
+                .len(),
+            32
+        );
+    }
+}
+
+#[test]
+fn frozen_ceiling_measurement_is_a_rule_input_even_when_the_assertion_does_not_change() {
+    let fx = ceiling_fixture("ceiling-cache");
+    let path = fx.tmp.join("pkg/rules/min.siv");
+    let valid = std::fs::read_to_string(&path).unwrap();
+    fx.ingest(&[("x", 15, 7, "x.rs", 5)]);
+    for (condition, field, expected) in [
+        ("", "", 0),
+        (" when i.v <= baseline.i.v", "i.v", 15),
+        (" when i.g <= baseline.i.g", "i.g", 7),
+        ("", "", 0),
+    ] {
+        std::fs::write(&path, valid.replace(" when i.v <= baseline.i.v", condition)).unwrap();
+        for (flags, hit) in [
+            (&[][..], false),
+            (&["--explain"][..], true),
+            (&["--no-cache"][..], false),
+        ] {
+            let (status, r, e) = fx.run(flags);
+            assert_eq!(status, Some(1), "{condition} {r} {e}");
+            let v = verdict_of(&r, "base.min");
+            assert_eq!(v["backends"][0]["cache_hit"], hit, "{condition} {flags:?}");
+            let reading = &v["findings"][0]["evidence"]["baseline"];
+            if field.is_empty() {
+                assert!(reading.is_null(), "{reading}");
+            } else {
+                assert_eq!(reading["current"], expected);
+                assert_eq!(reading["field"], field);
+            }
+        }
+    }
+}
+
+fn assert_frozen(file: &serde_json::Value, field: &str, value: i64) {
+    let id = file["entries"][0]["fingerprint"].as_str().unwrap();
+    assert_eq!(
+        file["frozen"],
+        serde_json::json!({"field":field,"values":{(id):value}})
+    );
+}
+
+#[test]
+fn frozen_ceiling_does_not_move_on_an_improvement_an_overrun_or_allow_grow() {
+    let fx = ceiling_fixture("ceiling");
+    let set_value = |value| fx.ingest(&[("a", value, 0, "src/a", 10)]);
+    set_value(15);
+    let (code, out, err) = fx.cmd(&["baseline", "freeze"]);
+    assert_eq!(code, Some(0), "{out} {err}");
+    let first = fx.baseline("base.min");
+    assert_frozen(&first, "0.v", 15);
+    for (value, code, expected) in [(15, 0, "BASELINED"), (12, 0, "BASELINED"), (16, 1, "FAIL")] {
+        set_value(value);
+        for flags in [&[][..], &["--no-cache"][..]] {
+            let (actual, report, err) = fx.run(flags);
+            assert_eq!(actual, Some(code), "{report} {err}");
+            let verdict = verdict_of(&report, "base.min");
+            assert_eq!(verdict["status"], expected);
+            let key = if code == 0 {
+                "baselined_findings"
+            } else {
+                "findings"
+            };
+            assert_eq!(
+                verdict[key][0]["evidence"]["baseline"],
+                serde_json::json!({"field":"i.v","current":value,"frozen":15})
+            );
+            assert_eq!(
+                verdict[key][0]["fingerprint"],
+                first["entries"][0]["fingerprint"]
+            );
+            assert_eq!(report["stale_baseline_entries"], 0);
+        }
+        for args in [
+            &["baseline", "prune"][..],
+            &["baseline", "freeze", "--allow-grow"][..],
+        ] {
+            let (code, out, err) = fx.cmd(args);
+            assert_eq!(code, Some(0), "{out} {err}");
+            assert_eq!(fx.baseline("base.min"), first);
+        }
+    }
+    // The old identity remains above its ceiling, a new one can be recorded.
+    fx.ingest(&[("a", 16, 0, "src/a", 12), ("b", 21, 0, "src/b", 3)]);
+    assert_eq!(fx.cmd(&["baseline", "freeze", "--allow-grow"]).0, Some(0));
+    assert!(
+        fx.baseline("base.min")["entries"]
+            .as_array()
+            .unwrap()
+            .contains(&first["entries"][0])
+    );
+    let (code, report, err) = fx.run(&[]);
+    assert_eq!(code, Some(1), "{report} {err}");
+    let v = verdict_of(&report, "base.min");
+    assert_eq!(v["findings"][0]["entity_id"], "a");
+    assert_eq!(v["baselined_findings"][0]["entity_id"], "b");
+    set_value(16);
+    assert_eq!(fx.cmd(&["baseline", "prune"]).0, Some(0));
+    assert_eq!(fx.baseline("base.min"), first);
+    set_value(10);
+    assert_eq!(fx.cmd(&["baseline", "prune"]).0, Some(0));
+    assert!(!fx.baseline_path("base.min").exists());
+}
+
+#[test]
+fn frozen_ceiling_survives_subject_renames_with_readable_diagnostics() {
+    let fx = ceiling_fixture("ceiling-rename");
+    let src = fx.tmp.join("pkg/rules/min.siv");
+    fx.ingest(&[("a", 15, 0, "src/a", 1)]);
+    assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
+    let saved = fx.baseline("base.min");
+    assert_eq!(fx.run(&[]).0, Some(0));
+    let renamed = std::fs::read_to_string(&src)
+        .unwrap()
+        .replace("for i:", "for item:")
+        .replace("i.v", "item.v");
+    std::fs::write(&src, renamed).unwrap();
+    for flags in [&[][..], &["--no-cache"][..]] {
+        let (code, report, err) = fx.run(flags);
+        assert_eq!(code, Some(0), "{report} {err}");
+        let verdict = verdict_of(&report, "base.min");
+        assert_eq!(verdict["status"], "BASELINED");
+        assert_eq!(
+            verdict["baselined_findings"][0]["evidence"]["baseline"],
+            serde_json::json!({"field":"item.v","current":15,"frozen":15})
+        );
+    }
+    assert_eq!(fx.cmd(&["baseline", "freeze", "--allow-grow"]).0, Some(0));
+    assert_eq!(fx.baseline("base.min")["entries"], saved["entries"]);
+    fx.ingest(&[("a", 16, 0, "src/a", 1)]);
+    assert_eq!(fx.run(&[]).0, Some(1));
+}
+
+#[test]
+fn frozen_ceiling_validates_input_and_rejects_edits_against_a_revision() {
+    let fx = ceiling_fixture("ceiling-integrity");
+    fx.ingest(&[("a", 15, 0, "src/a", 1)]);
+    assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
+    let old = fx.baseline("base.min");
+    git(&fx.proj, &["init", "-q", "-b", "main"]);
+    git(&fx.proj, &["add", "siv/baselines"]);
+    git(&fx.proj, &["commit", "-q", "-m", "record"]);
+    let mut edited = old.clone();
+    let id = old["entries"][0]["fingerprint"].as_str().unwrap();
+    edited["frozen"]["values"][id] = 17.into();
+    let path = fx.baseline_path("base.min");
+    std::fs::write(&path, edited.to_string()).unwrap();
+    let (code, out, err) = fx.cmd(&["baseline", "check", "--against", "HEAD"]);
+    assert_ne!(code, Some(0));
+    assert!(
+        format!("{out} {err}").contains("frozen evidence changed"),
+        "{out} {err}"
+    );
+    // An arbitrary entry annotation cannot change a ceiling or substitute for it.
+    edited = old.clone();
+    edited["entries"][0]["frozen"] = serde_json::json!({"0.v":99});
+    std::fs::write(&path, edited.to_string()).unwrap();
+    assert_eq!(
+        fx.cmd(&["baseline", "check", "--against", "HEAD"]).0,
+        Some(0)
+    );
+    fx.ingest(&[("a", 16, 0, "src/a", 1)]);
+    assert_eq!(fx.run(&[]).0, Some(1));
+    for bad in [
+        serde_json::json!({"field":"0.g","values":{(id):15}}),
+        serde_json::json!({"field":"0.v","values":{(id):15.5}}),
+        serde_json::json!({"field":"0.v","values":{}}),
+        serde_json::json!({"field":"0.v","values":{"missing":15}}),
+        serde_json::json!({"field":"0.v","values":{(id):15,"extra":17}}),
+        serde_json::json!({"field":"0.v","values":{(id):15},"unknown":true}),
+        serde_json::Value::Null,
+    ] {
+        edited["frozen"] = bad;
+        std::fs::write(&path, edited.to_string()).unwrap();
+        let (code, out, err) = fx.run(&[]);
+        assert_eq!(code, Some(3), "{edited}: {out} {err}");
+    }
+    edited.as_object_mut().unwrap().remove("frozen");
+    std::fs::write(&path, edited.to_string()).unwrap();
+    let (code, out, err) = fx.run(&[]);
+    assert_eq!(code, Some(3));
+    assert!(
+        format!("{out} {err}").contains("one frozen integer"),
+        "{out} {err}"
+    );
+}
+
+#[test]
+fn frozen_ceiling_requires_a_single_declared_integer_read() {
+    let fx = ceiling_fixture("ceiling-types");
+    let path = fx.tmp.join("pkg/rules/min.siv");
+    let valid = std::fs::read_to_string(&path).unwrap();
+    for invalid in [
+        "i.x <= baseline.i.x",
+        "i.v <= baseline.i.g",
+        "absent.v <= baseline.absent.v",
+        "i.v < baseline.i.v",
+        "i.v <= 15",
+        "i.v <= baseline.i.v allow baseline",
+    ] {
+        std::fs::write(&path, valid.replace("i.v <= baseline.i.v", invalid)).unwrap();
+        let (code, out, err) = fx.cmd(&["run"]);
+        assert_eq!(code, Some(3), "{invalid} {out} {err}");
+    }
+}
+
+#[test]
+fn frozen_ceiling_rejects_custom_backends_before_freezing() {
+    let fx = ceiling_fixture("ceiling-custom");
+    fx.ingest(&[("a", 15, 0, "src/a", 10)]);
+    let dir = fx.tmp.join("pkg/backends/alternate");
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = dir.join("backend.toml");
+    for execution in [
+        "kind = \"formal\"\ncommand = [\"unused-checker\"]",
+        "kind = \"programmatic\"\nentry = \"unused.wasm\"",
+    ] {
+        std::fs::write(
+            &manifest,
+            format!(
+                r#"id = "alternate"
+rule = "base.min"
+regime = "exact_static"
+{execution}
+"#
+            ),
+        )
+        .unwrap();
+        for args in [&["run"][..], &["baseline", "freeze", "--allow-grow"]] {
+            let (code, out, err) = fx.cmd(args);
+            assert_eq!(code, Some(3), "{out} {err}");
+            assert!(
+                err.contains("base.min")
+                    && err.contains("backend.toml")
+                    && err.contains("Remove this backend manifest"),
+                "{err}"
+            );
+            assert!(!fx.baseline_path("base.min").exists());
+        }
+    }
+    std::fs::remove_file(manifest).unwrap();
+    let (code, out, err) = fx.cmd(&["baseline", "freeze"]);
+    assert_eq!(code, Some(0), "{out} {err}");
+    assert_frozen(&fx.baseline("base.min"), "0.v", 15);
+}
+
+#[test]
+fn frozen_ceiling_tracks_the_specified_tuple_member_and_respects_exceptions() {
+    let fx = BaselineFx::new("tuple-ceiling", "use base.pair");
+    let path = fx.tmp.join("pkg/rules/pair.siv");
+    let src = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        src.replace("allow baseline", "allow baseline when b.v <= baseline.b.v"),
+    )
+    .unwrap();
+    let set_pair = |value| fx.ingest(&[("a", 4, 0, "src/a", 1), ("b", value, 0, "src/b", 1)]);
+    set_pair(15);
+    let (code, out, err) = fx.cmd(&["baseline", "freeze"]);
+    assert_eq!(code, Some(0), "{out} {err}");
+    let first = fx.baseline("base.pair");
+    let entry = &first["entries"][0];
+    assert_frozen(&first, "1.v", 15);
+    let measured = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        measured.replace("when b.v <= baseline.b.v", "when a.v <= baseline.a.v"),
+    )
+    .unwrap();
+    let (code, out, err) = fx.run(&[]);
+    assert_eq!(code, Some(3), "{out} {err}");
+    assert!(format!("{out} {err}").contains("0.v"));
+    std::fs::write(&path, measured).unwrap();
+    set_pair(16);
+    let (code, report, err) = fx.run(&[]);
+    assert_eq!(code, Some(1), "{report} {err}");
+    let expected = &verdict_of(&report, "base.pair")["findings"][0];
+    assert_eq!(expected["evidence"]["baseline"]["current"], 16);
+    let exceptions = fx.proj.join("siv/exceptions.siv");
+    std::fs::write(
+        &exceptions,
+        format!(
+            r#"exceptions consumer {{
+        except by_id on base.pair fingerprint {} because "Override for this pair"
+    }}"#,
+            entry["fingerprint"]
+        ),
+    )
+    .unwrap();
+    let (code, report, err) = fx.run(&[]);
+    assert_eq!(code, Some(0), "{report} {err}");
+    assert_eq!(report["exempted_violations"], 1);
+    assert_eq!(report["baselined_findings"], 0);
+    assert_eq!(fx.cmd(&["baseline", "freeze", "--allow-grow"]).0, Some(0));
+    assert_eq!(first, fx.baseline("base.pair"));
+    std::fs::remove_file(exceptions).unwrap();
+    assert_eq!(fx.run(&[]).0, Some(1));
+}
+
+#[test]
+fn frozen_ceiling_rejects_optional_or_non_integer_fields_even_in_an_empty_model() {
+    for (tag, field) in [("optional", "v?: Int"), ("text", "v: String")] {
+        let fx = ceiling_fixture(tag);
+        std::fs::write(
+            fx.tmp.join("pkg/metamodel.siv"),
+            format!("metamodel M {{ entity Item {{ {field} g: Int }} }}"),
+        )
+        .unwrap();
+        let path = fx.tmp.join("pkg/rules/min.siv");
+        let src = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, src.replace("assert i.v <= 10", "assert i.g <= 10")).unwrap();
+        std::fs::remove_file(fx.tmp.join("pkg/rules/pair.siv")).unwrap();
+        let manifest = fx.tmp.join("pkg/siv.ruleset.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, text.replace(", \"rules/pair.siv\"", "")).unwrap();
+        let (code, out, err) = fx.cmd(&["run"]);
+        assert_eq!(code, Some(3), "{tag} {out} {err}");
+        assert!(
+            format!("{out}{err}").contains("non-optional Int"),
+            "{tag} {out} {err}"
+        );
+    }
+}
+
+fn explain_fx(tag: &str, body: &str) -> BaselineFx {
+    let fx = BaselineFx::new(tag, "use base.min");
+    std::fs::write(
+        fx.tmp.join("pkg/rules/min.siv"),
+        format!("rule base.min on M {{ summary \"policy\" docs \"d.md\" invariant {{ {body} }} }}"),
+    )
+    .unwrap();
+    fx
+}
+
+#[test]
+fn explain_reuses_sufficient_decisions_in_both_directions() {
+    let fx = BaselineFx::new("explain-reuse", "use base.min\n use base.pair");
+    std::fs::write(
+        fx.tmp.join("pkg/rules/min.siv"),
+        r#"rule base.min on M { summary "limit" docs "d.md"
+            invariant { for i: Item forbid exists j: Item where j.v > i.v }
+        }"#,
+    )
+    .unwrap();
+    fx.ingest(&[("a", 2, 0, "src/a", 1), ("b", 4, 0, "src/b", 2)]);
+    let check = |flags: &[&str], min_hit: bool, pair_hit: bool| {
+        let (code, r, e) = fx.run(flags);
+        assert_eq!(code, Some(1), "{r} {e}");
+        assert_eq!(r["projection_skipped"], min_hit && pair_hit);
+        let v = verdict_of(&r, "base.min");
+        let pair = verdict_of(&r, "base.pair");
+        assert_eq!(v["backends"][0]["cache_hit"], min_hit);
+        assert_eq!(pair["backends"][0]["cache_hit"], pair_hit);
+        let finding = &v["findings"][0];
+        if flags.contains(&"--explain") {
+            assert_eq!(
+                finding["evidence"]["quantifiers"][0]["matches"][0]["entity_id"],
+                "b"
+            );
+        } else {
+            assert!(finding["evidence"]["quantifiers"].is_null());
+        }
+        (v["findings"].clone(), pair["findings"].clone())
+    };
+    let store = || siv_store::FactStore::open_project(&fx.proj).unwrap();
+    let raw = || {
+        store()
+            .connection()
+            .query_row("SELECT payload FROM main.verification", [], |row| {
+                row.get::<_, Vec<u8>>(0)
+            })
+            .unwrap()
+    };
+    let plain = check(&[], false, false);
+    let ordinary = raw();
+    let full = check(&["--explain"], false, true);
+    assert_eq!(
+        ordinary,
+        raw(),
+        "an explanation grew or changed the ordinary verification payload"
+    );
+    assert_eq!(check(&["--explain"], true, true), full);
+    assert_eq!(check(&[], true, true), plain);
+    assert_eq!(check(&["--explain", "--no-cache"], false, false), full);
+    assert_eq!(check(&["--explain"], true, true), full);
+    assert_eq!(check(&["--no-cache"], false, false), plain);
+    // Refresh an unrelated rule in an ordinary run. The quantified rule's
+    // saved explanation survives the rewrite of the primary record.
+    let pair = fx.tmp.join("pkg/rules/pair.siv");
+    let original = std::fs::read_to_string(&pair).unwrap();
+    std::fs::write(&pair, original.replace("within a group", "in one group")).unwrap();
+    check(&[], true, false);
+    check(&["--explain"], true, true);
+    std::fs::write(&pair, original).unwrap();
+    assert_eq!(check(&[], true, false), plain);
+    assert_eq!(check(&["--explain"], true, true), full);
+    // Damage or absence in optional evidence is local to quantified rules.
+    // Also simulate an intact record referring to a different raw decision.
+    for damage in ["missing", "corrupt", "mismatch"] {
+        let db = store();
+        let conn = db.connection();
+        let changes = match damage {
+            "missing" => conn.execute("DELETE FROM main.verification_witnesses", []),
+            "corrupt" => conn.execute("UPDATE main.verification_witnesses SET digest='bad'", []),
+            _ => {
+                let bytes: Vec<u8> = conn
+                    .query_row(
+                        "SELECT payload FROM main.verification_witnesses",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                let mut data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                data["base.min"]["raw_digest"] = "stale".into();
+                let bytes = serde_json::to_vec(&data).unwrap();
+                conn.execute(
+                    "UPDATE main.verification_witnesses SET digest=?1, payload=?2",
+                    (siv_store::sha256_hex(&bytes), bytes),
+                )
+            }
+        };
+        assert_eq!(changes.unwrap(), 1);
+        drop(db);
+        assert_eq!(check(&[], true, true), plain);
+        assert_eq!(check(&["--explain"], false, true), full);
+        assert_eq!(check(&["--explain"], true, true), full);
+        assert_eq!(raw(), ordinary);
+    }
+    assert_eq!(check(&["--invalidate-cache"], false, false), plain);
+    assert_eq!(check(&["--explain"], false, true), full);
+    assert_eq!(check(&["--explain"], true, true), full);
+    // Neither a pass nor a rule without quantifiers needs a witness query.
+    fx.ingest(&[("a", 2, 0, "src/a", 1)]);
+    assert_eq!(fx.run(&[]).0, Some(0));
+    let (code, r, e) = fx.run(&["--explain"]);
+    assert_eq!(code, Some(0), "{r} {e}");
+    assert_eq!(r["projection_skipped"], true);
+}
+
+#[test]
+fn explain_keeps_sorted_nested_matches_attached_to_their_outer_subject() {
+    let fx = explain_fx(
+        "nested-evidence",
+        "for i: Item when i.g == 0 forbid exists j: Item where (j.v > i.v and (exists k: Item where k.v > j.v))",
+    );
+    fx.ingest(&[
+        ("z", 11, 9, "src/a", 1),
+        ("root's-id", 9, 0, "src/a", 2),
+        ("a", 10, 7, "src/a", 3),
+        ("b", 12, 8, "src/a", 4),
+    ]);
+    let (code, report, err) = fx.run(&[]);
+    assert_eq!(code, Some(1), "{err} {report}");
+    let plain = verdict_of(&report, "base.min");
+    assert_eq!(plain["entities_evaluated"], 1);
+    assert!(plain["findings"][0].get("evidence").is_none());
+
+    let (code, report, err) = fx.run(&["--explain"]);
+    assert_eq!(code, Some(1), "{err} {report}");
+    let mut v = verdict_of(&report, "base.min").clone();
+    let evidence = v["findings"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("evidence")
+        .unwrap();
+    assert_eq!(&v, plain, "evidence must not affect identity or counts");
+    assert!(evidence.get("incomplete").is_none());
+    let q = &evidence["quantifiers"][0];
+    assert_eq!(q["quantifier"], "exists");
+    assert_eq!(q["variable"], "j");
+    let matches = q["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 2);
+    assert_eq!(matches[0]["entity_id"], "a");
+    assert_eq!(matches[0]["values"], serde_json::json!({"v": 10}));
+    assert_eq!(
+        matches[0]["nested"][0]["matches"],
+        serde_json::json!([
+            {"entity_id": "b", "values": {"v": 12}},
+            {"entity_id": "z", "values": {"v": 11}}
+        ])
+    );
+    assert_eq!(matches[1]["entity_id"], "z");
+    assert_eq!(
+        matches[1]["nested"][0]["matches"],
+        serde_json::json!([
+            {"entity_id": "b", "values": {"v": 12}}
+        ])
+    );
+    let (code, human, err) = fx.cmd(&["run", "--explain"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        human.contains("witnesses for j") && human.contains("\"b\" v=12"),
+        "{human}"
+    );
+}
+
+#[test]
+fn explain_bounds_nested_human_and_sarif_witnesses_but_keeps_json_complete() {
+    let fx = explain_fx(
+        "nested-budget",
+        "for i: Item when i.g == 0 forbid exists j: Item where (j.v > i.v and (exists k: Item where k.v > j.v))",
+    );
+    let ids: Vec<_> = (0..20).map(|i| format!("item-{i:02}")).collect();
+    let items: Vec<_> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i as i64, i as i64, "src/a", 1))
+        .collect();
+    fx.ingest(&items);
+    let (code, json, err) = fx.run(&["--explain"]);
+    assert_eq!(code, Some(1), "{err}");
+    let matches =
+        verdict_of(&json, "base.min")["findings"][0]["evidence"]["quantifiers"][0]["matches"]
+            .as_array()
+            .unwrap();
+    assert_eq!(matches.len(), 18);
+    assert_eq!(
+        matches[0]["nested"][0]["matches"][17]["entity_id"],
+        "item-19"
+    );
+    for format in ["human", "sarif"] {
+        let (code, text, err) = fx.cmd(&["--format", format, "run", "--explain"]);
+        assert_eq!(code, Some(1), "{err}");
+        let message = if format == "sarif" {
+            serde_json::from_str::<serde_json::Value>(&text).unwrap()["runs"][0]["results"][0]["message"]["text"].as_str().unwrap().to_owned()
+        } else {
+            text
+        };
+        assert!(message.contains("7 more (see --format json)"), "{message}");
+        assert!(message.contains("17 more (see --format json)"), "{message}");
+        assert!(!message.contains("item-19"), "{message}");
+    }
+}
+
+#[test]
+fn explain_limits_nested_collection_across_findings_without_affecting_the_verdict() {
+    let fx = explain_fx(
+        "rule-budget",
+        "for i: Item forbid exists j: Item where (j.g == 0 and (exists k: Item where k.g == j.g))",
+    );
+    let ids: Vec<_> = (0..32).map(|i| format!("id-{i:02}")).collect();
+    let items: Vec<_> = ids
+        .iter()
+        .map(|id| (id.as_str(), 1, 0, "src/a", 1))
+        .collect();
+    fx.ingest(&items);
+    let (code, plain, err) = fx.run(&[]);
+    assert_eq!(code, Some(1), "{err}");
+    let (code, full, err) = fx.run(&["--explain"]);
+    assert_eq!(code, Some(1), "{err}");
+    let findings = verdict_of(&full, "base.min")["findings"]
+        .as_array()
+        .unwrap();
+    let ordinary = verdict_of(&plain, "base.min")["findings"]
+        .as_array()
+        .unwrap();
+    assert_eq!(findings.len(), 32);
+    assert_eq!(ordinary.len(), findings.len());
+    let mut total = 0;
+    for (f, original) in findings.iter().zip(ordinary) {
+        assert_eq!(f["fingerprint"], original["fingerprint"]);
+        if let Some(matches) = f["evidence"]["quantifiers"][0]["matches"].as_array() {
+            total += matches.len();
+            for m in matches {
+                total += m["nested"][0]["matches"].as_array().map_or(0, Vec::len);
+            }
+        }
+    }
+    assert_eq!(total, 16_384);
+    assert!(findings[0]["evidence"]["incomplete"].is_null());
+    for f in &findings[15..] {
+        assert!(
+            f["evidence"]["incomplete"]
+                .as_str()
+                .unwrap()
+                .contains("witness limit 16384")
+        );
+    }
+
+    let (code, replay, err) = fx.run(&["--explain"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert_eq!(replay["projection_skipped"], true);
+    assert_eq!(
+        verdict_of(&replay, "base.min")["findings"],
+        verdict_of(&full, "base.min")["findings"]
+    );
+    // The last item would be skipped in tuple order. Earlier items are
+    // already exempt, so collect the blocking finding's witnesses first.
+    let entries: Vec<_> = findings[..31]
+        .iter()
+        .enumerate()
+        .map(|(n, f)| {
+            format!(
+                "except legacy_{n} on base.min fingerprint {} because \"Old use\"",
+                f["fingerprint"]
+            )
+        })
+        .collect();
+    std::fs::write(
+        fx.proj.join("siv/exceptions.siv"),
+        format!("exceptions consumer {{\n{}\n}}", entries.join("\n")),
+    )
+    .unwrap();
+    let (code, filtered, err) = fx.run(&["--explain"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert_eq!(filtered["projection_skipped"], false);
+    assert_eq!(fx.run(&["--explain"]).1["projection_skipped"], true);
+    let blocking = verdict_of(&filtered, "base.min")["findings"]
+        .as_array()
+        .unwrap();
+    assert_eq!(blocking.len(), 1);
+    assert_eq!(blocking[0]["fingerprint"], ordinary[31]["fingerprint"]);
+    assert!(blocking[0]["evidence"]["incomplete"].is_null());
+    assert_eq!(
+        blocking[0]["evidence"]["quantifiers"][0]["matches"]
+            .as_array()
+            .unwrap()
+            .len(),
+        32
+    );
+}
+
+#[test]
+fn explain_reports_overflow_but_does_not_turn_a_conclusive_violation_into_an_error() {
+    let fx = explain_fx(
+        "partial-evidence",
+        "for i: Item when i.g == 0 forbid exists j: Item where j.v + 1 > i.v + 1",
+    );
+    fx.ingest(&[
+        ("root", 9, 0, "src/a", 1),
+        ("a", 10, 1, "src/a", 2),
+        ("bad", i64::MAX, 2, "src/a", 3),
+        ("z", 11, 3, "src/a", 4),
+    ]);
+    let (normal, plain, err) = fx.run(&[]);
+    assert_eq!(normal, Some(1), "{err} {plain}");
+    let (code, report, err) = fx.run(&["--explain"]);
+    assert_eq!(code, normal, "{err} {report}");
+    let mut v = verdict_of(&report, "base.min").clone();
+    let evidence = v["findings"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("evidence")
+        .unwrap();
+    assert_eq!(&v, verdict_of(&plain, "base.min"));
+    assert!(
+        evidence["incomplete"]
+            .as_str()
+            .unwrap()
+            .contains("overflow")
+    );
+    assert_eq!(
+        evidence["quantifiers"][0]["matches"],
+        serde_json::json!([
+            {"entity_id": "a", "values": {"v": 10}},
+            {"entity_id": "z", "values": {"v": 11}}
+        ])
+    );
+    let (code, replay, err) = fx.run(&["--explain"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert_eq!(replay["projection_skipped"], true);
+    assert_eq!(
+        verdict_of(&replay, "base.min")["findings"],
+        verdict_of(&report, "base.min")["findings"]
+    );
+    let (code, text, err) = fx.cmd(&["--format", "sarif", "run", "--explain"]);
+    assert_eq!(code, normal, "{err}");
+    let log: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(
+        log["runs"][0]["results"][0]["message"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("incomplete evidence: integer overflow")
+    );
+    fx.ingest(&[("root", 9, 0, "src/a", 1), ("bad", i64::MAX, 2, "src/a", 3)]);
+    for args in [&[][..], &["--explain"][..]] {
+        let (code, report, err) = fx.run(args);
+        assert_eq!(code, Some(3), "{err} {report}");
+    }
+}
+
+#[test]
+fn explain_distinguishes_an_empty_witness_set_from_universal_counterexamples() {
+    for (tag, body, kind, ids) in [
+        (
+            "none",
+            "assert exists j: Item where j.v > 50",
+            "exists",
+            vec![],
+        ),
+        (
+            "all",
+            "assert forall j: Item where j.v < 5",
+            "forall",
+            vec!["hi"],
+        ),
+        (
+            "branch",
+            "forbid ((exists j: Item where j.v > 8) or (exists x: Item where x.v > 20))",
+            "exists",
+            vec!["hi"],
+        ),
+    ] {
+        let fx = explain_fx(tag, body);
+        fx.ingest(&[("hi", 10, 1, "a", 1), ("lo", 1, 2, "a", 2)]);
+        let (code, report, err) = fx.run(&["--explain"]);
+        assert_eq!(code, Some(1), "{tag} {err} {report}");
+        let q = &verdict_of(&report, "base.min")["findings"][0]["evidence"]["quantifiers"];
+        assert_eq!(q.as_array().unwrap().len(), 1);
+        assert_eq!(q[0]["quantifier"], kind);
+        let got: Vec<_> = q[0]["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["entity_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(got, ids);
+    }
+}
+
+#[test]
+fn global_evidence_reaches_json_human_and_sarif_without_becoming_identity() {
+    let fx = BaselineFx::new("global-evidence", "use base.min\n use base.pair");
+    let mm = "entity Item { v: Int g: Int } relation Item.calls(Item)";
+    std::fs::write(
+        fx.tmp.join("pkg/metamodel.siv"),
+        format!("metamodel M {{ {mm} }}"),
+    )
+    .unwrap();
+    std::fs::write(
+        fx.proj.join("siv/ingest/manual.siv"),
+        format!("metamodel raw {{ {mm} }}"),
+    )
+    .unwrap();
+    std::fs::write(fx.proj.join("siv/binder.siv"), "binder consumer {\n bind items: raw.Item as M.Item\n bind relation raw.Item.calls as M.Item.calls\n}").unwrap();
+    for (name, expr) in [
+        ("min", "sum(i.v for i: Item) <= 40"),
+        ("pair", "acyclic(calls)"),
+    ] {
+        std::fs::write(
+            fx.tmp.join(format!("pkg/rules/{name}.siv")),
+            format!("rule base.{name} on M {{\n summary \"check {name}\"\n docs \"d.md\"\n invariant {{ assert {expr} }}\n}}")
+        ).unwrap();
+    }
+    let facts = fx.tmp.join("facts.jsonl");
+    let mut fingerprints = Vec::new();
+    for v in [42, 43] {
+        std::fs::write(&facts, r#"{"kind":"entity","id":"a","type":"raw.Item","attrs":{"v":VALUE,"g":0},"source_file":"src/a.sql","line":12}
+{"kind":"relation","name":"raw.Item.calls","from":"a","to":"a","source_file":"src/a.sql","line":15}
+"#.replace("VALUE", &v.to_string())).unwrap();
+        let (code, _, err) = fx.cmd(&["ingest", facts.to_str().unwrap()]);
+        assert_eq!(code, Some(0), "{err}");
+        let (code, report, err) = fx.run(&["--static"]);
+        assert_eq!(code, Some(1), "{err} {report}");
+        let cmp = &verdict_of(&report, "base.min")["findings"][0];
+        assert_eq!(cmp["evidence"]["comparison"]["left"], v);
+        fingerprints.push(cmp["fingerprint"].clone());
+        let cycle = &verdict_of(&report, "base.pair")["findings"][0];
+        assert_eq!(
+            cycle["evidence"]["cycles"][0]["nodes"],
+            serde_json::json!(["a", "a"])
+        );
+        assert_eq!(cycle["line"], 12);
+        assert_eq!(cycle["entity_id"], "__system__");
+        assert!(cycle.get("tuple").is_none());
+    }
+    assert!(fingerprints[0].as_str().unwrap().starts_with("sha256:"));
+    assert_eq!(fingerprints[0], fingerprints[1]);
+    let (code, text, err) = fx.cmd(&["run", "--static"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(text.contains("observed 43 <= 40, expected true"), "{text}");
+    let (code, out, err) = fx.cmd(&["--format", "sarif", "run", "--static"]);
+    assert_eq!(code, Some(1), "{err}");
+    let log: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let cycle = log["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["ruleId"] == "base.pair")
+        .unwrap();
+    let loc = &cycle["locations"][0]["physicalLocation"];
+    assert_eq!(loc["artifactLocation"]["uri"], "src/a.sql");
+    assert_eq!(loc["region"]["startLine"], 12);
+}
+
 impl Drop for BaselineFx {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.tmp);
@@ -2852,6 +3808,95 @@ fn status_of(report: &serde_json::Value, rule: &str) -> String {
 
 fn len_of(v: &serde_json::Value, key: &str) -> usize {
     v.get(key).and_then(|x| x.as_array()).map_or(0, Vec::len)
+}
+
+#[test]
+fn baseline_bulk_freeze_selects_only_rules_with_permission_even_with_growth() {
+    let fx = BaselineFx::new("eligible", "use base.min(floor: 10)\n use base.pair");
+    let pair = fx.tmp.join("pkg/rules/pair.siv");
+    let denied = std::fs::read_to_string(&pair)
+        .unwrap()
+        .replace("allow baseline", "");
+    std::fs::write(pair, denied).unwrap();
+    fx.ingest(&[("a", 1, 0, "a.sql", 1), ("b", 2, 0, "b.sql", 2)]);
+    let (code, out, err) = fx.cmd(&["--format", "json", "baseline", "freeze", "--allow-grow"]);
+    assert_eq!(code, Some(0), "{out} {err}");
+    let plan: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(len_of(&plan, "rules"), 1);
+    assert_eq!(plan["rules"][0]["rule"], "base.min");
+    let (code, report, _) = fx.run(&["--static"]);
+    assert_eq!(code, Some(1), "{report}");
+    assert_eq!(status_of(&report, "base.min"), "BASELINED");
+    assert_eq!(status_of(&report, "base.pair"), "FAIL");
+    for cmd in ["freeze", "prune"] {
+        let (code, _, err) = fx.cmd(&["baseline", cmd, "--rule", "base.pair"]);
+        assert_eq!(code, Some(3), "{err}");
+        assert!(
+            err.contains("base.pair") && err.contains("allow baseline"),
+            "{err}"
+        );
+    }
+    assert!(!fx.baseline_path("base.pair").exists());
+}
+
+#[test]
+fn baseline_prune_does_not_mislabel_inconclusive_eligible_rules() {
+    let fx = BaselineFx::new("prune-without-evidence", "use base.min");
+    std::fs::write(
+        fx.tmp.join("pkg/rules/min.siv"),
+        r#"opaque rule base.min on M {
+  allow baseline
+  summary "v >= 10"
+  reason "checked by a separate program"
+  docs "d.md"
+}"#,
+    )
+    .unwrap();
+    fx.ingest(&[("a", 10, 0, "a.sql", 1)]);
+    let (code, out, err) = fx.cmd(&["baseline", "prune"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains("no baseline changes"), "{out}");
+    assert!(!out.contains("no eligible rules"), "{out}");
+    assert!(!fx.baseline_path("base.min").exists());
+}
+
+#[test]
+fn baseline_permission_revocation_blocks_existing_debt_until_explicit_removal() {
+    let fx = BaselineFx::new("revoke", "use base.min(floor: 10)");
+    fx.ingest(&[("a", 1, 0, "a.sql", 1)]);
+    assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
+    let path = fx.baseline_path("base.min");
+    let before = std::fs::read(&path).unwrap();
+    let rule = fx.tmp.join("pkg/rules/min.siv");
+    let revoked = std::fs::read_to_string(&rule)
+        .unwrap()
+        .replace("allow baseline", "");
+    std::fs::write(rule, revoked).unwrap();
+    for cmd in [
+        &["run", "--static", "--allow-stale"][..],
+        &["baseline", "freeze", "--allow-grow"],
+        &["baseline", "prune"],
+    ] {
+        let (code, _, err) = fx.cmd(cmd);
+        assert_eq!(code, Some(3), "{cmd:?} {err}");
+        assert!(
+            err.contains("siv/baselines/base.min.json") && err.contains("allow baseline"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(fx.run(&["--static"]).0, Some(1));
+    fx.ingest(&[("a", 10, 0, "a.sql", 1)]);
+    assert_eq!(fx.run(&["--static"]).0, Some(0));
+    let (code, out, _) = fx.cmd(&["baseline", "freeze"]);
+    assert_eq!(code, Some(0));
+    assert!(out.contains("no eligible rules"), "{out}");
+    assert_eq!(
+        fx.cmd(&["baseline", "freeze", "--rule", "base.min"]).0,
+        Some(3)
+    );
+    assert!(!path.exists());
 }
 
 #[test]
@@ -2882,7 +3927,7 @@ fn baseline_freeze_then_run_reports_baselined_and_a_new_violation_fails() {
     );
 
     // Freeze records both; the file is deterministic (sorted, schema_version 2, informational hint).
-    let (code, stdout, stderr) = fx.cmd(&["baseline", "freeze"]);
+    let (code, stdout, stderr) = fx.cmd(&["baseline", "freeze", "--jobs", "1"]);
     assert_eq!(code, Some(0), "{stdout}{stderr}");
     assert!(stdout.contains("base.min: created (2 entries)"), "{stdout}");
     let file = fx.baseline("base.min");
@@ -2983,7 +4028,7 @@ fn baseline_fixed_violation_is_stale_until_pruned_and_allow_stale_opts_out() {
     assert_eq!(report["stale_baseline_entries"], 1);
 
     // Prune only removes: the remaining entry is untouched, nothing is added.
-    let (code, stdout, _) = fx.cmd(&["baseline", "prune"]);
+    let (code, stdout, _) = fx.cmd(&["baseline", "prune", "--jobs", "2"]);
     assert_eq!(code, Some(0), "{stdout}");
     assert!(
         stdout.contains("base.min: updated (+0 -1, 1 kept)"),
@@ -3245,6 +4290,58 @@ fn exception_where_resolves_the_binding_and_when_narrows_its_subjects() {
 }
 
 #[test]
+fn inactive_exceptions_warn_statically_and_are_not_stale_until_evaluated() {
+    let fx = BaselineFx::new("usage_inactive", "use base.pair");
+    std::fs::write(
+        fx.proj.join("siv/exceptions.siv"),
+        r#"exceptions consumer {
+  except historical on base.min for items when v < 0 and v >= 0 because "Legacy"
+  except known on base.min fingerprint "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" because "Old"
+}"#,
+    )
+    .unwrap();
+    fx.ingest(&[("a", 12, 0, "a.sql", 1)]);
+    let (code, report, _) = fx.run(&[]);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(len_of(&report, "undetermined_exception_rules"), 0);
+    assert_eq!(len_of(&report, "exception_usage"), 2);
+    assert_eq!(report["exception_usage"][0]["inactive"], true);
+    assert_eq!(report["exception_usage"][1]["inactive"], true);
+    assert_eq!(report["exception_usage"][1]["kind"], "fingerprint");
+    assert_eq!(report["exception_usage"][0]["line"], 2);
+    assert!(fx.cmd(&["run"]).1.contains("rule inactive"));
+    assert!(
+        fx.cmd(&["--format", "sarif", "run"])
+            .1
+            .contains("inactive_exception")
+    );
+    let out = fx.siv(&["--format", "json", "check"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let check: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(check["exceptions_checked"], 2);
+    let inactive: Vec<_> = check["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["kind"] == "inactive_exception")
+        .collect();
+    assert_eq!(inactive.len(), 2);
+    assert_eq!(fx.cmd(&["check", "--strict"]).0, Some(1));
+    assert_eq!(report["exception_usage"][0]["conclusive"], false);
+    assert_eq!(len_of(&report, "stale_exceptions"), 0);
+
+    std::fs::write(
+        fx.proj.join("siv/ruleset.siv"),
+        "ruleset consumer { use base.min(floor: 10) }",
+    )
+    .unwrap();
+    let (code, report, _) = fx.run(&[]);
+    assert_eq!(code, Some(1), "{report}");
+    assert_eq!(report["exception_usage"][0]["conclusive"], true);
+    assert_eq!(report["stale_exceptions"][0]["name"], "historical");
+}
+
+#[test]
 fn overlapping_exceptions_report_coverage_by_identity_and_origin() {
     let fx = BaselineFx::new("usage", "use base.min(floor: 10)");
     let fp = siv_runner::fingerprint("base.min", &["a"]);
@@ -3300,6 +4397,41 @@ fn overlapping_exceptions_report_coverage_by_identity_and_origin() {
     assert_eq!(report["exempted_violations"], 1);
     assert_eq!(report["exception_usage"][0]["matched_violations"], 0);
     assert_eq!(report["stale_exceptions"][0]["name"], "by_group");
+}
+
+#[test]
+fn committed_baseline_must_be_removed_before_a_rule_becomes_temporal() {
+    let fx = BaselineFx::new("temporal_switch", "use base.min(floor: 10)");
+    fx.ingest(&[("item:a", 1, 0, "db/a.sql", 3)]);
+    assert_eq!(
+        fx.cmd(&["baseline", "freeze", "--rule", "base.min"]).0,
+        Some(0)
+    );
+    let before = fx.baseline("base.min");
+    std::fs::write(
+        fx.tmp.join("pkg/rules/min.siv"),
+        r#"
+        temporal rule base.min(floor: Int = 10) on M {
+            summary "Preserve the minimum"
+            docs "d.md"
+            invariant { for i: Item when exists(previous.i) assert i.v >= floor }
+        }
+    "#,
+    )
+    .unwrap();
+    let (code, out, err) = fx.cmd(&["--format", "json", "run"]);
+    assert_eq!(code, Some(3), "{out} {err}");
+    let failure: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(failure["phase"], "project_loading", "{failure}");
+    assert!(
+        failure["message"]
+            .as_str()
+            .unwrap()
+            .contains("temporal rule 'base.min' cannot use baselines"),
+        "{failure}"
+    );
+    assert!(failure.get("verdicts").is_none());
+    assert_eq!(fx.baseline("base.min"), before);
 }
 
 #[test]
@@ -3903,25 +5035,49 @@ fn baseline_custom_backend_findings_are_fingerprinted_by_entity_id_and_deduplica
     .unwrap();
     std::fs::write(
         pkg.join("min.siv"),
-        "rule check.min on M {\n summary \"Minimum value\" docs \"d.md\"\n invariant { for i: Item assert i.v >= 10 }\n}",
+        r#"opaque rule check.min on M { allow baseline summary "Minimum" reason "external" docs "d" }"#,
     )
     .unwrap();
     std::fs::write(
         backend.join("backend.toml"),
-        backend_toml("min-checker", "check.min"),
+        backend_toml("min-checker", "check.min") + "cacheable = true\n",
     )
     .unwrap();
     std::fs::write(backend.join("check.py"), MIN_CHECKER_PY).unwrap();
     write_project(&proj, &pkg, "min-pkg", "use check.min");
     ingest_item(&proj, &tmp, 1);
 
-    // The declarative Back-end reports tuple [item:1]; the custom one only entity_id item:1.
-    // Same fingerprint: the host keeps one finding.
+    // Two opaque backends identify the same violation by entity ID.
+    let sibling = pkg.join("backends/other");
+    std::fs::create_dir_all(&sibling).unwrap();
+    std::fs::write(
+        sibling.join("backend.toml"),
+        backend_toml("other", "check.min"),
+    )
+    .unwrap();
+    std::fs::write(sibling.join("check.py"), MIN_CHECKER_PY).unwrap();
+    std::fs::write(proj.join("siv/runtime.toml"),"[backends.'min-pkg/min-checker']\ntrusted=true\n[backends.'min-pkg/other']\ntrusted=true\n").unwrap();
     let (code, report, _) = run_json(&proj);
     assert_eq!(code, Some(1), "{report}");
     let v = verdict_of(&report, "check.min");
     assert_eq!(v["findings"].as_array().unwrap().len(), 1, "{v}");
-    assert_eq!(v["findings"][0]["tuple"], serde_json::json!(["item:1"]));
+    assert_eq!(v["findings"][0]["entity_id"], "item:1");
+    assert_eq!(v["backends"].as_array().unwrap().len(), 2);
+
+    // The same current exception must apply to both live and reused raw evidence.
+    let exceptions = proj.join("siv/exceptions.siv");
+    let fp = v["findings"][0]["fingerprint"].as_str().unwrap();
+    std::fs::write(&exceptions,format!(
+        r#"exceptions consumer {{ except by_id on check.min fingerprint "{fp}" because "Legacy" }}"#
+    )).unwrap();
+    let (code, report, _) = run_json(&proj);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(report["exempted_violations"], 1);
+    let v = verdict_of(&report, "check.min");
+    for b in v["backends"].as_array().unwrap() {
+        assert_eq!(b["cache_hit"], b["backend_id"] == "min-checker", "{v}");
+    }
+    std::fs::remove_file(exceptions).unwrap();
 
     let freeze = Command::new(siv_bin())
         .args(["--project", proj.to_str().unwrap(), "baseline", "freeze"])
@@ -3937,9 +5093,13 @@ fn baseline_custom_backend_findings_are_fingerprinted_by_entity_id_and_deduplica
     assert_eq!(code, Some(0), "{report}");
     let v = verdict_of(&report, "check.min");
     assert_eq!(v["status"], "BASELINED");
+    assert_eq!(report["projection_skipped"], false);
+    for b in v["backends"].as_array().unwrap() {
+        assert_eq!(b["cache_hit"], b["backend_id"] == "min-checker", "{v}");
+    }
     assert_eq!(v["baselined_findings"].as_array().unwrap().len(), 1);
 
-    // A custom Back-end that starts to crash must not be hidden by the baselined declarative FAIL.
+    // A custom Back-end that starts to crash must not be hidden by the other backend’s baselined FAIL.
     std::fs::write(backend.join("check.py"), "import sys; sys.exit(1)").unwrap();
     let (code, report, _) = run_json(&proj);
     assert_eq!(code, Some(3), "{report}");
@@ -3977,7 +5137,7 @@ fn cli_baseline_migrate_is_pure_idempotent_and_preserves_partially_baselined_pro
     .unwrap();
     std::fs::write(
         pkg.join("rules/r.siv"),
-        "rule base.min(floor: Int = 10) on M {\n  summary \"min\"\n  docs \"d.md\"\n  invariant { for i: Item assert i.v >= floor }\n}\n\
+        "rule base.min(floor: Int = 10) on M {\n  allow baseline\n  summary \"min\"\n  docs \"d.md\"\n  invariant { for i: Item assert i.v >= floor }\n}\n\
          rule base.unbaselined on M {\n  summary \"unbaselined\"\n  docs \"d.md\"\n  invariant { for i: Item assert i.v >= 100 }\n}\n",
     )
     .unwrap();
@@ -4193,4 +5353,593 @@ fn closed_stdout_preserves_the_run_exit_code() {
             assert!(!String::from_utf8_lossy(&out.stderr).contains("panicked"));
         }
     }
+}
+
+#[test]
+fn l1_rechecks_a_guard_after_the_author_removes_baseline_permission() {
+    let fx = BaselineFx::new("l1_permission", "use base.min\n use base.pair");
+    std::fs::write(
+        fx.tmp.join("pkg/rules/pair.siv"),
+        r#"rule base.pair on M {
+            summary "Check debt" docs "d.md"
+            invariant { for i: Item when i.v < 10 assert i.g >= 0 }
+        }"#,
+    )
+    .unwrap();
+    fx.ingest(&[("a", 12, 0, "a.sql", 1)]);
+    for hit in [false, true] {
+        let (code, report, _) = fx.run(&[]);
+        assert_eq!(code, Some(0), "{report}");
+        assert_eq!(report["l1"]["cache_hit"], hit, "{report}");
+    }
+    let path = fx.tmp.join("pkg/rules/min.siv");
+    let src = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(path, src.replace("allow baseline", "")).unwrap();
+    let (code, report, _) = fx.run(&[]);
+    assert_eq!(code, Some(1), "{report}");
+    assert_eq!(report["l1"]["cache_hit"], false, "{report}");
+    assert_eq!(
+        report["l1"]["findings"][0]["kind"], "dead_antecedent",
+        "{report}"
+    );
+}
+
+#[test]
+fn l1_reuses_only_complete_logical_consistency_and_honors_cache_controls() {
+    let fx = BaselineFx::new("l1_cache", "use base.min(floor: 10)");
+    let verify = |flags: &[&str], code: i32, hit: bool| {
+        let mut args = vec!["--profile"];
+        args.extend_from_slice(flags);
+        let (actual, report, _) = fx.run(&args);
+        assert_eq!(actual, Some(code), "{report}");
+        assert_eq!(report["l1"]["status"], "pass", "{report}");
+        assert_eq!(report["profile"]["l1_cache_hit"], hit, "{report}");
+        assert_eq!(report["l1"]["cache_hit"], hit, "{report}");
+        assert_eq!(
+            report["profile"].get("solver_queries").is_none(),
+            hit,
+            "{report}"
+        );
+    };
+    fx.ingest(&[("a", 12, 0, "a.sql", 1)]);
+    verify(&["--no-cache"], 0, false);
+    verify(&[], 0, false);
+    verify(&[], 0, true);
+    verify(&["--no-cache"], 0, false);
+    verify(&[], 0, true);
+    verify(&["--invalidate-cache"], 0, false);
+    verify(&[], 0, true);
+    verify(&["--invalidate-cache", "--no-cache"], 0, false);
+    verify(&[], 0, false);
+
+    // A proof never excuses a violation. Re-evaluate data and project tolerances on each hit.
+    fx.ingest(&[("a", 8, 0, "a.sql", 2)]);
+    verify(&[], 1, true);
+    assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
+    verify(&[], 0, true);
+    let exception = fx.proj.join("siv/exceptions.siv");
+    std::fs::write(
+        &exception,
+        r#"exceptions consumer {
+        except legacy on base.min for items when v == 8 because "Imported record"
+    }"#,
+    )
+    .unwrap();
+    verify(&[], 0, true);
+    assert_eq!(fx.run(&[]).1["exempted_violations"], 1);
+    std::fs::remove_file(exception).unwrap();
+    std::fs::remove_file(fx.baseline_path("base.min")).unwrap();
+
+    let runtime = fx.proj.join("siv/runtime.toml");
+    std::fs::write(&runtime, "[solver]\ndefault_scope = 3\n").unwrap();
+    verify(&[], 1, false);
+    std::fs::write(&runtime, "[solver]\ndefault_scope = 3\ntimeout_ms = 5000\n").unwrap();
+    verify(&[], 1, false);
+    std::fs::write(
+        fx.proj.join("siv/ruleset.siv"),
+        "ruleset consumer { use base.min(floor: 8) }",
+    )
+    .unwrap();
+    verify(&[], 0, false);
+    let policy = fx.tmp.join("pkg/rules/min.siv");
+    let text = std::fs::read_to_string(&policy).unwrap();
+    std::fs::write(&policy, text.replace(">= floor", "> floor")).unwrap();
+    verify(&[], 1, false);
+    std::fs::write(
+        fx.tmp.join("pkg/metamodel.siv"),
+        "metamodel M { entity Item { v: Int g: Int extra?: Bool } subset Legacy of Item }",
+    )
+    .unwrap();
+    verify(&[], 1, false);
+    std::fs::write(
+        fx.proj.join("siv/binder.siv"),
+        "binder consumer { bind items: raw.Item as M.Legacy }",
+    )
+    .unwrap();
+    verify(&[], 1, false);
+    verify(&[], 1, true);
+    siv_store::FactStore::open_project(&fx.proj)
+        .unwrap()
+        .connection()
+        .execute("UPDATE main.l1_consistency SET digest = 'corrupt'", [])
+        .unwrap();
+    verify(&[], 1, false);
+    verify(&[], 1, true);
+    assert_eq!(fx.cmd(&["cache", "clear"]).0, Some(0));
+    verify(&[], 1, false);
+    assert_eq!(fx.cmd(&["run", "--l1"]).0, Some(2));
+}
+
+#[test]
+fn contradictory_policies_do_not_authorize_freezing_or_pruning() {
+    let fx = BaselineFx::new("l1_refuse", "use base.min(floor: 10)");
+    fx.ingest(&[("a", 8, 0, "a.sql", 1)]);
+    assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
+    let original = fx.baseline("base.min");
+    let rule = fx.tmp.join("pkg/rules/min.siv");
+    let src = std::fs::read_to_string(&rule).unwrap();
+    std::fs::write(
+        &rule,
+        src.replace("i.v >= floor", "i.v >= floor and i.v < floor"),
+    )
+    .unwrap();
+    for action in ["freeze", "prune"] {
+        let (code, _, err) = fx.cmd(&["baseline", action]);
+        assert_eq!(code, Some(1), "{err}");
+        assert!(err.contains("baseline unchanged, L1 FAIL"), "{err}");
+        assert_eq!(fx.baseline("base.min"), original);
+    }
+    std::fs::write(
+        fx.proj.join("siv/runtime.toml"),
+        "[solver]\nbinary='/no/such/z3'",
+    )
+    .unwrap();
+    assert_eq!(fx.cmd(&["baseline", "prune"]).0, Some(3));
+    assert_eq!(fx.baseline("base.min"), original);
+}
+
+#[test]
+fn cli_package_test_selects_named_expectations_and_never_needs_z3() {
+    let tmp = std::env::temp_dir().join(format!("siv_test_select_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    write_opaque_pkg(&pkg);
+    std::fs::write(
+        pkg.join("rules/min_val.siv"),
+        r#"
+        rule opq_pkg.min_val on M { summary "floor" docs "x.md" invariant { for i: Item assert i.v >= 10 } }
+        rule opq_pkg.max_val on M { summary "ceiling" docs "x.md" invariant { for i: Item assert i.v <= 20 } }
+        "#,
+    ).unwrap();
+    let suite = pkg.join("l2/scenarios");
+    std::fs::create_dir_all(&suite).unwrap();
+    let cases = suite.join("shared.siv");
+    std::fs::write(&cases,
+        "scenario ok on M expect pass { Item a { v: 10 } }
+         scenario small on M expect { opq_pkg.min_val: fail, opq_pkg.max_val: pass } { Item a { v: 1 } }
+         scenario large on M expect { opq_pkg.max_val: fail } { Item a { v: 15 } }").unwrap();
+    let invoke = |args: &[&str], code| {
+        let out = Command::new(siv_bin())
+            .env("PATH", "")
+            .current_dir(&pkg)
+            .args(["--format", "json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let report = invoke(&["test", "--rule", "opq_pkg.min_val"], 0);
+    assert_eq!(report["passed"], true);
+    assert_eq!(report["rule"], "opq_pkg.min_val");
+    assert!(report.get("certified").is_none());
+    for group in ["opaque_without_backend", "missing_expectations", "backends"] {
+        assert!(report[group].is_array(), "{report}");
+    }
+    let cases_run = report["scenarios"].as_array().unwrap();
+    assert_eq!(cases_run.len(), 2);
+    for case in cases_run {
+        assert_eq!(case["observations"].as_array().unwrap().len(), 1);
+        assert_eq!(case["observations"][0]["rule"], "opq_pkg.min_val");
+    }
+    assert_eq!(
+        invoke(&["test", "--rule", "opq_pkg.max_val"], 1)["passed"],
+        false
+    );
+    assert_eq!(
+        invoke(&["test"], 1)["scenarios"].as_array().unwrap().len(),
+        3
+    );
+    assert!(
+        invoke(&["test", "--rule", "opq_pkg.typo"], 3)["message"]
+            .as_str()
+            .unwrap()
+            .contains("unknown rule")
+    );
+    assert_eq!(invoke(&["certify"], 3)["status"], "ERROR");
+    assert_eq!(invoke(&["check"], 3)["status"], "ERROR");
+    assert!(!pkg.join(".siv").exists());
+
+    std::fs::write(
+        &cases,
+        "scenario one on M expect { opq_pkg.max_val: pass } { Item a { v: 15 } }",
+    )
+    .unwrap();
+    let no_tests = invoke(&["test", "--rule", "opq_pkg.min_val"], 1);
+    assert!(
+        no_tests["missing_expectations"][0]
+            .as_str()
+            .unwrap()
+            .contains("no applicable")
+    );
+    // No retired directory can silently coexist with passing shared scenarios.
+    for old in ["positive", "negative", "mutants"] {
+        let dir = pkg.join("l2").join(old);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("old.siv"), "scenario old on M expect fail {}").unwrap();
+        for args in [
+            &["test"][..],
+            &["test", "--rule", "opq_pkg.max_val"],
+            &["certify"],
+        ] {
+            let error = invoke(args, 3);
+            let message = error["message"].as_str().unwrap();
+            assert!(
+                message.contains(old)
+                    && message.contains("l2/scenarios/")
+                    && message.contains("expect {"),
+                "{error}"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn cli_opaque_tests_cannot_issue_or_revoke_a_certificate() {
+    let tmp = std::env::temp_dir().join(format!("siv_test_artifacts_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    let proj = tmp.join("proj");
+    write_opaque_pkg(&pkg);
+    let backend = pkg.join("backends/min-checker");
+    std::fs::create_dir_all(&backend).unwrap();
+    std::fs::write(
+        backend.join("backend.toml"),
+        backend_toml("min-checker", "opq_pkg.min_val"),
+    )
+    .unwrap();
+    std::fs::write(backend.join("check.py"), MIN_CHECKER_PY).unwrap();
+    let suite = pkg.join("l2/scenarios");
+    std::fs::create_dir_all(&suite).unwrap();
+    let path = suite.join("examples.siv");
+    let valid = "scenario ok on M expect pass { Item a { v: 10 } }
+                 scenario small on M expect { opq_pkg.min_val: fail } { Item a { v: 1 } }";
+    std::fs::write(&path, valid).unwrap();
+    std::fs::create_dir_all(proj.join("siv")).unwrap();
+    std::fs::write(
+        proj.join("siv/runtime.toml"),
+        "[solver]\nbinary='does-not-exist'\n",
+    )
+    .unwrap();
+    let test = |code| {
+        let out = Command::new(siv_bin())
+            .current_dir(&proj)
+            .arg("test")
+            .arg(&pkg)
+            .args(["--rule", "opq_pkg.min_val"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(stdout.contains("[TEST "), "{stdout}");
+        assert!(!stdout.contains("CERTIFIED"));
+    };
+    test(0);
+    assert!(artifact_files(&proj).is_empty());
+    let (code, out) = certify(&proj, &pkg);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("l0=SKIPPED"), "{out}");
+    let artifacts = artifact_files(&proj);
+    assert_eq!(artifacts.len(), 1);
+    let before = std::fs::read(&artifacts[0]).unwrap();
+    test(0);
+    std::fs::write(&path, valid.replace("v: 1 }", "v: 20 }")).unwrap();
+    test(1);
+    assert_eq!(artifact_files(&proj), artifacts);
+    assert_eq!(std::fs::read(&artifacts[0]).unwrap(), before);
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn cli_retires_old_commands_and_keeps_selection_exclusive_to_test() {
+    for args in [
+        &["verify"][..],
+        &["test-l2"],
+        &["certify", "--rule", "abc"],
+        &["run", "--rule", "abc"],
+    ] {
+        let out = Command::new(siv_bin()).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+    }
+    let extractor = repo_root().join("examples/golden-set/extractors/topology-json-extractor");
+    let out = Command::new(siv_bin())
+        .args(["test", "--format", "json"])
+        .arg(&extractor)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["passed"], true);
+    assert!(report.get("certified").is_none());
+    assert!(report["fixtures"].is_array());
+    assert!(report["selected_files"].as_u64().unwrap() > 0);
+    let out = Command::new(siv_bin())
+        .arg("test")
+        .arg(&extractor)
+        .args(["--rule", "abc"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--rule requires a ruleset package"));
+}
+
+#[cfg(unix)]
+#[test]
+fn l1_checks_solver_bytes_and_never_caches_unknown_or_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = BaselineFx::new("l1_solver_identity", "use base.min(floor: 10)");
+    let solver = fx.tmp.join("solver");
+    let calls = fx.tmp.join("calls");
+    let set = |body: &str| {
+        std::fs::write(
+            &solver,
+            format!("#!/bin/sh\necho run >> '{}'\n{body}\n", calls.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    std::fs::write(
+        fx.proj.join("siv/runtime.toml"),
+        format!("[solver]\nbinary='{}'\n", solver.display()),
+    )
+    .unwrap();
+    set("exec z3 \"$@\"");
+    for _ in 0..2 {
+        assert_eq!(fx.run(&[]).0, Some(0));
+    }
+    assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1);
+    set(r#"while IFS= read -r line; do
+        if [ "$line" = "(check-sat)" ]; then echo unknown; fi
+    done"#);
+    for _ in 0..2 {
+        let (code, report, _) = fx.run(&[]);
+        assert_eq!(code, Some(3), "{report}");
+        assert_eq!(
+            report["l1"]["findings"][0]["kind"], "inconclusive",
+            "{report}"
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 3);
+    std::fs::remove_file(solver).unwrap();
+    assert_eq!(fx.run(&[]).0, Some(3));
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_certify_obeys_scope_timeout_and_distinguishes_inconclusive_queries() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = std::env::temp_dir().join(format!("siv_certify_solver_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    write_opaque_pkg(&pkg);
+    std::fs::write(pkg.join("rules/min_val.siv"), r#"
+        rule opq_pkg.min_val on M { summary "floor" docs "x.md" invariant { for i: Item assert i.v >= 10 } }
+        opaque rule opq_pkg.extra on M { summary "external floor" reason "external" docs "x.md" }
+        rule opq_pkg.max_val on M { summary "ceiling" docs "x.md" invariant { for i: Item assert i.v <= 20 } }
+    "#).unwrap();
+    std::fs::create_dir_all(pkg.join("l2/scenarios")).unwrap();
+    std::fs::write(
+        pkg.join("l2/scenarios/limits.siv"),
+        "scenario ok on M expect pass { Item a { v: 10 } }
+         scenario small on M expect { opq_pkg.min_val: fail, opq_pkg.extra: fail } { Item a { v: 1 } }
+         scenario large on M expect { opq_pkg.max_val: fail } { Item a { v: 21 } }",
+    )
+    .unwrap();
+    std::fs::create_dir_all(tmp.join("siv")).unwrap();
+    let backend = pkg.join("backends/min-checker");
+    std::fs::create_dir_all(&backend).unwrap();
+    std::fs::write(
+        backend.join("backend.toml"),
+        backend_toml("min-checker", "opq_pkg.extra"),
+    )
+    .unwrap();
+    std::fs::write(backend.join("check.py"), MIN_CHECKER_PY).unwrap();
+    let solver = tmp.join("solver");
+    std::fs::write(
+        &solver,
+        r#"#!/bin/sh
+answer=sat
+while IFS= read -r line; do
+  case "$line" in
+    '(set-option :timeout 1234)') limit=yes ;;
+    '(define-fun siv_sweep_'*) answer=unknown ;;
+    '(check-sat)')
+      test "$limit" = yes || exit 42
+      if test -e "$0.block"; then echo unknown; else echo "$answer"; fi
+      ;;
+    '(get-value '*) exit 43 ;;
+  esac
+done
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&solver, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        tmp.join("siv/runtime.toml"),
+        format!(
+            "[solver]\nbinary = '{}'\ndefault_scope = 1\ntimeout_ms = 1234\n",
+            solver.display()
+        ),
+    )
+    .unwrap();
+    let invoke = |code| {
+        let out = Command::new(siv_bin())
+            .current_dir(&tmp)
+            .args(["--format", "json", "certify", "pkg"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    // A scope of one must not silently turn into two for differential synthesis.
+    let report = invoke(0);
+    assert_eq!(report["l0_scope"], 1);
+    assert_eq!(report["certified"], true);
+    assert!(
+        report["l0_messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f.as_str().unwrap().contains("redundancy"))
+    );
+    let artifacts = artifact_files(&tmp);
+    assert_eq!(artifacts.len(), 1);
+    let unrelated = artifacts[0].with_file_name("unrelated.json");
+    std::fs::write(&unrelated, "other key").unwrap();
+    std::fs::write(tmp.join("solver.block"), "").unwrap();
+    let error = invoke(3);
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("scope=1") && message.contains("timeout_ms=1234"),
+        "{message}"
+    );
+    assert_eq!(
+        artifact_files(&tmp).as_slice(),
+        std::slice::from_ref(&unrelated)
+    );
+    // Recertify under the same key, then crash the solver before it can answer.
+    std::fs::remove_file(tmp.join("solver.block")).unwrap();
+    assert_eq!(invoke(0)["certified"], true);
+    assert!(artifacts[0].exists());
+    std::fs::write(solver, "#!/bin/sh\nexit 42\n").unwrap();
+    assert_eq!(invoke(3)["status"], "ERROR");
+    assert_eq!(artifact_files(&tmp), [unrelated]);
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn integration_cases_observe_real_binding_and_exact_subjects_in_isolation() {
+    use std::fs;
+    let tmp = std::env::temp_dir().join(format!("siv_integration_cases_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    copy_tree(&repo_root().join("examples/python-layers"), &tmp);
+    let cases = tmp.join("siv/integration");
+    let run = |code: i32| {
+        let out = Command::new(siv_bin())
+            .arg("--project")
+            .arg(&tmp)
+            .args(["--format", "json", "test", "--integration"])
+            .output()
+            .unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(code), "{doc}");
+        doc
+    };
+    // These project inputs must neither leak into cases nor be overwritten.
+    fs::write(tmp.join("app/users/service.py"), "broken syntax (").unwrap();
+    fs::create_dir_all(tmp.join("siv/baselines")).unwrap();
+    fs::write(tmp.join("siv/baselines/arch.queries_in_db.json"), "invalid").unwrap();
+    fs::write(tmp.join("siv/exceptions.siv"),
+        r#"exceptions project { except arch.queries_in_db for queries when layer == "service" because "legacy call" }"#).unwrap();
+    let doc = run(0);
+    assert_eq!(doc["cases"][0]["case"], "database-query.toml");
+    assert_eq!(doc["cases"][1]["case"], "inline-query.toml");
+    assert_eq!(doc["cases"].as_array().unwrap().len(), 2);
+    assert!(!tmp.join(".siv").exists());
+    assert!(!doc.to_string().contains("certified"));
+
+    let binder = tmp.join("siv/binder.siv");
+    let original = fs::read_to_string(&binder).unwrap();
+    fs::write(
+        &binder,
+        original.replace("py.Query as", "py.Query where layer == \"db\" as"),
+    )
+    .unwrap();
+    let doc = run(1);
+    assert_eq!(doc["cases"][0]["exit_code"], 0);
+    let m = &doc["cases"][1]["mismatches"][0];
+    assert_eq!(m["rule"], "arch.queries_in_db");
+    assert_eq!(m["expected_status"], "FAIL");
+    assert_eq!(m["observed_status"], "PASS");
+    assert_eq!(m["missing"][0][0], "app/users/service.py:Query:execute:1");
+    fs::write(&binder, original).unwrap();
+
+    let bad = cases.join("inline-query.toml");
+    let input = fs::read_to_string(&bad).unwrap();
+    fs::write(
+        &bad,
+        input.replace("service.py:Query", "db/lookup.py:Query"),
+    )
+    .unwrap();
+    let doc = run(1);
+    let m = &doc["cases"][1]["mismatches"][0];
+    assert_eq!(m["expected_status"], "FAIL");
+    assert_eq!(m["observed_status"], "FAIL");
+    assert_eq!(m["missing"][0][0], "app/users/db/lookup.py:Query:execute:1");
+    assert_eq!(
+        m["unexpected"][0][0],
+        "app/users/service.py:Query:execute:1"
+    );
+    assert!(
+        doc.to_string()
+            .contains("app/users/service.py:Query:execute:1")
+    );
+
+    fs::write(
+        &bad,
+        input.replace(
+            "def lookup(db):",
+            "from app.other.db import table\ndef lookup(db):",
+        ),
+    )
+    .unwrap();
+    let doc = run(1);
+    let m = &doc["cases"][1]["mismatches"][0];
+    assert_eq!(m["rule"], "arch.module_imports");
+    assert_eq!(m["expected_status"], "PASS");
+    assert_eq!(m["observed_status"], "FAIL");
+    assert_eq!(m["unexpected"].as_array().unwrap().len(), 1);
+    fs::write(&bad, input.replace("arch.queries_in_db", "arch.typo")).unwrap();
+    assert!(run(3).to_string().contains("not active"));
+    fs::write(&bad, input.replace("app/users/service.py", "../escape.py")).unwrap();
+    assert!(run(3).to_string().contains("invalid fixture file path"));
+    fs::write(&bad, input.replace("def lookup(db):", "def lookup(:")).unwrap();
+    let doc = run(3);
+    assert_eq!(doc["cases"][0]["exit_code"], 0);
+    let error = &doc["cases"][1]["errors"][0];
+    assert_eq!(error["phase"], "extraction", "{doc}");
+    assert_eq!(error["exit_code"], 3);
+    assert_eq!(error["extractors"][0]["extractor"], "python-access");
+    assert!(error["extractors"][0]["message"].is_string());
+    assert_eq!(doc["cases"][1]["mismatches"], serde_json::json!([]));
+    assert_eq!(doc["cases"][1]["exit_code"], 3);
+    assert_eq!(
+        fs::read_to_string(tmp.join("app/users/service.py")).unwrap(),
+        "broken syntax ("
+    );
+    assert!(!tmp.join(".siv").exists());
+
+    for arg in ["--rule=arch.module_imports", "policy"] {
+        let output = Command::new(siv_bin())
+            .args(["test", "--integration", arg])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+    }
+    fs::remove_dir_all(&cases).unwrap();
+    fs::create_dir(&cases).unwrap();
+    assert!(run(3).to_string().contains("no integration cases"));
+    fs::remove_dir_all(tmp).unwrap();
 }

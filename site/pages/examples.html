@@ -31,10 +31,13 @@ python3 examples/governance/compare.py ./target/debug/siv
   <p>Start with a local fixture or use a pinned upstream revision. Change one detail in a temporary copy and see which finding appears.</p>
   <dl>
     <dt><a href="repo:examples/field/go/README.md">chi · Go</a></dt><dd>Keep imports that register profiling handlers out of the core router.</dd>
+    <dt><a href="repo:examples/field/go-api/README.md">HttpRouter · Go API changes</a></dt><dd>Catch a callback type change that breaks a client interface even though the argument count stays at three.</dd>
     <dt><a href="repo:examples/field/javascript/README.md">Express · JavaScript</a></dt><dd>Check each runtime package load against production dependencies.</dd>
     <dt><a href="repo:examples/field/python/README.md">Starlette · Python</a></dt><dd>Catch a middleware wrapper that swaps receive and send.</dd>
+    <dt><a href="repo:examples/field/python-api/README.md">Starlette and Flask · API changes</a></dt><dd>Catch a new required argument in the staged version, even when the fix is already in the working tree.</dd>
+    <dt><a href="repo:examples/field/python-complexity/README.md">Starlette · Complexity over time</a></dt><dd>Freeze an existing score of 15. Once the route compiler improves to 12, catch a change that raises it to 13.</dd>
   </dl>
-  <p class="links"><a href="repo:examples/field/README.md">Run the three examples</a></p></div>
+  <p class="links"><a href="repo:examples/field/README.md">Run the examples</a></p></div>
   <div class="ex-code">{{file:examples/field/javascript/policy/rules/declare_runtime_loads.siv}}</div>
 </article>
 <h2 class="chapter">Transaction safety</h2>
@@ -75,23 +78,23 @@ python3 examples/governance/compare.py ./target/debug/siv
 <article class="ex" id="timeouts">
   <div class="ex-text"><h3>Timeout chain</h3>
   <p>Timeouts must grow from worker to gateway to ingress. Two packaged scenarios test the rule itself, without an extractor.</p>
-  <dl><dt>Needs</dt><dd>Z3 on your <code>PATH</code></dd><dt>Expect</dt><dd>Two <code>[scenario PASS]</code> lines. The second passes because the rule rejects inverted timeouts.</dd></dl>
+  <dl><dt>Needs</dt><dd>Z3 on your <code>PATH</code></dd><dt>Expect</dt><dd>Two <code>[scenario PASS]</code> lines. The <code>inverted_timeouts</code> scenario passes when the rule rejects that configuration.</dd></dl>
 {{code:bash}}
-./target/debug/siv --project "$(mktemp -d)" test-l2 examples/golden-set/packages/timeout-chain
+./target/debug/siv --project "$(mktemp -d)" certify examples/golden-set/packages/timeout-chain
 {{/code}}
   <p class="links"><a href="repo:examples/golden-set/packages/timeout-chain/rules/ordered.siv">Rule</a><a href="repo:examples/golden-set/packages/timeout-chain/l2">Scenarios</a></p></div>
-  <div class="ex-code">{{file:examples/golden-set/packages/timeout-chain/l2/negative/inverted_timeouts.siv}}</div>
+  <div class="ex-code">{{file:examples/golden-set/packages/timeout-chain/l2/scenarios/inverted_timeouts.siv}}</div>
 </article>
 
 <article class="ex" id="golden-set">
   <div class="ex-text"><h3>Golden Set</h3>
-  <p>Tenant, retention and timeout packages bound to one project. Includes a reusable preset, a named override and the exception that settles a conflict between two rules.</p>
+  <p>Tenant, retention and timeout packages bound to one project. The binder selects expired invoice PDFs for deletion. Retention requires their purge and active invoices remain protected.</p>
   <dl><dt>Needs</dt><dd>Z3 on your <code>PATH</code> for this command</dd><dt>Expect</dt><dd>Exit 0. The four rules are consistent at scope 4.</dd></dl>
 {{code:bash}}
-./target/debug/siv --project examples/golden-set/project verify --strict --scope 4
+./target/debug/siv --project examples/golden-set/project check --strict --scope 4
 {{/code}}
   <p class="links"><a href="../docs/tutorial.html#explore-the-golden-set">Full setup</a><a href="repo:examples/golden-set/project">Project files</a><a href="repo:examples/golden-set/project/rules.siv.md">Generated agent guide</a></p></div>
-  <div class="ex-code">{{file:examples/golden-set/project/siv/ruleset.siv}}{{file:examples/golden-set/project/siv/exceptions.siv}}</div>
+  <div class="ex-code">{{file:examples/golden-set/project/siv/ruleset.siv}}{{file:examples/golden-set/packages/multi-tenant/rules/no_physical_delete.siv}}</div>
 </article>
 
 <h2 class="chapter">Use the packaged rules</h2>

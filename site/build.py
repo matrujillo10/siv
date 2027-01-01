@@ -109,6 +109,9 @@ TYPES = set(LANG) | IMAGES | {".md", ".txt", ".lock", ".ts"}
 SOURCES = (
     "README.md", "Cargo.toml", "rust-toolchain.toml", ".github/workflows/ci.yml", "crates/siv-cli/tests/cli_tests.rs",
     "docs/", "examples/", "sdk/python/",
+    "skills/discover-rules/SKILL.md", "skills/discover-rules/references/controller-imports.md",
+    "skills/apply-rule/SKILL.md", "skills/create-rule/SKILL.md", "skills/create-extractor/SKILL.md",
+    "siv/README.md",
     "stdlib/examples/", "stdlib/presets/", "stdlib/rulesets/", "stdlib/k8s/", "stdlib/scip/", "stdlib/sql/",
 )
 PAGES = ("_shell.html", "index.html", "examples.html", "docs.html")
@@ -120,9 +123,9 @@ MAX_SOURCE = 400_000
 # Exact search terms for individual destinations. Keep stable headings and
 # avoid matching "smt" (solver) against "smtp" (email).
 SEARCH_TERMS = {
-    "docs/architecture.html#l0": ["python", "intrinsic", "consistency", "policy", "verify"],
-    "docs/architecture.html#l1": ["python", "composed", "consistency", "binder", "scope", "verify"],
-    "docs/architecture.html#l2": ["python", "fidelity", "certification", "test-l2", "fixture", "declarative_exact"],
+    "docs/architecture.html#l0": ["python", "intrinsic", "consistency", "policy", "check"],
+    "docs/architecture.html#l1": ["python", "composed", "consistency", "binder", "scope", "check"],
+    "docs/architecture.html#l2": ["python", "fidelity", "certification", "test", "certify", "fixture", "declarative_exact"],
     "docs/glossary.html": ["no_evidence", "fail"],
     "docs/glossary.html#extract": ["extractor", "fact", "entity", "attribute", "py.query", "py.dependency"],
     "docs/glossary.html#map": ["metamodel", "binder", "layers.query"],

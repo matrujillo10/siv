@@ -1,6 +1,6 @@
 # `siv-stdlib-data`: starter rules for SQL schemas
 
-The `Data` surface of `siv-stdlib`: five rules over the `Data` metamodel ([`metamodel.siv`](metamodel.siv)) that real teams want on a relational schema, certified by `siv test-l2` and decided **exactly** from the facts of [`siv-extract-sql`](../../sql/README.md) (no heuristics: `indexed`, `rls_enabled`, `has_primary_key` come from the replayed DDL).
+The `Data` surface of `siv-stdlib`: five rules over the `Data` metamodel ([`metamodel.siv`](metamodel.siv)) that real teams want on a relational schema, certified by `siv certify` and decided **exactly** from the facts of [`siv-extract-sql`](../../sql/README.md) (no heuristics: `indexed`, `rls_enabled`, `has_primary_key` come from the replayed DDL).
 
 | Rule | Checks | Parameters |
 |---|---|---|
@@ -55,9 +55,9 @@ binder my_app {
 ## Certification and what it does and does not cover
 
 ```bash
-cp -r stdlib/rulesets/data /tmp/siv-data-l2 && siv test-l2 /tmp/siv-data-l2   # L2 CERTIFIED, run on a copy
+cp -r stdlib/rulesets/data /tmp/siv-data-l2 && siv certify /tmp/siv-data-l2   # L2 CERTIFIED, run on a copy
 ```
 
-`l2/positive` and `l2/negative` hold the author scenarios (one violation per rule in the negative ones); Z3 synthesizes further worlds and compares SQL with SMT. Certification covers the rule defaults: the `require_force: true` branch and a non-default `column_name` are covered by the end-to-end test `crates/siv-cli/tests/stdlib_data_rules.rs`, which runs the example project with those parameters.
+`l2/scenarios/` holds the author scenarios (one violation per rule in the negative ones); Z3 synthesizes further worlds and compares SQL with SMT. Certification covers the rule defaults: the `require_force: true` branch and a non-default `column_name` are covered by the end-to-end test `crates/siv-cli/tests/stdlib_data_rules.rs`, which runs the example project with those parameters.
 
 A passing verdict means "no violation among the facts the extractor could see". The blind spots of `siv-extract-sql` (dynamic DDL in `DO`/function bodies, views and unparsed statements that fail the run, policy expressions that are text and not evaluated, ...) are listed in the Guarantee Report for every rule that reads its facts; none of these rules claims to cover them. Row-level-security rules only make sense for Postgres: MySQL and SQLite have no RLS.

@@ -1007,6 +1007,7 @@ metamodel M {
   entity E {
     opt_b?: Bool
     req_b: Bool
+    name: String
     n: Int
   }
 }
@@ -1030,15 +1031,19 @@ predicate pred_false(e: E) = not true
             .expect_err(&format!("`{body}` must be rejected at typecheck time"))
             .to_string();
         assert!(
-            err.contains(
-                "cannot compare optional Bool field 'x.opt_b' directly with a boolean expression"
-            ) && err.contains("has(x.opt_b)"),
+            err.contains("explicit has(x.opt_b)"),
             "`{body}`: unexpected error: {err}"
         );
     }
 
     // Binder filter targeting M.E must also reject comparing optional Bool field with compound formula.
-    for filter in ["opt_b == (not true)", "has(x.opt_b) == opt_b"] {
+    for filter in [
+        "opt_b == (not true)",
+        "has(x.opt_b) == opt_b",
+        r#"opt_b == contains(name, "x")"#,
+        r#"starts_with(name, "x") != opt_b"#,
+        r#"opt_b != ends_with(name, "x")"#,
+    ] {
         let src = format!("{base}\nbinder b {{\n  bind sel: src.Raw where {filter} as M.E\n}}\n");
         let f = parse_file("opt_bool_filter_bad.siv", &src).unwrap();
         let err = typecheck_files(std::slice::from_ref(&f))
@@ -1050,14 +1055,24 @@ predicate pred_false(e: E) = not true
         );
     }
 
+    let valid = format!(
+        r#"{base}
+binder b {{
+  bind sel: src.Raw where req_b == contains(name, "x") as M.E
+}}"#
+    );
+    let f = parse_file("required_bool_filter.siv", &valid).unwrap();
+    typecheck_files(&[f]).expect("a required Bool still accepts a text comparison");
+
     let accepted_bodies = [
-        "x.opt_b == false",
-        "x.opt_b == p_bool",
-        "x.opt_b == y.opt_b",
+        "has(x.opt_b) and x.opt_b == false",
+        "has(x.opt_b) and x.opt_b == p_bool",
+        "has(x.opt_b) and has(y.opt_b) and x.opt_b == y.opt_b",
+        "has(x.opt_b) and x.opt_b == pred_false(x)",
         "x.req_b == (not true)",
         "has(x.opt_b) == (not true)",
-        "x.opt_b",
-        "not x.opt_b",
+        "has(x.opt_b) and x.opt_b",
+        "has(x.opt_b) and not x.opt_b",
     ];
     for body in accepted_bodies {
         let src = format!(
@@ -1298,4 +1313,318 @@ fn per_rule_scenario_expectations_are_nonempty_unique_and_resolved() {
     assert!(error.contains("unknown rule 'app.lagre'"), "{error}");
     let valid = parse_file("test.siv", &source("app.large: fail")).unwrap();
     typecheck_files(&[valid]).unwrap();
+}
+
+#[test]
+fn scalar_predicates_inline_hygienically_and_keep_scaling_linear() {
+    let src = r#"
+metamodel M { entity T { tag: String count: Int } }
+predicate more(k: Int, n: Int) = k * n > 4
+predicate accepted(x: String, y: Bool) = y and x in ["read", "write"]
+predicate wraps(t: T, n: Int) =
+    accepted(t.tag, more(n, t.count)) and (exists item: T where item.tag == t.tag)
+rule r(scale: Int = 4) on M {
+    summary "s" docs "d"
+    invariant { for item: T assert wraps(item, scale) and more(3, item.count + 1) }
+}
+"#;
+    let file = parse_file("scalar.siv", src).unwrap();
+    let env = typecheck_files(std::slice::from_ref(&file)).unwrap();
+    let Declaration::Rule(rule) = file.declarations.last().unwrap() else {
+        panic!()
+    };
+    let lowered = lower_rule(
+        &env,
+        rule,
+        &HashMap::from([("scale".into(), Literal::Int(11))]),
+    )
+    .unwrap()
+    .formula();
+    let json = serde_json::to_string(&lowered).unwrap();
+    for fragment in ["item__1", "read", "write", "11"] {
+        assert!(json.contains(fragment), "{json}");
+    }
+    for (bad, expected) in [
+        ("more(item.count, item.count)", "Int rule parameter"),
+        ("more(true, 1)", "expects 'Int'"),
+        ("accepted(item, true)", "expects 'String'"),
+        ("accepted(item.tag, 1)", "expects 'Bool'"),
+        ("accepted(item.tag, missing)", "missing"),
+    ] {
+        let text = src.replace("wraps(item, scale) and more(3, item.count + 1)", bad);
+        let errors = typecheck_files(&[parse_file("bad.siv", &text).unwrap()]).unwrap_err();
+        assert!(errors.to_string().contains(expected), "{errors}");
+    }
+}
+
+#[test]
+fn optional_scalar_arguments_need_an_explicit_guard_for_the_same_binding() {
+    let check = |condition: &str| {
+        let src = format!(
+            r#"
+metamodel M {{ entity T {{ n?: Int enabled?: Bool }} }}
+predicate positive(n: Int) = n > 0
+predicate active(value: Bool) = value
+predicate other(t: T) = positive(t.n)
+rule r on M {{
+    summary "s" docs "d"
+    invariant {{ for t: T, u: T {condition} }}
+}}
+"#
+        );
+        let src = if condition.contains("other(") {
+            src
+        } else {
+            src.replace("predicate other(t: T) = positive(t.n)", "")
+        };
+        typecheck_files(&[parse_file("optional.siv", &src).unwrap()])
+    };
+    for good in [
+        "when has(t.n) assert positive(t.n)",
+        "assert has(t.n) and positive(t.n + 1)",
+        "when has(t.n) and has(u.n) assert positive(t.n - u.n)",
+        "assert has(t.enabled) and active(t.enabled)",
+    ] {
+        check(good).unwrap_or_else(|e| panic!("{good}: {e}"));
+    }
+    for bad in [
+        "assert positive(t.n)",
+        "assert positive(t.n + 1)",
+        "assert positive(t.n) and has(t.n)",
+        "assert has(t.n) or positive(t.n)",
+        "assert has(t.n) implies positive(t.n)",
+        "when not has(t.n) assert positive(t.n)",
+        "when has(t.n) assert positive(u.n)",
+        "when has(t.n) assert exists t: T where positive(t.n)",
+        "assert active(t.enabled)",
+        "assert has(t.n) and other(t)",
+        "when has(t.n) assert other(t)",
+        "when has(u.n) assert other(t)",
+    ] {
+        let e = check(bad).unwrap_err();
+        assert!(e.to_string().contains("explicit has("), "{bad}: {e}");
+    }
+}
+
+#[test]
+fn optional_comparisons_and_filters_require_positive_presence() {
+    let check = |body| {
+        let src = format!(
+            r#"
+metamodel M {{ entity T {{ n?: Int tag?: String b?: Bool }} }}
+rule r on M {{
+    summary "s"
+    docs "d"
+    invariant {{ for t: T {body} }}
+}}
+"#
+        );
+        typecheck_files(&[parse_file("guard.siv", &src).unwrap()])
+    };
+    for good in [
+        "when has(t.n) assert 0 < t.n < 10",
+        "assert has(t.n) and has(t.tag) and (t.n > 0 or t.tag == \"other\")",
+        "assert not (has(t.tag) and t.tag in [\"other\"])",
+        "assert has(t.b) and t.b",
+        "assert count(u: T where has(u.n) and u.n > 0) > 0",
+        "assert sum(u.n for u: T where has(u.b) and u.b) > 0",
+        "when has(t.n) assert sum(u.n + t.n for u: T) > 0",
+        "assert has(t.n) and max(t.n + u.n for u: T) > 0",
+        "assert sum(t.n for t: T) > 0",
+        "assert sum(u.n + min(t.n for t: T) for u: T) > 0",
+        "assert exists u: T where (has(u.n) and u.n > 0)",
+        "assert forall u: T where (not (has(u.n) and u.n <= 0))",
+        "assert forall u: T where (has(u.n) and u.n > 0)",
+        "assert forall u: T where (has(u.b) implies (has(u.n) and u.n > 0))",
+    ] {
+        check(good).unwrap_or_else(|e| panic!("{good}: {e}"));
+    }
+    for bad in [
+        "assert t.n > 0",
+        "assert has(t.n) == true and t.n > 0",
+        "assert forall u: T where (has(u.n) implies u.n > 0)",
+        "assert forall u: T where (not has(u.n) or u.n > 0)",
+        "assert t.tag in [\"other\"]",
+        "assert not t.b",
+        "assert sum(u.n for u: T where u.b) > 0",
+        "assert sum(u.n + t.n for u: T) > 0",
+        "assert min(t.n for u: T) > 0",
+        "assert max(t.n + u.n for u: T where has(u.n)) > 0",
+        "assert sum(min(u.n + v.n for v: T) for u: T) > 0",
+        "when has(t.n) assert forall t: T where sum(u.n + t.n for u: T) > 0",
+        "assert (has(t.n) or true) and t.n > 0",
+        "when has(t.n) assert forall t: T where t.n > 0",
+        "when has(t.n) assert count(u: T where u.n > 0) > 0",
+    ] {
+        let error = check(bad).unwrap_err();
+        assert!(
+            error.to_string().contains("explicit has("),
+            "{bad}: {error}"
+        );
+    }
+}
+
+#[test]
+fn predicate_field_guards_are_local_even_across_aliases_and_nested_calls() {
+    let check = |predicates: &str, condition: Option<&str>| {
+        let mut src = format!("metamodel M {{ entity T {{ n?: Int }} }}\n{predicates}\n");
+        if let Some(body) = condition {
+            src.push_str(&format!(
+                r#"rule r on M {{ summary "s" docs "d" invariant {{ for t: T, u: T {body} }} }}"#
+            ));
+        }
+        typecheck_files(&[parse_file("predicates.siv", &src).unwrap()])
+    };
+    for condition in [
+        None,
+        Some("when has(t.n) assert both(t,t)"),
+        Some("when has(t.n) and has(u.n) assert both(t,u)"),
+        Some("assert has(t.n) and both(t,t)"),
+    ] {
+        let err = check(
+            "predicate both(a: T, b: T) = has(a.n) and b.n > 0",
+            condition,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("explicit has(b.n)"), "{err}");
+        check(
+            "predicate both(a: T, b: T) = has(a.n) and has(b.n) and b.n > a.n",
+            condition,
+        )
+        .unwrap();
+    }
+    for condition in [None, Some("assert outer(t)")] {
+        let err = check(
+            "predicate inner(i: T) = i.n > 0\npredicate outer(o: T) = has(o.n) and inner(o)",
+            condition,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("explicit has(i.n)"), "{err}");
+        check(
+            "predicate inner(n: Int) = n > 0\npredicate outer(o: T) = has(o.n) and inner(o.n)",
+            condition,
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn temporal_predicate_names_do_not_change_meaning_with_the_call_site() {
+    for name in ["added", "modified", "deleted"] {
+        let check = |source: &str| typecheck_files(&[parse_file("name.siv", source).unwrap()]);
+        let declarations = format!(
+            "metamodel M {{ entity File {{ {name}: Bool }} }}\npredicate {name}(x: File) = x.{name}\n"
+        );
+        for caller in ["", "rule", "temporal rule"] {
+            let mut source = declarations.clone();
+            if !caller.is_empty() {
+                source.push_str(&format!(
+                    r#"{caller} m.guard on M {{ summary "guard" docs "d" invariant {{ for f: File assert {name}(f) }} }}"#
+                ));
+            }
+            let err = check(&source).unwrap_err().to_string();
+            assert!(
+                err.contains(&format!("'{name}' is a built-in temporal predicate")),
+                "{err}"
+            );
+            assert!(err.contains("Rename"), "{err}");
+            // The matching field stays valid, including inside the renamed predicate.
+            check(&source.replace(&format!("{name}("), &format!("is_{name}("))).unwrap();
+        }
+    }
+}
+
+#[test]
+fn project_exceptions_cannot_exempt_temporal_rules() {
+    for target in [
+        "for functions",
+        r#"fingerprint "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa""#,
+    ] {
+        let src = format!(
+            r#"
+        metamodel Code {{ entity Function {{ complexity: Int }} }}
+        temporal rule code.limit on Code {{
+            summary "Limit complexity" docs "d"
+            invariant {{ for f: Function assert f.complexity <= 15 }}
+        }}
+        binder src {{ bind functions: raw.Function as Code.Function }}
+        exceptions app {{ except legacy on code.limit {target} because "prior approval" }}
+        "#
+        );
+        let check = |s: &str| typecheck_files(&[parse_file("exceptions.siv", s).unwrap()]);
+        let error = check(&src).unwrap_err().to_string();
+        assert!(error.contains("temporal rule 'code.limit'"), "{error}");
+        check(&src.replace("temporal rule", "rule")).unwrap();
+    }
+}
+
+#[test]
+fn literal_text_predicates_resolve_after_inlining_and_require_optional_guards() {
+    let src = r#"
+metamodel M { entity T { tag?: String other: String n: Int } }
+predicate prefixed(value: String, needle: String) = starts_with(value, needle)
+rule filter(prefix: String = "test") on M {
+  summary "s" docs "d"
+  invariant { for t: T when has(t.tag) assert prefixed(t.tag,prefix) and ends_with(t.tag,"_fn") and not contains(t.tag,"_tmp") }
+}
+"#;
+    let file = parse_file("text.siv", src).unwrap();
+    let env = typecheck_files(std::slice::from_ref(&file)).unwrap();
+    let Declaration::Rule(rule) = file.declarations.last().unwrap() else {
+        panic!()
+    };
+    let lowered = lower_rule(
+        &env,
+        rule,
+        &HashMap::from([("prefix".into(), Literal::String("é".into()))]),
+    )
+    .unwrap()
+    .formula()
+    .to_string();
+    assert!(
+        lowered.contains("starts_with(") && lowered.contains("é") && !lowered.contains("prefixed"),
+        "{lowered}"
+    );
+    for (from, to, reason) in [
+        ("when has(t.tag) ", "", "has("),
+        (
+            "prefixed(t.tag,prefix)",
+            "prefixed(t.tag,t.other)",
+            "fixed rule parameter",
+        ),
+        (
+            "prefixed(t.tag,prefix)",
+            "starts_with(t.tag, t.tag)",
+            "fixed rule parameter",
+        ),
+        (
+            "prefixed(t.tag,prefix)",
+            "contains(t.n, prefix)",
+            "expects String",
+        ),
+        (
+            "prefixed(t.tag,prefix)",
+            "ends_with(t.tag, 1)",
+            "expects String",
+        ),
+        (
+            "prefixed(t.tag,prefix)",
+            "starts_with(t.tag)",
+            "two positional",
+        ),
+        (
+            "prefixed(t.tag,prefix)",
+            "contains(t.tag, needle: prefix)",
+            "two positional",
+        ),
+        (
+            "predicate prefixed",
+            "predicate contains(x: String) = true\npredicate prefixed",
+            "built-in text predicate",
+        ),
+    ] {
+        let file = parse_file("wrong.siv", &src.replace(from, to)).unwrap();
+        let err = typecheck_files(&[file]).unwrap_err().to_string();
+        assert!(err.contains(reason), "{to}: {err}");
+    }
 }

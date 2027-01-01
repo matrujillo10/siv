@@ -1,7 +1,7 @@
 //! `siv_runner::run_project`: the library entry point behind `siv run`.
 
 use siv_ir::verdict::{ExitCode, VerdictStatus};
-use siv_runner::{RunOptions, run_project};
+use siv_runner::{RunOptions, run_project, run_project_profiled};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -87,6 +87,23 @@ fn golden_set_copy(tag: &str) -> PathBuf {
     dst.join("project")
 }
 
+fn assert_same_verdicts(
+    mut actual: siv_ir::verdict::GuaranteeReport,
+    expected: &siv_ir::verdict::GuaranteeReport,
+) {
+    let mut reference = expected.clone();
+    clear_verification_provenance(&mut actual);
+    clear_verification_provenance(&mut reference);
+    assert_eq!(actual.verdicts, reference.verdicts);
+}
+
+fn clear_verification_provenance(report: &mut siv_ir::verdict::GuaranteeReport) {
+    report.projection_skipped = false;
+    for backend in report.verdicts.iter_mut().flat_map(|v| &mut v.backends) {
+        backend.cache_hit = false;
+    }
+}
+
 #[test]
 fn run_project_returns_the_guarantee_report_cold_and_warm() {
     let root = golden_set_copy("golden");
@@ -105,7 +122,12 @@ fn run_project_returns_the_guarantee_report_cold_and_warm() {
     // Warm cache: same report (the Fact Store is derived data, never a source of drift)
     opts.no_cache = false;
     let first = run_project(&opts).unwrap();
-    let warm = run_project(&opts).unwrap();
+    let mut warm = run_project(&opts).unwrap();
+    assert!(!cold.l1.cache_hit && !first.l1.cache_hit && warm.l1.cache_hit);
+    warm.l1.cache_hit = false;
+    assert!(warm.projection_skipped);
+    assert!(warm.verdicts.iter().all(|v| v.backends[0].cache_hit));
+    clear_verification_provenance(&mut warm);
     assert_eq!(
         serde_json::to_value(&cold).unwrap(),
         serde_json::to_value(&first).unwrap()
@@ -676,20 +698,20 @@ fn mixed_versions_keep_the_violating_hit_and_prune_only_retired_scopes() {
             .connection()
             .execute_batch("DROP TRIGGER abort_refresh")
             .unwrap();
-        assert_eq!(run_project(&opts).unwrap().verdicts, clean.verdicts);
+        assert_same_verdicts(run_project(&opts).unwrap(), &clean);
         assert_eq!(stored_rows(&db, ext), expected);
 
         store
             .replace_scope_facts(ext, "old", "retired", "obsolete", &[])
             .unwrap();
-        assert_eq!(run_project(&opts).unwrap().verdicts, clean.verdicts);
+        assert_same_verdicts(run_project(&opts).unwrap(), &clean);
         assert_eq!(stored_rows(&db, ext), expected);
         store
             .connection()
             .execute_batch("DROP TRIGGER keep_hit; DROP TRIGGER no_rewrite;")
             .unwrap();
         opts.no_cache = true;
-        assert_eq!(run_project(&opts).unwrap().verdicts, clean.verdicts);
+        assert_same_verdicts(run_project(&opts).unwrap(), &clean);
         assert_eq!(stored_rows(&db, ext)[1..], expected[1..]);
         opts.no_cache = false;
     }
@@ -711,6 +733,11 @@ fn previously_pruned_real_legacy_key_recovers_violation_then_hits() {
         .join("extractors/python-transactions");
     let manifest = package.join("siv.extractor.toml");
     let sdk = package.join("src/siv_extractor.py");
+    // Baseline opt-in was added after this CLI. The seed must reach
+    // extraction instead of failing to parse the updated rule.
+    let rule = root.parent().unwrap().join("rules/no_io_in_tx.siv");
+    let current_rule = fs::read_to_string(&rule).unwrap();
+    fs::write(&rule, current_rule.replace("  allow baseline\n", "\n")).unwrap();
     let current_manifest = fs::read_to_string(&manifest).unwrap();
     let current_sdk = fs::read_to_string(&sdk).unwrap();
     fs::write(
@@ -731,7 +758,8 @@ fn previously_pruned_real_legacy_key_recovers_violation_then_hits() {
         assert_eq!(
             output.status.code(),
             Some(status),
-            "{}",
+            "legacy CLI output: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
     };
@@ -755,6 +783,7 @@ fn previously_pruned_real_legacy_key_recovers_violation_then_hits() {
     assert!(pruned[2].is_empty());
     run_old(0);
     assert_eq!(stored_rows(&db, ext), pruned);
+    fs::write(rule, current_rule).unwrap();
     fs::write(manifest, current_manifest).unwrap();
     fs::write(sdk, current_sdk).unwrap();
 
@@ -772,12 +801,12 @@ fn previously_pruned_real_legacy_key_recovers_violation_then_hits() {
         BEGIN SELECT RAISE(ABORT, 'unexpected refresh'); END;",
     )
     .unwrap();
-    assert_eq!(run_project(&opts).unwrap().verdicts, upgraded.verdicts);
+    assert_same_verdicts(run_project(&opts).unwrap(), &upgraded);
     assert_eq!(stored_rows(&db, ext), refreshed);
     conn.execute_batch("DROP TRIGGER forbid_refresh").unwrap();
     drop(conn);
     opts.no_cache = true;
-    assert_eq!(run_project(&opts).unwrap().verdicts, upgraded.verdicts);
+    assert_same_verdicts(run_project(&opts).unwrap(), &upgraded);
     assert_eq!(stored_rows(&db, ext)[1..], refreshed[1..]);
     fs::remove_dir_all(tmp).unwrap();
 }
@@ -934,7 +963,8 @@ fn historical_upgrade_recovers_verdicts_and_coverage_and_guards_manual_collision
     // 4. Subsequent warm run keeps exact verdict, coverage, and facts.
     let warm_report = run_project(&RunOptions::new(&root)).expect("subsequent warm run");
     assert_eq!(warm_report.exit_code, ExitCode::Fail);
-    assert_eq!(warm_report.verdicts, clean_report.verdicts);
+    assert!(warm_report.projection_skipped);
+    assert_same_verdicts(warm_report, &clean_report);
     assert_eq!(snapshot(&FactStore::open_project(&root).unwrap()), upgraded);
 
     // 5. Historical exact manual/automatic collision on `("python-transactions", "app")` fails
@@ -984,7 +1014,7 @@ fn historical_upgrade_recovers_verdicts_and_coverage_and_guards_manual_collision
 /// It asserts the 100 ms target on the best-of-N warm time of the configured golden set.
 /// The default timeout rule is declarative only. To include WASM, build and activate the
 /// optional checker before benchmarking and record the mode when comparing results.
-/// The Fact Store cache skips warm extractors. Z3 is not involved.
+/// Warm runs reuse extracted facts and successful consistency checks.
 #[test]
 #[ignore = "wall-clock benchmark: run with --release -- --ignored (see doc comment)"]
 fn warm_run_benchmark() {
@@ -1144,7 +1174,12 @@ fn per_file_profile_counts_only_changed_and_removed_scopes() {
     // --no-cache skips the executable digest, so compare only after the warm sequence.
     let mut forced = opts.clone();
     forced.no_cache = true;
-    assert_eq!(run_project(&opts).unwrap(), run_project(&forced).unwrap());
+    let mut cached = run_project(&opts).unwrap();
+    let fresh = run_project(&forced).unwrap();
+    assert!(cached.l1.cache_hit && !fresh.l1.cache_hit);
+    cached.l1.cache_hit = false;
+    clear_verification_provenance(&mut cached);
+    assert_eq!(cached, fresh);
 
     // Removing the referenced scope invalidates a cached edge. There must
     // be no partial profile or verdict on either path.
@@ -1175,6 +1210,7 @@ fn byte_fingerprints_follow_the_worktree_even_after_partial_staging() {
     let run = || {
         let mut report = siv_runner::run_project_profiled(&opts).unwrap();
         let profile = report.profile.take().unwrap();
+        clear_verification_provenance(&mut report);
         let stats = |pkg: &str| {
             let x = profile.extractors.iter().find(|e| e.name == pkg).unwrap();
             assert_eq!(x.git_fingerprints, 0);
@@ -1186,9 +1222,13 @@ fn byte_fingerprints_follow_the_worktree_even_after_partial_staging() {
             stats("siv-extract-sql"),
         )
     };
-    let (clean, first, sql) = run();
+    let (mut clean, first, sql) = run();
     assert_eq!(clean.exit_code, ExitCode::Pass);
     assert_eq!((first, sql), (3, 1));
+    // All of the following edits change only facts. The first run
+    // computed consistency, every later cached run reuses that result.
+    assert!(!clean.l1.cache_hit);
+    clean.l1.cache_hit = true;
     assert_eq!(run(), (clean.clone(), 0, 0));
 
     let worker = root.join("topology/worker.json");
@@ -1230,6 +1270,213 @@ fn byte_fingerprints_follow_the_worktree_even_after_partial_staging() {
             .iter()
             .all(|e| e.git_fingerprints == 0)
     );
+    assert!(!forced.l1.cache_hit && dirty.l1.cache_hit);
+    forced.l1.cache_hit = true;
     assert_eq!(forced, dirty);
     fs::remove_dir_all(root.parent().unwrap()).unwrap();
+}
+
+fn assert_reuse(opts: &RunOptions, hits: usize, skipped: bool) -> siv_ir::verdict::GuaranteeReport {
+    let mut result = run_project_profiled(opts).unwrap();
+    let timing = result.profile.take().unwrap();
+    assert_eq!(timing.projection_skipped, skipped, "{timing:?}");
+    assert_eq!(
+        timing.rules.iter().filter(|r| r.cache_hit).count(),
+        hits,
+        "{timing:?}"
+    );
+    assert!(
+        timing
+            .rules
+            .iter()
+            .filter(|r| r.cache_hit)
+            .all(|r| r.sql_ms.is_empty())
+    );
+    assert_eq!(result.projection_skipped, skipped);
+    assert_eq!(
+        result
+            .verdicts
+            .iter()
+            .flat_map(|v| &v.backends)
+            .filter(|b| b.cache_hit)
+            .count(),
+        hits
+    );
+    clear_verification_provenance(&mut result);
+    result.l1.cache_hit = false;
+    result
+}
+
+#[test]
+fn verification_reuse_respects_both_cache_flags_and_validates_the_payload() {
+    let root = golden_set_copy("reuse");
+    let mut opts = RunOptions::new(&root);
+    let cold = assert_reuse(&opts, 0, false);
+    assert_eq!(cold, assert_reuse(&opts, 4, true));
+    opts.no_cache = true;
+    assert_eq!(cold, assert_reuse(&opts, 0, false));
+    opts.no_cache = false;
+    assert_eq!(cold, assert_reuse(&opts, 4, true));
+    opts.invalidate_cache = true;
+    assert_eq!(cold, assert_reuse(&opts, 0, false));
+    opts.invalidate_cache = false;
+    assert_eq!(cold, assert_reuse(&opts, 4, true));
+    opts.invalidate_cache = true;
+    opts.no_cache = true;
+    assert_eq!(cold, assert_reuse(&opts, 0, false));
+    opts.invalidate_cache = false;
+    opts.no_cache = false;
+    assert_eq!(cold, assert_reuse(&opts, 0, false));
+    for sql in [
+        "UPDATE verification SET digest='broken'",
+        "UPDATE verification SET payload=x'7b'",
+    ] {
+        let db = rusqlite::Connection::open(siv_store::FactStore::default_db_path(&root)).unwrap();
+        assert_eq!(db.execute(sql, []).unwrap(), 1);
+        drop(db);
+        assert_eq!(cold, assert_reuse(&opts, 0, false));
+        assert_eq!(cold, assert_reuse(&opts, 4, true));
+    }
+}
+
+#[test]
+fn reuse_rechecks_the_current_exceptions_even_when_replaying_violations() {
+    let root = golden_set_copy("reuse_policy");
+    let opts = RunOptions::new(&root);
+    let path = root.join("topology/worker.json");
+    fs::write(
+        &path,
+        fs::read_to_string(&path).unwrap().replace("1000", "6000"),
+    )
+    .unwrap();
+    let failed = assert_reuse(&opts, 0, false);
+    assert_eq!(failed.exit_code, ExitCode::Fail);
+    assert_eq!(failed, assert_reuse(&opts, 4, true));
+    let v = failed
+        .verdicts
+        .iter()
+        .find(|v| v.status == VerdictStatus::Fail)
+        .unwrap();
+    let policy = root.join("siv/exceptions.siv");
+    let original = fs::read_to_string(&policy).unwrap();
+    fs::write(
+        &policy,
+        format!(
+            r#"exceptions acme_billing {{
+      except known on {} fingerprint "{}" because "Under review"
+    }}"#,
+            v.rule, v.findings[0].fingerprint
+        ),
+    )
+    .unwrap();
+    let exempted = assert_reuse(&opts, 4, true);
+    assert_eq!(exempted.exit_code, ExitCode::Pass);
+    assert_eq!(exempted.exempted_violations, 1);
+    fs::write(policy, original).unwrap();
+    assert_eq!(failed, assert_reuse(&opts, 4, true));
+}
+
+#[test]
+fn manually_changed_locations_and_damaged_raw_facts_cannot_hit_a_valid_receipt() {
+    let root = golden_set_copy("reuse_rows");
+    let opts = RunOptions::new(&root);
+    let cold = assert_reuse(&opts, 0, false);
+    assert_eq!(cold, assert_reuse(&opts, 4, true));
+    let db = rusqlite::Connection::open(siv_store::FactStore::default_db_path(&root)).unwrap();
+    for sql in [
+        "UPDATE raw_entities SET line=line+1 WHERE fact_type='topology.Deployment'",
+        "UPDATE raw_relations SET source_file=source_file||'.moved' WHERE extractor_id='topology-json-extractor'",
+    ] {
+        assert!(db.execute(sql, []).unwrap() > 0);
+        assert_reuse(&opts, 3, false);
+        assert_reuse(&opts, 4, true);
+    }
+    assert!(
+        db.execute("UPDATE raw_entities SET attrs_json='{'", [])
+            .unwrap()
+            > 0
+    );
+    match run_project_profiled(&opts) {
+        Err(_) => {}
+        Ok(report) => {
+            assert!(!report.profile.unwrap().projection_skipped);
+            assert_eq!(report.exit_code, ExitCode::Error);
+        }
+    }
+}
+
+#[test]
+fn changing_only_a_rule_parameter_requires_its_own_evaluation() {
+    let root = golden_set_copy("reuse_params");
+    let mut opts = RunOptions::new(&root);
+    assert_reuse(&opts, 0, false);
+    let policy = root.join("siv/ruleset.siv");
+    fs::write(
+        &policy,
+        fs::read_to_string(&policy)
+            .unwrap()
+            .replace("org_id", "other_column"),
+    )
+    .unwrap();
+    let changed = assert_reuse(&opts, 3, false);
+    assert_eq!(changed.exit_code, ExitCode::Fail);
+    assert_eq!(changed, assert_reuse(&opts, 4, true));
+    opts.no_cache = true;
+    assert_eq!(changed, assert_reuse(&opts, 0, false));
+}
+
+#[test]
+fn a_subset_and_a_chained_relation_invalidate_only_their_consumers() {
+    let root = golden_set_copy("reuse_chain");
+    let mm = root.join("../packages/timeout-chain/metamodel.siv");
+    fs::write(&mm, fs::read_to_string(&mm).unwrap().replace(
+        "relation Gateway.fronts(Worker)",
+        "subset Scheduled of Worker\n  relation Gateway.calls(Worker)\n  relation Gateway.routes(Worker)\n  relation Gateway.fronts(Worker)"
+    )).unwrap();
+    let binder = root.join("services/billing/siv.binder.siv");
+    fs::write(&binder, fs::read_to_string(&binder).unwrap()
+        .replace("as ServiceBoundary.Worker","as ServiceBoundary.Scheduled")
+        .replace("as ServiceBoundary.Gateway.fronts",
+            "as ServiceBoundary.Gateway.calls\n  bind relation ServiceBoundary.Gateway.routes as ServiceBoundary.Gateway.fronts\n  bind relation ServiceBoundary.Gateway.calls as ServiceBoundary.Gateway.routes")
+    ).unwrap();
+
+    let mut opts = RunOptions::new(&root);
+    let cold = assert_reuse(&opts, 0, false);
+    assert_eq!(cold, assert_reuse(&opts, 4, true));
+    let worker = root.join("topology/worker.json");
+    let original = fs::read_to_string(&worker).unwrap();
+    // Changing an input byte but no facts is an extraction miss and an SQL hit.
+    fs::write(&worker, format!("{original}\n")).unwrap();
+    assert_eq!(cold, assert_reuse(&opts, 4, true));
+    fs::write(&worker, original.replace("1000", "6000")).unwrap();
+    let failed = assert_reuse(&opts, 3, false);
+    assert_eq!(failed.exit_code, ExitCode::Fail);
+    assert!(
+        failed
+            .verdicts
+            .iter()
+            .any(|v| v.rule == "timeout_chain.ordered" && v.status == VerdictStatus::Fail)
+    );
+    let gateway = root.join("topology/gateway.json");
+    let original = fs::read_to_string(&gateway).unwrap();
+    let mut offline: serde_json::Value = serde_json::from_str(&original).unwrap();
+    offline.as_object_mut().unwrap().remove("fronts").unwrap();
+    fs::write(&gateway, serde_json::to_vec(&offline).unwrap()).unwrap();
+    let without = assert_reuse(&opts, 3, false);
+    assert_eq!(without.exit_code, ExitCode::Pass);
+    opts.no_cache = true;
+    assert_eq!(without, assert_reuse(&opts, 0, false));
+    opts.no_cache = false;
+    fs::write(&gateway, &original).unwrap();
+    assert_eq!(failed, assert_reuse(&opts, 3, false));
+    opts.no_cache = true;
+    assert_eq!(failed, assert_reuse(&opts, 0, false));
+
+    // A different consumer's invalid graph must still abort the whole run.
+    opts.no_cache = false;
+    fs::remove_file(worker).unwrap();
+    assert_eq!(
+        run_project_profiled(&opts).unwrap_err().exit_code,
+        ExitCode::Error
+    );
 }

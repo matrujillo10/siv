@@ -126,8 +126,13 @@ for target in payload["targets"]:
     }
 
     fn evaluate(&self, verifier: &Path) -> EvaluationRun {
+        self.evaluate_with_l1(verifier, false)
+    }
+
+    fn evaluate_with_l1(&self, verifier: &Path, l1: bool) -> EvaluationRun {
         let project = siv_pkg::load_project(verifier).unwrap();
         let mut options = EvaluationOptions::new(verifier, &self.candidate);
+        options.l1 = l1;
         options.temp_dir = Some(self.root.join("temporary"));
         if verifier.join("tools").is_dir() {
             let inherited = std::env::var_os("PATH").unwrap();
@@ -156,7 +161,7 @@ fn rule(project: &Path, invariant: &str) {
         project,
         "package/rule.siv",
         &format!(
-            "rule sample.check on M {{ summary \"Check\" docs \"d\" invariant {{ {invariant} }} }}"
+            "rule sample.check on M {{ allow baseline summary \"Check\" docs \"d\" invariant {{ {invariant} }} }}"
         ),
     );
 }
@@ -290,7 +295,7 @@ exceptions sample {{
     assert_eq!(exemptions[0].exceptions, ["exact", "scope_a", "scope_b"]);
     assert_eq!(exemptions[0].finding.fingerprint, violation);
     let base = pair.evaluate(&pair.base);
-    let candidate = pair.evaluate(&pair.candidate);
+    let candidate = pair.evaluate_with_l1(&pair.candidate, true);
     assert_eq!(candidate.report, ordinary);
     let comparison = compare_evaluations(&base, &candidate).unwrap();
     let backend = &comparison.backends[0];
@@ -344,11 +349,39 @@ test "$(pwd -P)" = "$(cd "$(dirname "$0")/.." && pwd -P)"
         );
         fs::set_permissions(project.join(marker), fs::Permissions::from_mode(0o755)).unwrap();
         formal(project, "sample.check", emits);
+        write(
+            project,
+            "package/rule.siv",
+            r#"opaque rule sample.check on M {summary "check" docs "d" reason "external"}"#,
+        );
+        let native =
+            fs::read_to_string(project.join("package/backends/native/backend.toml")).unwrap();
+        write(
+            project,
+            "package/backends/alternate/backend.toml",
+            &format!(
+                "{}cacheable = true\n",
+                native.replace("native", "alternate")
+            ),
+        );
+        write(project, "package/backends/alternate/check.sh", emits);
     }
-    rule(&pair.base, "for t: T assert false");
-    rule(&pair.candidate, "for t: T assert true");
+    write(
+        &pair.candidate,
+        "package/backends/alternate/check.sh",
+        r#"cat >/dev/null
+echo '{"kind":"done","status":"pass"}'
+"#,
+    );
     let base = pair.evaluate(&pair.base);
     let candidate = pair.evaluate(&pair.candidate);
+    // Opt-in on the alternate backend never enables replay for a separate
+    // verifier/system pair with its own cwd, scratch directory and toolchain.
+    let repeated = pair.evaluate(&pair.candidate);
+    assert!(!repeated.report.projection_skipped);
+    let backends = &repeated.report.verdicts[0].backends;
+    assert_eq!(backends.len(), 2);
+    assert!(backends.iter().all(|backend| !backend.cache_hit));
     assert_eq!(candidate.report.exit_code, ExitCode::Fail);
     let comparison = compare_evaluations(&base, &candidate).unwrap();
     assert_eq!(comparison.backends.len(), 2);
@@ -367,17 +400,17 @@ test "$(pwd -P)" = "$(cd "$(dirname "$0")/.." && pwd -P)"
             fingerprint("sample.check", &["legacy"])
         ),
     );
-    // A backend and the engine observing the same tuple count as one match.
-    rule(&pair.candidate, "for t: T assert false");
+    // Both independent backends observed the same violation.
+    write(
+        &pair.candidate,
+        "package/backends/alternate/check.sh",
+        emits,
+    );
     let both = pair.evaluate(&pair.candidate);
     assert_eq!(both.report.exempted_findings.len(), 2);
     assert_eq!(both.report.exempted_violations, 1);
     assert_eq!(both.report.exception_usage[0].matched_violations, 1);
-    write(
-        &pair.candidate,
-        "package/rule.siv",
-        r#"opaque rule sample.check on M { summary "s" reason "r" docs "d" }"#,
-    );
+    fs::remove_dir_all(pair.candidate.join("package/backends/alternate")).unwrap();
     let opaque = pair.evaluate(&pair.candidate);
     assert_eq!(opaque.report.exit_code, ExitCode::Pass);
     let comparison = compare_evaluations(&base, &opaque).unwrap();
@@ -617,4 +650,34 @@ fn decisive_overflowing_guards_stay_comparable_in_governance() {
         assert_eq!(coverage.lost.count, usize::from(counts == (1, 0)));
         assert_eq!(coverage.gained.count, usize::from(counts == (0, 1)));
     }
+}
+
+#[test]
+fn governance_solver_uses_the_verifier_root_or_its_search_path() {
+    use siv_ir::verdict::L1State;
+    let pair = ProjectPair::new("solver-resolution");
+    pair.facts(&[("a", "valid")]);
+    rule(&pair.base, r#"for a: T assert a.name != "invalid""#);
+    let wrapper = |root: &Path, name: &str, text: &str| {
+        write(root, name, text);
+        fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let check = |binary: &str| {
+        write(
+            &pair.base,
+            "siv/runtime.toml",
+            &format!("[solver]\nbinary='{binary}'\n[extractors.sample]\ntargets=['data']\n"),
+        );
+        let run = pair.evaluate_with_l1(&pair.base, true);
+        assert_eq!(run.report.l1.status, L1State::Pass, "{:?}", run.report.l1);
+    };
+    let valid = "#!/bin/sh\nexec z3 \"$@\"\n";
+    let invalid = "#!/bin/sh\nexit 9\n";
+    wrapper(&pair.candidate, "solver", invalid);
+    wrapper(&pair.base, "solver", valid);
+    check("./solver");
+    // A same-name file in the verifier must not shadow the configured PATH.
+    wrapper(&pair.base, "solver", invalid);
+    wrapper(&pair.base, "tools/solver", valid);
+    check("solver");
 }

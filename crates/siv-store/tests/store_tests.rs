@@ -304,6 +304,7 @@ fn extractor_code_change_busts_cache_and_timeout_and_per_file_attribution_enforc
             repository: None,
         },
         extractor: ExtractorConfig {
+            temporal: false,
             dependencies: vec![],
             schema: None,
             reference_types: vec![],
@@ -582,6 +583,7 @@ for t in req["targets"]:
             repository: None,
         },
         extractor: ExtractorConfig {
+            temporal: false,
             dependencies: vec![],
             schema: None,
             reference_types: vec![],
@@ -644,6 +646,7 @@ fn host_manifest(tag: &str) -> siv_ir::manifest::ExtractorManifest {
             repository: None,
         },
         extractor: ExtractorConfig {
+            temporal: false,
             dependencies: vec![],
             schema: None,
             reference_types: vec![],
@@ -968,6 +971,49 @@ fn payload_v1_per_file_carries_options_and_single_file_lists() {
         ]
     );
     let _ = std::fs::remove_dir_all(ext.parent().unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn single_target_preserves_logical_aliases_and_deduplicates_patterns() {
+    use siv_ir::manifest::CacheScope;
+    use siv_store::{prepare_cli_extractor, run_cli_extractor};
+    use std::{fs, os::unix::fs::symlink};
+
+    let (ext, project, mut manifest) = host_fixture(
+        "single-target-aliases",
+        r#"import json, os, sys
+target, = json.load(sys.stdin)["targets"]
+assert sorted(map(os.path.basename, target["files"])) == ["a.sql", "alias.sql", "linked.sql"]
+print(json.dumps({"kind":"header","schema_version":1}))
+"#,
+    );
+    manifest.extractor.cache_scope = CacheScope::PerTarget;
+    manifest.extractor.file_patterns.push("**/*.sql".into());
+    let db = project.join("db");
+    let shared = project.join("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::write(shared.join("source.sql"), "1").unwrap();
+    symlink(db.join("a.sql"), db.join("alias.sql")).unwrap();
+    symlink(shared.join("source.sql"), db.join("linked.sql")).unwrap();
+    symlink(ext.join("extract.py"), db.join("outside.sql")).unwrap();
+
+    let mut rt = host_rt(20_000);
+    let mut store = FactStore::open_in_memory().unwrap();
+    let mut run = || run_cli_extractor(&ext, &manifest, &rt, &project, &mut store, false).unwrap();
+    let first = run();
+    assert_eq!(first.targets[0].matched_files, 3);
+    assert_eq!(run().cache_hits, 1);
+    fs::write(shared.join("source.sql"), "2").unwrap();
+    assert_eq!(run().scopes_extracted, 1);
+
+    // The very same alias links two independently configured scopes.
+    rt.targets.push("shared".into());
+    assert!(matches!(
+        prepare_cli_extractor(&ext, &manifest, &rt, &project, false),
+        Err(StoreError::OverlappingTargets { .. })
+    ));
+    fs::remove_dir_all(ext.parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -4630,4 +4676,49 @@ fn malformed_relation_reports_the_target_json_column() {
         assert!(msg.contains(expected), "{msg}");
     }
     assert!(!msg.contains("--invalidate-cache"));
+}
+
+#[test]
+fn store_failure_joins_current_extractors_and_stops_later_writes_and_batches() {
+    let (ext, project, _) = host_fixture(
+        "shared-storage-failure",
+        r#"import json, pathlib, sys
+sys.stdin.read()
+name = sys.argv[1]
+print(json.dumps(dict(kind='entity', id=name, type='T', attrs={}, source_file='db/a.sql', line=1)))
+pathlib.Path(name + '.done').touch()
+"#,
+    );
+    let plans = ["first", "second", "third"]
+        .into_iter()
+        .map(|name| {
+            let mut manifest = host_manifest(name);
+            manifest.extractor.command.push(name.into());
+            siv_store::prepare_cli_extractor(&ext, &manifest, &host_rt(20_000), &project, false)
+                .unwrap()
+        })
+        .collect();
+    let mut store = FactStore::open_in_memory().unwrap();
+    store
+        .connection()
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_first BEFORE INSERT ON main.cache_entries
+         WHEN NEW.extractor_id='host-first'
+         BEGIN SELECT RAISE(ABORT, 'test storage failure'); END;",
+        )
+        .unwrap();
+    let results = siv_store::extractor::execute_prepared_extractors(
+        plans,
+        &mut store,
+        false,
+        std::num::NonZeroUsize::new(2).unwrap(),
+    );
+    assert_eq!(results.len(), 1);
+    let error = results[0].as_ref().unwrap_err();
+    assert!(error.is_store_wide() && error.to_string().contains("test storage failure"));
+    assert!(store.load_all_entities().unwrap().is_empty());
+    assert!(project.join("first.done").exists());
+    assert!(project.join("second.done").exists());
+    assert!(!project.join("third.done").exists());
+    let _ = std::fs::remove_dir_all(project.parent().unwrap());
 }

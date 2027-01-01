@@ -1,5 +1,6 @@
 ruleset siv_core {
   use core.ir_present
   use core.ir_is_a_leaf
+  use core.extractors_use_sdk
   use arch.no_import_cycles
 }

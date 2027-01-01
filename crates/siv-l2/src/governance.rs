@@ -1,22 +1,26 @@
 //! Replays protected L2 inputs against a verifier revision for governance comparisons.
 
-use crate::certifier::extractor::{FixtureInput, compare_extractor_output, fixture_dirs};
+use crate::certifier::extractor::{FixtureInput, compare_extractor_output, fixture_dirs, paired};
 use crate::certifier::{
     empty_binder, eval_single_rule_on_facts, run_custom_backend_on_facts,
     run_custom_backend_on_facts_in,
 };
-use crate::scenario::{expectations, matches_rules, scenario_files, scenario_to_facts};
+use crate::scenario::{expectations, matches_rules, scenario_files, scenario_world};
 use crate::{L2Error, Result};
 use serde::{Deserialize, Serialize};
 use siv_ir::ast::{Declaration, ScenarioDecl, ScenarioExpect, SivFile};
 use siv_ir::fact::FactRecord;
 use siv_ir::manifest::{BackendExecution, ExtractorRuntimeConfig};
-use siv_ir::verdict::{BackendVerdict, VerdictStatus};
+use siv_ir::verdict::{BackendVerdict, SubjectSnapshot, VerdictStatus};
 use siv_lang::typecheck_files;
 use siv_pkg::{LoadedRuleset, load_extractor_package, load_ruleset_package};
 use siv_runner::{RuleSubject, fingerprint};
 use siv_solver::merge_l0_package_with_params;
-use siv_store::{FactStore, parse_jsonl};
+use siv_store::{
+    FactStore,
+    extractor::{EntityPair, TemporalScope},
+    parse_jsonl,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Cursor;
@@ -131,10 +135,21 @@ pub fn replay_ruleset_scenarios_for_active_in(
 
 fn original_scenarios(root: &Path) -> Result<Vec<(String, ScenarioDecl)>> {
     let mut out = Vec::new();
-    for (category, file) in scenario_files(siv_pkg::loader::ScenarioSuite::load(root)?)? {
-        for decl in file.declarations {
-            if let Declaration::Scenario(sc) = decl {
-                out.push((category.to_string(), sc));
+    for (category, suite) in siv_pkg::loader::ScenarioSuite::load_original(root)? {
+        let files = if category == "scenarios" {
+            scenario_files(suite)?
+        } else {
+            suite
+                .files
+                .into_iter()
+                .map(|entry| entry.parse())
+                .collect::<std::result::Result<_, _>>()?
+        };
+        for file in files {
+            for decl in file.declarations {
+                if let Declaration::Scenario(sc) = decl {
+                    out.push((category.into(), sc));
+                }
             }
         }
     }
@@ -212,8 +227,12 @@ fn replay_cases(
         })
         .collect::<BTreeMap<_, _>>();
     let mut scenarios = Vec::new();
+    let needs_previous = merged.rules.iter().any(|r| {
+        active_rules.is_none_or(|a| a.contains(&r.name))
+            && env.rules.get(&r.name).is_some_and(|sig| sig.temporal)
+    });
     for (category, sc) in cases.iter() {
-        let facts = match scenario_to_facts(&env, sc) {
+        let (facts, previous) = match scenario_world(&env, sc, needs_previous) {
             Ok(f) => f,
             Err(e) => {
                 return Ok(RulesetReplay {
@@ -223,22 +242,23 @@ fn replay_cases(
                 });
             }
         };
-        let (expected, authored) = expectations(sc, category, &env, active_rules);
+        let (expected, authored) = expectations(sc, &env, active_rules);
         let mut evidence = Vec::new();
-        let mut rule_expectations = BTreeMap::new();
         for rule in &merged.rules {
             if active_rules.is_some_and(|active| !active.contains(&rule.name)) {
                 continue;
             }
             let summary = summaries.get(&rule.name).map(String::as_str).unwrap_or("");
-            let bv =
-                eval_single_rule_on_facts(&env, &merged, rule, summary, &facts, &empty_binder())?;
-            rule_expectations.insert(rule.name.clone(), bv.status);
-            let expected = if category != "scenarios" {
-                Some(bv.status)
-            } else {
-                authored.get(&rule.name).copied()
-            };
+            let bv = eval_single_rule_on_facts(
+                &env,
+                &merged,
+                rule,
+                summary,
+                &facts,
+                &empty_binder(),
+                previous.as_ref(),
+            )?;
+            let expected = authored.get(&rule.name).copied();
             evidence.push(make_evidence(&bv, expected));
         }
         for backend in &verifier.backends {
@@ -251,20 +271,14 @@ fn replay_cases(
             if matches!(backend.manifest.execution, BackendExecution::Declarative) {
                 continue;
             }
-            let rule = merged
-                .rules
-                .iter()
-                .find(|r| r.name == backend.manifest.rule);
-            let opaque = opaque_metamodels.get(&backend.manifest.rule);
-            let subject = match (rule, opaque) {
-                (Some(r), _) => RuleSubject::Formal(r),
-                (None, Some(mms)) => RuleSubject::Opaque {
-                    name: &backend.manifest.rule,
-                    metamodels: mms,
-                },
-                (None, None) => continue,
+            let Some(metamodels) = opaque_metamodels.get(&backend.manifest.rule) else {
+                continue;
             };
-            let params = rule.map(|r| r.params.clone()).unwrap_or_default();
+            let subject = RuleSubject::Opaque {
+                name: &backend.manifest.rule,
+                metamodels,
+            };
+            let params = BTreeMap::new();
             let bv = if formal_environment.is_some() {
                 run_custom_backend_on_facts_in(
                     &env,
@@ -278,11 +292,7 @@ fn replay_cases(
             } else {
                 run_custom_backend_on_facts(&env, backend, subject, &params, &facts)?
             };
-            let expected = if category != "scenarios" {
-                rule_expectations.get(&backend.manifest.rule).copied()
-            } else {
-                authored.get(&backend.manifest.rule).copied()
-            };
+            let expected = authored.get(&backend.manifest.rule).copied();
             evidence.push(make_evidence(&bv, expected));
         }
         evidence.sort_by(|a, b| (&a.rule, &a.backend).cmp(&(&b.rule, &b.backend)));
@@ -299,11 +309,15 @@ fn replay_cases(
         } else {
             VerdictStatus::Pass
         };
+        // Bare failures in protected legacy buckets only promised a package failure.
+        // Attribute protection from observed fingerprints, never an invented rule assertion.
+        let legacy_fail = category != "scenarios" && matches!(sc.expect, ScenarioExpect::Fail);
         let passed = actual == expected
-            && matches_rules(
-                &authored,
-                evidence.iter().map(|e| (e.rule.as_str(), e.actual)),
-            );
+            && (legacy_fail
+                || matches_rules(
+                    &authored,
+                    evidence.iter().map(|e| (e.rule.as_str(), e.actual)),
+                ));
         scenarios.push(ScenarioReplay {
             identity: sc.name.clone(),
             category: category.clone(),
@@ -503,6 +517,12 @@ pub struct FactChange {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExtractorFact {
     pub owner_scope: String,
+    /// Absent for ordinary fixtures. IDs are local to one snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<SubjectSnapshot>,
+    /// Only a current entity can carry correspondence metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair: Option<EntityPair>,
     pub fact: FactRecord,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -523,8 +543,22 @@ pub fn replay_extractor_fixtures(
     verifier_dir: &Path,
     path: Option<&std::ffi::OsStr>,
 ) -> Result<ExtractorFixtureReplay> {
-    load_extractor_package(original_dir)?;
+    replay_extractor_fixtures_in(original_dir, verifier_dir, verifier_dir, path)
+}
+
+/// Governance runs the verifier from its own project root. Resolve relative
+/// programs and PATH entries exactly as in impact analysis and project runs.
+pub fn replay_extractor_fixtures_in(
+    original_dir: &Path,
+    verifier_dir: &Path,
+    verifier_root: &Path,
+    path: Option<&std::ffi::OsStr>,
+) -> Result<ExtractorFixtureReplay> {
+    let original = load_extractor_package(original_dir)?;
     let verifier = load_extractor_package(verifier_dir)?;
+    if original.manifest.extractor.temporal != verifier.manifest.extractor.temporal {
+        return Err(L2Error::IncompatibleFixtureMode);
+    }
     let schema = siv_store::ExtractorSchema::new(verifier.schema.clone());
     let mut fixtures = BTreeMap::new();
     let mut expected_matches = BTreeMap::new();
@@ -537,12 +571,21 @@ pub fn replay_extractor_fixtures(
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let input = FixtureInput::load(&dir)?;
         let expected_text =
             fs::read_to_string(dir.join("expected.facts.jsonl")).map_err(|source| L2Error::Io {
                 path: dir.join("expected.facts.jsonl"),
                 source,
             })?;
+        if verifier.manifest.extractor.temporal {
+            let (input, expected) = paired::load(&dir, &expected_text)?;
+            let (_, actual) = paired::run(&verifier, &schema, &input, Some((verifier_root, path)))?;
+            let actual = actual?;
+            let report = paired::compare(&schema, &name, &expected, &actual)?;
+            expected_matches.insert(name.clone(), report.passed);
+            fixtures.insert(name, paired_records(actual));
+            continue;
+        }
+        let input = FixtureInput::load(&dir)?;
         let (expected, _) = parse_jsonl(Cursor::new(expected_text))?;
         let rt = ExtractorRuntimeConfig {
             targets: vec![siv_ir::manifest::ExtractorTarget::optional(".")],
@@ -557,7 +600,7 @@ pub fn replay_extractor_fixtures(
             &rt,
             &input.dir,
             true,
-            &verifier.root,
+            verifier_root,
             path,
         )?;
         let stats = siv_store::extractor::execute_fixture_extractor(prepared, &mut store, true)?;
@@ -572,6 +615,8 @@ pub fn replay_extractor_fixtures(
             .into_iter()
             .map(|e| ExtractorFact {
                 owner_scope: e.scope_key,
+                snapshot: None,
+                pair: None,
                 fact: FactRecord::Entity {
                     id: e.id,
                     fact_type: e.fact_type,
@@ -583,6 +628,8 @@ pub fn replay_extractor_fixtures(
             .collect::<Vec<_>>();
         records.extend(relations.into_iter().map(|r| ExtractorFact {
             owner_scope: r.scope_key,
+            snapshot: None,
+            pair: None,
             fact: FactRecord::Relation {
                 name: r.name,
                 from: r.from_id,
@@ -598,6 +645,29 @@ pub fn replay_extractor_fixtures(
         fixtures,
         expected_matches,
     })
+}
+
+fn paired_records(mut scope: TemporalScope) -> Vec<ExtractorFact> {
+    let mut records = Vec::with_capacity(scope.previous.len() + scope.current.len());
+    for (snapshot, facts) in [
+        (SubjectSnapshot::Previous, scope.previous),
+        (SubjectSnapshot::Current, scope.current),
+    ] {
+        for fact in facts {
+            let pair = match (snapshot, &fact) {
+                (SubjectSnapshot::Current, FactRecord::Entity { id, .. }) => scope.pairs.remove(id),
+                _ => None,
+            };
+            records.push(ExtractorFact {
+                owner_scope: scope.scope_key.clone(),
+                snapshot: Some(snapshot),
+                pair,
+                fact,
+            });
+        }
+    }
+    records.sort_by_key(extractor_fact_key);
+    records
 }
 
 fn clear_fact_location(mut r: FactRecord) -> FactRecord {
@@ -638,7 +708,7 @@ fn extractor_fact_key(record: &ExtractorFact) -> (String, String) {
 // owner/ID pair cannot accidentally replace a different pair during collection.
 fn extractor_fact_identity(record: &ExtractorFact) -> String {
     let owner = &record.owner_scope;
-    match &record.fact {
+    let identity = match &record.fact {
         FactRecord::Header { schema_version } => {
             serde_json::json!([owner, "header", schema_version])
         }
@@ -646,8 +716,11 @@ fn extractor_fact_identity(record: &ExtractorFact) -> String {
         FactRecord::Relation { name, from, to, .. } => {
             serde_json::json!([owner, "relation", name, from, to])
         }
+    };
+    match record.snapshot {
+        Some(snapshot) => serde_json::json!([snapshot, identity]).to_string(),
+        None => identity.to_string(),
     }
-    .to_string()
 }
 pub fn compare_extractor_replays(
     original: &ExtractorFixtureReplay,
@@ -661,32 +734,21 @@ pub fn compare_extractor_replays(
         .collect::<BTreeSet<_>>();
     let mut fixtures = BTreeMap::new();
     for name in names {
-        let old = original.fixtures.get(&name).cloned().unwrap_or_default();
-        let new = candidate.fixtures.get(&name).cloned().unwrap_or_default();
-        let mut a = old
-            .into_iter()
-            .map(|r| {
-                (
-                    extractor_fact_identity(&r),
-                    ExtractorFact {
-                        owner_scope: r.owner_scope,
-                        fact: clear_fact_location(r.fact),
-                    },
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
-        let mut b = new
-            .into_iter()
-            .map(|r| {
-                (
-                    extractor_fact_identity(&r),
-                    ExtractorFact {
-                        owner_scope: r.owner_scope,
-                        fact: clear_fact_location(r.fact),
-                    },
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
+        let index = |replay: &ExtractorFixtureReplay| {
+            replay
+                .fixtures
+                .get(&name)
+                .into_iter()
+                .flatten()
+                .cloned()
+                .map(|mut r| {
+                    r.fact = clear_fact_location(r.fact);
+                    (extractor_fact_identity(&r), r)
+                })
+                .collect::<BTreeMap<_, _>>()
+        };
+        let mut a = index(original);
+        let mut b = index(candidate);
         let keys = a.keys().chain(b.keys()).cloned().collect::<BTreeSet<_>>();
         let mut changes = Vec::new();
         for key in keys {
@@ -875,6 +937,8 @@ mod governance_tests {
     fn extractor_comparison_ignores_location_and_emission_order_but_keeps_content() {
         let entity = |id: &str, line| ExtractorFact {
             owner_scope: "same-scope".into(),
+            snapshot: None,
+            pair: None,
             fact: FactRecord::Entity {
                 id: id.into(),
                 fact_type: "m.T".into(),
@@ -900,6 +964,8 @@ mod governance_tests {
                 "small".into(),
                 vec![ExtractorFact {
                     owner_scope: "same-scope".into(),
+                    snapshot: None,
+                    pair: None,
                     fact: FactRecord::Entity {
                         id: "one".into(),
                         fact_type: "m.Other".into(),

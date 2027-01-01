@@ -69,12 +69,13 @@ def tutorial(root, binary):
         script.append(line)
     if failing:
         raise ValueError(f"Missing expected violations: {failing}")
-    if len(steps) != 14:
+    if len(steps) != 15:
         raise ValueError("Review new tutorial steps and their expected outcomes")
     output = shell(root, "\n".join(script))
     failed, fixed, empty, solver, _diagram = blocks(path, "text")
     verify(output, failed.rstrip().removesuffix(" ..."), fixed.rstrip(), empty.rstrip(),
-           solver.rstrip(), "entities=5 relations=4", "entities=6 relations=5",
+           solver.rstrip(), "[TEST PASS] ruleset='no-io-in-tx' rule='reliability.no_io_in_tx'",
+           "entities=5 relations=4", "entities=6 relations=5",
            "app/inventory.py:16:", "entities=5 relations=5", "total=4 pass=4")
     if output.count("entities=5 relations=4") != 2:
         raise ValueError("Unexpected quickstart or repaired inventory graph")
@@ -101,8 +102,8 @@ def controllers(root):
     certify, consumer = blocks(example, "bash")
     create, = blocks("skills/create-rule/SKILL.md", "bash")
     for commands in [certify, create]:
-        verify(shell(root, commands), "L2 CERTIFIED")
-    deps, runtime = blocks(example, "toml")
+        verify(shell(root, commands), "TEST PASS", "rule='arch.controller_imports'", "L2 CERTIFIED")
+    deps, runtime, fixture = blocks(example, "toml")
     binder, ruleset, empty = blocks(example, "text")
     config = root / "siv"
     (config / "deps.toml").write_text(deps)
@@ -122,7 +123,10 @@ def controllers(root):
         verdict, = report(root, code=1)["verdicts"]
         verify(json.dumps(verdict["findings"]), str(controller.relative_to(root)))
         controller.write_text(original)
+    put(config / "integration/controller.toml", fixture)
+    verify(run(root, "siv", "test", "--integration"), "INTEGRATION PASS")
     binding.write_text(binder.replace("bind imports: py.Dependency as Layers.Dependency", empty.strip()))
+    verify(run(root, "siv", "test", "--integration", code=1), "expected FAIL, observed PASS")
     verdict, = report(root)["verdicts"]
     if verdict["entities_evaluated"] != 0:
         raise ValueError("The empty binding should select zero subjects")
@@ -193,11 +197,29 @@ def extractor(root):
             ]:
                 facts.append(json.dumps(dict(row, source_file=path, line=1)) + "\n")
         put(fixture / "expected.facts.jsonl", "".join(facts))
-    verify(shell(root, certify), "L2 CERTIFIED")
+    verify(shell(root, certify), "TEST PASS", "L2 CERTIFIED")
+    options = package / "l2/fixtures/small/options.json"
+    put(options, '{"typo_option":true}')
+    for action in ("test", "certify"):
+        diagnostic = run(root, "siv", "--format", "json", action, str(package), code=3)
+        verify(diagnostic, "a.py:1", "This extractor takes no options")
+    options.unlink()
     src = root / "src/service.py"
     put(src, "def work():\n    def legacy(): pass\n    return legacy\n")
     verify(shell(root, consumer), "[PASS] jobs.limit", "entities=2 relations=1")
+    def validate_reuse(result, hit, profile=None):
+        verdict, = result["verdicts"]
+        backend, = verdict["backends"]
+        if result.pop("projection_skipped") != hit or backend.pop("cache_hit") != hit:
+            raise ValueError(f"Expected projection and rule reuse = {hit}")
+        if profile is not None:
+            rule, = profile["rules"]
+            if profile["projection_skipped"] != hit or rule["cache_hit"] != hit:
+                raise ValueError(f"Inconsistent profile for reuse = {hit}")
+
     expected = report(root)
+    validate_reuse(expected, True)
+    expected["l1"].pop("cache_hit")
     for flags, hits in [
         ([], 1),
         (["--no-cache"], 0),
@@ -208,9 +230,13 @@ def extractor(root):
         ([], 0),
     ]:
         result = report(root, "--profile", *flags)
-        stats, = result.pop("profile")["extractors"]
+        profile = result.pop("profile")
+        stats, = profile["extractors"]
+        if result["l1"].pop("cache_hit") != profile["l1_cache_hit"]:
+            raise ValueError(f"Inconsistent L1 provenance with {flags}")
         if (stats["cache_hits"], stats["scopes_extracted"]) != (hits, 1 - hits):
             raise ValueError(f"Unexpected scope reuse with {flags}: {stats}")
+        validate_reuse(result, bool(hits), profile)
         if result != expected:
             raise ValueError(f"Changed verification with {flags}")
     put(src, "async def legacy(): pass\n")

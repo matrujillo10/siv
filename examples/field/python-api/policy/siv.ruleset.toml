@@ -1,0 +1,9 @@
+[package]
+name = "api-compatibility"
+version = "0.1.0"
+description = "Protect three observable properties of public function signatures"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = ["rules.siv"]

@@ -19,6 +19,33 @@ pub struct SolverConfig {
 pub const MIN_SCOPE: usize = 1;
 
 impl SolverConfig {
+    /// Resolve explicit relative paths against the selected verifier. Bare
+    /// names retain PATH lookup, even when the project contains a file named z3.
+    pub fn for_project(
+        root: &std::path::Path,
+        solver: &siv_ir::manifest::SolverRuntimeConfig,
+    ) -> Result<Self> {
+        let path = std::path::Path::new(&solver.binary);
+        let binary = if path.is_relative()
+            && path.parent().is_some_and(|p| !p.as_os_str().is_empty())
+        {
+            root.join(path)
+                .into_os_string()
+                .into_string()
+                .map_err(|_| SolverError::SolverUnavailable {
+                    binary: solver.binary.clone(),
+                    detail: "project-relative solver path cannot be represented in UTF-8".into(),
+                })?
+        } else {
+            solver.binary.clone()
+        };
+        Ok(Self {
+            binary,
+            scope: solver.default_scope,
+            timeout_ms: solver.timeout_ms,
+        })
+    }
+
     /// Rejects configurations the encoder cannot represent (currently `scope < MIN_SCOPE`).
     pub fn validate(&self) -> Result<()> {
         if self.scope < MIN_SCOPE {

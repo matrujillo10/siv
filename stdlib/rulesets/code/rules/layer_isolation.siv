@@ -5,6 +5,7 @@ rule arch.layer_isolation(
   forbidden_3: String = "",
   forbidden_4: String = ""
 ) on CodeGraph {
+  allow baseline
   summary "Modules of a layer must not import modules of the forbidden layers"
   docs "./docs/layer_isolation.md"
 

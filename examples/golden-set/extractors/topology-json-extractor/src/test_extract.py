@@ -226,7 +226,7 @@ class ProtocolTests(unittest.TestCase):
 class FixtureLocationTests(unittest.TestCase):
     """Verifies committed L2 fixtures match verbatim, including `source_file` and `line`.
 
-    `siv test-l2` intentionally compares facts semantically (ignoring `source_file` and `line`),
+    `siv certify` intentionally compares facts semantically (ignoring `source_file` and `line`),
     so this suite catches location drift in fixtures without altering L2 semantic comparison.
     """
 

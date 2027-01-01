@@ -1,3 +1,4 @@
+mod temporal;
 use crate::error::{Result, StoreError};
 use crate::fingerprint::hex_encode;
 use crate::walk::{FilePatterns, walk_scope_files_with_patterns};
@@ -28,6 +29,8 @@ pub const CACHE_SCHEMA_VERSION: i32 = 2;
 /// merely carries a `user_version` is never mistaken for one.
 const SIV_APPLICATION_ID: i32 = 0x5349_5646;
 const INGEST_APPLICATION_ID: i32 = 0x5349_5649; // SIVI, never a rebuildable cache
+mod digests;
+pub use digests::FactDigests;
 mod project;
 
 /// How long a connection waits for a lock held by another connection before failing with
@@ -140,6 +143,7 @@ impl FactStore {
     fn init_schema(&self, location: &str, kind: i32) -> Result<()> {
         // First thing on every connection: contending connections wait instead of failing.
         self.conn.busy_timeout(BUSY_TIMEOUT)?;
+        self.conn.pragma_update(None, "foreign_keys", true)?;
 
         // The version check and any rebuild run in one write transaction, so two processes that
         // open the same store concurrently serialize instead of racing (second one waits on
@@ -226,6 +230,10 @@ impl FactStore {
             );
             self.conn.execute_batch(
                 r#"
+                DROP TABLE IF EXISTS l1_consistency;
+                DROP TABLE IF EXISTS verification;
+                DROP TABLE IF EXISTS temporal_batches;
+                DROP TABLE IF EXISTS verification_witnesses;
                 DROP TABLE IF EXISTS cache_entries;
                 DROP TABLE IF EXISTS raw_entities;
                 DROP TABLE IF EXISTS raw_relations;
@@ -233,6 +241,22 @@ impl FactStore {
             )?;
         }
 
+        // Additive on existing v2 caches. Never write proof markers to durable manual input.
+        if kind == SIV_APPLICATION_ID {
+            self.conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS l1_consistency (
+                slot INTEGER PRIMARY KEY CHECK (slot = 1), digest TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS verification_witnesses (
+                slot INTEGER PRIMARY KEY CHECK (slot = 1),
+                digest TEXT NOT NULL, payload BLOB NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS verification (
+                slot INTEGER PRIMARY KEY CHECK (slot = 1),
+                digest TEXT NOT NULL, payload BLOB NOT NULL
+            )",
+            )?;
+        }
         self.conn.execute_batch(&format!(
             r#"
             CREATE TABLE IF NOT EXISTS cache_entries (
@@ -275,11 +299,28 @@ impl FactStore {
             PRAGMA user_version = {CACHE_SCHEMA_VERSION};
             "#
         ))?;
+        if kind == SIV_APPLICATION_ID {
+            // Scope retirement, replacement, invalidation and cache clear all
+            // remove the child in the same transaction as the parent.
+            self.conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS temporal_batches (
+                    extractor_id TEXT NOT NULL, extractor_version TEXT NOT NULL,
+                    scope_key TEXT NOT NULL, history BLOB NOT NULL, checksum TEXT NOT NULL,
+                    PRIMARY KEY (extractor_id, scope_key),
+                    FOREIGN KEY (extractor_id, extractor_version, scope_key)
+                      REFERENCES cache_entries(extractor_id, extractor_version, scope_key)
+                      ON DELETE CASCADE
+                );",
+            )?;
+        }
         Ok(())
     }
 
     pub fn clear_all(&mut self) -> Result<()> {
         let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM main.l1_consistency", [])?;
+        tx.execute("DELETE FROM main.verification", [])?;
+        tx.execute("DELETE FROM main.verification_witnesses", [])?;
         tx.execute("DELETE FROM main.cache_entries", [])?;
         tx.execute("DELETE FROM main.raw_entities", [])?;
         tx.execute("DELETE FROM main.raw_relations", [])?;
@@ -578,7 +619,7 @@ impl FactStore {
         extractor_version: &str,
         batches: &[(&str, &str, &[FactRecord])],
     ) -> Result<(usize, usize)> {
-        self.replace_scopes_batch_inner(extractor_id, extractor_version, batches, None)
+        self.replace_scopes_batch_inner(extractor_id, extractor_version, batches, None, &[])
     }
 
     /// Atomically prunes missing/stale-version non-manual scopes for `extractor_id` and replaces
@@ -596,6 +637,7 @@ impl FactStore {
             extractor_version,
             batches,
             Some(active_scopes),
+            &[],
         )
     }
 
@@ -605,30 +647,10 @@ impl FactStore {
         extractor_version: &str,
         batches: &[(&str, &str, &[FactRecord])],
         active_scopes: Option<&[String]>,
+        temporal: &[&crate::extractor::TemporalScope],
     ) -> Result<(usize, usize)> {
-        let validate_id = |id: &str| {
-            if id.trim().is_empty() || id == "__system__" || id.chars().any(char::is_control) {
-                Err(StoreError::InvalidId {
-                    extractor: extractor_id.to_owned(),
-                    id: id.to_owned(),
-                })
-            } else {
-                Ok(())
-            }
-        };
         for (_, _, records) in batches {
-            for record in *records {
-                match record {
-                    FactRecord::Entity { id, .. } => validate_id(id)?,
-                    FactRecord::Relation { from, to, .. } => {
-                        validate_id(from)?;
-                        for endpoint in to {
-                            validate_id(endpoint)?;
-                        }
-                    }
-                    FactRecord::Header { .. } => {}
-                }
-            }
+            validate_record_ids(extractor_id, records)?;
         }
         let tx = self.conn.transaction()?;
 
@@ -833,6 +855,9 @@ impl FactStore {
             }
         }
 
+        for scope in temporal {
+            temporal::save(&tx, extractor_id, extractor_version, scope)?;
+        }
         tx.commit()?;
         Ok((entities_count, relations_count))
     }
@@ -1213,4 +1238,30 @@ fn prune_missing_scopes_in_tx(
 /// extractor reads only `targets[].files`. Patterns are matched against paths relative to `dir`.
 pub fn compute_dir_hash_filtered(dir: &Path, patterns: &[String]) -> Result<String> {
     hash_scope_files(&scope_files_filtered(dir, patterns)?)
+}
+
+pub(crate) fn validate_record_ids(extractor_id: &str, records: &[FactRecord]) -> Result<()> {
+    let validate_id = |id: &str| {
+        if id.trim().is_empty() || id == "__system__" || id.chars().any(char::is_control) {
+            Err(StoreError::InvalidId {
+                extractor: extractor_id.to_owned(),
+                id: id.to_owned(),
+            })
+        } else {
+            Ok(())
+        }
+    };
+    for record in records {
+        match record {
+            FactRecord::Entity { id, .. } => validate_id(id)?,
+            FactRecord::Relation { from, to, .. } => {
+                validate_id(from)?;
+                for endpoint in to {
+                    validate_id(endpoint)?;
+                }
+            }
+            FactRecord::Header { .. } => {}
+        }
+    }
+    Ok(())
 }

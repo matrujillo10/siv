@@ -2,8 +2,6 @@
 use crate::Options;
 use anyhow::{Context, Result, bail, ensure};
 use siv_governance::report::RevisionContext;
-use siv_ir::manifest::DepsManifest;
-use siv_pkg::LoadedProject;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -140,82 +138,6 @@ pub fn resolve(opts: &Options, scratch: &Path, context: &mut RevisionContext) ->
         repository: candidate_repo,
         base_repo,
     })
-}
-
-/// The loader enforces manifest syntax. These extra requirements apply to governance only.
-pub fn check_dependencies(project: &Path, repo: &Path) -> Result<()> {
-    let deps: DepsManifest = toml::from_str(&fs::read_to_string(project.join("siv/deps.toml"))?)?;
-    for (name, dep) in deps
-        .rulesets
-        .iter()
-        .chain(&deps.presets)
-        .chain(&deps.extractors)
-    {
-        if let Some(rel) = &dep.path {
-            ensure!(
-                !Path::new(rel).is_absolute()
-                    && project
-                        .join("siv")
-                        .join(rel)
-                        .canonicalize()
-                        .with_context(|| format!(
-                            "dependency {name} at {rel:?} cannot be resolved"
-                        ))?
-                        .starts_with(repo),
-                "dependency {name} at {rel:?} must resolve inside its Git snapshot"
-            );
-        }
-        if dep.git.is_some() {
-            ensure!(
-                dep.rev
-                    .as_ref()
-                    .is_some_and(|r| r.len() == 40 && r.bytes().all(|b| b.is_ascii_hexdigit())),
-                "Git dependency {name} requires a full commit SHA"
-            );
-        }
-    }
-    Ok(())
-}
-pub fn verify_loaded(p: &LoadedProject, repo: &Path, cache: &Path) -> Result<()> {
-    for (deps, roots) in [
-        (
-            &p.deps.rulesets,
-            p.rulesets
-                .iter()
-                .map(|(k, v)| (k, &v.root))
-                .collect::<std::collections::BTreeMap<_, _>>(),
-        ),
-        (
-            &p.deps.presets,
-            p.presets.iter().map(|(k, v)| (k, &v.root)).collect(),
-        ),
-        (
-            &p.deps.extractors,
-            p.extractors.iter().map(|(k, v)| (k, &v.root)).collect(),
-        ),
-    ] {
-        for (alias, spec) in deps {
-            if let (Some(_), Some(pin)) = (&spec.git, &spec.rev) {
-                let root = roots.get(alias).context("Git package not loaded")?;
-                ensure!(
-                    root.canonicalize()?.starts_with(cache)
-                        && commit(root, "HEAD")?.eq_ignore_ascii_case(pin),
-                    "dependency {alias} did not resolve to its pinned commit"
-                );
-            }
-        }
-    }
-    for (name, ext) in &p.extractors {
-        let root = ext.root.canonicalize()?;
-        let bound = package_boundary(&root, repo, cache)?;
-        for dep in &ext.manifest.extractor.dependencies {
-            ensure!(
-                !Path::new(dep).is_absolute() && root.join(dep).canonicalize()?.starts_with(&bound),
-                "extractor dependency {name}/{dep} escapes its repository"
-            );
-        }
-    }
-    Ok(())
 }
 
 /// A pinned Git package has its own repository, separate from the consumer.

@@ -129,6 +129,7 @@ fn precedence(kind: &ExprKind) -> u8 {
         ExprKind::Arith { .. } => PREC_ARITH,
         ExprKind::Scale { .. } | ExprKind::ParamScale { .. } => PREC_SCALE,
         ExprKind::Acyclic(_)
+        | ExprKind::HasPrevious { .. }
         | ExprKind::Has { .. }
         | ExprKind::Count { .. }
         | ExprKind::Aggregate { .. }
@@ -214,6 +215,7 @@ fn write_expr_inner(f: &mut fmt::Formatter<'_>, e: &Expr, tail: bool) -> fmt::Re
         }
         ExprKind::ExistsType(ty) => write!(f, "exists({ty})"),
         ExprKind::Acyclic(qi) => write!(f, "acyclic({})", qi.as_dotted()),
+        ExprKind::HasPrevious { target, field } => write!(f, "has(previous.{target}.{field})"),
         ExprKind::Has { target, field } => write!(f, "has({target}.{field})"),
         ExprKind::Count { var, filter } => {
             write!(f, "count({var}")?;
@@ -353,7 +355,20 @@ fn write_formula(f: &mut fmt::Formatter<'_>, c: &CoreFormula, operand: bool) -> 
             }
             f.write_char(')')
         }
+        CoreFormula::Temporal { var, check } => match check {
+            crate::ir::TemporalCheck::HasCurrent => write!(f, "exists({var})"),
+            crate::ir::TemporalCheck::HasPrevious => write!(f, "exists(previous.{var})"),
+            crate::ir::TemporalCheck::Modified => write!(f, "modified({var})"),
+        },
+        CoreFormula::HasPrevious { var, field } => write!(f, "has(previous.{var}.{field})"),
         CoreFormula::Has { var, field } => write!(f, "has({var}.{field})"),
+        CoreFormula::Cmp { op, left, right } if op.is_text() => {
+            write!(f, "{op}(")?;
+            write_term(f, left, false)?;
+            f.write_str(", ")?;
+            write_term(f, right, false)?;
+            f.write_char(')')
+        }
         CoreFormula::Cmp { op, left, right } => {
             f.write_char('(')?;
             write_term(f, left, false)?;
@@ -406,6 +421,7 @@ fn write_nary(f: &mut fmt::Formatter<'_>, word: &str, items: &[CoreFormula]) -> 
 /// `scale_operand` is true for the operand of `INT * <term>`, where a nested scale needs parens.
 fn write_term(f: &mut fmt::Formatter<'_>, t: &CoreTerm, scale_operand: bool) -> fmt::Result {
     match t {
+        CoreTerm::PreviousAttr { var, field } => write!(f, "previous.{var}.{field}"),
         CoreTerm::Attr { var, field } => write!(f, "{var}.{field}"),
         CoreTerm::Var(v) => f.write_str(v),
         CoreTerm::Literal(lit) => write!(f, "{lit}"),

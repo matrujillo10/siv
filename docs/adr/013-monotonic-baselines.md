@@ -12,6 +12,14 @@ Keying baselined violations by `source_file:line` breaks on every routine refact
 
 ## Decision
 
+**Author opt-in.** Rule bodies may declare `allow baseline`. Without it, projects cannot freeze or apply debt for that rule. Bulk plans skip ineligible rules. An explicit request, or a retained file for a rule without permission, fails with exit 3. Removing permission requires explicit removal of that file. This applies to ordinary prohibitions and opaque rules. Under [ADR-015](015-temporal-rules.md), temporal rules and temporal prohibitions are always ineligible. An explicit freeze fails and bulk freeze skips them. Existing governance approval requirements still apply.
+
+**Optional ceiling on inherited debt.** The declarative form `allow baseline when f.complexity <= baseline.f.complexity` retains one required integer from a top-level subject in the optional top-level `frozen` object. The key combines a zero-based tuple position and field (`0.complexity`), so a purely lexical rename preserves the grant. Reports retain the local variable name. The measurement is independent of tuple identity. Only a matching current value at or below that ceiling may consume the entry. A violation over the ceiling keeps the entry live and blocks verification. Explicit exceptions retain precedence. The CLI preserves the original on refresh, and comparisons against a trusted base reject edits to the value of a retained field. Adding, removing or replacing the field changes the grant and goes through the existing baseline policy. Affected tuples appear as both old grants lost and new grants gained. Canonical violation fingerprints stay stable. An ordinary run trusts its local baseline. This decision permits equality and does not require comparing against an intermediate improvement.
+
+**Wire format.** Schema version 2 still names the same violation fingerprint scheme. Measured files alone add `frozen.field` and `frozen.values`. The field is common to the rule. Values map each entry fingerprint to its original signed integer. Missing or extra identities invalidate the file. Older readers reject unknown top-level keys, so they fail safely on measured files. Version 1 files cannot carry measurements. Entry annotations, including any field called `frozen`, retain their meaning as user metadata across migration and refresh. They never grant permission.
+
+Only declarative findings carry the selected subject measurement. Project loading rejects a custom executable backend attached to a rule with a ceiling. Freeze refuses to create a grant without the required reading, even with `--allow-grow`.
+
 ### 1. Stable Canonical Violation Fingerprint
 
 Every static violation emitted by `siv` carries a deterministic, line- and parameter-independent fingerprint keyed by the **rule name** and the **violating bound tuple**:
@@ -102,3 +110,7 @@ Implemented in `crates/siv-runner/src/baseline.rs` (fingerprints, files, matchin
 8. **`check --against`.** Reads the working-tree baselines and, for each, the version at the ref via `git show`; growth means new fingerprints or a new file. Deleted files and removed entries pass.
 
 Not implemented: the optional Back-end `tuple` field (decision 2).
+
+## Migration across the baseline permission change
+
+When the reference predates author permission, governance excludes unauthorized files from its accepted debt after validating their structure. This keeps the raw findings available for comparison. Restoring permission on the candidate is new debt for approval purposes.

@@ -178,11 +178,31 @@ fn sarif_reports_finding_location_rule_metadata_and_extractor_blind_spots() {
         siv["extractors"][0]["blindSpots"].as_array().unwrap().len(),
         8
     );
-    assert_eq!(siv["l1"]["status"], "not_run");
+    assert_eq!(siv["l1"]["status"], "pass");
 
-    // Deterministic: a second run prints byte-identical SARIF.
+    // A replay changes evidence provenance only. Equally warm
+    // runs still produce byte-identical reports.
+    assert_eq!(siv["l1"]["cacheHit"], false);
+    let warm = run(&proj, Some("sarif"), &[]);
+    assert_eq!(warm.status.code(), Some(1), "{warm:?}");
+    let mut replay = stdout_json(&warm);
+    let hit = &mut replay["runs"][0]["properties"]["siv"]["l1"]["cacheHit"];
+    assert_eq!(*hit, true);
+    *hit = false.into();
+    let props = &mut replay["runs"][0]["properties"]["siv"];
+    assert_eq!(props["projectionSkipped"], true);
+    assert_eq!(
+        props["cachedBackends"][0]["backendId"],
+        format!(
+            "declarative:{}",
+            props["cachedBackends"][0]["rule"].as_str().unwrap()
+        )
+    );
+    props["projectionSkipped"] = false.into();
+    props["cachedBackends"] = serde_json::json!([]);
+    assert_eq!(doc, replay);
     let again = run(&proj, Some("sarif"), &[]);
-    assert_eq!(out.stdout, again.stdout);
+    assert_eq!(warm.stdout, again.stdout);
     let _ = std::fs::remove_dir_all(tmp);
 }
 
@@ -197,7 +217,7 @@ fn human_report_has_header_l1_extractors_rule_and_blind_spot_sections() {
             .unwrap_or_else(|| panic!("`{needle}` missing from:\n{text}"))
     };
     let header = pos("Guarantee Report (checkout) — total=1 pass=0 fail=1");
-    let l1 = pos("L1 consistency: NOT RUN (");
+    let l1 = pos("L1 consistency: PASS, scope=");
     let ext = pos("python-transactions 0.3.0 — 5 entities, 4 relations, 8 declared blind spot(s)");
     let rule = pos("[FAIL] reliability.no_io_in_tx (L2: declarative_exact, 2 tuples)");
     let attributed = pos("extractors: python-transactions (8 declared blind spot(s)");
@@ -214,7 +234,7 @@ fn human_report_has_header_l1_extractors_rule_and_blind_spot_sections() {
 
     // JSON carries the same facts, attributed per rule.
     let json = stdout_json(&run(&proj, Some("json"), &[]));
-    assert_eq!(json["l1"]["status"], "not_run");
+    assert_eq!(json["l1"]["status"], "pass");
     assert_eq!(json["extractors"][0]["name"], "python-transactions");
     assert_eq!(json["extractors"][0]["package"], "python-transactions");
     assert_eq!(
@@ -523,27 +543,34 @@ fn human_and_json_report_opaque_rule_evidence_state_and_real_tiers() {
 }
 
 // ---------------------------------------------------------------------------
-// L1 status: explicit `not_run`, or computed by `--l1`.
+// L1 consistency is required even on empty factual domains.
 // ---------------------------------------------------------------------------
 
 #[test]
-fn l1_status_is_not_run_unless_requested_and_computed_with_l1_flag() {
+fn l1_status_includes_consistency_by_default() {
     if !require_z3() {
         return;
     }
     // Consistent rules: L1 PASS, exit code unchanged.
     let (tmp, proj) = mix_project("l1_pass", &[("item:1", "x.py", 7, 1)], "");
-    let json = stdout_json(&run(&proj, Some("json"), &[]));
-    assert_eq!(json["l1"]["status"], "not_run");
-    assert!(json["l1"]["reason"].as_str().unwrap().contains("--l1"));
-    let with = run(&proj, Some("json"), &["--l1"]);
+    let with = run(&proj, Some("json"), &[]);
     let json = stdout_json(&with);
     assert_eq!(json["l1"]["status"], "pass", "{json}");
     assert_eq!(json["l1"]["scope"], 6);
     assert_eq!(json["l1"]["rules_checked"], 2);
-    let human = String::from_utf8(run(&proj, None, &["--l1"]).stdout).unwrap();
+    assert_eq!(json["l1"]["cache_hit"], false);
+    let cached = stdout_json(&run(&proj, Some("json"), &[]));
+    assert_eq!(cached["l1"]["cache_hit"], true);
+    assert!(cached.get("profile").is_none());
+    for (flags, hit) in [(&[][..], true), (&["--no-cache"][..], false)] {
+        let sarif = stdout_json(&run(&proj, Some("sarif"), flags));
+        let l1 = &sarif["runs"][0]["properties"]["siv"]["l1"];
+        assert_eq!(l1["status"], "pass");
+        assert_eq!(l1["cacheHit"], hit);
+    }
+    let human = String::from_utf8(run(&proj, None, &[]).stdout).unwrap();
     assert!(
-        human.contains("L1 consistency: PASS, scope=6, rules=2"),
+        human.contains("L1 consistency: PASS, scope=6, rules=2 (cached)"),
         "{human}"
     );
     let _ = std::fs::remove_dir_all(tmp);
@@ -593,22 +620,16 @@ fn l1_status_is_not_run_unless_requested_and_computed_with_l1_flag() {
     )
     .unwrap();
 
-    let plain = run(&proj, Some("json"), &[]);
-    assert_eq!(
-        plain.status.code(),
-        Some(0),
-        "without --l1 the conflict is invisible: {plain:?}"
-    );
-    let with = run(&proj, Some("json"), &["--l1"]);
+    let with = run(&proj, Some("json"), &[]);
     assert_eq!(with.status.code(), Some(1), "{with:?}");
     let json = stdout_json(&with);
     assert_eq!(json["l1"]["status"], "fail");
     assert_eq!(json["exit_code"], 1);
     assert!(!json["l1"]["findings"].as_array().unwrap().is_empty());
-    let human = String::from_utf8(run(&proj, None, &["--l1"]).stdout).unwrap();
+    let human = String::from_utf8(run(&proj, None, &[]).stdout).unwrap();
     assert!(human.contains("L1 consistency: FAIL, scope=6"), "{human}");
     assert!(human.contains("conflicting core:"), "{human}");
-    let sarif_out = run(&proj, Some("sarif"), &["--l1"]);
+    let sarif_out = run(&proj, Some("sarif"), &[]);
     assert_eq!(sarif_out.status.code(), Some(1), "{sarif_out:?}");
     let sarif = stdout_json(&sarif_out);
     assert_valid_sarif(&sarif);
@@ -643,13 +664,13 @@ fn l1_status_is_not_run_unless_requested_and_computed_with_l1_flag() {
 }
 
 #[test]
-fn l1_flag_with_unusable_solver_is_an_error_not_a_pass() {
+fn l1_with_unusable_solver_is_an_error_not_a_pass() {
     let (tmp, proj) = mix_project(
         "l1_nosolver",
         &[("item:1", "x.py", 7, 1)],
         "[solver]\nbinary = \"/nonexistent/z3\"\n",
     );
-    let out = run(&proj, Some("json"), &["--l1"]);
+    let out = run(&proj, Some("json"), &[]);
     let json = stdout_json(&out);
     assert_eq!(json["l1"]["status"], "error", "{json}");
     assert!(
@@ -660,7 +681,7 @@ fn l1_flag_with_unusable_solver_is_an_error_not_a_pass() {
         "{json}"
     );
     assert_eq!(out.status.code(), Some(3));
-    let sarif = stdout_json(&run(&proj, Some("sarif"), &["--l1"]));
+    let sarif = stdout_json(&run(&proj, Some("sarif"), &[]));
     assert_valid_sarif(&sarif);
     assert_eq!(
         sarif["runs"][0]["invocations"][0]["executionSuccessful"],
@@ -691,7 +712,7 @@ fn sarif_run_that_cannot_load_the_project_is_still_one_valid_sarif_document() {
 #[test]
 fn sarif_is_rejected_by_commands_other_than_run() {
     let tmp = temp("sarif_other");
-    for cmd in [["verify"], ["doctor"], ["facts"]] {
+    for cmd in [["check"], ["doctor"], ["facts"]] {
         let out = Command::new(siv_bin())
             .arg("--project")
             .arg(&tmp)
@@ -780,7 +801,7 @@ fn extractor_blind_spots_are_attributed_only_to_rules_their_facts_can_reach() {
     assert_eq!(of("timeout_chain.ordered"), ["topology-json-extractor"]);
     // No extractor of this project emits anything the retention rule ranges over.
     assert!(of("retention.purge_expired").is_empty());
-    // The optional checker affects the aggregate tier only when activated.
+    // A declarative rule has a single built-in implementation.
     let chain = json["verdicts"]
         .as_array()
         .unwrap()
@@ -802,20 +823,8 @@ fn extractor_blind_spots_are_attributed_only_to_rules_their_facts_can_reach() {
         tiers.contains(&("declarative:timeout_chain.ordered", "declarative_exact")),
         "{tiers:?}"
     );
-    let active = tmp
-        .join("packages/timeout-chain/backends/wasm-timeout-checker/backend.toml")
-        .is_file();
-    if active {
-        assert!(tiers.contains(&("wasm-timeout-checker", "uncertified")));
-        assert_eq!(tiers.len(), 2);
-    } else {
-        assert_eq!(tiers.len(), 1);
-    }
-    let tier = if active {
-        "uncertified"
-    } else {
-        "declarative_exact"
-    };
+    assert_eq!(tiers.len(), 1);
+    let tier = "declarative_exact";
     assert_eq!(chain["l2_tier"], tier);
     let human_out = Command::new(siv_bin())
         .env("PATH", &path_env)
@@ -829,10 +838,7 @@ fn extractor_blind_spots_are_attributed_only_to_rules_their_facts_can_reach() {
         human.contains(&format!("timeout_chain.ordered (L2: {tier},")),
         "{human}"
     );
-    assert_eq!(human.contains("wasm-timeout-checker"), active, "{human}");
-    if active {
-        assert!(human.contains("L2=uncertified"), "{human}");
-    }
+    assert!(!human.contains("wasm-timeout-checker"), "{human}");
     let _ = std::fs::remove_dir_all(tmp);
 }
 
@@ -1166,8 +1172,25 @@ fn profile_is_opt_in_and_preserves_the_failing_report() {
     let mut actual = stdout_json(&cold);
     let profile = actual.as_object_mut().unwrap().remove("profile").unwrap();
     let ordinary = stdout_json(&run(&proj, Some("json"), &[]));
+    assert_eq!(actual["l1"]["cache_hit"], false);
+    assert_eq!(ordinary["l1"]["cache_hit"], true);
+    assert_eq!(actual["projection_skipped"], false);
+    assert_eq!(ordinary["projection_skipped"], true);
+    actual["projection_skipped"] = true.into();
+    for v in actual["verdicts"].as_array_mut().unwrap() {
+        assert_eq!(v["backends"][0]["cache_hit"], false);
+        v["backends"][0]["cache_hit"] = true.into();
+    }
+    actual["l1"]["cache_hit"] = ordinary["l1"]["cache_hit"].clone();
     assert_eq!(actual, ordinary);
     assert!(ordinary.get("profile").is_none());
+    let warm_human = String::from_utf8(run(&proj, None, &[]).stdout).unwrap();
+    assert!(warm_human.contains("Projection: skipped (cached evidence)"));
+    assert!(
+        warm_human
+            .lines()
+            .any(|l| l.contains("[FAIL]") && l.ends_with("(cached)"))
+    );
     assert_eq!(profile["extractors"][0]["scopes_extracted"], 1);
     assert_eq!(profile["extractors"][0]["cache_hits"], 0);
     assert!(profile["extractors"][0]["files"].as_u64().unwrap() > 1);
@@ -1181,9 +1204,13 @@ fn profile_is_opt_in_and_preserves_the_failing_report() {
         actual["verdicts"][0]["findings"].as_array().unwrap().len()
     );
     assert!(profile["rules"][0]["backends"][0]["elapsed_ms"].is_number());
-    assert!(profile.get("solver_queries").is_none());
+    assert_eq!(profile["l1_cache_hit"], false);
+    assert_eq!(profile["solver_queries"][0]["kind"], "global");
+    assert_eq!(profile["projection_skipped"], false);
+    assert_eq!(profile["rules"][0]["cache_hit"], false);
     let binding = &profile["binding_ms"];
     for phase in [
+        "fact_fingerprints",
         "read_entities",
         "read_relations",
         "schema_and_indexes",
@@ -1207,8 +1234,15 @@ fn profile_is_opt_in_and_preserves_the_failing_report() {
         .values()
         .map(|d| d.as_f64().unwrap())
         .sum();
-    assert!(profile["total_ms"].as_f64().unwrap() + 0.000001 >= sum);
+    let overlap = profile["l1_overlap_ms"].as_f64().unwrap_or_default();
+    assert!(profile["total_ms"].as_f64().unwrap() + 0.000001 >= sum - overlap);
     let warm = stdout_json(&run(&proj, Some("json"), &["--profile"]));
+    assert_eq!(warm["profile"]["l1_cache_hit"], true);
+    assert!(warm["profile"].get("solver_queries").is_none());
+    assert_eq!(warm["profile"]["projection_skipped"], true);
+    assert_eq!(warm["profile"]["rules"][0]["cache_hit"], true);
+    assert!(warm["profile"]["rules"][0].get("sql_ms").is_none());
+    assert!(warm["profile"]["binding_ms"].get("read_entities").is_none());
     let e = &warm["profile"]["extractors"][0];
     assert_eq!(e["hit_rate"], 1.0);
     assert_eq!(e["entities_written"], 0);
@@ -1218,13 +1252,20 @@ fn profile_is_opt_in_and_preserves_the_failing_report() {
     let human = run(&proj, None, &["--profile"]);
     let text = String::from_utf8(human.stdout).unwrap();
     assert!(text.contains("Execution profile"));
+    assert!(text.contains("projection skipped"), "{text}");
+    assert!(!text.contains("Declarative SQL breakdown"));
+    assert!(text.contains("L1 consistency cache hit"));
+    assert!(!text.contains("Slowest solver queries"));
+    let fresh = run(&proj, None, &["--profile", "--no-cache"]);
+    let text = String::from_utf8(fresh.stdout).unwrap();
     let (_, profile) = text.split_once("Execution profile").unwrap();
     let (binding, sql) = profile.split_once("Declarative SQL breakdown").unwrap();
     assert!(binding.find("read_entities").unwrap() < binding.find("schema_and_indexes").unwrap());
     assert!(binding.find("attributes_and_validation").unwrap() < binding.find("commit").unwrap());
     assert!(sql.find("lower").unwrap() < sql.find("prepare_graph").unwrap());
     assert!(sql.find("violations").unwrap() < sql.find("coverage").unwrap());
-    assert!(!text.contains("Slowest solver queries"));
+    assert!(!text.contains("L1 consistency cache hit"));
+    assert!(text.contains("Slowest solver queries"));
     assert_eq!(
         run(&proj, Some("sarif"), &["--profile"]).status.code(),
         Some(2)
@@ -1255,8 +1296,8 @@ fn profile_attributes_queries_to_their_rules_and_solver_probes() {
         return;
     }
     let (tmp, proj) = mix_project("profile_l1", &[("item:1", "x.py", 7, 1)], "");
-    let ordinary = run(&proj, Some("json"), &["--l1"]);
-    let detailed = run(&proj, Some("json"), &["--l1", "--profile"]);
+    let detailed = run(&proj, Some("json"), &["--profile"]);
+    let ordinary = run(&proj, Some("json"), &["--invalidate-cache"]);
     assert_eq!(ordinary.status.code(), detailed.status.code());
     let mut actual = stdout_json(&detailed);
     let profile = actual.as_object_mut().unwrap().remove("profile").unwrap();
@@ -1433,7 +1474,7 @@ done
             let mut cmd = Command::new(siv_bin());
             cmd.current_dir(repo_example("golden-set").join("project"))
                 .env("PATH", &tmp)
-                .arg("verify");
+                .arg("check");
             if strict {
                 cmd.arg("--strict");
             }

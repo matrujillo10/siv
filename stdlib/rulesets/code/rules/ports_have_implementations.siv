@@ -1,4 +1,5 @@
 rule arch.ports_have_implementations(ports: String) on CodeGraph {
+  allow baseline
   summary "Every interface declared in the ports layer has at least one implementation"
   docs "./docs/ports_have_implementations.md"
 

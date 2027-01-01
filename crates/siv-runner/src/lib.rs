@@ -7,9 +7,12 @@ pub mod declarative;
 pub mod error;
 pub mod evidence;
 pub mod formal;
+mod l1_cache;
 mod profile;
 pub mod projector;
+mod reuse;
 pub mod run;
+pub mod temporal;
 mod tolerances;
 pub mod wasm;
 
@@ -30,7 +33,7 @@ pub use declarative::{eval_declarative_rule, register_checked_arithmetic};
 pub use error::{Result, RunnerError};
 pub use evidence::{
     BackendComparison, EvaluationOptions, EvaluationRun, EvidenceState, IdentityDelta, IdentitySet,
-    RunComparison, compare_evaluations, evaluate_project,
+    RunComparison, compare_evaluations, evaluate_fixture, evaluate_project,
 };
 pub use formal::run_formal_backend;
 pub use projector::{

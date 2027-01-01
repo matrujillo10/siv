@@ -148,7 +148,7 @@ impl Drop for ScratchDir {
     }
 }
 
-fn copy_dir_all(from: &Path, to: &Path, reverse: bool) -> Result<()> {
+pub(super) fn copy_dir_all(from: &Path, to: &Path, reverse: bool) -> Result<()> {
     let io = |path: &Path, source| L2Error::Io {
         path: path.to_path_buf(),
         source,

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// Comparison operators valid in desugared `CoreFormula` (`in` is desugared to `Or(Eq, ...)`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum CoreCmpOp {
     Eq,
     Ne,
@@ -12,6 +12,34 @@ pub enum CoreCmpOp {
     Le,
     Gt,
     Ge,
+    StartsWith,
+    EndsWith,
+    Contains,
+}
+
+impl CoreCmpOp {
+    pub fn text_predicate(name: &str) -> Option<Self> {
+        match name {
+            "starts_with" => Some(Self::StartsWith),
+            "ends_with" => Some(Self::EndsWith),
+            "contains" => Some(Self::Contains),
+            _ => None,
+        }
+    }
+
+    pub fn is_text(self) -> bool {
+        matches!(self, Self::StartsWith | Self::EndsWith | Self::Contains)
+    }
+
+    /// Runtime semantics for validated literal text predicates.
+    pub fn matches_text(self, text: &str, pattern: &str) -> bool {
+        match self {
+            Self::StartsWith => text.starts_with(pattern),
+            Self::EndsWith => text.ends_with(pattern),
+            Self::Contains => text.contains(pattern),
+            _ => unreachable!("non-text comparison"),
+        }
+    }
 }
 
 impl fmt::Display for CoreCmpOp {
@@ -23,8 +51,28 @@ impl fmt::Display for CoreCmpOp {
             CoreCmpOp::Le => f.write_str("<="),
             CoreCmpOp::Gt => f.write_str(">"),
             CoreCmpOp::Ge => f.write_str(">="),
+            CoreCmpOp::StartsWith => f.write_str("starts_with"),
+            CoreCmpOp::EndsWith => f.write_str("ends_with"),
+            CoreCmpOp::Contains => f.write_str("contains"),
         }
     }
+}
+
+/// Domain labels stay disjoint even when a user names a metamodel "previous".
+/// ':' cannot occur inside an identifier accepted by the source grammar.
+pub fn previous_type(ty: &str) -> String {
+    format!("previous:{ty}")
+}
+pub fn previous_base(ty: &str) -> Option<&str> {
+    ty.strip_prefix("previous:")
+}
+
+/// Facts supplied by a temporal extractor, independent of the entity's ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TemporalCheck {
+    HasCurrent,
+    HasPrevious,
+    Modified,
 }
 
 /// Desugared, predicate-inlined core formula consumed by `siv-solver` and `siv-runner`.
@@ -56,6 +104,14 @@ pub enum CoreFormula {
         via: String,
         avoiding: Option<String>,
     },
+    Temporal {
+        var: String,
+        check: TemporalCheck,
+    },
+    HasPrevious {
+        var: String,
+        field: String,
+    },
     Has {
         var: String,
         field: String,
@@ -86,6 +142,10 @@ pub enum CoreLit {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CoreTerm {
+    PreviousAttr {
+        var: String,
+        field: String,
+    },
     Attr {
         var: String,
         field: String,

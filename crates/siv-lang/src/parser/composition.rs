@@ -338,18 +338,64 @@ impl Parser {
             }
         };
         self.expect(&TokenKind::LBrace, "'{'")?;
-        let mut items = Vec::new();
-        while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
-            items.push(self.parse_scenario_item()?);
-        }
+        let (items, temporal) = if self.at_kw("previous")
+            && self.peek_at(1).kind == TokenKind::LBrace
+        {
+            self.advance();
+            self.advance();
+            let previous = self.scenario_items()?;
+            self.expect(&TokenKind::RBrace, "'}'")?;
+            self.expect_kw("current")?;
+            self.expect(&TokenKind::LBrace, "'{'")?;
+            let items = self.scenario_items()?;
+            self.expect(&TokenKind::RBrace, "'}'")?;
+            let mut pairs = Vec::new();
+            while self.at_kw("pair") {
+                let start = self.advance().span;
+                let (current, _) = self.expect_ident()?;
+                self.expect_kw("with")?;
+                let (previous, _) = self.expect_ident()?;
+                self.expect_kw("modified")?;
+                let (flag, end) = self.expect_ident()?;
+                let modified = match flag.as_str() {
+                    "true" => true,
+                    "false" => false,
+                    _ => {
+                        return Err(LangError::Parse {
+                            span: end,
+                            message: "pair requires an explicit modified true or modified false"
+                                .into(),
+                        });
+                    }
+                };
+                pairs.push(ScenarioPair {
+                    current,
+                    previous,
+                    modified,
+                    span: start.merge(&end),
+                });
+            }
+            (items, Some(ScenarioHistory { previous, pairs }))
+        } else {
+            (self.scenario_items()?, None)
+        };
         let end = self.expect(&TokenKind::RBrace, "'}'")?;
         Ok(ScenarioDecl {
             name,
             metamodels,
             expect,
             items,
+            temporal,
             span: start.merge(&end),
         })
+    }
+
+    fn scenario_items(&mut self) -> Result<Vec<ScenarioItem>> {
+        let mut items = Vec::new();
+        while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+            items.push(self.parse_scenario_item()?);
+        }
+        Ok(items)
     }
 
     fn parse_expected_status(&mut self) -> Result<ExpectedStatus> {

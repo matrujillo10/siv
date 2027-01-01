@@ -1,4 +1,5 @@
 rule data.tenant_column(column_name: String = "tenant_id") on Data {
+  allow baseline
   summary "Every tenant-scoped table has a NOT NULL tenant column"
   docs "./docs/tenant_column.md"
 

@@ -12,21 +12,33 @@ use std::path::Path;
 
 #[derive(Debug, Subcommand)]
 pub enum BaselineAction {
-    /// Record the current violations of a rule as its baseline, or tighten an existing baseline
+    /// Record violations of rules that declare `allow baseline`, or tighten an existing baseline
     /// by dropping its stale entries. Adding violations to an existing baseline needs --allow-grow.
     Freeze {
-        /// Only this rule (default: every rule)
+        /// Compare temporal inputs at the merge base, as in siv run --against
+        #[arg(long)]
+        against: Option<String>,
+        /// Only this rule (default: every eligible rule)
         #[arg(long)]
         rule: Option<String>,
         /// Allow adding new violations to an existing baseline (an explicit, reviewable waiver)
         #[arg(long)]
         allow_grow: bool,
+        /// Use the same concurrency limit as siv run --jobs
+        #[arg(long)]
+        jobs: Option<std::num::NonZeroUsize>,
     },
     /// Remove stale entries (violations that no longer occur); never adds any
     Prune {
-        /// Only this rule (default: every rule)
+        /// Compare temporal inputs at the merge base, as in siv run --against
+        #[arg(long)]
+        against: Option<String>,
+        /// Only this rule (default: every eligible rule)
         #[arg(long)]
         rule: Option<String>,
+        /// Use the same concurrency limit as siv run --jobs
+        #[arg(long)]
+        jobs: Option<std::num::NonZeroUsize>,
     },
     /// Convert legacy schema_version 1 baseline files to schema_version 2 without running
     /// extractors or changing recorded debt (preserves rules, tuples, source_hint, extra metadata,
@@ -46,17 +58,30 @@ pub enum BaselineAction {
 
 pub fn cmd_baseline(project_root: &Path, format: OutputFormat, action: BaselineAction) -> ExitCode {
     match action {
-        BaselineAction::Freeze { rule, allow_grow } => modify(
+        BaselineAction::Freeze {
+            against,
+            rule,
+            allow_grow,
+            jobs,
+        } => modify(
             project_root,
             format,
             BaselineCommand::Freeze { allow_grow },
+            against,
             rule.as_deref(),
+            jobs,
         ),
-        BaselineAction::Prune { rule } => modify(
+        BaselineAction::Prune {
+            against,
+            rule,
+            jobs,
+        } => modify(
             project_root,
             format,
             BaselineCommand::Prune,
+            against,
             rule.as_deref(),
+            jobs,
         ),
         BaselineAction::Migrate { rule } => migrate(project_root, format, rule.as_deref()),
         BaselineAction::Check { against } => check(project_root, format, &against),
@@ -67,11 +92,15 @@ fn modify(
     project_root: &Path,
     format: OutputFormat,
     command: BaselineCommand,
+    against: Option<String>,
     rule: Option<&str>,
+    jobs: Option<std::num::NonZeroUsize>,
 ) -> ExitCode {
     // Stale entries are what these commands act on, so they must not change the statuses.
     let opts = RunOptions {
         allow_stale: true,
+        against,
+        jobs,
         ..RunOptions::new(project_root)
     };
     let (report, state) = match run_project_detailed(&opts) {
@@ -81,6 +110,26 @@ fn modify(
             return err.exit_code;
         }
     };
+    use siv_ir::verdict::L1State;
+    if report.l1.status != L1State::Pass {
+        let code = if report.l1.status == L1State::Fail && report.exit_code != ExitCode::Error {
+            ExitCode::Fail
+        } else {
+            ExitCode::Error
+        };
+        let cause = report
+            .l1
+            .reason
+            .as_deref()
+            .or_else(|| report.l1.findings.first().map(|f| f.message.as_str()))
+            .unwrap_or("no conclusive consistency result");
+        emit_cli_error(
+            format,
+            code,
+            &format!("baseline unchanged, L1 {}: {cause}", report.l1.status),
+        );
+        return code;
+    }
     let plan = match plan_baseline(command, rule, &report, &state) {
         Ok(p) => p,
         Err(err) => {
@@ -96,7 +145,15 @@ fn modify(
         emit_cli_error(format, ExitCode::Error, &err.to_string());
         return ExitCode::Error;
     }
-    print_plan(&plan, format);
+    if matches!(format, OutputFormat::Human) && plan.rules.is_empty() {
+        if state.eligible_rules.is_disjoint(&state.active_rules) {
+            println!("no eligible rules. Only the rule author can declare `allow baseline`");
+        } else {
+            println!("no baseline changes to apply");
+        }
+    } else {
+        print_plan(&plan, format);
+    }
     ExitCode::Pass
 }
 
@@ -194,6 +251,7 @@ fn check(project_root: &Path, format: OutputFormat, git_ref: &str) -> ExitCode {
                         "rule": g.rule,
                         "new_file": g.new_file,
                         "added": g.added,
+                        "reconfigured": g.reconfigured,
                     })
                 })
                 .collect();
@@ -219,6 +277,13 @@ fn check(project_root: &Path, format: OutputFormat, git_ref: &str) -> ExitCode {
                     } else {
                         ""
                     };
+                    for e in &g.reconfigured {
+                        println!(
+                            "  {} (measurement changed, review required): {}",
+                            g.rule,
+                            describe_entry(e)
+                        );
+                    }
                     for e in &g.added {
                         println!("  {}{kind}: {}", g.rule, describe_entry(e));
                     }

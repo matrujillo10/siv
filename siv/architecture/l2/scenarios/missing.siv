@@ -1,0 +1,3 @@
+scenario missing on Workspace expect { core.ir_present: fail } {
+  Crate cli { name: "siv-cli" }
+}

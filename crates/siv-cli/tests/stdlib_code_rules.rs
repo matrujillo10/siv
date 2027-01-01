@@ -97,10 +97,10 @@ fn certify(package: &str, tag: &str) -> String {
     let pkg = tmp.join("pkg");
     copy_dir(&stdlib().join(package), &pkg);
     let out = Command::new(siv_bin())
-        .args(["test-l2", pkg.to_str().unwrap()])
+        .args(["certify", pkg.to_str().unwrap()])
         .env("PATH", path_with(&extractor_dir()))
         .output()
-        .expect("failed to execute siv test-l2");
+        .expect("failed to execute siv certify");
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     assert_eq!(
         out.status.code(),
@@ -142,8 +142,8 @@ fn the_code_ruleset_is_l2_certified_with_positive_and_negative_scenarios() {
             "{rule}: {stdout}"
         );
     }
-    assert!(stdout.contains("[scenario PASS] positive/clean_hexagon"));
-    assert!(stdout.contains("[scenario PASS] negative/import_cycle"));
+    assert!(stdout.contains("[scenario PASS] scenarios/clean_hexagon"));
+    assert!(stdout.contains("[scenario PASS] scenarios/import_cycle"));
 }
 
 /// A project tree laid out like the repository's `stdlib/`, so the example's relative
@@ -1016,6 +1016,45 @@ siv-extract-scip = { path = "../../../scip" }
         )
         .unwrap();
     };
+
+    // A binary integration case must select both indexes even though
+    // the live project has them as well. Only the fixture tree is visible.
+    let (tmp, root) = setup(
+        "scip_integration",
+        r#"["services/billing-py", "services/shop"]"#,
+        false,
+    );
+    let dir = root.join("siv/integration");
+    fs::create_dir_all(&dir).unwrap();
+    for (service, fixture) in [("billing-py", "billing.bin"), ("shop", "shop.bin")] {
+        let bytes = fs::read(root.join(format!("services/{service}/index.scip"))).unwrap();
+        assert!(std::str::from_utf8(&bytes).is_err());
+        fs::write(dir.join(fixture), bytes).unwrap();
+    }
+    let case = dir.join("both.toml");
+    let text = r#"[files]
+"services/billing-py/index.scip" = { from = "billing.bin" }
+"services/shop/index.scip" = { from = "shop.bin" }
+[expect]
+"arch.no_import_cycles" = "pass"
+"#;
+    let check = |text: &str, expected: i32| {
+        fs::write(&case, text).unwrap();
+        let (code, out, err) = siv(&root, &["--format", "json", "test", "--integration"]);
+        assert_eq!(code, Some(expected), "{out} {err}");
+        out
+    };
+    check(text, 0);
+    let missing = text.replace("\"services/shop/index.scip\" = { from = \"shop.bin\" }", "");
+    assert!(check(&missing, 3).contains("services/shop"));
+    assert!(check(&text.replace("shop.bin", "../shop.bin"), 3).contains("sibling fixture"));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join("shop.bin"), dir.join("linked.bin")).unwrap();
+        assert!(check(&text.replace("shop.bin", "linked.bin"), 3).contains("regular fixture"));
+    }
+    assert!(!root.join(".siv").exists());
+    fs::remove_dir_all(tmp).unwrap();
 
     // 1. Grouped baseline (`["services"]`): 59 distinct IDs, 126 relations, PASS.
     let (tmp_grp, root_grp) = setup("scip_bs_grouped", "[\"services\"]", false);

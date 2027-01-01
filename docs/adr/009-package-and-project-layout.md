@@ -12,7 +12,7 @@
 ### 1. Package Manifests Use Kind-Encoded Filenames (`siv.<kind>.toml`)
 
 Every shareable package declares its type directly in its root manifest filename (one manifest per package directory), enabling instant visual identification and strict per-kind JSON Schema validation in editors:
-- **`siv.ruleset.toml`** — Ruleset package (`metamodel.siv`, `rules/*.siv`, `docs/*.md`, optional `backends/<id>/` containing `backend.toml`, `src/`, and compiled `.wasm`, plus `l2/scenarios/*.siv` with per-rule expectations or the legacy `l2/{positive,negative,mutants}/*.siv` layout, and optional `l2/formal/`).
+- **`siv.ruleset.toml`** — Ruleset package (`metamodel.siv`, `rules/*.siv`, `docs/*.md`, optional `backends/<id>/` containing `backend.toml`, `src/`, and compiled `.wasm`, plus `l2/scenarios/*.siv` with per-rule expectations, and optional `l2/formal/`).
 - **`siv.extractor.toml`** — Extractor package (`src/`, executable run via `command`, `cache_scope = "per_file" | "per_target"`, `README.md`, and `l2/fixtures/<name>/` with `expected.facts.jsonl` and preferably `input/`).
 - **`siv.preset.toml`** — Reusable Binder preset (`preset.siv` + required ruleset/extractor version ranges).
 
@@ -66,3 +66,7 @@ All project-owned `siv` configuration and `.siv` architecture files live under `
 An imported binder cannot know a consuming project's producer aliases. The project may pin a canonical raw selector to a single alias in `[binding_sources]` in `siv/runtime.toml`, alongside producer activation and manual schemas. The preset remains portable. A pin applies to every exact unqualified occurrence of its selector, including unclassified policies. Entity and relation selectors have independent pins. Explicit qualifications take precedence and unused pins fail loading.
 
 Review this table as part of binder semantics. ADR-014 applies the configured protection level to affected rules. Losing or weakening an unclassified gate requires project settings approval at every level, including when a pin silently changes the producer behind the same selector text. Changing to equivalent explicit qualification preserves that gate. Use `siv binder --resolved` to inspect the effective sources. Regenerate `rules.siv.md` with `siv emit-rules` when the resolved producer changes.
+
+### Amendment — Consumer integration tests
+
+`siv/integration/*.toml` holds source-to-verdict cases. Each `[files]` entry maps a project-relative destination to source text or `{ from = "fixture.bin" }`. Referenced bytes come from a regular sibling file. This separates the destination from its repository path so a broad production glob such as `**/*.py` need not select deliberately broken Python samples. Use names outside the extractor's production selectors. Each `[expect]` entry gives an active rule and `"pass"`, `"fail"` or the exact set of failing ID tuples. A case supplies every required target just as in a real project run.

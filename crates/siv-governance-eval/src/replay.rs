@@ -17,6 +17,37 @@ pub struct Outcome {
     pub needs_review: bool,
     pub detail: Value,
 }
+
+// Large attributes must not bury a change to temporal correspondence. Retain
+// bounded pair metadata with the digests even when we elide the facts.
+fn fixture_sample(change: &FactChange) -> Value {
+    let full = json!(change);
+    if full.to_string().len() <= 2048 {
+        return full;
+    }
+    let mut sample = json!({
+        "kind": change.kind,
+        "identity":change.identity.chars().take(200).collect::<String>(),
+        "before_digest":hash(&change.before),
+        "after_digest":hash(&change.after),
+    });
+    for (key, fact) in [("before", &change.before), ("after", &change.after)] {
+        if let Some(fact) = fact
+            && let Some(snapshot) = fact.snapshot
+        {
+            sample[key] = json!({"snapshot":snapshot});
+            if let Some(pair) = &fact.pair {
+                sample[key]["pair"] = if pair.previous_id.len() <= 200 {
+                    json!(pair)
+                } else {
+                    json!({"modified":pair.modified,"previous_id_digest":hash(&pair.previous_id)})
+                };
+            }
+        }
+    }
+    sample
+}
+
 fn replay_package(
     sides: &Sides<'_>,
     alias: &str,
@@ -27,7 +58,7 @@ fn replay_package(
     let env = siv_runner::formal::FormalEnvironment {
         verification_root: &project.root,
         system_root: &sides.candidate.root,
-        scratch: &scratch.0,
+        scratch: Some(&scratch.0),
         path,
     };
     // L2 filters both declarative and external backends by their owning rule.
@@ -137,27 +168,27 @@ impl Replay {
                     sides.base.extractors.get(name),
                     sides.candidate.extractors.get(name),
                 ) {
-                    let reference = replay_extractor_fixtures(
+                    let reference = replay_extractor_fixtures_in(
                         &a.root,
                         &a.root,
+                        &sides.base.root,
                         opts.reference_path.as_deref(),
                     )?;
-                    let proposed =
-                        replay_extractor_fixtures(&a.root, &b.root, opts.proposed_path.as_deref())?;
+                    let proposed = replay_extractor_fixtures_in(
+                        &a.root,
+                        &b.root,
+                        &sides.candidate.root,
+                        opts.proposed_path.as_deref(),
+                    )?;
                     let diff = compare_extractor_replays(&reference, &proposed);
                     let mut changes = BTreeMap::new();
                     for (fixture, records) in &diff.fixtures {
                         if !records.is_empty() {
-                            let sample = records.iter().take(10).map(|r| {
-                                // Keep typical attribute diffs readable without copying large payloads.
-                                let record = json!(r);
-                                if record.to_string().len() <= 2048 {
-                                    record
-                                } else {
-                                    json!({"kind":r.kind, "identity":r.identity.chars().take(200).collect::<String>(),
-                                        "before_digest":hash(&r.before),"after_digest":hash(&r.after)})
-                                }
-                            }).collect::<Vec<_>>();
+                            let sample = records
+                                .iter()
+                                .take(10)
+                                .map(fixture_sample)
+                                .collect::<Vec<_>>();
                             changes.insert(fixture, json!({
                                 "count": records.len(), "digest": hash(&records), "sample":sample
                             }));

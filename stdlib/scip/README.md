@@ -221,7 +221,7 @@ Declared in `siv.extractor.toml` (`blind_spots`) and repeated here:
 ## Real fixtures and certification
 
 `l2/fixtures/` pairs sources with indexes derived from the tools below. The extractor reads symbols and relations from these fixtures
-(`siv test-l2 stdlib/scip` certifies the extractor on them; run it on a copy outside the repository because it
+(`siv certify stdlib/scip` certifies the extractor on them; run it on a copy outside the repository because it
 writes artifacts):
 
 | fixture | content | indexer |

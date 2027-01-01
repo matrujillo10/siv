@@ -18,8 +18,9 @@ to `policy/` in the scratch project. The package already includes a metamodel,
 manifest, repair guide and four L2 scenarios. Run from the scratch project.
 
 ```bash
-siv --project policy verify --strict
-siv test-l2 policy
+siv test policy --rule arch.controller_imports
+siv --project policy check --strict
+siv certify policy
 ```
 
 Expect two permitted cases (own service, service to database) and two
@@ -71,7 +72,7 @@ ruleset starter {
 With SIV, Python 3.10+ and Z3 available, run from the scratch root.
 
 ```bash
-siv verify --strict
+siv check --strict
 siv run --static
 siv facts --stats
 siv binder --resolved
@@ -121,3 +122,20 @@ entities. The filter projects none of them into `Layers.Dependency`, so
 the rule passes with zero subjects. Restore the original
 binding and rerun the pass and fail cases. This fix belongs in the
 consumer binder. The extractor and rule can stay unchanged.
+
+## Catch a broken binding
+
+Save this as `siv/integration/controller.toml` in the scratch project.
+
+```toml
+[files]
+"app/users/controller.py" = "from app.sites.service import site_name"
+
+[expect]
+"arch.controller_imports" = { fail = [["app/users/controller.py:Dependency:app.sites.service.site_name:1"]] }
+```
+
+Run `siv test --integration` with the original binder. The integration test
+passes because it observes the exact forbidden import. Repeat with the empty
+selection above. The test fails because the violation disappeared. Restore
+the original binding before continuing.

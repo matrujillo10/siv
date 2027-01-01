@@ -13,6 +13,23 @@ use std::fmt::Write;
 pub fn render(report: &GuaranteeReport) -> String {
     let mut out = String::new();
     header(&mut out, report);
+    if let Some(roots) = &report.snapshots {
+        if let Some(tree) = &roots.staged_tree {
+            let _ = writeln!(out, "Staged tree {tree}");
+        }
+        if let Some(base) = &roots.base_commit {
+            let _ = writeln!(out, "Temporal merge base {base}");
+        }
+        for (producer, targets) in &roots.previous_targets {
+            for target in targets {
+                let _ = writeln!(
+                    out,
+                    "  {producer} previous target {} matched {} files",
+                    target.path, target.matched_files
+                );
+            }
+        }
+    }
     for v in &report.verdicts {
         rule_block(&mut out, report, v);
     }
@@ -50,8 +67,8 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
         "discovery",
         "hashing",
         "store_open",
-        "extraction",
         "model_merge",
+        "extraction",
         "binding",
         "evaluation",
         "reporting",
@@ -61,6 +78,7 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
             let _ = writeln!(out, "  {stage:<18} {:>12}", duration(*ms));
             if stage == "binding" {
                 for part in [
+                    "fact_fingerprints",
                     "read_entities",
                     "read_relations",
                     "schema_and_indexes",
@@ -109,6 +127,18 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
             out.push('\n');
         }
     }
+    let reused = profile.rules.iter().filter(|r| r.cache_hit).count();
+    if reused > 0 {
+        let projection = if profile.projection_skipped {
+            "skipped"
+        } else {
+            "rebuilt"
+        };
+        let _ = writeln!(
+            out,
+            "  Reused {reused} declarative results, projection {projection}"
+        );
+    }
     let mut rules: Vec<_> = profile.rules.iter().collect();
     rules.sort_by(|a, b| b.elapsed_ms.total_cmp(&a.elapsed_ms));
     if !rules.is_empty() {
@@ -151,6 +181,12 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
                 }
             }
         }
+    }
+    if let Some(overlap) = profile.l1_overlap_ms {
+        let _ = writeln!(out, "  L1 and extraction overlap {}", duration(overlap));
+    }
+    if profile.l1_cache_hit {
+        let _ = writeln!(out, "  L1 consistency cache hit (no solver queries)");
     }
     if !profile.solver_queries.is_empty() {
         let mut queries: Vec<_> = profile.solver_queries.iter().collect();
@@ -201,7 +237,10 @@ fn header(out: &mut String, report: &GuaranteeReport) {
             }
         );
     }
-    // L1 consistency: only a computed status is shown as such.
+    if report.projection_skipped {
+        let _ = writeln!(out, "  Projection: skipped (cached evidence)");
+    }
+    // Distinguish a successful local replay from a fresh solver run.
     let l1 = &report.l1;
     match l1.status {
         L1State::NotRun => {
@@ -217,7 +256,8 @@ fn header(out: &mut String, report: &GuaranteeReport) {
                 .rules_checked
                 .map(|n| format!(", rules={n}"))
                 .unwrap_or_default();
-            let _ = writeln!(out, "  L1 consistency: {}{scope}{rules}", l1.status);
+            let source = if l1.cache_hit { " (cached)" } else { "" };
+            let _ = writeln!(out, "  L1 consistency: {}{scope}{rules}{source}", l1.status);
             if let Some(reason) = &l1.reason {
                 let _ = writeln!(out, "    ! {reason}");
             }
@@ -278,7 +318,9 @@ fn exceptions_section(out: &mut String, report: &GuaranteeReport) {
                 siv_ir::verdict::ExceptionKind::Predicate => "predicate",
                 siv_ir::verdict::ExceptionKind::Fingerprint => "fingerprint",
             };
-            let partial = if usage.conclusive {
+            let partial = if usage.inactive {
+                " (rule inactive)"
+            } else if usage.conclusive {
                 ""
             } else {
                 " (inconclusive)"
@@ -367,10 +409,15 @@ fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict) 
         .map(|t| t.to_string())
         .unwrap_or_else(|| "none".to_string());
     let coverage = coverage_label(v.coverage_kind, v.entities_evaluated);
+    let cached = if !show_backends(v) && v.backends.iter().any(|b| b.cache_hit) {
+        " (cached)"
+    } else {
+        ""
+    };
     let opaque = if v.opaque { " [opaque]" } else { "" };
     let _ = writeln!(
         out,
-        "  [{}] {} (L2: {tier}, {coverage}){opaque}",
+        "  [{}] {} (L2: {tier}, {coverage}){opaque}{cached}",
         status_label(v),
         v.rule
     );
@@ -409,7 +456,7 @@ fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict) 
             out,
             "    - {}: {} (docs: {})",
             finding_location(f),
-            f.message,
+            super::finding_message(f),
             v.docs
         );
     }
@@ -418,7 +465,7 @@ fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict) 
             out,
             "    ~ baselined: {}: {}",
             finding_location(f),
-            f.message
+            super::finding_message(f)
         );
     }
     if !v.stale_baseline_entries.is_empty() {
@@ -457,10 +504,15 @@ fn format_file_line(source_file: &str, line: usize) -> String {
 
 /// `file:line` of a finding, `file` alone when the line is unknown (0), or the entity id.
 fn finding_location(f: &Finding) -> String {
-    if f.source_file.is_empty() {
+    let label = if f.source_file.is_empty() {
         f.entity_id.clone()
     } else {
         format_file_line(&f.source_file, f.line)
+    };
+    if f.previous_location() {
+        format!("[previous] {label}")
+    } else {
+        label
     }
 }
 
@@ -480,8 +532,9 @@ fn backend_line(b: &BackendSummary) -> String {
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_default();
+    let cached = if b.cache_hit { " (cached)" } else { "" };
     format!(
-        "{}: {}, regime={regime}, L2={}, {cov}",
+        "{}: {}, regime={regime}, L2={}, {cov}{cached}",
         b.backend_id, b.status, b.l2_tier
     )
 }
@@ -659,6 +712,8 @@ mod tests {
 
     fn report(verdicts: Vec<InvariantVerdict>) -> GuaranteeReport {
         GuaranteeReport {
+            projection_skipped: false,
+            snapshots: None,
             profile: None,
             schema_version: REPORT_SCHEMA_VERSION,
             project: "p".into(),
@@ -720,6 +775,7 @@ mod tests {
         let mut r = report(Vec::new());
         r.l1 = L1Report {
             status: L1State::Fail,
+            cache_hit: false,
             reason: None,
             scope: Some(4),
             rules_checked: Some(2),
@@ -746,6 +802,7 @@ mod tests {
         v.l2_tier = Some(L2Tier::Uncertified);
         v.backends = vec![
             BackendSummary {
+                cache_hit: false,
                 backend_id: "declarative:a".into(),
                 regime: Regime::ExactStatic,
                 l2_tier: L2Tier::DeclarativeExact,
@@ -755,6 +812,7 @@ mod tests {
                 blind_spots: Vec::new(),
             },
             BackendSummary {
+                cache_hit: false,
                 backend_id: "wasm-a".into(),
                 regime: Regime::SoundyStatic,
                 l2_tier: L2Tier::Uncertified,

@@ -13,8 +13,8 @@ fn loads_and_resolves_golden_set_project() {
     assert_eq!(project.presets.len(), 1);
     assert_eq!(project.resolved_binder.name, "acme_billing");
 
-    // 2 preset bindings + 3 billing service bindings + catalogs, purge jobs and invoice PDFs.
-    assert_eq!(project.resolved_binder.bindings.len(), 8);
+    // 2 preset bindings + 3 billing service bindings + catalogs, purge jobs, invoice PDFs and their eligible subset.
+    assert_eq!(project.resolved_binder.bindings.len(), 9);
 
     // Override applied strictly to postgres_multi_tenant.default_tables
     let default_tables = project
@@ -1235,7 +1235,7 @@ fn write_ruleset_with_backend(
     std::fs::write(
         dir.join("rules/r.siv"),
         format!(
-            "rule {rule_name} on {mm_name} {{\n  summary \"test\"\n  docs \"./r.md\"\n  invariant {{\n    for e: E\n    assert true\n  }}\n}}\n"
+            "opaque rule {rule_name} on {mm_name} {{ summary \"test\" docs \"./r.md\" reason \"external\" }}\n"
         ),
     )
     .unwrap();
@@ -1737,8 +1737,7 @@ fn producer_validation_runs_before_any_fact_exists() {
     fs::create_dir(root.join("siv/ingest")).unwrap();
     let left = root.join("siv/ingest/left.siv");
     let right = root.join("siv/ingest/second.v2.siv");
-    let schema =
-        "metamodel raw { entity Node { label: String enabled: Bool } relation Node.edge(Node) }";
+    let schema = "metamodel raw { entity Node { label: String enabled: Bool opt?: Bool } relation Node.edge(Node) }";
     fs::write(&left, schema).unwrap();
     let check = |body: &str| {
         fs::write(
@@ -1749,6 +1748,26 @@ fn producer_validation_runs_before_any_fact_exists() {
         load_project(&root)
     };
     for (body, name) in [
+        (
+            r#"bind raw.Node where starts_with(missing, "x") as M.Item"#,
+            "unknown attribute 'missing'",
+        ),
+        (
+            r#"bind raw.Node where opt == contains(label, "x") as M.Item"#,
+            "cannot compare optional Bool field 'opt'",
+        ),
+        (
+            r#"bind raw.Node where ends_with(label, "x") != x.opt as M.Item"#,
+            "cannot compare optional Bool field 'opt'",
+        ),
+        (
+            r#"bind raw.Node where ends_with(enabled, "x") as M.Item"#,
+            "expects String, found Bool",
+        ),
+        (
+            r#"bind n: raw.Node as M.Item override b.n { exclude where contains(typo, "x") because "test" }"#,
+            "unknown attribute 'typo'",
+        ),
         ("bind raw.Nod as M.Item", "raw.Nod"),
         (
             r#"bind raw.Node where enabled == "true" as M.Item"#,
@@ -1779,6 +1798,10 @@ fn producer_validation_runs_before_any_fact_exists() {
         ("bind relation raw.Node.edg as M.Item.link", "raw.Node.edg"),
         ("unclassified raw.Missing => fail", "raw.Missing"),
         (
+            "bind raw.Node as M.Item bind raw.Node as M.Item",
+            "Remove the duplicate",
+        ),
+        (
             "bind raw.Node as M.Item bind left.raw.Node as M.Item",
             "as A, B",
         ),
@@ -1793,6 +1816,17 @@ fn producer_validation_runs_before_any_fact_exists() {
             "{body}: {error}"
         );
     }
+    check(r#"bind raw.Node where enabled == contains(label, "x") and opt == false as M.Item"#)
+        .expect("a required Boolean may be compared to a formula");
+    fs::write(
+        &left,
+        "metamodel raw { enum State { Enabled, Disabled } entity Node { state: State } }",
+    )
+    .unwrap();
+    let err = check(r#"bind raw.Node where ends_with(state, "bled") as M.Item"#)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("expects a String attribute"), "{err}");
     // Both schemas declare the same canonical type and relation. They do not
     // form a union of fields, even with no facts and regardless of file order.
     for (a, b) in [(&left, &right), (&right, &left)] {
@@ -1815,6 +1849,11 @@ fn producer_validation_runs_before_any_fact_exists() {
             r#"bind "{}".raw.Node where label == "ok" as M.Item"#,
             a.file_stem().unwrap().to_str().unwrap()
         );
+        check(&qualified.replace(
+            "label == \"ok\"",
+            r#"starts_with(label,"a") or not contains(label,"b")"#,
+        ))
+        .unwrap();
         check(&qualified).unwrap();
         let err = check(&qualified.replace("label", "other")).unwrap_err();
         assert!(

@@ -1,0 +1,5 @@
+[rulesets]
+api-compatibility = { path = "../policy" }
+
+[extractors]
+python-api = { path = "../extractor" }

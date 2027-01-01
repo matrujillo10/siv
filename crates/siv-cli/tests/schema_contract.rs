@@ -247,6 +247,117 @@ fn agent_guide_tracks_producer_changes_without_a_binder_edit() {
     }
 }
 
+fn add_peer(p: &Project, name: &str) {
+    p.write(
+        &format!("siv/extractors/{name}/siv.extractor.toml"),
+        &format!(
+            "[package]\nname='{name}'\nversion='1.0.0'\n\
+             [extractor]\ndependencies=[]\ncache_scope='per_file'\n\
+             file_patterns=['**/*.jsonl']\ncommand=['python3','emit.py']\n"
+        ),
+    );
+    p.write(
+        &format!("siv/extractors/{name}/schema.siv"),
+        &format!("metamodel {name} {{ entity Task {{}} }}"),
+    );
+}
+
+#[test]
+fn extractor_batches_overlap_but_are_bounded_and_preserve_reports() {
+    let p = Project::new("concurrent-jobs");
+    p.automatic();
+    p.write("siv/extractors/jobs/schema.siv", SCHEMA);
+    let mut runtime = "[extractors.jobs]\ntargets=['data']\n".to_owned();
+    for name in ["second", "third"] {
+        runtime.push_str(&format!("[extractors.{name}]\ntargets=['data']\n"));
+        add_peer(&p, name);
+    }
+    p.write("siv/runtime.toml", &runtime);
+    // Synchronize on files rather than asserting a latency bound. The first
+    // two programs must be alive together. The third starts in the next batch.
+    for name in ["jobs", "second", "third"] {
+        p.write(
+            &format!("siv/extractors/{name}/emit.py"),
+            r#"from pathlib import Path
+import sys, time
+sys.stdin.read()
+name = Path(__file__).parent.name
+if Path('barrier').exists():
+    Path(name + '.start').touch(exist_ok=False)
+    if name == 'third':
+        if not all(Path(i + '.done').exists() for i in ['jobs', 'second']):
+            sys.exit('third extractor started before the first batch was collected')
+    else:
+        peer = 'jobs' if name == 'second' else 'second'
+        deadline = time.monotonic() + 10
+        while not Path(peer + '.start').exists():
+            if time.monotonic() > deadline:
+                sys.exit('no concurrent peer')
+            time.sleep(0.01)
+    Path(name + '.done').touch()
+if name == 'jobs':
+    print(Path('data/jobs.jsonl').read_text())
+"#,
+        );
+    }
+    let serial = p.cli(&["run", "--jobs", "1"], 1);
+    p.write("barrier", "");
+    // A cold check must still use both slots for the full first batch.
+    let cold = p.cli(&["run", "--jobs", "2", "--invalidate-cache"], 1);
+    assert_eq!(cold, serial);
+    for name in ["jobs", "second", "third"] {
+        for suffix in ["start", "done"] {
+            fs::remove_file(p.0.join(format!("{name}.{suffix}"))).unwrap();
+        }
+    }
+    // Refresh each extractor without invalidating L1. Both slots should
+    // go to extraction on a consistency cache hit.
+    p.write("data/jobs.jsonl", &format!("{VALID}\n"));
+    let mut parallel = p.cli(&["run", "--jobs", "2"], 1);
+    // All scopes ran, yet their actual output did not change. Both the
+    // solver and the raw violation evidence are eligible for replay.
+    let verify_replay = |value: &mut Value| {
+        assert_eq!(value["l1"]["cache_hit"], true);
+        assert_eq!(value["projection_skipped"], true);
+        value["l1"]["cache_hit"] = false.into();
+        value["projection_skipped"] = false.into();
+        let backend = &mut value["verdicts"][0]["backends"][0];
+        assert_eq!(backend["cache_hit"], true);
+        backend["cache_hit"] = false.into();
+    };
+    verify_replay(&mut parallel);
+    assert_eq!(parallel, serial);
+    for name in ["jobs", "second", "third"] {
+        assert!(p.0.join(format!("{name}.done")).exists());
+    }
+    // A warm run with a different limit must not start any of these programs.
+    let mut warm = p.cli(&["run", "--jobs", "3", "--profile"], 1);
+    for stats in warm["profile"]["extractors"].as_array().unwrap() {
+        assert_eq!(stats["cache_hits"], 1);
+    }
+    warm.as_object_mut().unwrap().remove("profile");
+    assert_eq!(serial["l1"]["cache_hit"], false);
+    verify_replay(&mut warm);
+    assert_eq!(warm, serial);
+}
+
+#[test]
+fn zero_extractor_jobs_are_rejected_by_the_cli() {
+    for command in [
+        &["run"][..],
+        &["baseline", "freeze"],
+        &["baseline", "prune"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_siv"))
+            .args(command)
+            .args(["--jobs", "0"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--jobs"));
+    }
+}
+
 #[test]
 fn independent_preflight_and_execution_failures_abort_before_projection() {
     let p = Project::new("failure-batch");
@@ -305,7 +416,12 @@ command=['python3','emit.py']
         "siv/runtime.toml",
         &runtime.replace("[extractors.slow]", "[extractors.slow]\ntimeout_ms=100"),
     );
-    for args in [&["run"][..], &["run", "--profile"], &["run", "--no-cache"]] {
+    for args in [
+        &["run"][..],
+        &["run", "--jobs", "1"],
+        &["run", "--jobs", "2", "--profile"],
+        &["run", "--no-cache"],
+    ] {
         let doc = p.cli(args, 3);
         check(&doc, "extraction");
         assert_eq!(
@@ -343,7 +459,7 @@ command=['python3','emit.py']
         "import sys\nsys.stdin.read()\n",
     );
     p.write("data/jobs.jsonl", VALID);
-    let partial = p.cli(&["run", "--invalidate-cache"], 3);
+    let partial = p.cli(&["run", "--jobs", "2", "--invalidate-cache"], 3);
     assert_eq!(partial["diagnostics"].as_array().unwrap().len(), 1);
     assert_eq!(partial["diagnostics"][0]["extractor"], "jobs");
     assert!(partial.get("verdicts").is_none());
@@ -579,4 +695,96 @@ fn output_schema_changes_refresh_automatic_scopes_even_outside_the_package_diges
     assert_eq!(rejected["phase"], "extraction");
     assert!(rejected.to_string().contains("extra"));
     assert!(rejected.get("verdicts").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn solver_and_extractor_share_jobs_without_publishing_after_an_abort() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::new("concurrent-solver");
+    p.automatic();
+    p.write("siv/extractors/jobs/schema.siv", SCHEMA);
+    // Leave an incomplete batch after two jobs. Only the remaining
+    // producer can rendezvous with Z3 under this two-job budget.
+    for name in ["alpha", "beta"] {
+        add_peer(&p, name);
+        p.write(
+            &format!("siv/extractors/{name}/emit.py"),
+            "import sys\nsys.stdin.read()\n",
+        );
+    }
+    let solver = p.0.join("probe-z3");
+    p.write(
+        "probe-z3",
+        r#"#!/usr/bin/env python3
+import os, sys, time
+from pathlib import Path
+root = Path(__file__).parent
+if (root / 'sync').exists():
+    (root / 'solver').touch()
+    deadline = time.monotonic() + 10
+    while not (root / 'producer').exists():
+        if time.monotonic() > deadline:
+            sys.exit('extractor did not start')
+        time.sleep(0.01)
+os.execvp('z3', ['z3', *sys.argv[1:]])
+"#,
+    );
+    fs::set_permissions(&solver, fs::Permissions::from_mode(0o755)).unwrap();
+    p.write(
+        "siv/runtime.toml",
+        &format!(
+            "[solver]\nbinary='{}'\n[extractors.alpha]\ntargets=['data']\n[extractors.beta]\ntargets=['data']\n[extractors.jobs]\ntargets=['data']\n",
+            solver.display()
+        ),
+    );
+    p.write(
+        "siv/extractors/jobs/emit.py",
+        r#"from pathlib import Path
+import sys, time
+sys.stdin.read()
+if Path('sync').exists():
+    Path('producer').touch()
+    deadline = time.monotonic() + 10
+    while not Path('solver').exists():
+        if time.monotonic() > deadline:
+            sys.exit('solver did not start')
+        time.sleep(0.01)
+    if Path('abort').exists():
+        sys.exit('fixture failure')
+print(Path('data/jobs.jsonl').read_text())
+"#,
+    );
+    let mut serial = p.cli(&["run", "--jobs", "1", "--profile"], 1);
+    assert!(serial["profile"].get("l1_overlap_ms").is_none());
+    serial.as_object_mut().unwrap().remove("profile");
+
+    p.write("sync", "");
+    p.write("abort", "");
+    let failed = p.cli(&["run", "--jobs", "2", "--invalidate-cache"], 3);
+    assert_eq!(failed["phase"], "extraction");
+    assert!(
+        failed["message"]
+            .as_str()
+            .unwrap()
+            .contains("fixture failure")
+    );
+    assert!(p.0.join("solver").exists());
+    for file in ["producer", "solver", "abort"] {
+        fs::remove_file(p.0.join(file)).unwrap();
+    }
+    let mut retry = p.cli(&["run", "--jobs", "2", "--profile"], 1);
+    let profile = &retry["profile"];
+    assert_eq!(profile["l1_cache_hit"], false);
+    let overlap = profile["l1_overlap_ms"].as_f64().unwrap();
+    assert!(overlap > 0.);
+    for stage in ["l1", "extraction"] {
+        assert!(profile["stages"][stage].as_f64().unwrap() >= overlap);
+    }
+    retry.as_object_mut().unwrap().remove("profile");
+    assert_eq!(retry, serial);
+    let warm = p.cli(&["run", "--jobs", "2", "--profile"], 1);
+    assert_eq!(warm["profile"]["l1_cache_hit"], true);
+    assert!(warm["profile"].get("l1_overlap_ms").is_none());
 }

@@ -197,6 +197,7 @@ pub fn aggregate_verdicts(
             backends: items
                 .iter()
                 .map(|bv| BackendSummary {
+                    cache_hit: false,
                     backend_id: bv.backend_id.clone(),
                     regime: bv.regime,
                     l2_tier: bv.l2_tier,
@@ -265,6 +266,8 @@ pub fn build_guarantee_report(
     };
 
     let report = GuaranteeReport {
+        projection_skipped: false,
+        snapshots: None,
         profile: None,
         schema_version: REPORT_SCHEMA_VERSION,
         project,

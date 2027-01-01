@@ -17,7 +17,7 @@ use decls::{
     check_predicate_decl, check_rule, check_ruleset, check_scenario, check_unused_predicate,
 };
 pub(crate) use expr::resolve_exception_guard;
-pub use filter::filter_shape_errors;
+pub use filter::{filter_formula_peer, filter_shape_errors, text_filter};
 use names::declare_once;
 use siv_ir::Span;
 use siv_ir::ast::*;
@@ -455,7 +455,10 @@ fn collect_predicates_and_rules(files: &[SivFile], env: &mut TypeEnv, errors: &m
                             rname.clone(),
                             RuleSignature {
                                 name: rname,
+                                allow_baseline: rule.allow_baseline,
+                                baseline_limit: rule.baseline_limit.clone(),
                                 is_opaque: false,
+                                temporal: rule.temporal,
                                 params: rule.params.clone(),
                                 metamodels: mms,
                             },
@@ -473,7 +476,10 @@ fn collect_predicates_and_rules(files: &[SivFile], env: &mut TypeEnv, errors: &m
                             rname.clone(),
                             RuleSignature {
                                 name: rname,
+                                allow_baseline: rule.allow_baseline,
+                                baseline_limit: None,
                                 is_opaque: true,
+                                temporal: false,
                                 params: Vec::new(),
                                 metamodels: mms,
                             },

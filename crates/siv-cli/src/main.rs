@@ -23,6 +23,7 @@ mod baseline_cmd;
 mod doctor;
 mod emit_rules;
 mod govern;
+mod integration;
 mod report;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -30,7 +31,7 @@ use siv_ir::ast::{Declaration, OpaqueRuleDecl, RuleDecl, ScenarioDecl};
 use siv_ir::ir::ResolvedBinder;
 use siv_ir::manifest::PackageKind;
 use siv_ir::verdict::ExitCode;
-use siv_l2::{ExtractorL2Report, L2Report, certify_extractor_package, certify_ruleset_package};
+use siv_l2::{ExtractorL2Report, L2Report, certify_extractor_package, certify_ruleset_package_in};
 use siv_pkg::{PkgError, detect_package_kind, load_project, load_ruleset_package};
 use siv_runner::{RunOptions, revoke_artifact, run_project, write_artifact};
 use siv_solver::{
@@ -104,8 +105,8 @@ enum Command {
         resolved: bool,
     },
 
-    /// Run Model Merger + L0/L1 consistency verification via Z3 (Slice 2)
-    Verify {
+    /// Check package or project consistency and redundancy with Z3
+    Check {
         #[arg(long)]
         strict: bool,
         #[arg(long)]
@@ -119,20 +120,32 @@ enum Command {
         /// Run the static regime (the only regime in v1 and the default; accepted for explicit CI/script use)
         #[arg(long)]
         r#static: bool,
+        /// Temporal run target (merge base), or exact protected revision with --govern.
+        #[arg(long)]
+        against: Option<String>,
         #[command(flatten)]
-        evaluation: govern::EvaluateArgs,
+        evaluation: govern::RunArgs,
         /// Evaluate governance and block on outstanding approvals as well as validation failures.
         #[arg(long)]
         govern: bool,
-        /// Clear the automatic extraction cache after preflight. Repopulate unless --no-cache is also set.
+        /// Evaluate the complete Git index, including verifier configuration.
+        #[arg(long, conflicts_with_all=["govern","invalidate_cache"])]
+        staged: bool,
+        /// Clear automatic extraction and L1 caches after preflight. Repopulate unless --no-cache is also set.
         #[arg(long, conflicts_with = "govern")]
         invalidate_cache: bool,
+        /// Limit concurrent extractors and Z3 combined (default: available parallelism, capped at 2).
+        #[arg(long, conflicts_with = "govern")]
+        jobs: Option<std::num::NonZeroUsize>,
         /// Do not fail a rule because its baseline has stale entries (ADR-013)
         #[arg(long)]
         allow_stale: bool,
         /// Include baselined findings in SARIF `results[]` as unchanged, suppressed results
         #[arg(long)]
         include_baselined: bool,
+        /// Include ordered quantifier witnesses and compared values for declarative findings.
+        #[arg(long)]
+        explain: bool,
         /// Include wall-clock stage, extractor, rule and backend metrics (human or JSON).
         #[arg(long, conflicts_with = "govern")]
         profile: bool,
@@ -175,13 +188,30 @@ enum Command {
         scope: Option<String>,
     },
 
-    /// Run L2 fidelity certification on a ruleset or extractor package (Slice 4)
-    TestL2 { path: Option<PathBuf> },
+    /// Run author scenarios or extractor fixtures without writing or revoking certificates
+    Test {
+        /// Test the project's source fixtures in siv/integration/ against its extractors, binder and rules
+        #[arg(long, conflicts_with_all = ["path", "rule"])]
+        integration: bool,
+        /// Package directory (defaults to the project root)
+        #[arg(value_name = "PACKAGE")]
+        path: Option<PathBuf>,
+        /// Test only this fully qualified rule and its applicable examples
+        #[arg(long)]
+        rule: Option<String>,
+    },
+
+    /// Certify an entire ruleset or extractor package
+    Certify {
+        /// Package directory (defaults to the project root)
+        #[arg(value_name = "PACKAGE")]
+        path: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
 enum CacheCommand {
-    /// Remove cached facts from .siv/cache/facts.db (all extractors, or one via --extractor)
+    /// Clear cached facts and L1 consistency, or clear one extractor via --extractor
     Clear {
         #[arg(long)]
         extractor: Option<String>,
@@ -245,18 +275,22 @@ fn dispatch(cli: Cli) -> ExitCode {
             }
             cmd_binder_resolved(&cli.project, format)
         }
-        Command::Verify {
+        Command::Check {
             strict,
             scope,
             can_exist,
-        } => cmd_verify(&cli.project, format, strict, scope, can_exist.as_deref()),
+        } => cmd_check(&cli.project, format, strict, scope, can_exist.as_deref()),
         Command::Run {
             r#static: _,
+            against,
             evaluation,
             govern,
+            staged,
             invalidate_cache,
+            jobs,
             allow_stale,
             include_baselined,
+            explain,
             profile,
         } => {
             if profile && matches!(cli.format, CliFormat::Sarif) {
@@ -264,7 +298,14 @@ fn dispatch(cli: Cli) -> ExitCode {
                 return ExitCode::NoEvidence;
             }
             if govern {
-                return govern::combined(&cli.project, cli.format, evaluation, allow_stale);
+                return govern::combined(
+                    &cli.project,
+                    cli.format,
+                    evaluation,
+                    against,
+                    allow_stale,
+                    explain,
+                );
             }
             if evaluation.governance_only() {
                 emit_run_error(
@@ -280,9 +321,12 @@ fn dispatch(cli: Cli) -> ExitCode {
                 RunOptions {
                     project_root: cli.project,
                     no_cache: evaluation.no_cache,
+                    staged,
+                    against,
                     invalidate_cache,
-                    l1: evaluation.l1,
+                    jobs,
                     allow_stale,
+                    explain,
                 },
                 cli.format,
                 include_baselined,
@@ -312,9 +356,18 @@ fn dispatch(cli: Cli) -> ExitCode {
             extractor,
             scope,
         } => cmd_ingest(&cli.project, format, &source, &extractor, scope.as_deref()),
-        Command::TestL2 { path } => {
+        Command::Test {
+            integration: true, ..
+        } => integration::run(&cli.project, format),
+        Command::Test { path, rule, .. } => cmd_test(
+            &cli.project,
+            path.as_deref().unwrap_or(&cli.project),
+            rule.as_deref(),
+            format,
+        ),
+        Command::Certify { path } => {
             let target = path.as_deref().unwrap_or(&cli.project);
-            cmd_test_l2(target, &cli.project, format)
+            cmd_certify(target, &cli.project, format)
         }
     }
 }
@@ -517,7 +570,7 @@ fn cmd_binder_resolved(project_root: &Path, format: OutputFormat) -> ExitCode {
     }
 }
 
-fn cmd_verify(
+fn cmd_check(
     root: &Path,
     format: OutputFormat,
     strict: bool,
@@ -619,7 +672,7 @@ fn load_merged_model(
             }
         }
 
-        let merged = merge_l1_project(
+        let mut merged = merge_l1_project(
             &project.type_env,
             &all_rules,
             &all_opaques,
@@ -629,14 +682,11 @@ fn load_merged_model(
         )
         .map_err(|e| (ExitCode::Error, e.to_string()))?;
 
-        siv_runner::attribution::check_supply(&project, &merged)
+        siv_runner::attribution::check_supply(&project, &mut merged)
             .map_err(|err| (ExitCode::Error, err))?;
 
-        let cfg = SolverConfig {
-            binary: project.runtime.solver.binary,
-            scope: project.runtime.solver.default_scope,
-            timeout_ms: project.runtime.solver.timeout_ms,
-        };
+        let cfg = SolverConfig::for_project(root, &project.runtime.solver)
+            .map_err(|e| (ExitCode::Error, e.to_string()))?;
         Ok((merged, VerificationLevel::L1, cfg))
     } else if let Ok((PackageKind::Ruleset, _)) = detect_package_kind(root) {
         let pkg = load_ruleset_package(root).map_err(|e| (ExitCode::Error, e.to_string()))?;
@@ -720,7 +770,7 @@ fn print_analysis_report(report: &AnalysisReport, format: OutputFormat, strict: 
                 (f, e) => format!("FAIL ({f}) + INCONCLUSIVE ({e})"),
             };
             println!(
-                "[{level} {status}] scope={} rules={} bound_classes={} exceptions={} opaque={}",
+                "[{level} {status}] scope={} rules={} bound_classes={} exceptions_checked={} opaque={}",
                 report.scope,
                 report.rules_checked,
                 report.bound_classes_checked,
@@ -1162,7 +1212,80 @@ fn cmd_emit_rules(project_root: &Path, format: OutputFormat, check: bool) -> Exi
     ExitCode::Pass
 }
 
-fn cmd_test_l2(pkg_dir: &Path, project_root: &Path, format: OutputFormat) -> ExitCode {
+fn cmd_test(
+    project_root: &Path,
+    pkg_dir: &Path,
+    rule: Option<&str>,
+    format: OutputFormat,
+) -> ExitCode {
+    let error = |message: &str| {
+        emit_cli_error(format, ExitCode::Error, message);
+        ExitCode::Error
+    };
+    match detect_package_kind(pkg_dir) {
+        Ok((PackageKind::Ruleset, _)) => {
+            let report = match siv_l2::test_ruleset_package_in(pkg_dir, rule, project_root) {
+                Ok(report) => report,
+                Err(e) => return error(&e.to_string()),
+            };
+            match format {
+                OutputFormat::Json => {
+                    println!("{}", serde_json::to_string_pretty(&report).unwrap())
+                }
+                OutputFormat::Human => {
+                    let status = if report.passed { "PASS" } else { "FAIL" };
+                    let selection = rule.map(|r| format!(" rule='{r}'")).unwrap_or_default();
+                    println!("[TEST {status}] ruleset='{}'{selection}", report.package);
+                    for warning in &report.warnings {
+                        println!("  [WARN] {warning}");
+                    }
+                    for reason in &report.missing_expectations {
+                        println!("  [FAIL] {reason}");
+                    }
+                    for name in &report.opaque_without_backend {
+                        println!("  [FAIL] opaque rule '{name}' has no executable backend");
+                    }
+                    for backend in report.backends.iter().filter(|b| !b.passed) {
+                        println!(
+                            "  [FAIL] {}: {} failed comparisons, {} technical errors, {} tests",
+                            backend.backend_id,
+                            backend.scenarios_failed,
+                            backend.technical_errors,
+                            backend.scenarios_run
+                        );
+                        for d in &backend.discrepancies {
+                            println!("  [FAIL] {}: {}", d.source, d.detail);
+                        }
+                    }
+                    print_scenarios(&report.scenarios);
+                }
+            }
+            if report.passed {
+                ExitCode::Pass
+            } else {
+                ExitCode::Fail
+            }
+        }
+        Ok((PackageKind::Extractor, _)) if rule.is_some() => {
+            error("--rule requires a ruleset package")
+        }
+        Ok((PackageKind::Extractor, _)) => match certify_extractor_package(pkg_dir) {
+            Ok(report) => {
+                print_extractor_report(&report, format, false);
+                if report.certified {
+                    ExitCode::Pass
+                } else {
+                    ExitCode::Fail
+                }
+            }
+            Err(e) => error(&e.to_string()),
+        },
+        Ok(_) => error("test requires a ruleset or extractor package"),
+        Err(e) => error(&e.to_string()),
+    }
+}
+
+fn cmd_certify(pkg_dir: &Path, project_root: &Path, format: OutputFormat) -> ExitCode {
     let kind = match detect_package_kind(pkg_dir) {
         Ok((k, _)) => k,
         Err(e) => {
@@ -1180,8 +1303,12 @@ fn cmd_test_l2(pkg_dir: &Path, project_root: &Path, format: OutputFormat) -> Exi
                     return ExitCode::Error;
                 }
             };
-            match certify_ruleset_package(pkg_dir, &solver_cfg, siv_runner::L2_MODELS_PER_POLARITY)
-            {
+            match certify_ruleset_package_in(
+                pkg_dir,
+                &solver_cfg,
+                siv_runner::L2_MODELS_PER_POLARITY,
+                project_root,
+            ) {
                 Ok(report) => {
                     // Persist (or revoke) artifacts before printing anything, so that a failure
                     // yields a single structured error document under `--format json`.
@@ -1208,14 +1335,22 @@ fn cmd_test_l2(pkg_dir: &Path, project_root: &Path, format: OutputFormat) -> Exi
                     }
                 }
                 Err(e) => {
-                    emit_cli_error(format, ExitCode::Error, &e.to_string());
+                    let mut message = e.to_string();
+                    if let siv_l2::L2Error::CertificationAborted { artifact_keys, .. } = &e {
+                        for key in artifact_keys {
+                            if let Err(err) = revoke_artifact(project_root, key) {
+                                message.push_str(&format!("\nfailed to revoke {key}: {err}"));
+                            }
+                        }
+                    }
+                    emit_cli_error(format, ExitCode::Error, &message);
                     ExitCode::Error
                 }
             }
         }
         PackageKind::Extractor => match certify_extractor_package(pkg_dir) {
             Ok(report) => {
-                print_l2_extractor_report(&report, format);
+                print_extractor_report(&report, format, true);
                 if report.certified {
                     ExitCode::Pass
                 } else {
@@ -1273,6 +1408,36 @@ fn persist_l2_artifacts(project_root: &Path, report: &L2Report) -> Result<Vec<St
     Ok(lines)
 }
 
+fn print_scenarios(scenarios: &[siv_l2::ScenarioOutcome]) {
+    for sc in scenarios {
+        let tag = if sc.passed { "PASS" } else { "FAIL" };
+        println!(
+            "  [scenario {tag}] {}/{} (expected={}, actual={})",
+            sc.bucket, sc.name, sc.expected, sc.actual
+        );
+        if !sc.passed && !sc.expected_rules.is_empty() {
+            for o in &sc.observations {
+                match sc.expected_rules.get(&o.rule) {
+                    Some(expected) if *expected != o.status => println!(
+                        "    {} / {} expected {expected}, got {}",
+                        o.rule, o.backend_id, o.status
+                    ),
+                    None if o.status != siv_ir::verdict::VerdictStatus::Pass => println!(
+                        "    {} / {} reported an undeclared {}",
+                        o.rule, o.backend_id, o.status
+                    ),
+                    _ => (),
+                }
+            }
+            for rule in sc.expected_rules.keys() {
+                if !sc.observations.iter().any(|o| &o.rule == rule) {
+                    println!("    {rule} had no observation");
+                }
+            }
+        }
+    }
+}
+
 fn print_l2_ruleset_report(report: &L2Report, format: OutputFormat) {
     match format {
         OutputFormat::Json => {
@@ -1284,11 +1449,14 @@ fn print_l2_ruleset_report(report: &L2Report, format: OutputFormat) {
             } else {
                 "FAILED"
             };
-            println!(
-                "[L2 {status}] ruleset='{}' l0={}",
-                report.package,
-                if report.l0_passed { "PASS" } else { "FAIL" }
-            );
+            let l0 = match report.l0_scope {
+                Some(scope) => format!(
+                    "{} scope={scope}",
+                    if report.l0_passed { "PASS" } else { "FAIL" }
+                ),
+                None => "SKIPPED (no declarative rules)".to_string(),
+            };
+            println!("[L2 {status}] ruleset='{}' l0={l0}", report.package);
             for msg in &report.l0_messages {
                 println!("  [L0] {msg}");
             }
@@ -1301,52 +1469,22 @@ fn print_l2_ruleset_report(report: &L2Report, format: OutputFormat) {
             for gap in &report.missing_expectations {
                 println!("  [NO_EVIDENCE] {gap}");
             }
-            for sc in &report.scenarios {
-                let tag = if sc.passed { "PASS" } else { "FAIL" };
-                println!(
-                    "  [scenario {tag}] {}/{} (expected={}, actual={})",
-                    sc.bucket, sc.name, sc.expected, sc.actual
-                );
-                if !sc.passed && !sc.expected_rules.is_empty() {
-                    for o in &sc.observations {
-                        match sc.expected_rules.get(&o.rule) {
-                            Some(expected) if *expected != o.status => println!(
-                                "    {} / {} expected {expected}, got {}",
-                                o.rule, o.backend_id, o.status
-                            ),
-                            None if o.status != siv_ir::verdict::VerdictStatus::Pass => println!(
-                                "    {} / {} reported an undeclared {}",
-                                o.rule, o.backend_id, o.status
-                            ),
-                            _ => (),
-                        }
-                    }
-                    for rule in sc.expected_rules.keys() {
-                        if !sc.observations.iter().any(|o| &o.rule == rule) {
-                            println!("    {rule} had no observation");
-                        }
-                    }
-                }
-            }
+            print_scenarios(&report.scenarios);
             for b in &report.backends {
                 let tag = if b.certified { "PASS" } else { "FAIL" };
                 println!(
-                    "  [backend {tag}] {} (rule={}, tier={}, scenarios={}/{}, diff_worlds={}, FP={}, FN={}, ERR={})",
+                    "  [backend {tag}] {} (rule={}, tier={}, scenarios={}/{}, FP={}, FN={}, ERR={})",
                     b.backend_id,
                     b.rule,
                     b.tier,
                     b.scenarios_run.saturating_sub(b.scenarios_failed),
                     b.scenarios_run,
-                    b.differential_worlds_tested,
                     b.false_positives,
                     b.false_negatives,
                     b.technical_errors
                 );
-                if b.tier == siv_ir::verdict::L2Tier::Uncertified
-                    && b.scenarios_run == 0
-                    && b.differential_worlds_tested == 0
-                {
-                    println!("    [NO_EVIDENCE] no applicable scenarios or differential worlds");
+                if b.tier == siv_ir::verdict::L2Tier::Uncertified && b.scenarios_run == 0 {
+                    println!("    [NO_EVIDENCE] no applicable scenarios");
                 }
                 if b.scenarios_skipped > 0 {
                     println!(
@@ -1383,18 +1521,24 @@ fn print_l2_ruleset_report(report: &L2Report, format: OutputFormat) {
     }
 }
 
-fn print_l2_extractor_report(report: &ExtractorL2Report, format: OutputFormat) {
+fn print_extractor_report(report: &ExtractorL2Report, format: OutputFormat, certifying: bool) {
     match format {
         OutputFormat::Json => {
-            println!("{}", serde_json::to_string_pretty(report).unwrap());
+            let json = if certifying {
+                serde_json::to_string_pretty(report)
+            } else {
+                serde_json::to_string_pretty(&report.as_test_report())
+            };
+            println!("{}", json.unwrap());
         }
         OutputFormat::Human => {
-            let status = if report.certified {
-                "CERTIFIED"
-            } else {
-                "FAILED"
+            let status = match (certifying, report.certified) {
+                (true, true) => "L2 CERTIFIED",
+                (true, false) => "L2 FAILED",
+                (false, true) => "TEST PASS",
+                (false, false) => "TEST FAIL",
             };
-            println!("[L2 {status}] extractor='{}'", report.package);
+            println!("[{status}] extractor='{}'", report.package);
             println!(
                 "  [fixture coverage] {} input file(s) selected",
                 report.selected_files
@@ -1501,11 +1645,7 @@ fn load_solver_config(project_root: &Path) -> Result<SolverConfig, String> {
         .map_err(|e| format!("failed reading {}: {e}", runtime_path.display()))?;
     let rt: siv_ir::manifest::RuntimeManifest = toml::from_str(&text)
         .map_err(|e| format!("failed parsing {}: {e}", runtime_path.display()))?;
-    Ok(SolverConfig {
-        binary: rt.solver.binary,
-        scope: rt.solver.default_scope,
-        timeout_ms: rt.solver.timeout_ms,
-    })
+    SolverConfig::for_project(project_root, &rt.solver).map_err(|e| e.to_string())
 }
 
 fn sanitize_ident(s: &str) -> String {
