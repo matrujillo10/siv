@@ -1531,7 +1531,7 @@ fn rule_counts_describe_the_domain_independently_of_file_selection() {
             "rule reliability.no_io_in_tx on Execution {{\n summary \"Count\"\n docs \"./docs/no_io_in_tx.md\"\n invariant {{ {invariant} }}\n}}\n"
         );
         std::fs::write(tmp.join("rules/no_io_in_tx.siv"), rule).unwrap();
-        let result = run(&proj, Some("json"), &[]);
+        let result = run(&proj, Some("json"), &["--profile"]);
         let doc = stdout_json(&result);
         assert_eq!(result.status.code(), Some(0), "{doc}");
         assert!(
@@ -1540,6 +1540,7 @@ fn rule_counts_describe_the_domain_independently_of_file_selection() {
                 .unwrap()
                 > 0
         );
+        assert_eq!(doc["profile"]["rules"][0]["coverage_kind"], kind);
         assert_eq!(doc["verdicts"][0]["coverage_kind"], kind);
         assert_eq!(doc["verdicts"][0]["backends"][0]["coverage_kind"], kind);
         assert_eq!(

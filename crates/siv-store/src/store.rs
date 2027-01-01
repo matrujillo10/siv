@@ -929,10 +929,11 @@ impl FactStore {
              FROM raw_relations ORDER BY name, from_id",
         )?;
         let rows = stmt.query_map([], |row| {
-            let to_str: String = row.get(4)?;
+            const TO_JSON: usize = 4;
+            let to_str: String = row.get(TO_JSON)?;
             let to_ids: Vec<String> = serde_json::from_str(&to_str).map_err(|e| {
                 rusqlite::Error::FromSqlConversionFailure(
-                    3,
+                    TO_JSON,
                     rusqlite::types::Type::Text,
                     Box::new(e),
                 )

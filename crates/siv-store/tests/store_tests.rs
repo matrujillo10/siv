@@ -4575,3 +4575,20 @@ fn per_file_counts_are_per_target_before_scope_deduplication() {
     assert!(stats.targets.iter().all(|t| t.matched_files == 1));
     std::fs::remove_dir_all(ext.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn malformed_relation_reports_the_target_json_column() {
+    let mut store = FactStore::open_in_memory().unwrap();
+    let edge = r#"{"kind":"relation","name":"T.A.edge","from":"a","to":["b"]}"#;
+    ingest_jsonl(&mut store, Cursor::new(edge), "x", "scope").unwrap();
+    store
+        .connection()
+        .execute("UPDATE raw_relations SET to_json='{'", [])
+        .unwrap();
+    assert!(matches!(
+        store.load_all_relations(),
+        Err(StoreError::Sqlite(
+            rusqlite::Error::FromSqlConversionFailure(4, _, _)
+        ))
+    ));
+}
