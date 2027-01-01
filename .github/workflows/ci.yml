@@ -127,6 +127,7 @@ jobs:
         run: |
           export PATH="$PWD/target/debug:$PATH"
           python3 examples/field/go/run.py
+          python3 examples/field/go-api/run.py
           python3 examples/field/javascript/run.py
           python3 examples/field/python/run.py
           python3 examples/field/python-api/run.py

@@ -6,6 +6,7 @@ are examples maintained here. They make no claim that upstream runs SIV.
 | Example | What the pinned project exercises | Change that must fail |
 |---|---|---|
 | [chi · Go](go/README.md) | 18 imports outside the middleware package in the selected tree | Add a blank import that registers profiling handlers in the core router |
+| [HttpRouter · temporal Go](go-api/README.md) | 13 public router methods, three accepted argument counts | Replace a named callback type with a plain function of the same shape |
 | [Express · JavaScript](javascript/README.md) | 31 literal runtime loads checked against 27 production declarations | Load a dependency present only in devDependencies |
 | [Starlette · Python](python/README.md) | 12 middleware wrappers selected across 13 files | Swap the receiver and sender parameters |
 | [Starlette and Flask · temporal Python](python-api/README.md) | Public module signatures across two Git snapshots | Stage a required keyword argument while the local fix is still unstaged |
@@ -13,7 +14,7 @@ are examples maintained here. They make no claim that upstream runs SIV.
 
 ## Try one
 
-Use a source checkout, Python 3.12 and Z3. Add Go 1.20+ for chi or Node.js 22
+Use a source checkout, Python 3.12 and Z3. Add Go 1.20+ for chi and HttpRouter or Node.js 22
 and npm for Express. Build at the SIV repository root.
 
 ```bash
@@ -29,7 +30,7 @@ extractor and rule, and compare verdicts, locations and coverage before and
 after an edit. A successful driver run means SIV also caught the planted fault.
 The JavaScript driver installs the locked parser with npm scripts disabled.
 
-Use the policy that matches your dependency structure. The middleware and Go
+Use the policy that matches your dependency structure. The middleware and chi
 examples read one file at a time. The API and complexity examples pair two versions of a
 whole target and check both the index and working tree. The JavaScript example uses one target
 because a manifest edit can change the verdict for untouched source files.

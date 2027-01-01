@@ -1,0 +1,15 @@
+[package]
+name = "methods"
+version = "0.1.0"
+
+[extractor]
+dependencies = []
+temporal = true
+schema = "schema.siv"
+command = ["siv-httprouter-signatures"]
+cache_scope = "per_target"
+file_patterns = ["router.go"]
+blind_spots = [
+  "One router.go per side. Only exported methods declared on *Router.",
+  "Compares formatted type expressions without resolving imports, aliases or build tags.",
+]
