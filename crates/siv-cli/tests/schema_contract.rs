@@ -271,3 +271,26 @@ fn manual_reference_types_do_not_supply_or_emit_the_referenced_entity() {
     p.cli(&ingest, 0);
     p.cli(&["run"], 1);
 }
+
+#[test]
+fn agent_guide_tracks_producer_changes_without_a_binder_edit() {
+    let p = Project::new("guide-pins");
+    for id in ["frontend", "backend"] {
+        p.write(&format!("siv/ingest/{id}.siv"), SCHEMA);
+    }
+    let guide = p.0.join("rules.siv.md");
+    for id in ["frontend", "backend"] {
+        p.write(
+            "siv/runtime.toml",
+            &format!("[binding_sources]\n'source.Job'='{id}'\n"),
+        );
+        assert_eq!(p.cli(&["emit-rules", "--check"], 1)["status"], "STALE");
+        p.cli(&["emit-rules"], 0);
+        let text = fs::read_to_string(&guide).unwrap();
+        assert!(
+            text.contains(&format!("uses ingest {id:?} for source.Job")),
+            "{text}"
+        );
+        p.cli(&["emit-rules", "--check"], 0);
+    }
+}

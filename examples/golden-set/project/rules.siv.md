@@ -45,6 +45,20 @@ These rules are mechanically enforced by `siv`. Follow them before committing ch
 - Unclassified `python.HttpClientCall` ⇒ **`fail`**
 - Unclassified `sql.Table` ⇒ **`fail`**
 
+### Fact Producers
+
+    entity "StorageAsset.PurgeJob" uses ingest "manual" for StorageAsset.PurgeJob
+    entity "python.HttpClientCall" uses ingest "manual" for python.HttpClientCall
+    entity "sql.Column" uses extractor "siv-extract-sql" for sql.Column
+    entity "sql.Table" uses extractor "siv-extract-sql" for sql.Table
+    entity "storage.BucketObject" uses ingest "manual" for storage.BucketObject
+    entity "topology.Deployment" uses extractor "topology-json-extractor" for topology.Deployment
+    entity "topology.Ingress" uses extractor "topology-json-extractor" for topology.Ingress
+    entity "topology.Service" uses extractor "topology-json-extractor" for topology.Service
+    relation "sql.Table.columns" uses extractor "siv-extract-sql" for sql.Table.columns
+    relation "topology.Ingress.exposes" uses extractor "topology-json-extractor" for topology.Ingress.exposes
+    relation "topology.Service.fronts" uses extractor "topology-json-extractor" for topology.Service.fronts
+
 ## Approved Exceptions
 
 - **`multi_tenant.no_physical_delete`** exempted for `storage.BucketObject` where `prefix == "invoices/"` when `status == Lifecycle.ExpiredRetention` — *Required by retention.purge_expired policy*
