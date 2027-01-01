@@ -16,16 +16,19 @@ import time
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def tree_rss_kib(pid):
+def tree_rss_kib(pid, preexisting):
     # Follow parent ids because extractors can run in separate process groups.
     children, rss = {}, {}
-    for path in Path("/proc").glob("[0-9]*/stat"):
+    for entry in os.listdir("/proc"):
+        if not entry.isdecimal() or (entry in preexisting and int(entry) != pid):
+            continue
+        path = Path("/proc") / entry / "stat"
         try:
             # Skip PID and the parenthesized process name, which can contain spaces.
             fields = path.read_bytes().rsplit(b") ", 1)[1].split()
         except (FileNotFoundError, ProcessLookupError, PermissionError):
             continue
-        current = int(path.parent.name)
+        current = int(entry)
         children.setdefault(int(fields[1]), []).append(current)  # field 4: PPID
         rss[current] = int(fields[21])  # field 24: resident pages
     pending, seen = [pid], set()
@@ -45,10 +48,13 @@ def run(binary, project, profile=False, l1=False, memory=False):
         command.append("--l1")
     if memory:
         # Measure separately so polling can't distort the latency distribution.
+        # A full stat scan can take longer than a warm run on busy hosts.
+        # Processes already alive before launch cannot be the child's descendants.
+        preexisting = set(os.listdir("/proc"))
         with tempfile.TemporaryFile() as output, subprocess.Popen(command, stdout=output) as child:
             peak = 0
             while child.poll() is None:
-                peak = max(peak, tree_rss_kib(child.pid))
+                peak = max(peak, tree_rss_kib(child.pid, preexisting))
                 time.sleep(0.005)
             if child.returncode:
                 raise subprocess.CalledProcessError(child.returncode, command)
