@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 
 mod deferred;
 mod explain;
-pub(crate) use explain::witness_formula;
+pub(crate) use explain::{Witnesses, witness_formula, witness_order};
 mod graph;
 
 /// `Finding::entity_id` of a violation of a rule without top-level `for` variables (a global
@@ -232,6 +232,7 @@ fn apply_scope_exceptions(mut evaluation: DeclarativeEvaluation) -> BackendVerdi
 /// The unfiltered declarative findings, and the matching scope exceptions for each finding.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DeclarativeEvaluation {
+    pub witnesses: Witnesses,
     pub raw: BackendVerdict,
     pub matched: Vec<Vec<usize>>,
     pub raw_domain_nonempty: bool,
@@ -283,6 +284,7 @@ fn decide(
     ctx.deferred = true;
     match query_rule(conn, ctx, rule, summary, timing, false) {
         Err(RunnerError::Sqlite(e)) if overflow_detail(&e).is_some() => Ok(DeclarativeEvaluation {
+            witnesses: Witnesses::Missing,
             raw: overflow_verdict(rule, &detail),
             matched: Vec::new(),
             raw_domain_nonempty: false,
@@ -352,6 +354,7 @@ fn query_rule(
     };
 
     Ok(DeclarativeEvaluation {
+        witnesses: Witnesses::Missing,
         raw: BackendVerdict {
             coverage_kind,
             backend_id: format!("declarative:{}", rule.name),

@@ -29,6 +29,50 @@ pub(crate) fn witness_formula(rule: &MergedRule) -> Option<&F> {
     quantified(formula).then_some(formula)
 }
 
+/// An explanation can be deterministic but partial. Keep the traversal
+/// order in that case: changing a waiver can give a different finding
+/// first access to a limited witness budget. A failed query stays Missing.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Witnesses {
+    Missing,
+    Complete,
+    Partial(Vec<usize>),
+}
+
+pub(crate) fn witness_order(
+    rule: &MergedRule,
+    evaluation: &DeclarativeEvaluation,
+    exceptions: &crate::tolerances::Exceptions,
+    baselines: &crate::baseline::BaselineState,
+) -> Vec<usize> {
+    // Prioritize blocking findings, without disturbing SQL order or the
+    // parallel vector of exception matches used by policy evaluation.
+    let mut recorded = BTreeSet::new();
+    if let Some(file) = baselines.files.get(&rule.name) {
+        recorded.extend(
+            file.entries
+                .iter()
+                .map(|entry| file.canonical_fingerprint(entry)),
+        );
+    }
+    let mut ordered: Vec<_> = evaluation
+        .raw
+        .findings
+        .iter()
+        .zip(&evaluation.matched)
+        .enumerate()
+        .map(|(index, (finding, typed))| {
+            let id = crate::baseline::fingerprint(&rule.name, &finding.tuple);
+            let waived = !typed.is_empty()
+                || exceptions.matches_fingerprint(&rule.name, &id)
+                || recorded.contains(&id);
+            (waived, index)
+        })
+        .collect();
+    ordered.sort_by_key(|(waived, _)| *waived);
+    ordered.into_iter().map(|(_, index)| index).collect()
+}
+
 pub(super) fn append(
     conn: &Connection,
     ctx: &mut SqlCtx<'_>,
@@ -49,32 +93,11 @@ pub(super) fn append(
         }
         ctx.deferred = true;
     }
-    // Prioritize blocking findings, without disturbing SQL order or the
-    // parallel vector of exception matches used by policy evaluation.
-    let mut recorded = BTreeSet::new();
-    if let Some(file) = baselines.files.get(&rule.name) {
-        recorded.extend(
-            file.entries
-                .iter()
-                .map(|entry| file.canonical_fingerprint(entry)),
-        );
-    }
-    let mut ordered: Vec<_> = evaluation
-        .raw
-        .findings
-        .iter_mut()
-        .zip(&evaluation.matched)
-        .map(|(finding, typed)| {
-            let id = crate::baseline::fingerprint(&rule.name, &finding.tuple);
-            let waived = !typed.is_empty()
-                || exceptions.matches_fingerprint(&rule.name, &id)
-                || recorded.contains(&id);
-            (waived, finding)
-        })
-        .collect();
-    ordered.sort_by_key(|(waived, _)| *waived);
+    let ordered = witness_order(rule, evaluation, exceptions, baselines);
+    let mut failed = false;
     let mut remaining = MATCHES_PER_RULE;
-    for (_, finding) in ordered {
+    for &index in &ordered {
+        let finding = &mut evaluation.raw.findings[index];
         if remaining == 0 {
             finding.evidence.incomplete = Some(limit_message());
             continue;
@@ -90,9 +113,22 @@ pub(super) fn append(
             incomplete: None,
         };
         if let Err(e) = trace.visit(formula, false, &scope, &mut finding.evidence.quantifiers) {
+            failed = true;
             trace.incomplete = Some(e.to_string());
         }
         finding.evidence.incomplete = trace.incomplete;
+    }
+    if !failed {
+        evaluation.witnesses = if evaluation
+            .raw
+            .findings
+            .iter()
+            .all(|f| f.evidence.incomplete.is_none())
+        {
+            Witnesses::Complete
+        } else {
+            Witnesses::Partial(ordered)
+        };
     }
 }
 

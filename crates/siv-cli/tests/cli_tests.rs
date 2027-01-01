@@ -2991,7 +2991,7 @@ fn explain_bounds_nested_human_and_sarif_witnesses_but_keeps_json_complete() {
 fn explain_limits_nested_collection_across_findings_without_affecting_the_verdict() {
     let fx = explain_fx(
         "rule-budget",
-        "for i: Item forbid exists j: Item where (j.g == i.g and (exists k: Item where k.g == j.g))",
+        "for i: Item forbid exists j: Item where (j.g == 0 and (exists k: Item where k.g == j.g))",
     );
     let ids: Vec<_> = (0..32).map(|i| format!("id-{i:02}")).collect();
     let items: Vec<_> = ids
@@ -3032,6 +3032,13 @@ fn explain_limits_nested_collection_across_findings_without_affecting_the_verdic
         );
     }
 
+    let (code, replay, err) = fx.run(&["--explain"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert_eq!(replay["projection_skipped"], true);
+    assert_eq!(
+        verdict_of(&replay, "base.min")["findings"],
+        verdict_of(&full, "base.min")["findings"]
+    );
     // The last item would be skipped in tuple order. Earlier items are
     // already exempt, so collect the blocking finding's witnesses first.
     let entries: Vec<_> = findings[..31]
@@ -3051,6 +3058,8 @@ fn explain_limits_nested_collection_across_findings_without_affecting_the_verdic
     .unwrap();
     let (code, filtered, err) = fx.run(&["--explain"]);
     assert_eq!(code, Some(1), "{err}");
+    assert_eq!(filtered["projection_skipped"], false);
+    assert_eq!(fx.run(&["--explain"]).1["projection_skipped"], true);
     let blocking = verdict_of(&filtered, "base.min")["findings"]
         .as_array()
         .unwrap();
@@ -3101,6 +3110,13 @@ fn explain_reports_overflow_but_does_not_turn_a_conclusive_violation_into_an_err
             {"entity_id": "a", "values": {"v": 10}},
             {"entity_id": "z", "values": {"v": 11}}
         ])
+    );
+    let (code, replay, err) = fx.run(&["--explain"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert_eq!(replay["projection_skipped"], true);
+    assert_eq!(
+        verdict_of(&replay, "base.min")["findings"],
+        verdict_of(&report, "base.min")["findings"]
     );
     let (code, text, err) = fx.cmd(&["--format", "sarif", "run", "--explain"]);
     assert_eq!(code, normal, "{err}");

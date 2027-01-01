@@ -500,8 +500,15 @@ pub(crate) fn run_loaded_project(
     timings.stage("extraction");
     let merged = merged?;
     timings.binding.start(timings.detailed);
+    let mut exceptions = Exceptions::new(&merged, project.exceptions.as_ref());
     let mut reuse = if !no_cache && !comparable {
-        crate::reuse::Reuse::prepare(&store, project, &merged, &meta_map, opts.explain)
+        crate::reuse::Reuse::prepare(
+            &store,
+            project,
+            &merged,
+            &meta_map,
+            opts.explain.then_some((&exceptions, &baseline_state)),
+        )
     } else {
         None
     };
@@ -538,7 +545,6 @@ pub(crate) fn run_loaded_project(
         projection
     };
     let mut evidence = RunEvidence::default();
-    let mut exceptions = Exceptions::new(&merged, project.exceptions.as_ref());
     if comparable {
         RunEvidence::initialize(store.connection(), &baseline_state)
             .map_err(RunProjectError::error)?;
