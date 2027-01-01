@@ -3,6 +3,17 @@
 The walkthroughs check design choices on pinned upstream snapshots. The policies
 are examples maintained here. They make no claim that upstream runs SIV.
 
+**Start with a question.**
+
+- [What does it cost to move an existing gate?](migration/README.md)
+  Follow 45 checks in an 11,549-file monorepo. Try nine related rules
+  on a public photo gallery with SQL, Python, configuration and UI files.
+- [Which check could I use this week?](survey/README.md)
+  Choose from five rules tried on 49 open source projects. See the
+  [measurements](survey/results.md) and run the same one-file edits.
+- For individual API, architecture and regression checks, choose a
+  walkthrough below.
+
 | Example | What the pinned project exercises | Change that must fail |
 |---|---|---|
 | [chi · Go](go/README.md) | 18 imports outside the middleware package in the selected tree | Add a blank import that registers profiling handlers in the core router |
@@ -14,13 +25,13 @@ are examples maintained here. They make no claim that upstream runs SIV.
 
 ## Select the source CLI
 
-Use a source checkout, Python 3.12 and Z3. Add Go 1.20+ for chi and HttpRouter or Node.js 22
+Use a source checkout, Python 3.12 and Z3. Add Go 1.20+ for the Go drivers or Node.js 22
 and npm for Express. Build at the SIV repository root. The drivers invoke `siv` by name from temporary
 projects. Keep this checkout’s CLI first on PATH, even if you installed the
 0.1.1 package. That release predates these examples.
 
 ```bash
-cargo build --locked -p siv-cli
+cargo build --locked --target-dir target -p siv-cli -p siv-extract-sql
 export PATH="$PWD/target/debug:$PATH"
 siv --version
 git rev-parse HEAD

@@ -29,6 +29,12 @@ or tested requirements as possible violations. Keep inferred conventions
 disabled until confirmed. If requirements conflict or evidence is missing,
 explain the gap and move to the next supported check.
 
+Use the [field survey](../../examples/field/survey/README.md) for examples
+of how to test a convention. For instance, one workspace intentionally
+exempts its samples from a lint policy. Compare the selected subjects
+with the owner's actual scope before proposing a rule. For migrations,
+compare both decisions and locations as in the [migration study](../../examples/field/migration/README.md).
+
 ## 3. Coordinate the three skills
 
 Group decisions by the facts they need. Inventory existing rules, indexes,

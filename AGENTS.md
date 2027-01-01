@@ -12,7 +12,7 @@ These instructions apply to coding agents working on `matrujillo10/siv`. Use the
 
 ## Set up the environment
 
-Use Bash from the repository root. Install Git and rustup. The [toolchain file](rust-toolchain.toml) pins Rust 1.95.0 with rustfmt and Clippy. Install Python 3.12 for the complete checks, Node.js 22 and npm for the site and JavaScript walkthrough, and Go 1.20+ for both Go walkthroughs.
+Use Bash from the repository root. Install Git and rustup. The [toolchain file](rust-toolchain.toml) pins Rust 1.95.0 with rustfmt and Clippy. Install Python 3.12 for the complete checks, Node.js 22 and npm for the site and JavaScript walkthrough, and Go 1.20+ for the Go walkthroughs.
 
 Cloud environments can run the Bash `install` command in [environment.json](.agents/environment.json). It installs Z3 if missing via apt or Homebrew, activates the pinned Rust toolchain, adds the WASI target and fetches locked dependencies. It needs network access on a fresh machine and may require package manager privileges. If you provide your own Z3, put it on PATH first. To run the same bootstrap manually, use
 
@@ -88,6 +88,10 @@ python3 siv/check.py "$bin/siv"
 for example in go go-api javascript python python-api python-complexity; do
   python3 "examples/field/$example/run.py"
 done
+python3 examples/field/migration/run.py
+python3 examples/field/migration/changes/run.py
+python3 examples/field/survey/run.py
+python3 -m unittest discover -s examples/field/survey -v
 python3 -m unittest discover -s sdk/python -p 'test_*.py' -v
 python3 -m unittest discover -s .github/review -v
 python3 -m unittest discover -s examples/golden-set/extractors/topology-json-extractor/src -v
