@@ -1162,6 +1162,13 @@ fn ingest_item(proj: &std::path::Path, tmp: &std::path::Path, v: i64) {
 
 /// `siv --project <proj> --format json run --static`, returning (exit code, parsed report, stderr).
 fn run_json(proj: &std::path::Path) -> (Option<i32>, serde_json::Value, String) {
+    run_json_extra(proj, &[])
+}
+
+fn run_json_extra(
+    proj: &std::path::Path,
+    flags: &[&str],
+) -> (Option<i32>, serde_json::Value, String) {
     let out = Command::new(siv_bin())
         .args([
             "--project",
@@ -1171,6 +1178,7 @@ fn run_json(proj: &std::path::Path) -> (Option<i32>, serde_json::Value, String) 
             "run",
             "--static",
         ])
+        .args(flags)
         .output()
         .unwrap();
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
@@ -1602,16 +1610,17 @@ fn opaque_cache_rechecks_command_files_environment_and_current_authorization() {
         assert!(!out.contains(value) && !stderr.contains(value));
         let db = fs::read(proj.join(".siv/cache/facts.db")).unwrap();
         assert!(!db.windows(value.len()).any(|s| s == value.as_bytes()));
+        report["profile"]["rules"][0]["cache_reason"].clone()
     };
     let check = |v: &str, args: &[&str], code, hit| probe(v, args, code, hit, "2048");
     let a = "override_for_first_probe";
     let b = "override_for_second_probe";
-    check(a, &[], 0, false);
+    assert_eq!(check(a, &[], 0, false), "backend_not_cacheable");
     check(a, &[], 0, false);
     fs::write(&manifest, format!("{base}cacheable = true\n")).unwrap();
-    check(a, &[], 0, false);
-    check(a, &[], 0, true);
-    check(a, &["--no-cache"], 0, false);
+    assert_eq!(check(a, &[], 0, false), "no_valid_entry");
+    assert_eq!(check(a, &[], 0, true), "reused");
+    assert_eq!(check(a, &["--no-cache"], 0, false), "disabled");
     check(a, &[], 0, true);
     probe(a, &[], 0, false, "1024");
     probe(a, &[], 0, true, "1024");
@@ -1628,7 +1637,7 @@ fn opaque_cache_rechecks_command_files_environment_and_current_authorization() {
     .unwrap();
     check(a, &[], 1, false);
     check(a, &[], 1, true);
-    check(b, &[], 0, false);
+    assert_eq!(check(b, &[], 0, false), "no_valid_entry");
     check(b, &[], 0, true);
     // An ignored build subdirectory can still carry an execution dependency.
     fs::create_dir_all(backend.join("target")).unwrap();
@@ -1649,7 +1658,7 @@ fn opaque_cache_rechecks_command_files_environment_and_current_authorization() {
     // A directory argument has no file identity. A live run can still succeed.
     let ambiguous = base.replace("external.py\"]", "external.py\", \".\"]");
     fs::write(&manifest, format!("{ambiguous}cacheable = true\n")).unwrap();
-    check(b, &[], 0, false);
+    assert_eq!(check(b, &[], 0, false), "unavailable");
     check(b, &[], 0, false);
     fs::write(&manifest, format!("{base}cacheable = true\n")).unwrap();
     check(b, &[], 0, false);
@@ -3354,13 +3363,27 @@ fn explain_reuses_sufficient_decisions_in_both_directions() {
     .unwrap();
     fx.ingest(&[("a", 2, 0, "src/a", 1), ("b", 4, 0, "src/b", 2)]);
     let check = |flags: &[&str], min_hit: bool, pair_hit: bool| {
-        let (code, r, e) = fx.run(flags);
+        let (code, r, e) = fx.run(&[flags, &["--profile"]].concat());
         assert_eq!(code, Some(1), "{r} {e}");
         assert_eq!(r["projection_skipped"], min_hit && pair_hit);
         let v = verdict_of(&r, "base.min");
         let pair = verdict_of(&r, "base.pair");
         assert_eq!(v["backends"][0]["cache_hit"], min_hit);
         assert_eq!(pair["backends"][0]["cache_hit"], pair_hit);
+        let rules = r["profile"]["rules"].as_array().unwrap();
+        let reason = |name: &str| {
+            let row = rules.iter().find(|row| row["rule"] == name).unwrap();
+            row["cache_reason"].as_str().unwrap()
+        };
+        if !min_hit && pair_hit {
+            assert_eq!(reason("base.min"), "explanation_unavailable");
+            assert_eq!(reason("base.pair"), "reused");
+        } else if min_hit && !pair_hit {
+            assert_eq!(reason("base.min"), "reused");
+            assert_eq!(reason("base.pair"), "key_changed");
+        } else if flags.contains(&"--invalidate-cache") {
+            assert_eq!(reason("base.min"), "invalidated");
+        }
         let finding = &v["findings"][0];
         if flags.contains(&"--explain") {
             assert_eq!(
@@ -5070,9 +5093,12 @@ fn baseline_custom_backend_findings_are_fingerprinted_by_entity_id_and_deduplica
     std::fs::write(&exceptions,format!(
         r#"exceptions consumer {{ except by_id on check.min fingerprint "{fp}" because "Legacy" }}"#
     )).unwrap();
-    let (code, report, _) = run_json(&proj);
+    let (code, report, _) = run_json_extra(&proj, &["--profile"]);
     assert_eq!(code, Some(0), "{report}");
     assert_eq!(report["exempted_violations"], 1);
+    let profile = &report["profile"]["rules"][0];
+    assert_eq!(profile["cache_hit"], false);
+    assert_eq!(profile["cache_reason"], "backend_not_cacheable");
     let v = verdict_of(&report, "check.min");
     for b in v["backends"].as_array().unwrap() {
         assert_eq!(b["cache_hit"], b["backend_id"] == "min-checker", "{v}");

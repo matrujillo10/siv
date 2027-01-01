@@ -214,6 +214,7 @@ impl Reuse {
             &crate::tolerances::Exceptions,
             &crate::baseline::BaselineState,
         )>,
+        mut misses: Option<&mut BTreeMap<String, &'static str>>,
     ) -> Option<Self> {
         if model.rules.is_empty()
             && !project
@@ -325,12 +326,23 @@ impl Reuse {
         }
         record.rules.retain(|name, _| keys.contains_key(name));
         for rule in &model.rules {
-            if let Some(saved) = record.rules.get(&rule.name)
-                && (!saved.valid(rule, &keys[&rule.name])
-                    || explain.is_some_and(|(exceptions, baselines)| {
-                        !saved.can_explain(rule, exceptions, baselines)
-                    }))
+            let Some(saved) = record.rules.get(&rule.name) else {
+                continue;
+            };
+            let key = &keys[&rule.name];
+            let valid = saved.valid(rule, key);
+            if !valid
+                || explain.is_some_and(|(exceptions, baselines)| {
+                    !saved.can_explain(rule, exceptions, baselines)
+                })
             {
+                if let Some(misses) = misses.as_deref_mut() {
+                    if valid {
+                        misses.insert(rule.name.clone(), "explanation_unavailable");
+                    } else if saved.key != *key {
+                        misses.insert(rule.name.clone(), "key_changed");
+                    }
+                }
                 record.rules.remove(&rule.name);
             }
         }

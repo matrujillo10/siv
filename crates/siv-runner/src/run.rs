@@ -690,24 +690,34 @@ pub(crate) fn run_loaded_project(
     });
     // A verifier-local launch changes program/argument resolution, cwd, PATH,
     // and child environment. Reuse is restricted to the ordinary project.
-    let mut reuse = if !no_cache
+    let reuse_enabled = !no_cache
         && previous.is_none() // Dual-snapshot verification needs both sets of facts and their pairing.
         && !comparable
         && execution.is_none()
         && opts.verification_root == project.root
         && opts.system_root == project.root
-        && opts.path.is_none()
-    {
+        && opts.path.is_none();
+    let mut reuse = if reuse_enabled {
         crate::reuse::Reuse::prepare(
             &store,
             project,
             &merged,
             &meta_map,
             opts.explain.then_some((&exceptions, &baseline_state)),
+            timings.detailed.then_some(&mut timings.cache_misses),
         )
     } else {
         None
     };
+    if timings.detailed && reuse_enabled {
+        timings.cache_miss_default = if reuse.is_none() {
+            "unavailable"
+        } else if invalidate_cache {
+            "invalidated"
+        } else {
+            "no_valid_entry"
+        };
+    }
     // Every uncached opaque backend needs a live projection. Keep hits
     // even if another backend must execute (for example, a dynamic check).
     let mut all_cached = true;
@@ -868,6 +878,16 @@ pub(crate) fn run_loaded_project(
                 "opaque",
                 "active opaque rule has no backend".to_string(),
             );
+        }
+        if timings.detailed && reuse_enabled && !custom.is_empty() {
+            let configured = &custom_backends[op];
+            if configured.iter().any(|b| !b.backend.manifest.cacheable) {
+                timings
+                    .cache_misses
+                    .insert(op.clone(), "backend_not_cacheable");
+            } else if configured.iter().any(|b| b.key.is_none()) {
+                timings.cache_misses.insert(op.clone(), "unavailable");
+            }
         }
         timer.cache_hit = !custom.is_empty();
         for (i, (backend, elapsed)) in custom.into_iter().enumerate() {

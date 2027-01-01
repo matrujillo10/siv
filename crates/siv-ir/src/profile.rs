@@ -53,6 +53,9 @@ pub struct RuleProfile {
     /// Reused raw evidence for every backend of this rule. Policies are still applied for this run.
     #[serde(default)]
     pub cache_hit: bool,
+    /// Reason for the raw verification reuse decision, independent of current policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_reason: Option<String>,
     pub elapsed_ms: f64,
     pub subjects: Option<usize>,
     #[serde(default)]

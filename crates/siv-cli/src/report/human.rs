@@ -136,7 +136,7 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
         };
         let _ = writeln!(
             out,
-            "  Reused {reused} declarative results, projection {projection}"
+            "  Reused {reused} rule results, projection {projection}"
         );
     }
     let mut rules: Vec<_> = profile.rules.iter().collect();
@@ -163,6 +163,9 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
             subjects,
             rule.findings
         );
+        if let Some(reason) = &rule.cache_reason {
+            let _ = writeln!(out, "    Raw verification cache: {reason}");
+        }
         for b in &rule.backends {
             let _ = writeln!(out, "    {}  {}", b.backend_id, duration(b.elapsed_ms));
         }

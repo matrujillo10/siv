@@ -306,9 +306,24 @@ The default output stays unchanged. With `--profile`, the human report lists all
 | `l1_overlap_ms` | Wall time counted in both extraction and L1 when concurrent. Subtract it once from their sum to get the combined time. |
 | `projection_skipped` | All required evidence was reusable, so the runner skipped reconstruction of the model. |
 | `rules[].cache_hit` | The runner reused raw results for every backend of this rule and applied current project policy. A cached query has no SQL timings. |
+| `rules[].cache_reason` | Why raw verification evidence was reused or evaluated again. The human profile shows this for the ten slowest rules. |
 | `binding_ms.fact_fingerprints` | Time spent checking the current verification inputs, including hashing raw facts and looking up prior evidence. |
 | `l1_cache_hit` | True when the last complete consistency success applies to this run. |
 | `solver_queries[]` | On a miss, each incremental probe from pushing its frame through the satisfiability reply. Includes kind, subject and result. Encoding, startup, unsat-core retrieval and teardown contribute to the overall L1 stage. The human report lists the ten slowest probes. |
+
+Look up `cache_reason` in the JSON profile for each rule. A rule with several backends reports one reason for a miss, even if some backends had hits. Check each verdict's `backends[].cache_hit` for the individual results.
+
+| Reason | Meaning |
+|---|---|
+| `reused` | All required raw evidence was reusable. |
+| `disabled` | This invocation bypasses verification reuse, for example with `--no-cache`. |
+| `invalidated` | `--invalidate-cache` cleared the previous evidence. |
+| `no_valid_entry` | No valid entry matched. This covers a cold cache, damaged records and opaque backend identity changes. |
+| `key_changed` | A previous declarative rule entry had a different key. SIV cannot tell which input changed from the digest alone. |
+| `explanation_unavailable` | The verdict matched but its saved witnesses could not satisfy `--explain`. |
+| `backend_not_cacheable` | An opaque backend requires fresh execution by default. |
+| `unavailable` | SIV could not establish safe reuse, for example when a backend argument has no file identity. |
+| `not_evaluated` | No backend ran or supplied evidence for this rule. |
 
 On an unchanged project, `siv run` can skip binding and evaluation even if it had to extract a file whose facts stayed identical. File paths and line numbers count as changes to facts. A fact change rebuilds and validates the model. If only one rule reads the affected types or relations, other rules can still reuse their evidence. The runner follows subset ancestors and chains of relationship bindings. It checks all inputs when it cannot separate producers or a typed exception adds dependencies. A changed rule parameter triggers fresh evaluation of that rule. Project exceptions and baselines are always applied to the current evidence. A change to a typed exception guard can require a new query. Opaque backends run each time by default. Protected governance evaluation uses a separate store.
 
