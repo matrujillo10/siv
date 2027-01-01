@@ -3,8 +3,9 @@ use super::*;
 use crate::{TemporalSnapshot, store::validate_record_ids};
 use serde::{Deserialize, Deserializer};
 use siv_ir::manifest::ExtractorTarget;
+use std::ffi::OsStr;
 
-#[derive(Debug, Deserialize, serde::Serialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct EntityPair {
     pub previous_id: String,
@@ -28,6 +29,14 @@ pub struct PreparedTemporal<'a> {
     inputs: BTreeMap<String, (Input<'a>, Input<'a>)>,
     pub stats: ExtractorRunStats,
     pub previous_targets: Vec<TargetReport>,
+}
+
+enum PairSource<'a> {
+    Snapshot(&'a TemporalSnapshot),
+    Fixture {
+        cwd: &'a Path,
+        path: Option<&'a OsStr>,
+    },
 }
 
 impl TemporalSnapshot {
@@ -58,7 +67,7 @@ impl TemporalSnapshot {
             manifest,
             runtime,
             schema,
-            Some(self),
+            PairSource::Snapshot(self),
         )
     }
 }
@@ -68,12 +77,15 @@ impl TemporalScope {
     /// The host performs the same preflight, schema and pair checks as a paired run.
     /// Layout and preflight errors are fatal. The inner result preserves producer
     /// defects as evidence against this fixture alongside its selected file count.
+    /// For protected replay only the verifier supplies the working directory
+    /// and PATH. The original fixture still supplies both sets of inputs.
     pub fn run_fixture(
         input: &Path,
         extractor_dir: &Path,
         manifest: &ExtractorManifest,
         options: &serde_json::Map<String, serde_json::Value>,
         schema: &ExtractorSchema,
+        verifier: Option<(&Path, Option<&OsStr>)>,
     ) -> Result<(usize, Result<Self>)> {
         let root = |name| {
             let path = input.join(name);
@@ -98,6 +110,7 @@ impl TemporalScope {
             options: options.clone(),
             ..Default::default()
         };
+        let (cwd, path) = verifier.unwrap_or((&current, None));
         let plan = PreparedTemporal::prepare_pair(
             &current,
             &previous,
@@ -105,7 +118,7 @@ impl TemporalScope {
             manifest,
             &runtime,
             schema,
-            None,
+            PairSource::Fixture { cwd, path },
         )?;
         let selected = plan.stats.files;
         // A single optional target produces no batch if both sides are empty.
@@ -132,7 +145,7 @@ impl<'a> PreparedTemporal<'a> {
         manifest: &ExtractorManifest,
         runtime: &ExtractorRuntimeConfig,
         schema: &ExtractorSchema,
-        git: Option<&TemporalSnapshot>,
+        source: PairSource<'_>,
     ) -> Result<Self> {
         if !manifest.extractor.temporal {
             return Err(invalid(
@@ -145,6 +158,10 @@ impl<'a> PreparedTemporal<'a> {
         if runtime.targets.is_empty() {
             return Err(invalid("temporal extraction requires a target"));
         }
+        let verifier = match source {
+            PairSource::Snapshot(_) => (current_root, None),
+            PairSource::Fixture { cwd, path } => (cwd, path),
+        };
         let mut digests = ProgramDigests::new();
         let mut side = |root: &Path| -> Result<_> {
             // Check emptiness on the union of each target's two file lists.
@@ -161,7 +178,7 @@ impl<'a> PreparedTemporal<'a> {
                 &cfg,
                 root,
                 Some(&mut digests),
-                (current_root, None),
+                verifier,
                 &mut Index::default(),
             )?;
             plan.set_schema(schema.clone());
@@ -208,7 +225,7 @@ impl<'a> PreparedTemporal<'a> {
             }
             let new = Input::from_scope(current_root, &key, new_scope)?;
             let old = Input::from_scope(previous_root, &key, old_scope)?;
-            if let Some(git) = git {
+            if let PairSource::Snapshot(git) = source {
                 git.validate_inputs(&new.files, &old.files)
                     .map_err(invalid)?;
             }

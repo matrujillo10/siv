@@ -1,5 +1,5 @@
 //! Package certification must exercise both snapshots without a Git repository.
-use siv_l2::certify_extractor_package;
+use siv_l2::{certify_extractor_package, compare_extractor_replays, replay_extractor_fixtures};
 use std::{fs, path::PathBuf};
 
 const EXPECTED: &str = r#"{"snapshot":"previous","fact":{"kind":"entity","type":"Code.Function","id":"f","source_file":"app.fn","line":1}}
@@ -201,4 +201,121 @@ fn pair_metadata_must_survive_clean_root_replay() {
             .unwrap()
             .contains("pair")
     );
+}
+
+#[test]
+fn governance_replays_original_paired_fixtures() {
+    let original = Package::new("before-governance");
+    let before = replay_extractor_fixtures(&original.0, &original.0, None).unwrap();
+    assert!(before.expected_matches["change"]);
+    let candidate = Package::new("after-governance");
+    candidate.sample("input/previous/app.fn", "wrong");
+    candidate.sample("input/current/app.fn", "wrong");
+    candidate.sample("options.json", "{}");
+    candidate.sample("expected.facts.jsonl", "broken");
+    let replay = || replay_extractor_fixtures(&original.0, &candidate.0, None).unwrap();
+    assert_eq!(before, replay());
+    // Verification must use the supplied PATH even when Python is available on the host.
+    let empty_path = candidate.0.join("empty-path");
+    fs::create_dir(&empty_path).unwrap();
+    let error = replay_extractor_fixtures(&original.0, &candidate.0, Some(empty_path.as_os_str()))
+        .unwrap_err();
+    assert!(error.to_string().contains("python3"), "{error}");
+
+    // The original oracle includes source hints. Cross-version evidence ignores them.
+    candidate.write("script.py", &SCRIPT.replace("\"line\":1", "\"line\":9"));
+    let moved = replay();
+    assert!(!moved.expected_matches["change"]);
+    assert!(compare_extractor_replays(&before, &moved).fixtures["change"].is_empty());
+
+    candidate.write(
+        "script.py",
+        &SCRIPT.replace("\"modified\":True", "\"modified\":False"),
+    );
+    let new = replay();
+    assert!(!new.expected_matches["change"]);
+    let changes = &compare_extractor_replays(&before, &new).fixtures["change"];
+    assert_eq!(changes.len(), 1);
+    let diff = serde_json::to_value(&changes[0]).unwrap();
+    assert_eq!(diff["kind"], "modified");
+    assert_eq!(diff["before"]["snapshot"], "current");
+    assert_eq!(diff["before"]["pair"]["modified"], true);
+    assert_eq!(diff["after"]["pair"]["modified"], false);
+
+    candidate.write(
+        "script.py",
+        &SCRIPT.replace("if tag==\"current\":", "if tag==\"previous\":"),
+    );
+    let changes = &compare_extractor_replays(&before, &replay()).fixtures["change"];
+    assert_eq!(changes.len(), 2);
+    let changes = serde_json::to_value(changes).unwrap();
+    assert!(
+        changes
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["before"]["snapshot"] == "current" && c["kind"] == "removed")
+    );
+    assert!(
+        changes
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["after"]["snapshot"] == "previous" && c["kind"] == "added")
+    );
+
+    candidate.write(
+        "script.py",
+        &SCRIPT.replace("\"previous_id\":old", "\"previous_id\":\"missing\""),
+    );
+    let invalid = replay_extractor_fixtures(&original.0, &candidate.0, None).unwrap_err();
+    assert!(invalid.to_string().contains("missing"), "{invalid}");
+}
+
+#[test]
+fn governance_keeps_both_snapshots_of_a_reused_id_and_pair_retargeting() {
+    let original = Package::new("reused-original");
+    original.sample("input/current/app.fn", "f");
+    original.sample("input/previous/other.fn", "h");
+    let candidate = Package::new("reused-candidate");
+    let replay = |target: &Package, pair| {
+        target.write(
+            "script.py",
+            &SCRIPT.replace(
+                "\"previous_id\":old",
+                &format!("\"previous_id\":\"{pair}\""),
+            ),
+        );
+        replay_extractor_fixtures(&original.0, &target.0, None).unwrap()
+    };
+    let before = replay(&original, "f");
+    let after = replay(&candidate, "h");
+    let diff = &compare_extractor_replays(&before, &after).fixtures["change"];
+    assert_eq!(diff.len(), 1);
+    let diff = serde_json::to_value(&diff[0]).unwrap();
+    assert_eq!(diff["kind"], "modified");
+    assert_eq!(diff["before"]["pair"]["previous_id"], "f");
+    assert_eq!(diff["after"]["pair"]["previous_id"], "h");
+
+    let mut gone = after.clone();
+    gone.fixtures.clear();
+    let changes = &compare_extractor_replays(&after, &gone).fixtures["change"];
+    assert_eq!(changes.len(), 4);
+    assert!(changes.iter().all(|r| r.kind == "removed"));
+}
+
+#[test]
+fn governance_rejects_a_change_to_the_protected_input_mode() {
+    let protected = Package::new("paired-protected");
+    let other = Package::new("ordinary-proposed");
+    let manifest = "siv.extractor.toml";
+    let original = fs::read_to_string(other.0.join(manifest)).unwrap();
+    other.write(
+        manifest,
+        &original.replace("temporal=true", "temporal=false"),
+    );
+    for (a, b) in [(&protected, &other), (&other, &protected)] {
+        let err = replay_extractor_fixtures(&a.0, &b.0, None).unwrap_err();
+        assert!(err.to_string().contains("temporal input mode"), "{err}");
+    }
 }

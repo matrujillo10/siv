@@ -1,7 +1,7 @@
 //! Extractor-package certification: fact-schema validation, fixture comparison and the
 //! determinism checks (see [`super::incremental`]).
 
-mod paired;
+pub(crate) mod paired;
 
 use super::incremental::{ScratchDir, run_determinism_check};
 use super::report::{ExtractorFixtureSummary, ExtractorL2Report};
@@ -78,14 +78,8 @@ pub fn certify_extractor_package(pkg_dir: &Path) -> Result<ExtractorL2Report> {
             source,
         })?;
         if ext.manifest.extractor.temporal {
-            let expected =
-                siv_store::extractor::TemporalScope::expected_fixture(exp_src.as_bytes())?;
-            let input = FixtureInput {
-                dir: fdir.join("input"),
-                options: load_fixture_options(&fdir)?,
-                _scratch: None,
-            };
-            let (files, actual) = paired::run(&ext, &schema, &input)?;
+            let (input, expected) = paired::load(&fdir, &exp_src)?;
+            let (files, actual) = paired::run(&ext, &schema, &input, None)?;
             selected_files += files;
             let actual = match actual {
                 Ok(actual) => actual,
