@@ -5,7 +5,7 @@
 
 ## Context
 
-A single invariant in `siv` may be backed by zero, one, or multiple Back-ends across different verification regimes (`exact_static`, `soundy_static`, `dynamic`, `live`). The `Verdict Aggregator` must consolidate per-Back-end results into an unambiguous invariant status, distinguish intentional skips from missing test coverage, surface technical check failures cleanly for debugging, and flag disagreements between regimes.
+The built-in evaluator supplies a declarative rule’s verdict. An opaque invariant can have zero, one or several executable backends. The Verdict Aggregator consolidates their results, reports missing evidence and surfaces technical failures. The dynamic and live regimes described below are reserved for future probes.
 
 ## Decision
 
@@ -27,7 +27,7 @@ Given all Back-end statuses for an invariant:
 4. Else if the invariant has **zero Back-ends configured** → reported as **`NO_EVIDENCE`** in the Guarantee Report (non-blocking by default, **blocking** for active `opaque` rules, see Amendment 2).
 5. Else at least one **`PASS`** (with any remaining Back-ends `PASS` or `SKIPPED`) → invariant verdict is **`PASS`**, while the Guarantee Report explicitly records which regimes ran and which were `SKIPPED`.
 
-### 3. Cross-Regime Disagreement Detection
+### 3. Cross-Regime Disagreement Detection (future probes)
 
 Whenever two Back-ends of different regimes run on the same invariant in the same run and disagree, the Aggregator preserves the fail-closed **`FAIL`** verdict and emits an explicit disagreement record:
 - **`static = PASS` & `dynamic = FAIL`:** flagged as `static_blind_spot` (direct signal of a static false negative or agent reward hacking, actionable as a new L2 `mutant` case).
@@ -62,7 +62,7 @@ In a combined governance run the candidate run appears under `validation`. Saved
    - Active `opaque` rules with zero configured Back-ends report **blocking `NO_EVIDENCE`** (exit `2`) rather than a silent pass: an opaque rule is excluded from L1 and has no declarative semantics, so without a Back-end nothing evaluates it. Formal rules always have the declarative Back-end and are unaffected.
    - Failing to prepare a Back-end's input (e.g., the least-privilege projection) is a technical `ERROR` verdict for that rule (exit `3`), never a silently dropped Back-end — otherwise an opaque rule's only Back-end could vanish and leave it unevaluated.
 3. **Real L2 Certification Tiers:** `siv run` never fabricates `L2Tier` constants; it reads certification artifacts from `.siv/cache/l2/<sha256>.json` (reporting `uncertified` when absent), and the Aggregator consolidates multiple Back-ends by taking the **minimum** tier rather than the first.
-   - **Order:** `uncertified < empirical < differential < formal_verified < declarative_exact` (explicit rank, ADR-007 Amendment 1). `declarative_exact` is the neutral element of the minimum, so a formal rule with the declarative Back-end plus a custom Back-end reports the custom Back-end's tier.
+   - **Order:** `uncertified < empirical < differential < formal_verified < declarative_exact` (explicit rank, ADR-007 Amendment 1). A declarative rule has only its built-in implementation. An opaque rule with both certified and uncertified active backends reports `uncertified`.
    - **Tier per Back-end:** `declarative` Back-ends are intrinsically `declarative_exact` (no artifact). Programmatic/formal Back-ends take the tier of a valid artifact keyed on their current package + rule + parameters, else `uncertified` (ADR-007 Amendment 1 specifies the key and the artifact schema).
    - **Aggregation:** `InvariantVerdict.l2_tier` is the minimum over the invariant's non-`SKIPPED` Back-ends (including `ERROR`/`FAIL` ones — a rule is only as strongly certified as its weakest evidence); `null`/`none` when no Back-end ran. Reports (human `L2: <tier>` and JSON `l2_tier`) show `uncertified` honestly.
 4. **Projection Data-Quality Errors & Report Diagnostics:** When strict projection detects missing required attributes or invalid runtime types, affected rules receive a synthetic Back-end verdict with `backend_id = "projection:<rule>"` and `ErrorKind::DataQuality` (grouped by `(canonical_type, field)` with bounded examples) so unaffected rules still evaluate normally. Data-quality issues on metamodels with no active rules are emitted in `GuaranteeReport.data_quality_unattributed`, counted in `GuaranteeReport.errors` (which sums both rule-level `ERROR` verdicts and unattributed data-quality groups), and fail closed with exit `3` after printing the full report.

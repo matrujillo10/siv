@@ -29,7 +29,9 @@ This roadmap tracks planned technical milestones for `siv`. The sections below d
 - **Pretty-Printer & Golden Tests:** `Display` for `Expr` and `CoreFormula` in `siv-ir` (replacing `<expr>` placeholders in `rules.siv.md`) and `.siv → CoreFormula` golden tests.
 - **Language Completeness:** Add `implies`, statically typecheck composition/exceptions and `--can-exist` scenarios, detect duplicate declarations, and use canonical receiver names in relation keys.
 - **SMT Fidelity & Cross-Check Oracle:** Equate shared-name attributes across bound classes in SMT, type relation endpoints in SMT, expand string pool domain to `[0, n_literals + scope)`, deterministic `BTreeMap` SMT output with injective `sanitize` and minimized unsat cores.
-- **L2 Differential Hardening:** Non-vacuous positive Z3 worlds with observable-projection blocking, **SQL oracle ↔ Z3 world cross-check** in `certifier.rs`, per-rule Tier 1 expectations, real-file mutation incremental determinism, and a **shared semantics test matrix** exercised identically across SMT, SQL, and Rust binder filters.
+- **L2 agreement checks.** Z3 generates distinct bounded models for declarative rules. SIV replays them against SQLite. Extractor suites also exercise incremental determinism with real file mutations. A shared test matrix compares SMT, SQL and Rust binder filters.
+- **Per-rule tests (C03).** Shared scenarios name the rules expected to fail. `siv test` can target a single rule without changing a certificate.
+- **Package certification (C04).** `siv check` analyzes a project's logical model. `siv certify` checks the whole package and issues evidence for opaque implementations only after every check passes. An extra static implementation of a declarative rule would repeat the same calculation on the same facts. The loader rejects that pairing. The historical `differential` tier is retired.
 
 ### 3. Robustness, Isolation & Performance
 **Status:** done. One `siv-process` subprocess runner (extractors, formal Back-ends, `git`, `doctor`) with process-group teardown, env whitelist and `RLIMIT_AS`; WASM memory budgets, deterministic WASI and an on-disk module cache; least-privilege `BackendInput` shared by `siv run` and L2; enforced `trusted = true`; per-query Z3 timeouts with a host watchdog, bounded buffers, `let`-bound `min`/`max` and selective `get-value`; a versioned, application-stamped Fact Store; `siv_runner::run_project`; the split certifier; seeded `reaches`, Tarjan `acyclic` and `mm_rels`-driven `exists`. Measured: golden set warm-cache `siv run` 10 ms median (release); `reaches` / `acyclic` / `exists` at 10k nodes in 193 ms / 7.7 ms / 3.0 ms on a chain.
@@ -77,7 +79,7 @@ The consuming project owns the policy in `siv/governance.siv`. Use the [governan
 
 ## `v2` — Dynamic Verification, Semantic Diff & Ecosystem
 
-- **Dynamic Probes & Cross-Regime Disagreements:** `Event IR` v1 (`header`, `event`, `coverage`, `done`) over `SIV_EVENTS_OUT`, plane adapters (`siv-probe-otel`, `siv-probe-coverage` via `lcov.info`, `siv-probe-http`, `siv-probe-pg`), static-vs-dynamic coverage gating (`NO_EVIDENCE`), and `siv run --dynamic`.
+- **Dynamic probes and cross-regime reports.** Future probes could measure runtime behavior, such as query growth under a test workload. This needs independent coverage and scenarios. A static warning and a runtime observation may legitimately differ. The event protocol, adapters and how to associate observations with rules remain future work. The current loader accepts executable backends only for opaque rules.
 - **Semantic Diff Engine (`siv check --diff`):** Compare two rule-set revisions via Z3 to classify changes (stronger, weaker, equivalent, incomparable) with concrete flipping witnesses.
 - **Gate Telemetry:** Track gate and baseline relaxations over time on top of the `v1` meta-rules.
 - **Package Registry:** Versioned packages (`DepSpec::Version`), cryptographic lockfiles, and reproducible package builds.

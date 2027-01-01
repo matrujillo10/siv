@@ -142,8 +142,8 @@ fn the_code_ruleset_is_l2_certified_with_positive_and_negative_scenarios() {
             "{rule}: {stdout}"
         );
     }
-    assert!(stdout.contains("[scenario PASS] positive/clean_hexagon"));
-    assert!(stdout.contains("[scenario PASS] negative/import_cycle"));
+    assert!(stdout.contains("[scenario PASS] scenarios/clean_hexagon"));
+    assert!(stdout.contains("[scenario PASS] scenarios/import_cycle"));
 }
 
 /// A project tree laid out like the repository's `stdlib/`, so the example's relative

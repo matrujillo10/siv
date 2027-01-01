@@ -194,6 +194,11 @@ opaque rule quality.no_copy_paste on CodeGraph {
 }
 ```
 
+An executable `backend.toml` must target an `opaque rule` in its own package.
+A declarative rule runs only on the built-in evaluator. To migrate a former
+second implementation, remove the manifest or declare an independent opaque
+rule with its own expectations.
+
 ### Project Composition (`ruleset`, `binder`, `exceptions`)
 ```text
 ruleset acme_billing {
@@ -282,7 +287,8 @@ scenario both_bad on M expect { app.v_positive: fail, app.w_positive: fail } {
 - `expect pass` asserts PASS for every rule. A map must contain at least one entry. Duplicate and unknown names are errors.
 - An unlisted PASS earns no credit. Any unlisted failure or technical error blocks certification. Multiple rules can share a failing example.
 - The shared suite must demonstrate both outcomes for every rule. An ordinary rule with a `for` domain needs a passing example that selects at least one subject. A global rule, a `prohibition rule` or an opaque rule can pass without a subject count. An opaque backend must match the author's answers.
-- For migration, legacy `l2/positive/`, `l2/negative/` and `l2/mutants/` scenarios keep their package-wide `expect pass` or `expect fail` syntax. Once `l2/scenarios/` exists, legacy cases still run, but only the shared suite supplies the required per-rule evidence. Move all scenarios for the package in the same change. Run `siv certify` again and check `expected_rules`, `observations` and `missing_expectations` in JSON.
+- Move all author cases, including regression mutants, from `l2/positive/`, `l2/negative/` and `l2/mutants/` into `l2/scenarios/`. Delete the old directories. Replace every package-wide `expect fail` with named expectations, even in single-rule packages. Retaining an old directory or an anonymous failure blocks testing and certification. Standalone `siv check --can-exist` inputs may still use `expect fail` because the solver checks whether the facts can coexist.
+- Run `siv test`, then `siv certify` again. Check `expected_rules`, `observations` and `missing_expectations` in JSON. Earlier certificates no longer apply.
 
 ---
 

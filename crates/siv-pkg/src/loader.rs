@@ -443,6 +443,29 @@ pub fn load_ruleset_package(dir: &Path) -> Result<LoadedRuleset> {
             if btoml.is_file() {
                 let bman: BackendManifest =
                     read_toml_checked(&btoml, reject_unsupported_backend_keys)?;
+                // Resolve within this package. A misspelled rule must not attach to
+                // an unrelated declaration after project composition.
+                if !matches!(bman.execution, BackendExecution::Declarative) {
+                    let mut declarations = files.iter().flat_map(|file| &file.declarations);
+                    let opaque = declarations.clone().any(|decl| {
+                        matches!(decl, Declaration::OpaqueRule(rule) if rule.name.as_dotted() == bman.rule)
+                    });
+                    if !opaque {
+                        let reason = if declarations.any(|decl| {
+                            matches!(decl, Declaration::Rule(rule) if rule.name.as_dotted() == bman.rule)
+                        }) {
+                            "is declarative and already runs in SIV. Remove this backend manifest"
+                        } else {
+                            "does not exist in this package"
+                        };
+                        return Err(PkgError::BackendTarget {
+                            path: btoml,
+                            backend: bman.id,
+                            rule: bman.rule,
+                            reason,
+                        });
+                    }
+                }
                 backends.push(LoadedBackend {
                     dir: sub,
                     manifest: bman,
@@ -1159,12 +1182,10 @@ fn check_siv(file: SivFile) -> Result<SivFile> {
 /// Capture bytes once so later edits cannot be credited as tested.
 #[derive(Default)]
 pub struct ScenarioSuite {
-    pub per_rule: bool,
     pub files: Vec<ScenarioSource>,
 }
 
 pub struct ScenarioSource {
-    pub bucket: &'static str,
     pub path: PathBuf,
     pub source: String,
 }
@@ -1176,18 +1197,40 @@ impl ScenarioSource {
 }
 
 impl ScenarioSuite {
+    const LEGACY: [&'static str; 3] = ["positive", "negative", "mutants"];
+
     pub fn load(root: &Path) -> Result<Self> {
-        let mut suite = Self::default();
-        for bucket in ["positive", "negative", "mutants", "scenarios"] {
-            let dir = root.join("l2").join(bucket);
-            let io = |source| PkgError::Io {
-                path: dir.clone(),
+        let l2 = root.join("l2");
+        // Never silently drop authored cases when a package is partially migrated.
+        for old in Self::LEGACY {
+            let path = l2.join(old);
+            if path.try_exists().map_err(|source| PkgError::Io {
+                path: path.clone(),
                 source,
-            };
-            if !dir.try_exists().map_err(io)? {
-                continue;
+            })? {
+                return Err(PkgError::LegacyScenarioDirectory(path));
             }
-            suite.per_rule |= bucket == "scenarios";
+        }
+        Self::load_dir(l2.join("scenarios"))
+    }
+
+    /// Read protected inputs only. An old base is replayable during a migration, but
+    /// never eligible for new certification or for computing a current certificate key.
+    pub fn load_original(root: &Path) -> Result<Vec<(&'static str, Self)>> {
+        Self::LEGACY
+            .into_iter()
+            .chain(["scenarios"])
+            .map(|name| Ok((name, Self::load_dir(root.join("l2").join(name))?)))
+            .collect()
+    }
+
+    fn load_dir(dir: PathBuf) -> Result<Self> {
+        let mut suite = Self::default();
+        let io = |source| PkgError::Io {
+            path: dir.clone(),
+            source,
+        };
+        if dir.try_exists().map_err(io)? {
             let mut paths = Vec::new();
             for entry in fs::read_dir(&dir).map_err(io)? {
                 let path = entry.map_err(io)?.path();
@@ -1201,11 +1244,7 @@ impl ScenarioSuite {
                     path: path.clone(),
                     source,
                 })?;
-                suite.files.push(ScenarioSource {
-                    bucket,
-                    path,
-                    source,
-                });
+                suite.files.push(ScenarioSource { path, source });
             }
         }
         Ok(suite)
@@ -1439,6 +1478,13 @@ fn check_extractor_options(path: &Path, extractor: &str, options: &toml::Value) 
 
 /// `backend.toml`: rejects the `dynamic` / `live` regimes (Dynamic Probes are v2).
 fn reject_unsupported_backend_keys(path: &Path, table: &toml::Table) -> Result<()> {
+    if table.contains_key("error_direction") {
+        return Err(unsupported_in_v1(
+            path,
+            "`error_direction`",
+            "remove this key. Opaque backends must match every scenario expectation, including in the `soundy_static` regime",
+        ));
+    }
     if let Some(regime @ ("dynamic" | "live")) = table.get("regime").and_then(toml::Value::as_str) {
         return Err(unsupported_in_v1(
             path,

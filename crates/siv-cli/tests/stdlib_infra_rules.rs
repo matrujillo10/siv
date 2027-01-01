@@ -217,9 +217,7 @@ fn the_infra_ruleset_is_l2_certified() {
     }
 }
 
-/// An `expect fail` scenario only says that *some* rule of the package fails. Attribute each one:
-/// with the package reduced to a single rule, the scenarios that still fail to fail are exactly
-/// the negatives written for the other rules, and no positive scenario ever fails.
+/// Pin the expected rule independently of the package's scenario declarations.
 #[test]
 fn every_negative_scenario_violates_exactly_the_rule_it_was_written_for() {
     let negatives_of: [(&str, &[&str]); 6] = [
@@ -256,33 +254,31 @@ fn every_negative_scenario_violates_exactly_the_rule_it_was_written_for() {
         .collect();
     assert_eq!(all_negatives.len(), 11);
 
+    let fx = Fx::new("attribution");
+    let pkg = fx.root.join("stdlib/rulesets/infra");
+    let (code, stdout, stderr) = siv_in(
+        &fx.root,
+        &["--format", "json", "test", pkg.to_str().unwrap()],
+    );
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    let report: Value = serde_json::from_str(&stdout).unwrap();
+    let cases = report["scenarios"].as_array().unwrap();
+    assert_eq!(
+        cases.iter().filter(|s| s["actual"] == "FAIL").count(),
+        all_negatives.len()
+    );
     for (rule, own) in negatives_of {
-        let fx = Fx::new(&format!("attr_{rule}"));
-        let pkg = fx.root.join("stdlib/rulesets/infra");
-        let manifest = pkg.join("siv.ruleset.toml");
-        let text = fs::read_to_string(&manifest).unwrap();
-        let start = text.find("rules = [").unwrap();
-        fs::write(
-            &manifest,
-            format!("{}rules = [\"rules/{rule}.siv\"]\n", &text[..start]),
-        )
-        .unwrap();
-        let (_, stdout, stderr) = siv_in(&fx.root, &["certify", pkg.to_str().unwrap()]);
-        let failed: BTreeSet<String> = stdout
-            .lines()
-            .filter_map(|l| l.trim().strip_prefix("[scenario FAIL] negative/"))
-            .map(|l| l.split(' ').next().unwrap().to_string())
-            .collect();
-        let expected: BTreeSet<String> = all_negatives
-            .iter()
-            .filter(|n| !own.contains(n))
-            .map(|n| n.to_string())
-            .collect();
-        assert_eq!(
-            failed, expected,
-            "{rule}: its own negatives must fail it and no other must\n{stdout}\n{stderr}"
-        );
-        assert!(!stdout.contains("[scenario FAIL] positive/"), "{stdout}");
+        for &name in own {
+            let case = cases.iter().find(|s| s["name"] == name).unwrap();
+            let failures: Vec<_> = case["observations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|o| o["status"] == "FAIL")
+                .map(|o| o["rule"].as_str().unwrap())
+                .collect();
+            assert_eq!(failures, [format!("infra.{rule}")], "{case}");
+        }
     }
 }
 

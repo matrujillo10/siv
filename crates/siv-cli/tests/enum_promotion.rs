@@ -10,7 +10,7 @@ use std::process::Command;
 /// Reports every entity whose `a` and `b` are the same text, as a Back-end author would write it.
 const CHECK_PY: &str = r#"import json, sys
 
-bad = [e["id"] for e in json.load(sys.stdin)["entities"] if e["attrs"]["a"] == e["attrs"]["b"]]
+bad = [e["id"] for e in json.load(sys.stdin)["entities"] if "M.Item" in e["types"] and e["attrs"]["a"] == e["attrs"]["b"]]
 for i in bad:
     print(json.dumps({"kind": "finding", "entity_id": i, "message": "a equals b"}))
 print(json.dumps({"kind": "done", "status": "fail" if bad else "pass"}))
@@ -35,11 +35,11 @@ fn run(tag: &str, binder: &str, a: &str, b: &str) -> (Option<i32>, Value) {
     );
     write(
         "pkg/rules/differ.siv",
-        "rule t.differ on M {\n  summary \"a and b differ\"\n  docs \"d.md\"\n  invariant {\n    for i: Item\n    assert i.a != i.b\n  }\n}\n",
+        "rule t.differ on M {\n  summary \"a and b differ\"\n  docs \"d.md\"\n  invariant {\n    for i: Item\n    assert i.a != i.b\n  }\n}\nopaque rule t.external on M { summary \"same check\" docs \"d\" reason \"external\" }\n",
     );
     write(
         "pkg/backends/cmp/backend.toml",
-        "id = \"cmp\"\nrule = \"t.differ\"\nkind = \"formal\"\nregime = \"exact_static\"\ncommand = [\"python3\", \"check.py\"]\ntimeout_ms = 10000\n",
+        "id = \"cmp\"\nrule = \"t.external\"\nkind = \"formal\"\nregime = \"exact_static\"\ncommand = [\"python3\", \"check.py\"]\ntimeout_ms = 10000\n",
     );
     write("pkg/backends/cmp/check.py", CHECK_PY);
     write(
@@ -50,7 +50,10 @@ fn run(tag: &str, binder: &str, a: &str, b: &str) -> (Option<i32>, Value) {
         "app/siv/runtime.toml",
         "[backends.\"t/cmp\"]\ntrusted = true\n",
     );
-    write("app/siv/ruleset.siv", "ruleset r {\n  use t.differ\n}\n");
+    write(
+        "app/siv/ruleset.siv",
+        "ruleset r {\n  use t.differ use t.external\n}\n",
+    );
     write(
         "app/siv/binder.siv",
         &format!("binder app {{\n  bind roots: raw.Root as M.Root\n  {binder}\n}}\n"),
@@ -92,7 +95,7 @@ fn enum_spellings_of_bound_entities_cannot_turn_a_run_green() {
         "{owns}\n  bind recs: raw.Item where true as M.Rec\n  bind relation raw.Root.logs as M.Root.logs"
     );
 
-    // (tag, binder, a, b, exit code, status of the rule and of each of its two Back-ends)
+    // (tag, binder, a, b, exit code, status of both rules and each implementation)
     for (tag, binder, a, b, exit, status) in [
         ("bound", bound, "Status.Pending", "Pending", 1, "FAIL"),
         ("bound_edge", owns, "Status.Pending", "Pending", 1, "FAIL"),
@@ -123,17 +126,18 @@ fn enum_spellings_of_bound_entities_cannot_turn_a_run_green() {
         ),
     ] {
         let (code, report) = run(tag, binder, a, b);
-        let verdict = &report["verdicts"][0];
+        let verdicts = report["verdicts"].as_array().unwrap();
+        assert_eq!(verdicts.len(), 2, "{report}");
+        let verdict = verdicts.iter().find(|v| v["rule"] == "t.differ").unwrap();
         assert_eq!(code, Some(exit), "{tag}: {report}");
         assert_eq!(verdict["status"], status, "{tag}: {report}");
         assert_eq!(verdict["entities_evaluated"], 1, "{tag}: {report}");
         assert_eq!(verdict["disagreements"], serde_json::json!([]), "{tag}");
-        let backends = verdict["backends"].as_array().unwrap();
-        assert_eq!(backends.len(), 2, "{tag}: {report}");
-        assert!(
-            backends.iter().all(|b| b["status"] == status),
-            "{tag}: {report}"
-        );
+        for v in verdicts {
+            let backends = v["backends"].as_array().unwrap();
+            assert_eq!(backends.len(), 1, "{tag}: {report}");
+            assert_eq!(backends[0]["status"], status, "{tag}: {report}");
+        }
     }
 
     let (code, report) = run("views_differ", &owns_and_logs, "Status.Pending", "Pending");

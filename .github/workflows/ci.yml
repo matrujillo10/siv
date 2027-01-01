@@ -71,7 +71,7 @@ jobs:
       - name: Exercise the published tutorial and four adoption skills
         run: python3 .github/scripts/check_examples.py target/debug/siv
 
-      - name: Check timeout coverage and certify the optional WASM checker
+      - name: Check the timeout rule and certify its independent opaque WASM variant
         run: |
           export PATH="$PWD/target/debug:$PATH"
           python3 .github/scripts/check_timeout_wasm.py

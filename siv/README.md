@@ -30,7 +30,7 @@ The last command compares workspace edges with `cargo metadata`. Then it
 adds a forbidden dependency in a temporary copy, introduces a cycle,
 compares cached and fresh verdicts, and restores the passing state.
 The original manifests stay intact. The missing-crate case also has a
-[negative scenario](architecture/l2/negative/missing.siv).
+[negative scenario](architecture/l2/scenarios/missing.siv).
 
 ## Scope
 

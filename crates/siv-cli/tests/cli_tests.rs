@@ -186,8 +186,9 @@ fn cli_check_l1_l0_and_can_exist() {
     assert!(stdout_l0.contains("[L0 (Intrinsic) PASS]"));
 
     // 3. --can-exist on inverted_timeouts.siv -> exit 1 with blocking core
-    let bad_sc = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/golden-set/packages/timeout-chain/l2/negative/inverted_timeouts.siv");
+    let bad_sc = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+        "../../examples/golden-set/packages/timeout-chain/l2/scenarios/inverted_timeouts.siv",
+    );
     let out_ce = Command::new(siv_bin())
         .args([
             "--project",
@@ -371,22 +372,13 @@ fn cli_certify_timeout_chain_in_configured_mode() {
     );
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(stdout.contains("[L2 CERTIFIED] ruleset='timeout-chain'"));
-    assert!(stdout.contains("positive/valid_timeouts (expected=PASS, actual=PASS)"));
-    assert!(stdout.contains("negative/inverted_timeouts (expected=FAIL, actual=FAIL)"));
+    assert!(stdout.contains("scenarios/valid_timeouts (expected=PASS, actual=PASS)"));
+    assert!(stdout.contains("scenarios/inverted_timeouts (expected=FAIL, actual=FAIL)"));
     assert!(stdout.contains("FP=0, FN=0, ERR=0"));
-    if pkg
-        .join("backends/wasm-timeout-checker/backend.toml")
-        .is_file()
-    {
-        assert!(stdout.contains("wasm-timeout-checker"));
-        assert!(stdout.contains("tier=differential"), "{stdout}");
-        assert_eq!(artifact_files(&scratch).len(), 1);
-    } else {
-        assert!(stdout.contains("declarative:timeout_chain.ordered"));
-        assert!(stdout.contains("tier=declarative_exact"), "{stdout}");
-        assert!(!stdout.contains("wasm-timeout-checker"));
-        assert!(artifact_files(&scratch).is_empty());
-    }
+    assert!(stdout.contains("declarative:timeout_chain.ordered"));
+    assert!(stdout.contains("tier=declarative_exact"), "{stdout}");
+    assert!(!stdout.contains("wasm-timeout-checker"));
+    assert!(artifact_files(&scratch).is_empty());
     let _ = std::fs::remove_dir_all(&scratch);
 }
 
@@ -519,8 +511,7 @@ fn cli_full_v0_golden_set_end_to_end_without_manual_jsonl() {
     let out1 = String::from_utf8(run1.stdout).unwrap();
     assert!(out1.contains("pass=4 fail=0"));
 
-    // 2b. The programmatic WASM Back-end is `uncertified` until `siv certify` certifies it in this
-    // project; the aggregate tier is the minimum over declarative_exact + the WASM Back-end.
+    // 2b. The built-in engine needs no separate artifact.
     if require_z3() {
         let tier_of = |proj: &std::path::Path| -> String {
             let out = Command::new(siv_bin())
@@ -543,18 +534,10 @@ fn cli_full_v0_golden_set_end_to_end_without_manual_jsonl() {
                 .to_string()
         };
         let pkg = gs_root.join("packages/timeout-chain");
-        let active = pkg
-            .join("backends/wasm-timeout-checker/backend.toml")
-            .is_file();
-        let (before, after) = if active {
-            ("uncertified", "differential")
-        } else {
-            ("declarative_exact", "declarative_exact")
-        };
-        assert_eq!(tier_of(&proj), before);
+        assert_eq!(tier_of(&proj), "declarative_exact");
         let (code, out) = certify(&proj, &pkg);
         assert_eq!(code, Some(0), "{out}");
-        assert_eq!(tier_of(&proj), after);
+        assert_eq!(tier_of(&proj), "declarative_exact");
     }
 
     // 3. `siv emit-rules --check` -> exit 0
@@ -771,112 +754,66 @@ fn cli_checks_extractor_configuration_reports_empty_domains_and_preserves_ingest
 }
 
 #[test]
-fn cli_passes_resolved_rule_params_to_custom_backend() {
-    let tmp = std::env::temp_dir().join(format!("siv_param_backend_{}", std::process::id()));
+fn executable_manifests_must_target_a_local_opaque_rule_before_dispatch() {
+    let tmp = std::env::temp_dir().join(format!("siv_backend_target_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let pkg = tmp.join("pkg");
-    let backend_dir = pkg.join("backends/param-echo");
-    let proj = tmp.join("project");
-    std::fs::create_dir_all(pkg.join("rules")).unwrap();
-    std::fs::create_dir_all(&backend_dir).unwrap();
-    std::fs::create_dir_all(proj.join("siv")).unwrap();
-
+    let backend = pkg.join("backends/min-checker");
+    let proj = tmp.join("consumer");
+    write_opaque_pkg(&pkg);
+    std::fs::create_dir_all(&backend).unwrap();
+    write_project(&proj, &pkg, "opq-pkg", "use opq_pkg.min_val");
+    std::fs::write(pkg.join("rules/min_val.siv"),
+      r#"rule opq_pkg.min_val(floor: Int = 10) on M { summary "floor" docs "x" invariant { for i: Item assert i.v >= floor } }"#).unwrap();
+    // Declarative parameters still resolve at the consumer.
+    ingest_item(&proj, &tmp, 20);
+    assert_eq!(run_json(&proj).0, Some(0));
+    write_project(&proj, &pkg, "opq-pkg", "use opq_pkg.min_val(floor: 42)");
+    assert_eq!(run_json(&proj).0, Some(1));
+    let marker = tmp.join("dispatched");
     std::fs::write(
-        pkg.join("siv.ruleset.toml"),
-        "[package]\nname = \"param-pkg\"\nversion = \"0.1.0\"\n\n[ruleset]\nmetamodel = \"metamodel.siv\"\nrules = [\"rules/min_val.siv\"]\n",
+        backend.join("check.py"),
+        format!("open({:?},'w').close()", marker.display().to_string()),
     )
     .unwrap();
-    std::fs::write(
-        pkg.join("metamodel.siv"),
-        "metamodel M { entity Item { v: Int } }\n",
-    )
-    .unwrap();
-    std::fs::write(
-        pkg.join("rules/min_val.siv"),
-        "rule param_pkg.min_val(floor: Int = 10) on M {\n  summary \"v >= floor\"\n  docs \"d.md\"\n  invariant {\n    for i: Item\n    assert i.v >= floor\n  }\n}\n",
-    )
-    .unwrap();
-    // Formal backend checks that `params.floor` was passed as 42 (overridden in ruleset.siv)
-    std::fs::write(
-        backend_dir.join("backend.toml"),
-        r#"id = "param-checker"
-rule = "param_pkg.min_val"
-kind = "formal"
-regime = "exact_static"
-command = ["python3", "-c", "import json, sys; d = json.load(sys.stdin); assert d['params'].get('floor') == 42, f'got {d[\"params\"]}'; bad = any(e['attrs'].get('v', 0) < 42 for e in d['entities']); print('{\"kind\":\"finding\",\"entity_id\":\"item:1\",\"message\":\"saw floor=42\"}') if bad else None; print('{\"kind\":\"done\",\"status\":\"' + ('fail' if bad else 'pass') + '\"}')"]
-timeout_ms = 5000
-"#,
-    )
-    .unwrap();
-
-    std::fs::write(
-        proj.join("siv/deps.toml"),
-        format!(
-            "[rulesets]\nparam-pkg = {{ path = \"{}\" }}\n",
-            pkg.display()
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        proj.join("siv/runtime.toml"),
-        "[backends.\"param-pkg/param-checker\"]\ntrusted = true\n",
-    )
-    .unwrap();
-    std::fs::write(
-        proj.join("siv/ruleset.siv"),
-        "ruleset consumer {\n  use param_pkg.min_val(floor: 42)\n}\n",
-    )
-    .unwrap();
-    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
-    std::fs::write(
-        proj.join("siv/ingest/manual.siv"),
-        "metamodel raw { entity Item { v: Int g?: Int } } metamodel M { entity Root {} }",
-    )
-    .unwrap();
-    std::fs::write(
-        proj.join("siv/binder.siv"),
-        "binder consumer {\n  bind items: raw.Item as M.Item\n}\n",
-    )
-    .unwrap();
-
-    let facts = tmp.join("facts.jsonl");
-    std::fs::write(
-        &facts,
-        "{\"kind\":\"entity\",\"id\":\"item:1\",\"type\":\"raw.Item\",\"attrs\":{\"v\":20},\"source_file\":\"x.py\",\"line\":1}\n",
-    )
-    .unwrap();
-    assert_eq!(
-        Command::new(siv_bin())
-            .args([
-                "--project",
-                proj.to_str().unwrap(),
-                "ingest",
-                facts.to_str().unwrap(),
-            ])
-            .status()
-            .unwrap()
-            .code(),
-        Some(0)
-    );
-
-    let run = Command::new(siv_bin())
-        .args(["--project", proj.to_str().unwrap(), "run", "--static"])
-        .output()
+    for execution in [
+        "kind='formal'\ncommand=['python3','check.py']",
+        "kind='programmatic'\nentry='unused.wasm'",
+    ] {
+        std::fs::write(
+            backend.join("backend.toml"),
+            format!(
+                "id='min-checker'\nrule='opq_pkg.min_val'\nregime='exact_static'\n{execution}\n"
+            ),
+        )
         .unwrap();
-    assert_eq!(
-        run.status.code(),
-        Some(1),
-        "expected FAIL (v=20 < floor=42), stdout={}, stderr={}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
-    let out_str = String::from_utf8_lossy(&run.stdout);
-    assert!(
-        out_str.contains("saw floor=42"),
-        "custom backend must receive overridden param floor=42, got: {out_str}"
-    );
-
-    let _ = std::fs::remove_dir_all(&tmp);
+        for cmd in ["test", "certify", "check", "run"] {
+            let mut command = Command::new(siv_bin());
+            command
+                .arg("--project")
+                .arg(&proj)
+                .args(["--format", "json", cmd]);
+            if matches!(cmd, "test" | "certify") {
+                command.arg(&pkg);
+            }
+            let out = command.output().unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(out.status.code(), Some(3), "{cmd}: {json}");
+            let text = json.to_string();
+            for part in [
+                "backend.toml",
+                "min-checker",
+                "opq_pkg.min_val",
+                "opaque",
+                "declarative",
+            ] {
+                assert!(text.contains(part), "{cmd}: {json}");
+            }
+            assert!(!marker.exists());
+            assert!(artifact_files(&proj).is_empty());
+        }
+    }
+    std::fs::remove_dir_all(tmp).unwrap();
 }
 
 #[test]
@@ -1065,7 +1002,7 @@ fn cli_formal_backend_without_valid_done_record_is_error_exit_3() {
         .unwrap();
         std::fs::write(
             pkg.join("rules/min_val.siv"),
-            "rule proto_pkg.min_val(floor: Int = 10) on M {\n  summary \"v >= floor\"\n  docs \"d.md\"\n  invariant {\n    for i: Item\n    assert i.v >= floor\n  }\n}\n",
+            r#"opaque rule proto_pkg.min_val on M { summary "Protocol" docs "d" reason "external" }"#,
         )
         .unwrap();
         let backend_toml = format!(
@@ -1088,7 +1025,7 @@ fn cli_formal_backend_without_valid_done_record_is_error_exit_3() {
         .unwrap();
         std::fs::write(
             proj.join("siv/ruleset.siv"),
-            "ruleset consumer {\n  use proto_pkg.min_val()\n}\n",
+            "ruleset consumer {\n  use proto_pkg.min_val\n}\n",
         )
         .unwrap();
         std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
@@ -1293,13 +1230,12 @@ fn artifact_files(proj: &std::path::Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn custom_backend_respects_guarded_exceptions_without_hiding_other_findings() {
+fn typed_exception_preserves_other_findings_with_shared_first_entity() {
     let tmp = std::env::temp_dir().join(format!("siv_waiver_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let pkg = tmp.join("pkg");
     let proj = tmp.join("project");
-    let backend = pkg.join("backends/min-checker");
-    std::fs::create_dir_all(&backend).unwrap();
+    std::fs::create_dir_all(&pkg).unwrap();
     std::fs::write(
         pkg.join("siv.ruleset.toml"),
         r#"[package]
@@ -1324,12 +1260,6 @@ rules = ["min.siv"]
     }"#,
     )
     .unwrap();
-    std::fs::write(
-        backend.join("backend.toml"),
-        backend_toml("min-checker", "check.min"),
-    )
-    .unwrap();
-    std::fs::write(backend.join("check.py"), MIN_CHECKER_PY).unwrap();
     write_project(&proj, &pkg, "min-pkg", "use check.min");
     std::fs::write(
         proj.join("siv/exceptions.siv"),
@@ -1344,14 +1274,9 @@ rules = ["min.siv"]
     assert_eq!(code, Some(0), "{report}");
     let verdict = verdict_of(&report, "check.min");
     assert_eq!(verdict["entities_evaluated"], 0);
-    assert_eq!(verdict["l2_tier"], "uncertified");
+    assert_eq!(verdict["l2_tier"], "declarative_exact");
     assert_eq!(verdict["findings"].as_array().unwrap().len(), 0);
 
-    // A waiver is not permission to discard failures the oracle cannot attribute.
-    std::fs::write(backend.join("check.py"), "import sys; sys.exit(1)").unwrap();
-    let (code, report, _) = run_json(&proj);
-    assert_eq!(code, Some(3), "{report}");
-    std::fs::write(backend.join("check.py"), MIN_CHECKER_PY).unwrap();
     let more = tmp.join("more.jsonl");
     std::fs::write(
         &more,
@@ -1373,15 +1298,10 @@ rules = ["min.siv"]
     let findings = verdict_of(&report, "check.min")["findings"]
         .as_array()
         .unwrap();
-    // The declarative and the custom Back-end report the same violation (tuple `[other]` /
-    // entity `other`): one finding, keeping both explanations.
     assert_eq!(findings.len(), 1, "{report}");
     assert_eq!(findings[0]["entity_id"], "other", "{report}");
     let message = findings[0]["message"].as_str().unwrap();
-    assert!(
-        message.contains("Minimum value") && message.contains("v below floor"),
-        "{report}"
-    );
+    assert!(message.contains("Minimum value"), "{report}");
 
     // Both tuples share the SAME first ID. Exempting only one second
     // argument must keep the finding for that first ID.
@@ -1396,11 +1316,6 @@ rules = ["min.siv"]
         summary "Minimum value" docs "d.md"
         invariant { for r: Root, i: Item assert i.v >= 10 }
     }"#,
-    )
-    .unwrap();
-    std::fs::write(
-        backend.join("check.py"),
-        MIN_CHECKER_PY.replace("e[\"id\"]", "'root'"),
     )
     .unwrap();
     let root = tmp.join("root.jsonl");
@@ -1420,19 +1335,17 @@ rules = ["min.siv"]
     let findings = verdict_of(&report, "check.min")["findings"]
         .as_array()
         .unwrap();
-    assert!(
-        findings.iter().any(|f| f["message"] == "v below floor"),
-        "{report}"
-    );
-    assert!(
-        findings.iter().all(|f| f["entity_id"] == "root"),
+    assert_eq!(findings.len(), 1, "{report}");
+    assert_eq!(
+        findings[0]["tuple"],
+        serde_json::json!(["root", "other"]),
         "{report}"
     );
     std::fs::remove_dir_all(tmp).unwrap();
 }
 
 #[test]
-fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
+fn cli_opaque_backend_tier_follows_real_l2_artifact() {
     if !require_z3() {
         return;
     }
@@ -1442,8 +1355,7 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
     let backend_dir = pkg.join("backends/min-checker");
     let proj = tmp.join("project");
     std::fs::create_dir_all(pkg.join("rules")).unwrap();
-    std::fs::create_dir_all(pkg.join("l2/positive")).unwrap();
-    std::fs::create_dir_all(pkg.join("l2/negative")).unwrap();
+    std::fs::create_dir_all(pkg.join("l2/scenarios")).unwrap();
     std::fs::create_dir_all(&backend_dir).unwrap();
     std::fs::write(
         pkg.join("siv.ruleset.toml"),
@@ -1457,17 +1369,17 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
     .unwrap();
     std::fs::write(
         pkg.join("rules/min_val.siv"),
-        "rule tier_pkg.min_val(floor: Int = 10) on M {\n  summary \"v >= floor\"\n  docs \"d.md\"\n  invariant {\n    for i: Item\n    assert i.v >= floor\n  }\n}\n",
+        r#"opaque rule tier_pkg.min_val on M { summary "Minimum" reason "External" docs "d.md" }"#,
     )
     .unwrap();
     std::fs::write(
-        pkg.join("l2/positive/ok.siv"),
+        pkg.join("l2/scenarios/ok.siv"),
         "scenario ok on M expect pass {\n  Item a { v: 20 }\n}\n",
     )
     .unwrap();
     std::fs::write(
-        pkg.join("l2/negative/low.siv"),
-        "scenario low on M expect fail {\n  Item a { v: 1 }\n}\n",
+        pkg.join("l2/scenarios/low.siv"),
+        "scenario low on M expect { tier_pkg.min_val: fail } {\n  Item a { v: 1 }\n}\n",
     )
     .unwrap();
     std::fs::write(
@@ -1480,7 +1392,7 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
     write_project(&proj, &pkg, "tier-pkg", "use tier_pkg.min_val");
     ingest_item(&proj, &tmp, 20);
 
-    // 1. No certification yet -> honest `uncertified` (min over declarative_exact + uncertified).
+    // 1. No certification yet -> honest `uncertified`.
     let (code, report, _) = run_json(&proj);
     assert_eq!(code, Some(0), "{report}");
     let v = verdict_of(&report, "tier_pkg.min_val");
@@ -1507,7 +1419,7 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
     assert_eq!(files.len(), 1, "{files:?}");
     let artifact: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&files[0]).unwrap()).unwrap();
-    assert_eq!(artifact["tier"], "differential");
+    assert_eq!(artifact["tier"], "empirical");
     assert_eq!(artifact["inputs"]["rule"], "tier_pkg.min_val");
     assert_eq!(artifact["inputs"]["backend_id"], "min-checker");
     assert_eq!(
@@ -1515,13 +1427,13 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
         artifact["key"].as_str().unwrap()
     );
 
-    // 3. Same project, same backend -> certified tier (min with declarative_exact = differential).
+    // 3. Same project, same backend -> certified tier.
     let (code, report, stderr) = run_json(&proj);
     assert_eq!(code, Some(0), "{report}");
     assert!(stderr.is_empty(), "no warnings expected: {stderr}");
     assert_eq!(
         verdict_of(&report, "tier_pkg.min_val")["l2_tier"],
-        "differential"
+        "empirical"
     );
 
     // 4. Editing the backend invalidates the certification.
@@ -1543,33 +1455,10 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
     let (_, report, _) = run_json(&proj);
     assert_eq!(
         verdict_of(&report, "tier_pkg.min_val")["l2_tier"],
-        "differential"
+        "empirical"
     );
 
-    // 6. Certification is bound to the rule's parameters: a project override is uncertified.
-    std::fs::write(
-        proj.join("siv/ruleset.siv"),
-        "ruleset consumer {\n  use tier_pkg.min_val(floor: 5)\n}\n",
-    )
-    .unwrap();
-    let (code, report, _) = run_json(&proj);
-    assert_eq!(code, Some(0), "{report}");
-    assert_eq!(
-        verdict_of(&report, "tier_pkg.min_val")["l2_tier"],
-        "uncertified"
-    );
-
-    // 7. A corrupt artifact is never trusted: back to uncertified with a warning.
-    std::fs::write(
-        proj.join("siv/ruleset.siv"),
-        "ruleset consumer {\n  use tier_pkg.min_val\n}\n",
-    )
-    .unwrap();
-    let (_, report, _) = run_json(&proj);
-    assert_eq!(
-        verdict_of(&report, "tier_pkg.min_val")["l2_tier"],
-        "differential"
-    );
+    // A corrupt artifact is never trusted.
     for f in artifact_files(&proj) {
         std::fs::write(f, "{ corrupt").unwrap();
     }
@@ -1584,13 +1473,12 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
         "{stderr}"
     );
 
-    // 8. Changing the metamodel the rule declares (here: a new optional field) invalidates the
-    //    certification even though the rule's formula is unchanged.
+    // A new optional field in the metamodel invalidates the certificate.
     let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(0), "{out}");
     assert_eq!(
         verdict_of(&run_json(&proj).1, "tier_pkg.min_val")["l2_tier"],
-        "differential"
+        "empirical"
     );
     std::fs::write(
         pkg.join("metamodel.siv"),
@@ -1604,7 +1492,7 @@ fn cli_formal_rule_backend_tier_follows_real_l2_artifact() {
         "uncertified"
     );
 
-    // 9. If artifacts cannot be persisted, `--format json` prints exactly one JSON document
+    // If artifacts cannot be persisted, `--format json` prints exactly one JSON document
     //    (the error), not the report followed by an error object.
     let _ = std::fs::remove_dir_all(proj.join(".siv/cache/l2"));
     std::fs::write(proj.join(".siv/cache/l2"), "not a directory").unwrap();
@@ -1673,6 +1561,34 @@ fn cli_opaque_rule_without_backend_is_blocking_no_evidence() {
 }
 
 #[test]
+fn opaque_backend_cannot_opt_out_of_scenario_expectations() {
+    let tmp = std::env::temp_dir().join(format!("siv_backend_direction_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    let proj = tmp.join("project");
+    write_opaque_pkg(&pkg);
+    let backend = pkg.join("backends/min-checker");
+    std::fs::create_dir_all(&backend).unwrap();
+    write_project(&proj, &pkg, "opq-pkg", "use opq_pkg.min_val");
+    let manifest =
+        backend_toml("min-checker", "opq_pkg.min_val").replace("exact_static", "soundy_static");
+    for direction in ["fn", "fp"] {
+        std::fs::write(
+            backend.join("backend.toml"),
+            format!("{manifest}error_direction = '{direction}'\n"),
+        )
+        .unwrap();
+        let (code, out) = certify(&proj, &pkg);
+        assert_eq!(code, Some(3), "{out}");
+        for expected in ["error_direction", "backend.toml", "match every scenario"] {
+            assert!(out.contains(expected), "{out}");
+        }
+        assert!(artifact_files(&proj).is_empty());
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios() {
     if !require_z3() {
         return;
@@ -1707,15 +1623,25 @@ fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios()
         out.contains("NO_EVIDENCE") && out.contains("scenarios=0/0"),
         "{out}"
     );
+    assert!(out.contains("no applicable scenarios"), "{out}");
+    assert!(
+        !out.contains("diff_worlds") && !out.contains("differential worlds"),
+        "{out}"
+    );
     assert!(artifact_files(&proj).is_empty());
 
     ingest_item(&proj, &tmp, 20);
-    let negative = pkg.join("l2/negative");
-    std::fs::create_dir_all(&negative).unwrap();
-    let scenario = negative.join("low.siv");
+    let suite = pkg.join("l2/scenarios");
+    std::fs::create_dir_all(&suite).unwrap();
+    std::fs::write(
+        suite.join("ok.siv"),
+        "scenario ok on M expect pass { Item a { v: 20 } }",
+    )
+    .unwrap();
+    let scenario = suite.join("low.siv");
     std::fs::write(
         &scenario,
-        "scenario low on M expect fail { Item a { v: 1 } }",
+        "scenario low on M expect { opq_pkg.min_val: fail } { Item a { v: 1 } }",
     )
     .unwrap();
     let (code, out) = certify(&proj, &pkg);
@@ -1742,10 +1668,28 @@ fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios()
     // A real PASS cannot satisfy an expected failure.
     std::fs::write(
         &scenario,
-        "scenario low on M expect fail { Item a { v: 20 } }",
+        "scenario low on M expect { opq_pkg.min_val: fail } { Item a { v: 20 } }",
     )
     .unwrap();
     assert_uncertified();
+    let output = Command::new(siv_bin())
+        .current_dir(&pkg)
+        .args(["test", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let test: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let backend = &test["backends"][0];
+    assert_eq!(backend["rule"], "opq_pkg.min_val", "{test}");
+    assert_eq!(backend["passed"], false, "{test}");
+    assert_eq!(backend["scenarios_failed"], 1, "{test}");
+    assert_eq!(
+        backend["discrepancies"][0]["backend_status"], "PASS",
+        "{test}"
+    );
+    assert!(backend.get("artifact_key").is_none());
+    assert!(backend.get("certified").is_none());
+    assert_eq!(artifact_files(&proj), original);
     let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(1), "{out}");
     assert!(
@@ -1767,9 +1711,14 @@ fn cli_opaque_rule_backend_is_uncertified_until_certify_writes_empirical_artifac
     let backend_dir = pkg.join("backends/min-checker");
     let proj = tmp.join("project");
     write_opaque_pkg(&pkg);
-    std::fs::create_dir_all(pkg.join("l2/positive")).unwrap();
+    std::fs::create_dir_all(pkg.join("l2/scenarios")).unwrap();
     std::fs::write(
-        pkg.join("l2/positive/ok.siv"),
+        pkg.join("l2/scenarios/low.siv"),
+        "scenario low on M expect { opq_pkg.min_val: fail } { Item a { v: 1 } }",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("l2/scenarios/ok.siv"),
         "scenario ok on M expect pass {\n  Item a { v: 20 }\n}\n",
     )
     .unwrap();
@@ -3955,7 +3904,7 @@ fn baseline_custom_backend_findings_are_fingerprinted_by_entity_id_and_deduplica
     .unwrap();
     std::fs::write(
         pkg.join("min.siv"),
-        "rule check.min on M {\n summary \"Minimum value\" docs \"d.md\"\n invariant { for i: Item assert i.v >= 10 }\n}",
+        r#"opaque rule check.min on M { summary "Minimum" reason "external" docs "d" }"#,
     )
     .unwrap();
     std::fs::write(
@@ -3967,13 +3916,22 @@ fn baseline_custom_backend_findings_are_fingerprinted_by_entity_id_and_deduplica
     write_project(&proj, &pkg, "min-pkg", "use check.min");
     ingest_item(&proj, &tmp, 1);
 
-    // The declarative Back-end reports tuple [item:1]; the custom one only entity_id item:1.
-    // Same fingerprint: the host keeps one finding.
+    // Two opaque backends identify the same violation by entity ID.
+    let sibling = pkg.join("backends/other");
+    std::fs::create_dir_all(&sibling).unwrap();
+    std::fs::write(
+        sibling.join("backend.toml"),
+        backend_toml("other", "check.min"),
+    )
+    .unwrap();
+    std::fs::write(sibling.join("check.py"), MIN_CHECKER_PY).unwrap();
+    std::fs::write(proj.join("siv/runtime.toml"),"[backends.'min-pkg/min-checker']\ntrusted=true\n[backends.'min-pkg/other']\ntrusted=true\n").unwrap();
     let (code, report, _) = run_json(&proj);
     assert_eq!(code, Some(1), "{report}");
     let v = verdict_of(&report, "check.min");
     assert_eq!(v["findings"].as_array().unwrap().len(), 1, "{v}");
-    assert_eq!(v["findings"][0]["tuple"], serde_json::json!(["item:1"]));
+    assert_eq!(v["findings"][0]["entity_id"], "item:1");
+    assert_eq!(v["backends"].as_array().unwrap().len(), 2);
 
     let freeze = Command::new(siv_bin())
         .args(["--project", proj.to_str().unwrap(), "baseline", "freeze"])
@@ -3991,7 +3949,7 @@ fn baseline_custom_backend_findings_are_fingerprinted_by_entity_id_and_deduplica
     assert_eq!(v["status"], "BASELINED");
     assert_eq!(v["baselined_findings"].as_array().unwrap().len(), 1);
 
-    // A custom Back-end that starts to crash must not be hidden by the baselined declarative FAIL.
+    // A custom Back-end that starts to crash must not be hidden by the other backend’s baselined FAIL.
     std::fs::write(backend.join("check.py"), "import sys; sys.exit(1)").unwrap();
     let (code, report, _) = run_json(&proj);
     assert_eq!(code, Some(3), "{report}");
@@ -4396,6 +4354,9 @@ fn cli_package_test_selects_named_expectations_and_never_needs_z3() {
     assert_eq!(report["passed"], true);
     assert_eq!(report["rule"], "opq_pkg.min_val");
     assert!(report.get("certified").is_none());
+    for group in ["opaque_without_backend", "missing_expectations", "backends"] {
+        assert!(report[group].is_array(), "{report}");
+    }
     let cases_run = report["scenarios"].as_array().unwrap();
     assert_eq!(cases_run.len(), 2);
     for case in cases_run {
@@ -4427,27 +4388,32 @@ fn cli_package_test_selects_named_expectations_and_never_needs_z3() {
     .unwrap();
     let no_tests = invoke(&["test", "--rule", "opq_pkg.min_val"], 1);
     assert!(
-        no_tests["failures"][0]
+        no_tests["missing_expectations"][0]
             .as_str()
             .unwrap()
             .contains("no applicable")
     );
-    std::fs::remove_dir_all(suite).unwrap();
-    std::fs::create_dir_all(pkg.join("l2/negative")).unwrap();
-    std::fs::write(
-        pkg.join("l2/negative/shared.siv"),
-        "scenario small on M expect fail { Item a { v: 1 } }",
-    )
-    .unwrap();
-    assert_eq!(invoke(&["test"], 0)["passed"], true);
-    let legacy = invoke(&["test", "--rule", "opq_pkg.min_val"], 1);
-    assert!(
-        legacy["warnings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|w| w.as_str().unwrap().contains("skipped"))
-    );
+    // No retired directory can silently coexist with passing shared scenarios.
+    for old in ["positive", "negative", "mutants"] {
+        let dir = pkg.join("l2").join(old);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("old.siv"), "scenario old on M expect fail {}").unwrap();
+        for args in [
+            &["test"][..],
+            &["test", "--rule", "opq_pkg.max_val"],
+            &["certify"],
+        ] {
+            let error = invoke(args, 3);
+            let message = error["message"].as_str().unwrap();
+            assert!(
+                message.contains(old)
+                    && message.contains("l2/scenarios/")
+                    && message.contains("expect {"),
+                "{error}"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     std::fs::remove_dir_all(tmp).unwrap();
 }
 
@@ -4528,6 +4494,8 @@ fn cli_retires_old_commands_and_keeps_selection_exclusive_to_test() {
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["passed"], true);
     assert!(report.get("certified").is_none());
+    assert!(report["fixtures"].is_array());
+    assert!(report["selected_files"].as_u64().unwrap() > 0);
     let out = Command::new(siv_bin())
         .arg("test")
         .arg(&extractor)
@@ -4589,13 +4557,14 @@ fn cli_certify_obeys_scope_timeout_and_distinguishes_inconclusive_queries() {
     write_opaque_pkg(&pkg);
     std::fs::write(pkg.join("rules/min_val.siv"), r#"
         rule opq_pkg.min_val on M { summary "floor" docs "x.md" invariant { for i: Item assert i.v >= 10 } }
+        opaque rule opq_pkg.extra on M { summary "external floor" reason "external" docs "x.md" }
         rule opq_pkg.max_val on M { summary "ceiling" docs "x.md" invariant { for i: Item assert i.v <= 20 } }
     "#).unwrap();
     std::fs::create_dir_all(pkg.join("l2/scenarios")).unwrap();
     std::fs::write(
         pkg.join("l2/scenarios/limits.siv"),
         "scenario ok on M expect pass { Item a { v: 10 } }
-         scenario small on M expect { opq_pkg.min_val: fail } { Item a { v: 1 } }
+         scenario small on M expect { opq_pkg.min_val: fail, opq_pkg.extra: fail } { Item a { v: 1 } }
          scenario large on M expect { opq_pkg.max_val: fail } { Item a { v: 21 } }",
     )
     .unwrap();
@@ -4604,7 +4573,7 @@ fn cli_certify_obeys_scope_timeout_and_distinguishes_inconclusive_queries() {
     std::fs::create_dir_all(&backend).unwrap();
     std::fs::write(
         backend.join("backend.toml"),
-        backend_toml("min-checker", "opq_pkg.min_val"),
+        backend_toml("min-checker", "opq_pkg.extra"),
     )
     .unwrap();
     std::fs::write(backend.join("check.py"), MIN_CHECKER_PY).unwrap();
