@@ -99,6 +99,9 @@ pub struct ExtractorManifest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExtractorConfig {
+    /// Compare two file sets in one invocation and return explicitly paired facts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub temporal: bool,
     /// Helper files, directories and lockfiles relative to the extractor package.
     pub dependencies: Vec<String>,
     /// Path override for the required schema.siv producer contract (ADR-012).
@@ -176,6 +179,9 @@ pub struct DepSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeManifest {
+    /// Project default PR comparison revision. Read from the candidate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temporal: Option<TemporalConfig>,
     /// Select a producer for unqualified raw selectors in imported binders and presets.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub binding_sources: BTreeMap<String, String>,
@@ -188,6 +194,12 @@ pub struct RuntimeManifest {
     pub extractors: BTreeMap<String, ExtractorRuntimeConfig>,
     #[serde(default)]
     pub backends: BTreeMap<String, BackendRuntimeConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemporalConfig {
+    pub against: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

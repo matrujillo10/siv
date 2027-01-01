@@ -14,7 +14,7 @@ This roadmap tracks planned technical milestones for `siv`. The sections below d
 - **L0/L1 Solver Honesty:** Non-vacuity probes for every rule and quantified entity/subset type, `unknown` reported as `Inconclusive` (exit code `3`), span-free structural exception matching with no silent fallback plus `except <rule> for <binding_name>`, and runtime usage checks for exceptions independent of solver queries.
 - **Strict Projection, Optional Fields (`field?: Type`), & Cache Integrity:**
   - Strict manifest validation (struct-based `DepSpec`, `deny_unknown_fields` on local manifests, error on extractor declared in `deps.toml` without `runtime.toml` config, `entities_evaluated` per invariant, `siv facts --stats`).
-  - Vertical `field?: Type` + `has(x.f)` support across parser, typechecker, projector, SQL, and SMT with strict bivalued semantics (data-quality `ERROR` for missing required fields or type mismatches; comparison atoms over absent optional fields evaluate to `false`).
+  - `field?: Type` and `has(x.f)` support across the parser, typechecker, projector, SQL and SMT. Missing required fields and type mismatches produce a data-quality `ERROR`. Raw filter comparisons on absent attributes evaluate to `false`. For declarative rules, see the [explicit presence requirements](spec/siv-language.md#typed-predicate-parameters).
   - Cache PK `(extractor_id, scope_key, id)` with payload-collision detection, version-independent pruning, extractor source/manifest hashing in cache keys, normalized `per_file` attribution, extractor timeouts, `siv cache clear`, and passing rule parameters to custom backends.
 - **Clean `v1` Surface, Security & Real L2 Tiers:**
   - Remove unimplemented `v2` stubs (`--dynamic`, `--diff`, `--formal`, `DynamicProbeConfig`, `TemplateManifest`, `DepSpec::Version`, `ExtractorConfig.wasm`) from `v1` CLI/manifests.
@@ -69,11 +69,27 @@ The consuming project owns the policy in `siv/governance.siv`. Use the [governan
 
 ---
 
+## Language changes after the initial v1 milestones
+
+- **Optional reads (breaking).** The proposed advisory `has()` lint for v1.x became a type error. Authors must say whether a missing attribute excludes a subject or violates its rule. The [language reference](spec/siv-language.md#typed-predicate-parameters) describes both guard forms and the upgrade.
+- **Typed predicate arguments.** A predicate can check a value shared across unrelated entity types. For example, one HTTP method policy can apply to both an outgoing request and a retry record. Optional arguments follow the same presence checks as direct reads.
+
+---
+
 ## `v1.x` — Incremental Extensions
+
+### Temporal extraction and rules
+
+A [temporal extractor](reference/extractor-contract.md#temporal-inputs) compares two file sets per target, identifies corresponding entities and reports which ones changed. A [temporal rule](spec/siv-language.md#temporal-rules) can then check a function’s complexity against its previous value even after a rename.
+
+For a PR-level comparison, the reference side is the unique merge base of HEAD and a supplied revision. The [project default and CLI override](reference/cli.md#comparing-source-snapshots) use this same calculation. A missing revision, shallow history that omits the base or multiple merge bases must block the comparison. The candidate is either the working tree or the complete staged tree, including verifier inputs. Each materialized root retains its own tracked inventory. Staged comparisons use raw stored bytes on both sides. Local comparisons preserve working-tree bytes and apply built-in Git text and ident conversion to the reference.
+
+Governance answers a separate question about changes to the verifier. Its explicit `siv govern --against` still selects the exact protected revision. Governance compares two verifiers against one candidate. Temporal extraction needs two source trees for one producer, including a possible uncommitted index. The two paths keep distinct revision selection and checkout requirements.
+
+### Other extensions
 
 - **`siv-stdlib` `Api` surface:** Framework extractors (FastAPI/Flask, Express/NestJS, Gin/`net/http`).
 - **`siv-stdlib` Terraform / HCL extractor:** `hcl-rs` companion binary for `Infra`.
-- **Flow-sensitive `has(x.f)` lint:** Advisory check warning when an optional field is compared without an explicit `has(x.f)` guard.
 
 ---
 

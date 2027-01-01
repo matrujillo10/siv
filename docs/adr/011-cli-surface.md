@@ -111,3 +111,11 @@ siv certify [package]                    # Certifies rulesets (L0 + scenarios + 
    blocks the case. Missing inputs or inconclusive checks are errors.
    Order cases by file name and prefer exit 3 over mismatch exit 1.
    Running the suite never writes a certificate.
+
+## Amendment — Revision selection for temporal source comparisons
+
+[Temporal extraction](012-formal-extractor-contract.md) measures the net source change on a branch. Use the unique merge base of HEAD and the requested revision, regardless of whether that revision comes from the project default or an explicit temporal `siv run --against`. The complete working tree or index is the candidate. A missing or ambiguous base blocks comparison.
+
+Suppose `main` advanced from A to B while the topic branch advanced from A to C. Running on C against `main` compares the local candidate with A. Running against HEAD compares with C. Using B for a topic-branch measurement would attribute unrelated upstream changes to the author.
+
+Protected checks have a different responsibility. An explicit `siv baseline check --against main`, `siv govern --against main` or `siv run --govern --against main` must protect B. Substituting A would hide subsequent changes to the protected verifier or its baselines. Preserve those exact-revision contracts and reject combined temporal and governance evaluation until both checks can identify their evidence independently. Never silently reuse one revision for two roles.

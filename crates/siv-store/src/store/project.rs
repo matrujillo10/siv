@@ -49,16 +49,22 @@ impl FactStore {
                 Self::open_project(root)?; // Existing collision-safe manual migration.
             }
         }
+        let store = Self::open_temporary()?;
+        let path = Self::ingest_db_path(root);
+        if exists(&path)? {
+            store.attach_inputs(&path, INGEST_APPLICATION_ID)?;
+        }
+        Ok(store)
+    }
+
+    /// Disposable snapshot store, independent of project-local state.
+    pub fn open_temporary() -> Result<Self> {
         // An empty SQLite filename requests a private temporary database.
         // SQLite can spill pages to disk for large runs and removes it on close.
         let store = Self {
             conn: rusqlite::Connection::open("")?,
         };
         store.init_schema("<uncached>", super::SIV_APPLICATION_ID)?;
-        let path = Self::ingest_db_path(root);
-        if exists(&path)? {
-            store.attach_inputs(&path, INGEST_APPLICATION_ID)?;
-        }
         Ok(store)
     }
 

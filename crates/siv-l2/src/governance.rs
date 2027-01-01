@@ -5,7 +5,7 @@ use crate::certifier::{
     empty_binder, eval_single_rule_on_facts, run_custom_backend_on_facts,
     run_custom_backend_on_facts_in,
 };
-use crate::scenario::{expectations, matches_rules, scenario_files, scenario_to_facts};
+use crate::scenario::{expectations, matches_rules, scenario_files, scenario_world};
 use crate::{L2Error, Result};
 use serde::{Deserialize, Serialize};
 use siv_ir::ast::{Declaration, ScenarioDecl, ScenarioExpect, SivFile};
@@ -223,8 +223,12 @@ fn replay_cases(
         })
         .collect::<BTreeMap<_, _>>();
     let mut scenarios = Vec::new();
+    let needs_previous = merged.rules.iter().any(|r| {
+        active_rules.is_none_or(|a| a.contains(&r.name))
+            && env.rules.get(&r.name).is_some_and(|sig| sig.temporal)
+    });
     for (category, sc) in cases.iter() {
-        let facts = match scenario_to_facts(&env, sc) {
+        let (facts, previous) = match scenario_world(&env, sc, needs_previous) {
             Ok(f) => f,
             Err(e) => {
                 return Ok(RulesetReplay {
@@ -241,8 +245,15 @@ fn replay_cases(
                 continue;
             }
             let summary = summaries.get(&rule.name).map(String::as_str).unwrap_or("");
-            let bv =
-                eval_single_rule_on_facts(&env, &merged, rule, summary, &facts, &empty_binder())?;
+            let bv = eval_single_rule_on_facts(
+                &env,
+                &merged,
+                rule,
+                summary,
+                &facts,
+                &empty_binder(),
+                previous.as_ref(),
+            )?;
             let expected = authored.get(&rule.name).copied();
             evidence.push(make_evidence(&bv, expected));
         }

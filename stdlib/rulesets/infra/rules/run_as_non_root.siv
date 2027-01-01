@@ -5,7 +5,7 @@ rule infra.run_as_non_root on Infra {
 
   invariant {
     for c: Container
-    assert (c.run_as_non_root == true and not (c.run_as_user == 0))
-        or c.run_as_user > 0
+    assert (c.run_as_non_root == true and not (has(c.run_as_user) and c.run_as_user == 0))
+        or (has(c.run_as_user) and c.run_as_user > 0)
   }
 }

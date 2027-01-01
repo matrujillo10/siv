@@ -2,6 +2,8 @@
 //! the Binder, evaluate every rule (declarative + custom Back-ends) and aggregate the Guarantee
 //! Report. The CLI is a thin wrapper around [`run_project`]; embedders and tests call it directly.
 
+mod paired;
+
 use crate::aggregator::{InvariantMeta, aggregate_verdicts, build_guarantee_report};
 use crate::attribution;
 use crate::backend_input::build_least_privilege_input;
@@ -29,7 +31,7 @@ use siv_solver::{
     FindingSeverity, MergedModel, SolverConfig, analyzer::analyze_runtime_l1, merge_l1_project,
 };
 use siv_store::{
-    ExtractorPreflight, ExtractorSchema, FactStore, extractor::execute_prepared_extractors,
+    ExtractorPreflight, ExtractorSchema, FactStore, SnapshotCandidate, TemporalSnapshot,
     prepare_cli_extractor_for_verifier,
 };
 use std::collections::{BTreeMap, HashSet};
@@ -42,6 +44,10 @@ use thiserror::Error;
 pub struct RunOptions {
     /// Consumer project root (the directory containing `siv/deps.toml`).
     pub project_root: PathBuf,
+    /// Pin the complete Git index before loading verifier configuration.
+    pub staged: bool,
+    /// PR comparison target. Overrides the project default.
+    pub against: Option<String>,
     /// Bypass automatic cache reads and writes, keeping manual input visible.
     pub no_cache: bool,
     /// Clear automatic facts after successful preflight, even when bypassing the cache.
@@ -59,6 +65,8 @@ impl RunOptions {
     pub fn new(project_root: impl Into<PathBuf>) -> Self {
         Self {
             project_root: project_root.into(),
+            staged: false,
+            against: None,
             no_cache: false,
             invalidate_cache: false,
             jobs: None,
@@ -139,7 +147,24 @@ fn run_project_inner(
 ) -> Result<(GuaranteeReport, BaselineState), RunProjectError> {
     let mut timings = Timings::new();
     timings.detailed = profile;
-    let project_root = opts.project_root.as_path();
+    if opts.staged && opts.invalidate_cache {
+        return Err(RunProjectError::at(
+            "arguments",
+            "--staged cannot invalidate the working tree cache",
+        ));
+    }
+    let snapshot_error = |e: std::io::Error| RunProjectError::at("snapshot", e);
+    let mut staged = opts
+        .staged
+        .then(|| SnapshotCandidate::staged(&opts.project_root))
+        .transpose()
+        .map_err(snapshot_error)?;
+    let project_root = staged
+        .as_ref()
+        .map(SnapshotCandidate::candidate)
+        .unwrap_or(&opts.project_root)
+        .to_owned();
+    let project_root = project_root.as_path();
     let project = load_project(project_root).map_err(|err| {
         let exit_code = match &err {
             PkgError::BinderConflict { .. }
@@ -153,6 +178,42 @@ fn run_project_inner(
         }
     })?;
 
+    if opts.staged && !project.ingest_schemas.is_empty() {
+        return Err(RunProjectError::at(
+            "snapshot",
+            "--staged cannot reproduce local manual ingest data. Use an automatic producer or run against the working tree",
+        ));
+    }
+    let roots = if paired::configured(&project) {
+        let default = project
+            .runtime
+            .temporal
+            .as_ref()
+            .map(|cfg| cfg.against.as_str());
+        let against = opts.against.as_deref().or(default).ok_or_else(|| {
+            RunProjectError::at(
+                "snapshot",
+                "temporal extraction requires --against <revision> or [temporal] against in siv/runtime.toml",
+            )
+        })?;
+        Some(
+            if let Some(candidate) = staged.take() {
+                candidate.compare(against)
+            } else {
+                TemporalSnapshot::prepare(project_root, against, false)
+            }
+            .map_err(snapshot_error)?,
+        )
+    } else {
+        if opts.against.is_some() {
+            return Err(RunProjectError::at(
+                "arguments",
+                "--against requires a temporal extractor or --govern",
+            ));
+        }
+        None
+    };
+
     let mut evaluation = EvaluationOptions::new(project_root, project_root);
     evaluation.allow_stale = opts.allow_stale;
     evaluation.explain = opts.explain;
@@ -162,50 +223,73 @@ fn run_project_inner(
             .unwrap_or(std::num::NonZeroUsize::MIN)
             .min(std::num::NonZeroUsize::new(2).unwrap())
     });
+    let input = match &roots {
+        Some(roots) => Input::Temporal(roots),
+        None if opts.staged => Input::Staged,
+        None => Input::Local,
+    };
     let (mut report, baseline, _, _) = run_loaded_project(
         &project,
         &evaluation,
-        RunSource::Project,
-        opts.no_cache,
+        input,
+        opts.no_cache || opts.staged,
         opts.invalidate_cache,
         &mut timings,
     )?;
+    if let Some(candidate) = staged {
+        report.snapshots = Some(siv_ir::verdict::SnapshotReport {
+            staged_tree: candidate.candidate_tree().map(str::to_owned),
+            ..Default::default()
+        });
+    }
     if profile {
         report.profile = Some(timings.finish(&report));
     }
     Ok((report, baseline))
 }
 
-/// Only ordinary runs can touch the persistent Fact Store. Governance compares
-/// actual policy effects. Integration tests evaluate raw rules on isolated inputs.
+/// Fixture and governance comparisons each use disposable stores.
+/// The fixture also excludes the consuming project's debt and exceptions.
 #[derive(Clone, Copy)]
-pub(crate) enum RunSource<'a> {
-    Project,
-    Comparison(&'a Path),
+pub(crate) enum Input<'a> {
+    Local,
+    Staged,
+    Temporal(&'a TemporalSnapshot),
+    Governance(&'a Path),
     Fixture(&'a Path),
 }
 
 pub(crate) fn run_loaded_project(
     project: &LoadedProject,
     opts: &EvaluationOptions,
-    source: RunSource<'_>,
+    input: Input<'_>,
     no_cache: bool,
     invalidate_cache: bool,
     timings: &mut Timings,
 ) -> Result<(GuaranteeReport, BaselineState, MergedModel, RunEvidence), RunProjectError> {
     let jobs = opts.jobs;
     let project_root = opts.verification_root.as_path();
-    let scratch = match source {
-        RunSource::Project => None,
-        RunSource::Comparison(dir) | RunSource::Fixture(dir) => Some(dir),
+    let (scratch, roots, staged) = match input {
+        Input::Local => (None, None, false),
+        Input::Staged => (None, None, true),
+        Input::Temporal(roots) => (None, Some(roots), roots.candidate_tree().is_some()),
+        Input::Governance(path) | Input::Fixture(path) => (Some(path), None, false),
     };
-    let comparable = matches!(source, RunSource::Comparison(_));
-    let fixture = matches!(source, RunSource::Fixture(_));
-    let project_exceptions = if fixture {
-        None
-    } else {
-        project.exceptions.as_ref()
-    };
+    let comparable = matches!(input, Input::Governance(_));
+    let fixture = matches!(input, Input::Fixture(_));
+    let project_exceptions = if fixture { None } else { project.exceptions.as_ref() };
+    if fixture && paired::configured(project) {
+        return Err(RunProjectError::at(
+            "integration",
+            "a single-snapshot integration case cannot supply previous inputs for a temporal extractor",
+        ));
+    }
+    if comparable && paired::configured(project) {
+        return Err(RunProjectError::at(
+            "governance",
+            "governance cannot replay temporal producers yet. Run temporal verification independently",
+        ));
+    }
     let subprocess_tmp = scratch.map(|path| path.join("tmp"));
     if let Some(path) = &subprocess_tmp {
         std::fs::create_dir(path).map_err(RunProjectError::loading_error)?;
@@ -221,6 +305,17 @@ pub(crate) fn run_loaded_project(
         }
     };
 
+    for (rule, signature) in &project.type_env.rules {
+        if signature.temporal {
+            if baseline_state.files.contains_key(rule) {
+                return Err(RunProjectError::at(
+                    "project_loading",
+                    format!("temporal rule '{rule}' cannot use baselines"),
+                ));
+            }
+            baseline_state.temporal_rules.insert(rule.clone());
+        }
+    }
     // Fail closed on misconfigured extractors between siv/deps.toml and siv/runtime.toml (ADR-009 / ADR-012)
     for rt_ext in project.runtime.extractors.keys() {
         if !project.extractors.contains_key(rt_ext) {
@@ -265,30 +360,43 @@ pub(crate) fn run_loaded_project(
     for (ext_name, ext_pkg) in &project.extractors {
         if let Some(rt_cfg) = project.runtime.extractors.get(ext_name) {
             let start = Instant::now();
-            let prepared = if let Some(preflight) = &mut ordinary {
-                preflight.prepare(&ext_pkg.root, &ext_pkg.manifest, rt_cfg)
+            let schema = ExtractorSchema::new(ext_pkg.schema.clone());
+            let prepared = if ext_pkg.manifest.extractor.temporal {
+                let roots = roots.ok_or_else(|| {
+                    RunProjectError::at("snapshot", "temporal extraction requires a comparison")
+                })?;
+                roots
+                    .prepare_extractor(&ext_pkg.root, &ext_pkg.manifest, rt_cfg, &schema)
+                    .map(paired::Plan::Both)
             } else {
-                prepare_cli_extractor_for_verifier(
-                    &ext_pkg.root,
-                    &ext_pkg.manifest,
-                    rt_cfg,
-                    &opts.system_root,
-                    no_cache,
-                    project_root,
-                    opts.path.as_deref(),
-                )
+                let ordinary_plan = if let Some(preflight) = &mut ordinary {
+                    preflight.prepare(&ext_pkg.root, &ext_pkg.manifest, rt_cfg)
+                } else {
+                    prepare_cli_extractor_for_verifier(
+                        &ext_pkg.root,
+                        &ext_pkg.manifest,
+                        rt_cfg,
+                        &opts.system_root,
+                        no_cache,
+                        project_root,
+                        opts.path.as_deref(),
+                    )
+                };
+                ordinary_plan.map(|mut plan| {
+                    plan.set_schema(schema);
+                    if let Some(temp_dir) = &subprocess_tmp {
+                        plan.set_temp_dir(temp_dir);
+                    }
+                    paired::Plan::Current(plan)
+                })
             };
-            let mut prepared = match prepared {
-                Ok(prepared) => prepared,
-                Err(err) => {
-                    failures.push(extractor_diagnostic(ext_name, err));
+            let prepared = match prepared {
+                Ok(plan) => plan,
+                Err(error) => {
+                    failures.push(extractor_diagnostic(ext_name, error));
                     continue;
                 }
             };
-            prepared.set_schema(ExtractorSchema::new(ext_pkg.schema.clone()));
-            if let Some(temp_dir) = &subprocess_tmp {
-                prepared.set_temp_dir(temp_dir);
-            }
             hashing += prepared.hashing_time();
             prepared_extractors.push((
                 start.elapsed(),
@@ -302,8 +410,13 @@ pub(crate) fn run_loaded_project(
     drop(ordinary);
     check_extraction_phase("preflight", failures)?;
     timings.preflight(hashing);
+    let mut previous = roots
+        .map(paired::Previous::new)
+        .transpose()
+        .map_err(|e| RunProjectError::at("store_open", e))?;
     let mut store = match scratch {
         Some(dir) => FactStore::open(&evaluation_db_path(dir)),
+        None if staged => FactStore::open_temporary(),
         None if no_cache && !invalidate_cache => FactStore::open_uncached_project(project_root),
         None => FactStore::open_project(project_root),
     }
@@ -430,6 +543,12 @@ pub(crate) fn run_loaded_project(
     )
     .map_err(|err| RunProjectError::at("model_merge", err))
     .and_then(|model| {
+        if model.has_temporal_rules() && previous.is_none() {
+            return Err(RunProjectError::at(
+                "model_merge",
+                "active temporal rules require a temporal producer and two validated snapshots",
+            ));
+        }
         attribution::check_supply(project, &model)
             .map_err(|err| RunProjectError::at("model_merge", err))?;
         Ok(model)
@@ -454,7 +573,7 @@ pub(crate) fn run_loaded_project(
     let mut failures = Vec::new();
     let (aliases, mut plans): (Vec<_>, Vec<_>) = prepared_extractors
         .into_iter()
-        .map(|(preflight, name, _, prepared)| ((preflight, name), prepared))
+        .map(|(preflight, name, _, prepared)| ((preflight, name), (name, prepared)))
         .unzip();
     // Do not reduce the width of any extractor batch for the solver.
     // Only a partial last batch has a spare slot. A one-job run, a hit
@@ -466,7 +585,17 @@ pub(crate) fn run_loaded_project(
     } else {
         Vec::new()
     };
-    let mut results = execute_prepared_extractors(plans, &mut store, no_cache, jobs);
+    let mut extract = |plans| {
+        paired::execute_batch(
+            plans,
+            project,
+            &mut store,
+            previous.as_mut(),
+            no_cache,
+            jobs,
+        )
+    };
+    let mut results = extract(plans);
     if let (Ok(model), Some(L1Plan::Check { cfg, .. })) = (&merged, &l1_plan)
         && !tail.is_empty()
         && !results
@@ -488,7 +617,7 @@ pub(crate) fn run_loaded_project(
             } else {
                 None
             };
-            let results = execute_prepared_extractors(tail, &mut store, no_cache, jobs);
+            let results = extract(tail);
             let extracted = Instant::now();
             let completed = worker.map(|worker| {
                 let (start, end, report) = worker
@@ -529,7 +658,9 @@ pub(crate) fn run_loaded_project(
     timings.stage("extraction");
     let merged = merged?;
     timings.binding.start(timings.detailed);
-    let mut reuse = if !no_cache && !comparable {
+    // Cached rule keys currently describe a single snapshot. Never reuse a
+    // projection or verdict without its prior facts and explicit correspondence.
+    let mut reuse = if !no_cache && !comparable && previous.is_none() {
         crate::reuse::Reuse::prepare(&store, project, &merged, &meta_map, opts.explain)
     } else {
         None
@@ -588,6 +719,9 @@ pub(crate) fn run_loaded_project(
         }
         projection
     };
+    let snapshots = previous
+        .map(|prior| prior.link(&mut store, project))
+        .transpose()?;
     let mut evidence = RunEvidence::default();
     let mut exceptions = Exceptions::new(&merged, project_exceptions);
     if comparable {
@@ -845,6 +979,7 @@ pub(crate) fn run_loaded_project(
             }
         }
     }
+    report.snapshots = snapshots;
     report.unbound_relations = proj.unbound_relations;
     report.baseline_warnings = baseline_warnings;
     report.stale_exceptions = summary.stale;

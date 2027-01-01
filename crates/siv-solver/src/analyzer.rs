@@ -4,6 +4,7 @@ use crate::smt::{SmtEncoder, attr_sym, bc_sym, cartesian_slots, has_sym, in_sym,
 use crate::z3::{SatStatus, SolverConfig, Z3Session};
 use serde::{Deserialize, Serialize};
 use siv_ir::ast::{PrimType, ScenarioDecl};
+use siv_ir::ir::{previous_base, previous_type};
 use siv_ir::profile::SolverQueryProfile;
 use siv_lang::typecheck::Ty;
 use std::collections::{BTreeMap, BTreeSet};
@@ -166,7 +167,17 @@ fn analyze(
             _ => None,
         })
         .collect();
-    let banned = |ty: &str| total_bans.iter().any(|t| model.env.is_subtype(ty, t));
+    // The type environment stores ancestry once. A total ban covers
+    // subsets on its own snapshot only.
+    let banned = |ty: &str| {
+        total_bans
+            .iter()
+            .any(|parent| match (previous_base(ty), previous_base(parent)) {
+                (Some(ty), Some(parent)) => model.env.is_subtype(ty, parent),
+                (None, None) => model.env.is_subtype(ty, parent),
+                _ => false,
+            })
+    };
 
     // Encode probes before taking the encoder's lazy reachability declarations.
     struct AntecedentProbe {
@@ -743,12 +754,18 @@ pub fn synthesize_models(
     let mut non_empty = Vec::new();
     // Symmetry breaking: live slots of each root entity type form a prefix — only sound when slots
     // cannot belong to multiple distinct root entities (e.g., L0 or non-overlapping L1 bindings).
-    let emit_prefix_axioms = !has_multi_root_overlap(model);
+    // Prefixing both versions can force an addition and a deletion into a
+    // single (paired) slot. Distinct temporal identities need disjoint slots.
+    let temporal = model.has_temporal_rules();
+    let emit_prefix_axioms = !temporal && !has_multi_root_overlap(model);
     let mut prefix_axioms = Vec::new();
     for mm in model.env.metamodels.values() {
         for ent in mm.entities.values() {
             for i in 0..cfg.scope {
                 non_empty.push(in_sym(&ent.canonical, i));
+                if temporal {
+                    non_empty.push(in_sym(&previous_type(&ent.canonical), i));
+                }
                 if emit_prefix_axioms && i > 0 {
                     prefix_axioms.push(format!(
                         "(=> {} {})",
@@ -834,16 +851,23 @@ fn is_true(assignments: &BTreeMap<String, String>, sym: &str) -> bool {
 
 /// `in_<type>_<slot>` for every entity and subset of every metamodel.
 pub fn membership_symbols(model: &MergedModel, scope: usize) -> Vec<String> {
+    let temporal = model.has_temporal_rules();
     let mut syms = Vec::new();
     for mm in model.env.metamodels.values() {
         for ent in mm.entities.values() {
             for slot in 0..scope {
                 syms.push(in_sym(&ent.canonical, slot));
+                if temporal {
+                    syms.push(in_sym(&previous_type(&ent.canonical), slot));
+                }
             }
         }
         for sub in mm.subsets.values() {
             for slot in 0..scope {
                 syms.push(in_sym(&sub.canonical, slot));
+                if temporal {
+                    syms.push(in_sym(&previous_type(&sub.canonical), slot));
+                }
             }
         }
     }
@@ -884,21 +908,36 @@ pub fn live_detail_symbols(
     }
 
     let mut syms = Vec::new();
+    let temporal = model.has_temporal_rules();
+    if temporal {
+        for slot in 0..scope {
+            syms.push(format!("modified_{slot}"));
+        }
+    }
     for mm in model.env.metamodels.values() {
         for ent in mm.entities.values() {
-            for slot in 0..scope {
-                if !live_roots.contains(&(ent.canonical.clone(), slot)) {
-                    continue;
-                }
-                for (fname, finfo) in &ent.fields {
-                    if finfo.optional {
-                        syms.push(has_sym(&ent.canonical, fname, slot));
+            let previous = temporal.then(|| previous_type(&ent.canonical));
+            for root in std::iter::once(ent.canonical.as_str()).chain(previous.as_deref()) {
+                for slot in 0..scope {
+                    let live = if root == ent.canonical {
+                        live_roots.contains(&(ent.canonical.clone(), slot))
+                    } else {
+                        is_true(membership, &in_sym(root, slot))
+                    };
+                    if !live {
+                        continue;
                     }
-                    if matches!(
-                        &finfo.ty,
-                        Ty::Prim(PrimType::Bool | PrimType::Int | PrimType::String) | Ty::Enum(_)
-                    ) {
-                        syms.push(attr_sym(&ent.canonical, fname, slot));
+                    for (fname, finfo) in &ent.fields {
+                        if finfo.optional {
+                            syms.push(has_sym(root, fname, slot));
+                        }
+                        if matches!(
+                            &finfo.ty,
+                            Ty::Prim(PrimType::Bool | PrimType::Int | PrimType::String)
+                                | Ty::Enum(_)
+                        ) {
+                            syms.push(attr_sym(root, fname, slot));
+                        }
                     }
                 }
             }
@@ -961,30 +1000,42 @@ fn observable_blocking_clause(
     };
 
     let mut diff = Vec::new();
+    let temporal = model.has_temporal_rules();
+    if temporal {
+        for slot in 0..scope {
+            let sym = format!("modified_{slot}");
+            diff.push(differs_bool(&sym, is_true(&sym)));
+        }
+    }
     for mm in model.env.metamodels.values() {
         for ent in mm.entities.values() {
-            for slot in 0..scope {
-                let live = is_true(&in_sym(&ent.canonical, slot));
-                diff.push(differs_bool(&in_sym(&ent.canonical, slot), live));
-                if !live {
-                    continue;
-                }
-                for (fname, finfo) in &ent.fields {
-                    if finfo.optional {
-                        let hsym = has_sym(&ent.canonical, fname, slot);
-                        let present = is_true(&hsym);
-                        diff.push(differs_bool(&hsym, present));
-                        if !present {
-                            continue;
-                        }
+            let previous = temporal.then(|| previous_type(&ent.canonical));
+            for root in std::iter::once(ent.canonical.as_str()).chain(previous.as_deref()) {
+                for slot in 0..scope {
+                    let live = is_true(&in_sym(root, slot));
+                    diff.push(differs_bool(&in_sym(root, slot), live));
+                    if !live {
+                        continue;
                     }
-                    let asym = attr_sym(&ent.canonical, fname, slot);
-                    match &finfo.ty {
-                        Ty::Prim(PrimType::Bool) => diff.push(differs_bool(&asym, is_true(&asym))),
-                        Ty::Prim(PrimType::Int | PrimType::String) | Ty::Enum(_) => {
-                            diff.push(differs_int(&asym, int_of(&asym)));
+                    for (fname, finfo) in &ent.fields {
+                        if finfo.optional {
+                            let hsym = has_sym(root, fname, slot);
+                            let present = is_true(&hsym);
+                            diff.push(differs_bool(&hsym, present));
+                            if !present {
+                                continue;
+                            }
                         }
-                        _ => {}
+                        let asym = attr_sym(root, fname, slot);
+                        match &finfo.ty {
+                            Ty::Prim(PrimType::Bool) => {
+                                diff.push(differs_bool(&asym, is_true(&asym)))
+                            }
+                            Ty::Prim(PrimType::Int | PrimType::String) | Ty::Enum(_) => {
+                                diff.push(differs_int(&asym, int_of(&asym)));
+                            }
+                            _ => {}
+                        }
                     }
                 }
             }
@@ -993,6 +1044,10 @@ fn observable_blocking_clause(
             for slot in 0..scope {
                 let sym = in_sym(&sub.canonical, slot);
                 diff.push(differs_bool(&sym, is_true(&sym)));
+                if temporal {
+                    let prior = in_sym(&previous_type(&sub.canonical), slot);
+                    diff.push(differs_bool(&prior, is_true(&prior)));
+                }
             }
         }
         for rel in &mm.relations {

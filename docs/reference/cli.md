@@ -329,6 +329,34 @@ python3 crates/siv-cli/benches/worktree.py --files 1000 --runs 11 --memory --l1
 
 `--memory` samples the process tree in a separate run per scenario on Linux. Summed RSS can count shared pages more than once and miss short peaks between samples. `--l1` asks the benchmark to profile an additional uncached run with individual solver queries and compare it to the ordinary report. Record the fixture revision along with the reported binary hashes, workload, Z3 version and scope when comparing builds. These synthetic measurements exercise the golden set and make no claim about other project sizes.
 
+## Comparing source snapshots
+
+A [temporal producer](extractor-contract.md#temporal-inputs) receives two sets of files. The project loads one verifier from the candidate. Its rules, extractor code, bindings and schema apply to both sides. Ordinary rules evaluate the candidate only.
+
+Choose the revision in `siv/runtime.toml` with this illustrative fragment.
+
+```toml
+[temporal]
+against = "origin/main"
+```
+
+| Run | Candidate | Previous snapshot |
+| --- | --- | --- |
+| `siv run` | Working tree | Merge base of HEAD and configured revision |
+| `siv run --staged` | Complete Git index | Same as above |
+| `siv run --against HEAD` | Working tree | HEAD |
+| `siv run --staged --against origin/main` | Complete Git index | Merge base of HEAD and `origin/main` |
+
+The CLI overrides the configured revision. Both forms require a unique merge base. Use a local branch, remote-tracking ref or commit ID available in the checkout. In CI fetch both histories and check out the candidate head. Comparing the target branch with itself cannot detect a regression in a PR. A missing revision, absent common ancestor or ambiguous merge base stops verification. Use `--against` with a temporal producer. Verifier governance has a separate contract and uses an exact protected revision.
+
+A pre-commit hook can use `siv run --staged` even for ordinary projects. This reads the entire staged project, including rules, exceptions, baselines and runtime settings. Stage all local dependencies. The index and the reference use Git's stored bytes. Working-tree comparisons preserve local bytes and apply Git's built-in text and ident checkout conversions to the base. For a selected input with a custom filter or `working-tree-encoding`, use a staged comparison. SIV never launches a checkout filter to build the base.
+
+The JSON report includes `snapshots.base_commit` for paired runs, `snapshots.staged_tree` for index runs, and `snapshots.previous_targets` with previous file counts per temporal producer. Current counts are in `extractors`.
+
+- Staged runs use a fresh store and reject manual ingestion configuration and `--invalidate-cache`. Local temporal runs follow the [extraction cache controls](#extraction-cache-controls) and retain local manual inputs for ordinary domains.
+- Temporal rules cannot take exceptions or baselines. Ordinary rules in the same project keep their usual behavior.
+- The current governance evaluator cannot replay temporal extraction. Keep `--govern` separate from staged or temporal runs.
+
 ## Worktree fingerprints
 
 An ordinary `siv run` hashes the files on disk, including edits made after `git add`. Git helps discover tracked files. Staging a file without changing its contents leaves its fingerprint unchanged. Edits to line endings invalidate the cache even when Git normalizes them.
@@ -356,6 +384,10 @@ solver. If a custom wrapper depends on other inputs, use `--no-cache`.
 All four modes load manual input. A complete verification hit can skip binding and evaluation. Bypass uses a temporary store so `siv facts --stats` still describes persisted facts. SIV checks for legacy manual scopes even when bypassing the cache. Invalidation clears automatic facts and L1 success only after preflight and collision checks, before starting extractors. A later failure can leave the cache empty or partly repopulated. Governance already uses isolated stores and rejects `--invalidate-cache`.
 
 If SIV cannot decode a stored payload, it stops before evaluating rules. Rebuild automatic data with `siv run --invalidate-cache`. Restore damaged manual data from the original JSONL with `siv ingest`, using the same producer and scope. An unreadable database can contain legacy manual scopes. If SIV cannot inspect those scopes, back up both databases and restore the damaged store before retrying, even with `--no-cache`. An external index still needs to be regenerated after source changes.
+
+For local temporal producers, a hit requires the same selected inputs and content on **both** sides. A changed base can force extraction even when you have no local edits. Two branches with identical relevant inputs can share work. Previous facts and correspondence metadata are private to the paired cache. Only current facts appear in `siv facts --stats`. SIV validates both models and evaluates the current rules again on a hit. Use `--profile` to inspect `cache_hits`, `scopes_extracted` and `scopes_removed`.
+
+A damaged paired entry stops extraction. Rebuild it with `siv run --invalidate-cache` or clear its producer with `siv cache clear --extractor <package-name>`. Both commands discard cached history for the affected entries. The Git index and extractor certification always use disposable snapshots.
 
 ## Manual inputs and cache lifetime
 
@@ -451,7 +483,7 @@ siv binder [OPTIONS]
 siv check [OPTIONS]
   --strict --scope <SCOPE> --can-exist <CAN_EXIST>
 siv run [OPTIONS]
-  --static --against <AGAINST> --report <REPORT> --reference-path <REFERENCE_PATH> --proposed-path <PROPOSED_PATH> --no-cache --govern --invalidate-cache --jobs <JOBS> --allow-stale --include-baselined --explain --profile
+  --static --against <AGAINST> --report <REPORT> --reference-path <REFERENCE_PATH> --proposed-path <PROPOSED_PATH> --no-cache --govern --staged --invalidate-cache --jobs <JOBS> --allow-stale --include-baselined --explain --profile
 siv baseline [OPTIONS] <COMMAND>
 siv baseline freeze [OPTIONS]
   --rule <RULE> --allow-grow --jobs <JOBS>

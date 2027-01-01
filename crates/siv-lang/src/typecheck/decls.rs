@@ -139,8 +139,12 @@ pub(super) fn check_unused_predicate(
         let resolver = Resolver::new(env, used);
         let mut scope = Scope::new(active);
         for p in &pred.params {
-            let canon = env.resolve_entity_or_subset(active, &p.ty)?;
-            scope.bind_var(&p.name, resolver.fresh_var(), canon);
+            if let Some(ty) = super::expr::predicate_scalar(&p.ty) {
+                scope.bind_param(&p.name, ty);
+            } else {
+                let canon = env.resolve_entity_or_subset(active, &p.ty)?;
+                scope.bind_var(&p.name, resolver.fresh_var(), canon);
+            }
         }
         let t = resolver.expr(&scope, &pred.body)?;
         if t.ty != Ty::Prim(PrimType::Bool) {
@@ -192,6 +196,7 @@ pub(super) fn check_rule(
 
     let resolver = Resolver::new(env, used);
     let mut scope = Scope::new(&active);
+    scope.temporal = rule.temporal;
     let mut for_vars = Vec::new();
     // Parameters and invariant variables share one scope, so they share one name table.
     let mut scope_spans: HashMap<String, Span> = HashMap::new();
@@ -227,10 +232,10 @@ pub(super) fn check_rule(
             });
             continue;
         }
-        match env.resolve_entity_or_subset(&active, &v.ty) {
+        match scope.domain(env, &v.ty) {
             Ok(canon) => {
                 let id = resolver.fresh_var();
-                scope.bind_var(&v.name, id, canon.clone());
+                scope.bind_domain(&v.name, id, &canon);
                 for_vars.push(RBinding {
                     var: RVar {
                         id,
@@ -259,7 +264,10 @@ pub(super) fn check_rule(
 
     let when = match &rule.invariant.when {
         Some(when_expr) => match resolver.expr(&scope, when_expr) {
-            Ok(t) if t.ty == Ty::Prim(PrimType::Bool) => Some(t.into_formula()),
+            Ok(t) if t.ty == Ty::Prim(PrimType::Bool) => {
+                scope.assume_presence(when_expr);
+                Some(t.into_formula())
+            }
             Ok(t) => {
                 errors.push(LangError::Type {
                     span: when_expr.span.clone(),
@@ -755,6 +763,15 @@ pub(super) fn check_exceptions(
             });
             continue;
         };
+        // Both fingerprint and predicate exemptions outlive the comparison.
+        // Neither can safely exempt a change relative to a moving predecessor.
+        if sig.temporal {
+            errors.push(LangError::Type {
+                span: item.rule.span.clone(),
+                message: format!("exception cannot target temporal rule '{rname}'. An exemption would survive the change it was intended to cover"),
+            });
+            continue;
+        }
         // A fingerprint names a concrete observation. It has no formula to typecheck.
         if item.fingerprint.is_some() {
             continue;
@@ -948,8 +965,48 @@ pub(super) fn check_scenario(env: &TypeEnv, sc: &ScenarioDecl, errors: &mut Vec<
         return;
     }
 
+    let current = check_snapshot(env, sc, &active, &sc.items, errors);
+    let Some(history) = &sc.temporal else {
+        return;
+    };
+    let old = check_snapshot(env, sc, &active, &history.previous, errors);
+    let mut used_current = HashSet::new();
+    let mut used_old = HashSet::new();
+    for pair in &history.pairs {
+        let issue = match (current.get(&pair.current), old.get(&pair.previous)) {
+            (None, _) => Some("unknown current instance"),
+            (_, None) => Some("unknown previous instance"),
+            (Some(a), Some(b))
+                if env.root_entity.get(a).unwrap_or(a) != env.root_entity.get(b).unwrap_or(b) =>
+            {
+                Some("different base types")
+            }
+            _ if !used_current.insert(&pair.current) || !used_old.insert(&pair.previous) => {
+                Some("duplicate correspondence")
+            }
+            _ => None,
+        };
+        if let Some(detail) = issue {
+            errors.push(LangError::Type {
+                span: pair.span.clone(),
+                message: format!(
+                    "invalid pair '{}' with '{}' in scenario '{}': {detail}",
+                    pair.current, pair.previous, sc.name
+                ),
+            });
+        }
+    }
+}
+
+fn check_snapshot(
+    env: &TypeEnv,
+    sc: &ScenarioDecl,
+    active: &[String],
+    items: &[ScenarioItem],
+    errors: &mut Vec<LangError>,
+) -> HashMap<String, String> {
     let mut instances: HashMap<String, String> = HashMap::new();
-    for item in &sc.items {
+    for item in items {
         if let ScenarioItem::Instance(inst) = item {
             if instances.contains_key(&inst.name) {
                 errors.push(LangError::Type {
@@ -961,7 +1018,7 @@ pub(super) fn check_scenario(env: &TypeEnv, sc: &ScenarioDecl, errors: &mut Vec<
                 });
                 continue;
             }
-            match env.resolve_entity_or_subset(&active, &inst.ty) {
+            match env.resolve_entity_or_subset(active, &inst.ty) {
                 Ok(canon) => {
                     if let Some(fields) = env.entity_fields.get(&canon) {
                         let mut provided = HashSet::new();
@@ -988,7 +1045,7 @@ pub(super) fn check_scenario(env: &TypeEnv, sc: &ScenarioDecl, errors: &mut Vec<
                                 });
                                 continue;
                             };
-                            match check_literal(env, &active, flit, fspan) {
+                            match check_literal(env, active, flit, fspan) {
                                 Ok(actual_ty) if actual_ty == expected_field.ty => {}
                                 Ok(actual_ty) => errors.push(LangError::Type {
                                     span: fspan.clone(),
@@ -1019,7 +1076,7 @@ pub(super) fn check_scenario(env: &TypeEnv, sc: &ScenarioDecl, errors: &mut Vec<
         }
     }
 
-    for item in &sc.items {
+    for item in items {
         if let ScenarioItem::RelFact(rf) = item {
             let Some(recv_canon) = instances.get(&rf.receiver) else {
                 errors.push(LangError::Type {
@@ -1031,7 +1088,7 @@ pub(super) fn check_scenario(env: &TypeEnv, sc: &ScenarioDecl, errors: &mut Vec<
                 });
                 continue;
             };
-            match env.find_relation_for_receiver(&active, recv_canon, &rf.relation, &rf.span) {
+            match env.find_relation_for_receiver(active, recv_canon, &rf.relation, &rf.span) {
                 Ok(rel) => {
                     if rf.args.len() != rel.params.len() {
                         errors.push(LangError::Type {
@@ -1069,4 +1126,5 @@ pub(super) fn check_scenario(env: &TypeEnv, sc: &ScenarioDecl, errors: &mut Vec<
             }
         }
     }
+    instances
 }

@@ -1,8 +1,8 @@
 use crate::error::{Result, SolverError};
 use crate::merger::{MergedModel, MergedRule, bound_class_shared_fields, collect_formula_strings};
 use siv_ir::ast::{AggKind, ArithOp, Literal, PrimType, ScenarioDecl, ScenarioItem};
-use siv_ir::ir::CoreLit;
 use siv_ir::ir::{CoreCmpOp, CoreFormula, CoreTerm};
+use siv_ir::ir::{CoreLit, TemporalCheck, previous_base, previous_type};
 use siv_lang::typecheck::Ty;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -115,8 +115,13 @@ impl<'a> SmtEncoder<'a> {
             .flat_map(|ent| ent.fields.values())
             .filter(|finfo| finfo.ty == Ty::Prim(PrimType::String))
             .count();
-        let strings =
-            StringPool::from_literals(strings).with_string_field_count(string_field_count);
+        let strings = StringPool::from_literals(strings).with_string_field_count(
+            if model.has_temporal_rules() {
+                string_field_count.saturating_mul(2)
+            } else {
+                string_field_count
+            },
+        );
 
         Self {
             model,
@@ -130,7 +135,11 @@ impl<'a> SmtEncoder<'a> {
     }
 
     pub fn add_scenario_strings(&mut self, sc: &ScenarioDecl) {
-        for item in &sc.items {
+        for item in sc
+            .items
+            .iter()
+            .chain(sc.temporal.iter().flat_map(|h| &h.previous))
+        {
             if let ScenarioItem::Instance(inst) = item {
                 for (_, lit, _) in &inst.fields {
                     if let Literal::String(s) = lit {
@@ -179,56 +188,87 @@ impl<'a> SmtEncoder<'a> {
             }
         }
 
+        // Logical slots align the two snapshots. An extractor's changed flag
+        // cannot witness a modification of a current-only entity.
+        let temporal = self.model.has_temporal_rules();
+        if temporal {
+            for i in 0..self.scope {
+                // An unpaired addition and deletion require two independent
+                // slots, even when the producer reused a textual identifier.
+                let mut current = Vec::new();
+                let mut old = Vec::new();
+                for ty in &declared_types {
+                    let now = in_sym(ty, i);
+                    let prior = in_sym(&previous_type(ty), i);
+                    out.push_str(&format!("(declare-const {prior} Bool)\n"));
+                    if !self.model.env.subset_parent.contains_key(ty) {
+                        current.push(now);
+                        old.push(prior);
+                    }
+                }
+                out.push_str(&format!(
+                    "(define-fun paired_{i} () Bool (and {} {}))\n(declare-const modified_{i} Bool)\n(assert (=> modified_{i} paired_{i}))\n",
+                    smt_or(&current),smt_or(&old)
+                ));
+                for (now, prior) in current.iter().zip(&old) {
+                    out.push_str(&format!("(assert (=> paired_{i} (= {now} {prior})))\n"));
+                }
+            }
+        }
+
         // 3. Attributes for every root entity (plus presence flags for optional fields).
         //    String attributes range over `[0, domain_size(scope))` (see `StringPool`).
         let string_domain = self.strings.domain_size(self.scope);
         for mm in self.model.env.metamodels.values() {
             for ent in mm.entities.values() {
-                for (fname, finfo) in &ent.fields {
-                    for i in 0..self.scope {
-                        if finfo.optional {
-                            out.push_str(&format!(
-                                "(declare-const {} Bool)\n",
-                                has_sym(&ent.canonical, fname, i)
-                            ));
-                        }
-                        let sym = attr_sym(&ent.canonical, fname, i);
-                        match &finfo.ty {
-                            Ty::Prim(PrimType::Int) => {
-                                out.push_str(&format!("(declare-const {sym} Int)\n"));
-                                // Fact values of `Int` attributes are `i64` (the runner rejects
-                                // anything else as a data-quality error), so Z3 must not invent
-                                // worlds the runner can never see. Intermediate arithmetic stays
-                                // unbounded (see `docs/spec/siv-language.md`, "Integer semantics").
+                let previous = temporal.then(|| previous_type(&ent.canonical));
+                for root in std::iter::once(ent.canonical.as_str()).chain(previous.as_deref()) {
+                    for (fname, finfo) in &ent.fields {
+                        for i in 0..self.scope {
+                            if finfo.optional {
                                 out.push_str(&format!(
-                                    "(assert (and (>= {sym} {}) (<= {sym} {})))\n",
-                                    format_smt_int(i64::MIN),
-                                    format_smt_int(i64::MAX)
+                                    "(declare-const {} Bool)\n",
+                                    has_sym(root, fname, i)
                                 ));
                             }
-                            Ty::Prim(PrimType::Bool) => {
-                                out.push_str(&format!("(declare-const {sym} Bool)\n"));
+                            let sym = attr_sym(root, fname, i);
+                            match &finfo.ty {
+                                Ty::Prim(PrimType::Int) => {
+                                    out.push_str(&format!("(declare-const {sym} Int)\n"));
+                                    // Fact values of `Int` attributes are `i64` (the runner rejects
+                                    // anything else as a data-quality error), so Z3 must not invent
+                                    // worlds the runner can never see. Intermediate arithmetic stays
+                                    // unbounded (see `docs/spec/siv-language.md`, "Integer semantics").
+                                    out.push_str(&format!(
+                                        "(assert (and (>= {sym} {}) (<= {sym} {})))\n",
+                                        format_smt_int(i64::MIN),
+                                        format_smt_int(i64::MAX)
+                                    ));
+                                }
+                                Ty::Prim(PrimType::Bool) => {
+                                    out.push_str(&format!("(declare-const {sym} Bool)\n"));
+                                }
+                                Ty::Prim(PrimType::String) => {
+                                    out.push_str(&format!("(declare-const {sym} Int)\n"));
+                                    out.push_str(&format!(
+                                        "(assert (and (>= {sym} 0) (< {sym} {string_domain})))\n"
+                                    ));
+                                }
+                                Ty::Enum(enum_canon) => {
+                                    let nvars = self
+                                        .model
+                                        .env
+                                        .enums
+                                        .get(enum_canon)
+                                        .map(|v| v.len())
+                                        .unwrap_or(1);
+                                    out.push_str(&format!("(declare-const {sym} Int)\n"));
+                                    out.push_str(&format!(
+                                        "(assert (and (>= {sym} 0) (< {sym} {nvars})))\n"
+                                    ));
+                                }
+                                _ => {}
                             }
-                            Ty::Prim(PrimType::String) => {
-                                out.push_str(&format!("(declare-const {sym} Int)\n"));
-                                out.push_str(&format!(
-                                    "(assert (and (>= {sym} 0) (< {sym} {string_domain})))\n"
-                                ));
-                            }
-                            Ty::Enum(enum_canon) => {
-                                let nvars = self
-                                    .model
-                                    .env
-                                    .enums
-                                    .get(enum_canon)
-                                    .map(|v| v.len())
-                                    .unwrap_or(1);
-                                out.push_str(&format!("(declare-const {sym} Int)\n"));
-                                out.push_str(&format!(
-                                    "(assert (and (>= {sym} 0) (< {sym} {nvars})))\n"
-                                ));
-                            }
-                            _ => {}
                         }
                     }
                 }
@@ -258,6 +298,13 @@ impl<'a> SmtEncoder<'a> {
                     in_sym(sub_canon, i),
                     in_sym(parent_canon, i)
                 ));
+                if temporal {
+                    clauses.push(format!(
+                        "(=> {} {})",
+                        in_sym(&previous_type(sub_canon), i),
+                        in_sym(&previous_type(parent_canon), i)
+                    ));
+                }
             }
             out.push_str(&format!("(assert {})\n", smt_and(&clauses)));
         }
@@ -307,34 +354,56 @@ impl<'a> SmtEncoder<'a> {
             let shared = bound_class_shared_fields(&self.model.env, bc)?;
             let mut clauses = Vec::new();
             for sf in &shared {
-                for i in 0..self.scope {
-                    let mut conj = Vec::new();
-                    let (first_root, first_opt) = &sf.members[0];
-                    for (root, opt) in &sf.members[1..] {
-                        let eq = format!(
-                            "(= {} {})",
-                            attr_sym(first_root, &sf.field, i),
-                            attr_sym(root, &sf.field, i)
-                        );
-                        match (*first_opt, *opt) {
-                            (false, false) => conj.push(eq),
-                            (true, false) => {
-                                conj.push(has_sym(first_root, &sf.field, i));
-                                conj.push(eq);
-                            }
-                            (false, true) => {
-                                conj.push(has_sym(root, &sf.field, i));
-                                conj.push(eq);
-                            }
-                            (true, true) => {
-                                let h1 = has_sym(first_root, &sf.field, i);
-                                let h2 = has_sym(root, &sf.field, i);
-                                conj.push(format!("(= {h1} {h2})"));
-                                conj.push(format!("(=> {h1} {eq})"));
+                let previous = temporal.then(|| {
+                    sf.members
+                        .iter()
+                        .map(|(root, opt)| (previous_type(root), *opt))
+                        .collect::<Vec<_>>()
+                });
+                for (historical, members) in std::iter::once((false, &sf.members))
+                    .chain(previous.as_ref().map(|roots| (true, roots)))
+                {
+                    for i in 0..self.scope {
+                        let mut conj = Vec::new();
+                        let (first_root, first_opt) = &members[0];
+                        for (root, opt) in &members[1..] {
+                            let eq = format!(
+                                "(= {} {})",
+                                attr_sym(first_root, &sf.field, i),
+                                attr_sym(root, &sf.field, i)
+                            );
+                            match (*first_opt, *opt) {
+                                (false, false) => conj.push(eq),
+                                (true, false) => {
+                                    conj.push(has_sym(first_root, &sf.field, i));
+                                    conj.push(eq);
+                                }
+                                (false, true) => {
+                                    conj.push(has_sym(root, &sf.field, i));
+                                    conj.push(eq);
+                                }
+                                (true, true) => {
+                                    let h1 = has_sym(first_root, &sf.field, i);
+                                    let h2 = has_sym(root, &sf.field, i);
+                                    conj.push(format!("(= {h1} {h2})"));
+                                    conj.push(format!("(=> {h1} {eq})"));
+                                }
                             }
                         }
+                        let fused = if historical {
+                            // A deleted object can have no current binding. If its
+                            // roots share one old slot, they share one old value.
+                            smt_and(
+                                &members
+                                    .iter()
+                                    .map(|(root, _)| in_sym(root, i))
+                                    .collect::<Vec<_>>(),
+                            )
+                        } else {
+                            bc_sym(&bc.id, i)
+                        };
+                        clauses.push(format!("(=> {fused} {})", smt_and(&conj)));
                     }
-                    clauses.push(format!("(=> {} {})", bc_sym(&bc.id, i), smt_and(&conj)));
                 }
             }
             if !clauses.is_empty() {
@@ -469,48 +538,96 @@ impl<'a> SmtEncoder<'a> {
         let mut constraints = Vec::new();
         let mut next_slot = 0usize;
 
+        let temporal = self.model.has_temporal_rules();
+        if temporal && sc.temporal.is_none() {
+            return Err(SolverError::Encoding(format!(
+                "scenario '{}' and active rules must agree on temporal context. Supply both previous {{ ... }} and current {{ ... }} for a temporal comparison",
+                sc.name
+            )));
+        }
+        let mut assign = |inst: &siv_ir::ast::InstanceDecl,
+                          prior: bool,
+                          current_slot: Option<usize>|
+         -> Result<(usize, String)> {
+            let slot = current_slot.unwrap_or_else(|| {
+                let i = next_slot;
+                next_slot += 1;
+                i
+            });
+            if slot >= self.scope {
+                return Err(SolverError::Encoding(format!(
+                    "scenario '{}' has more instances than solver scope {} (increase --scope)",
+                    sc.name, self.scope
+                )));
+            }
+            let canon_ty = self
+                .model
+                .env
+                .resolve_entity_or_subset(&active_mms, &inst.ty)?;
+            let root = self
+                .model
+                .env
+                .root_entity
+                .get(&canon_ty)
+                .unwrap_or(&canon_ty);
+            let root_ty = if prior {
+                previous_type(root)
+            } else {
+                root.clone()
+            };
+            constraints.push(if prior {
+                in_sym(&previous_type(&canon_ty), slot)
+            } else {
+                in_sym(&canon_ty, slot)
+            });
+            let mut provided_fields = BTreeSet::new();
+            for (fname, flit, _) in &inst.fields {
+                provided_fields.insert(fname.as_str());
+                if self.model.env.is_field_optional(root, fname) {
+                    constraints.push(has_sym(&root_ty, fname, slot));
+                }
+                let sym = attr_sym(&root_ty, fname, slot);
+                let core = self.model.env.core_literal(&active_mms, flit)?;
+                let val = self.encode_literal(&core)?;
+                constraints.push(format!("(= {sym} {val})"));
+            }
+            if let Some(fields) = self.model.env.entity_fields.get(root) {
+                for (fname, finfo) in fields {
+                    if finfo.optional && !provided_fields.contains(fname.as_str()) {
+                        constraints.push(format!("(not {})", has_sym(&root_ty, fname, slot)));
+                    }
+                }
+            }
+            Ok((slot, canon_ty))
+        };
         for item in &sc.items {
             if let ScenarioItem::Instance(inst) = item {
-                if next_slot >= self.scope {
-                    return Err(SolverError::Encoding(format!(
-                        "scenario '{}' has more instances than solver scope {} (increase --scope)",
-                        sc.name, self.scope
-                    )));
+                inst_slots.insert(inst.name.clone(), assign(inst, false, None)?);
+            }
+        }
+        if temporal && let Some(history) = &sc.temporal {
+            let mut pairs = BTreeMap::new();
+            let mut flags = BTreeMap::new();
+            for pair in &history.pairs {
+                let (slot, _) = inst_slots.get(&pair.current).ok_or_else(|| {
+                    SolverError::Encoding(format!("unknown current instance '{}'", pair.current))
+                })?;
+                pairs.insert(&pair.previous, *slot);
+                flags.insert(*slot, pair.modified);
+            }
+            // Historical edges are type-checked independently. The current
+            // rule language only reads scalar data from the previous side.
+            for item in &history.previous {
+                if let ScenarioItem::Instance(inst) = item {
+                    assign(inst, true, pairs.get(&inst.name).copied())?;
                 }
-                let slot = next_slot;
-                next_slot += 1;
-                let canon_ty = self
-                    .model
-                    .env
-                    .resolve_entity_or_subset(&active_mms, &inst.ty)?;
-                let root_ty = self
-                    .model
-                    .env
-                    .root_entity
-                    .get(&canon_ty)
-                    .cloned()
-                    .unwrap_or_else(|| canon_ty.clone());
-                constraints.push(in_sym(&canon_ty, slot));
-
-                let mut provided_fields = BTreeSet::new();
-                for (fname, flit, _) in &inst.fields {
-                    provided_fields.insert(fname.as_str());
-                    if self.model.env.is_field_optional(&root_ty, fname) {
-                        constraints.push(has_sym(&root_ty, fname, slot));
-                    }
-                    let sym = attr_sym(&root_ty, fname, slot);
-                    let core = self.model.env.core_literal(&active_mms, flit)?;
-                    let val = self.encode_literal(&core)?;
-                    constraints.push(format!("(= {sym} {val})"));
+            }
+            for slot in 0..next_slot {
+                if let Some(modified) = flags.get(&slot) {
+                    constraints.push(format!("(= modified_{slot} {modified})"));
+                } else {
+                    constraints.push(format!("(not paired_{slot})"));
                 }
-                if let Some(fields) = self.model.env.entity_fields.get(&root_ty) {
-                    for (fname, finfo) in fields {
-                        if finfo.optional && !provided_fields.contains(fname.as_str()) {
-                            constraints.push(format!("(not {})", has_sym(&root_ty, fname, slot)));
-                        }
-                    }
-                }
-                inst_slots.insert(inst.name.clone(), (slot, canon_ty));
             }
         }
 
@@ -638,6 +755,24 @@ impl<'a> SmtEncoder<'a> {
                 let prefix = self.ensure_reach_table(via, avoiding.as_deref());
                 Ok(format!("{prefix}_step{}_{fslot}_{tslot}", self.scope))
             }
+            CoreFormula::Temporal { var, check } => {
+                let slot = var_slots.get(var).ok_or_else(|| {
+                    SolverError::Encoding(format!("unbound temporal variable '{var}'"))
+                })?;
+                Ok(match check {
+                    TemporalCheck::HasCurrent | TemporalCheck::HasPrevious => {
+                        format!("paired_{slot}")
+                    }
+                    TemporalCheck::Modified => format!("modified_{slot}"),
+                })
+            }
+            CoreFormula::HasPrevious { var, field } => {
+                let slot = *var_slots.get(var).ok_or_else(|| {
+                    SolverError::Encoding(format!("unbound variable '{var}' in has(previous...)"))
+                })?;
+                let root = self.resolve_field_root(var, field, var_types)?;
+                Ok(has_sym(&previous_type(&root), field, slot))
+            }
             CoreFormula::Has { var, field } => {
                 let slot = *var_slots.get(var).ok_or_else(|| {
                     SolverError::Encoding(format!("unbound variable '{var}' in has()"))
@@ -685,13 +820,14 @@ impl<'a> SmtEncoder<'a> {
             .get(var)
             .ok_or_else(|| SolverError::Encoding(format!("unknown type for variable '{var}'")))?;
         for cand in candidates {
+            let cand = previous_base(cand).unwrap_or(cand);
             let root = self
                 .model
                 .env
                 .root_entity
                 .get(cand)
                 .map(String::as_str)
-                .unwrap_or(cand.as_str());
+                .unwrap_or(cand);
             if self.model.env.field_info(root, field).is_some() {
                 return Ok(root.to_string());
             }
@@ -709,6 +845,13 @@ impl<'a> SmtEncoder<'a> {
         var_types: &HashMap<String, Vec<String>>,
     ) -> Result<String> {
         match t {
+            CoreTerm::PreviousAttr { var, field } => {
+                let slot = *var_slots.get(var).ok_or_else(|| {
+                    SolverError::Encoding(format!("unbound temporal variable '{var}'"))
+                })?;
+                let root = self.resolve_field_root(var, field, var_types)?;
+                Ok(attr_sym(&previous_type(&root), field, slot))
+            }
             CoreTerm::Attr { var, field } => {
                 let slot = *var_slots.get(var).ok_or_else(|| {
                     SolverError::Encoding(format!("unbound variable '{var}' in attribute"))
@@ -850,6 +993,22 @@ impl<'a> SmtEncoder<'a> {
         out: &mut Vec<String>,
     ) -> Result<()> {
         match t {
+            CoreTerm::PreviousAttr { var, field } => {
+                let slot = var_slots.get(var).ok_or_else(|| {
+                    SolverError::Encoding(format!("unbound temporal variable '{var}'"))
+                })?;
+                if !var_types
+                    .get(var)
+                    .is_some_and(|types| types.iter().any(|ty| previous_base(ty).is_some()))
+                {
+                    out.push(format!("paired_{slot}"));
+                }
+                let root = self.resolve_field_root(var, field, var_types)?;
+                if self.model.env.is_field_optional(&root, field) {
+                    out.push(has_sym(&previous_type(&root), field, *slot));
+                }
+                Ok(())
+            }
             CoreTerm::Attr { var, field } => {
                 let slot = *var_slots.get(var).ok_or_else(|| {
                     SolverError::Encoding(format!("unbound variable '{var}' in attribute"))

@@ -56,6 +56,11 @@ parameters, relations, subsets and graph predicates.
   population. Use `exists t: Test where ...` when the witness must satisfy
   a condition. For a configurable ratio, put the `Int` parameter on the
   left of `*`, as in `count(t: Test) <= limit * count(j: Job)`.
+- **Shared scalar checks** — Use positional `String`, `Int` and `Bool`
+  arguments, such as `predicate read(m: String) = m in ["GET", "HEAD"]`.
+  For an optional attribute, choose `when has(r.method)` to limit the
+  population or `assert has(r.method) and read(r.method)` to require the
+  field. Include an absent-field case that distinguishes those policies.
 - **Quantifier scope** — Group each compound body, as in
   `exists t: Test where (t.enabled and t.passes)`. To combine the
   result with a separate condition, use

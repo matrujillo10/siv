@@ -326,6 +326,14 @@ impl Lowerer<'_> {
                     }))),
                 }
             }
+            RFormula::Temporal { var, check } => CoreFormula::Temporal {
+                var: names.get(*var)?,
+                check: *check,
+            },
+            RFormula::HasPrevious { var, field } => CoreFormula::HasPrevious {
+                var: names.get(*var)?,
+                field: field.clone(),
+            },
             RFormula::Has { var, field } => CoreFormula::Has {
                 var: names.get(*var)?,
                 field: field.clone(),
@@ -362,6 +370,10 @@ impl Lowerer<'_> {
 
     fn term(&self, names: &Names, t: &RTerm) -> Result<CoreTerm> {
         Ok(match t {
+            RTerm::PreviousAttr { var, field } => CoreTerm::PreviousAttr {
+                var: names.get(*var)?,
+                field: field.clone(),
+            },
             RTerm::Attr { var, field } => CoreTerm::Attr {
                 var: names.get(*var)?,
                 field: field.clone(),

@@ -267,6 +267,7 @@ pub fn build_guarantee_report(
 
     let report = GuaranteeReport {
         projection_skipped: false,
+        snapshots: None,
         profile: None,
         schema_version: REPORT_SCHEMA_VERSION,
         project,

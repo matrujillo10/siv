@@ -819,7 +819,10 @@ fn exception_when_is_typechecked_in_the_scope_of_the_excepted_object() {
     };
 
     // bare field names and explicit `rec.field` both resolve against the bound type
-    composition(&when("state == Lifecycle.Expired and size > 3")).expect("bare fields");
+    composition(&when(
+        "state == Lifecycle.Expired and has(rec.size) and size > 3",
+    ))
+    .expect("bare fields");
     composition(&when("rec.state == Lifecycle.Expired")).expect("qualified field");
 
     assert_has(
@@ -832,12 +835,16 @@ fn exception_when_is_typechecked_in_the_scope_of_the_excepted_object() {
     );
     assert_has(&composition_error(&when("state == 3")), &["cannot compare"]);
     assert_has(
-        &composition_error(&when("size + 1")),
+        &composition_error(&when("size > 0")),
+        &["explicit has(rec.size)"],
+    );
+    assert_has(
+        &composition_error(&when("1 + 1")),
         &["exception 'when' guard must be Bool, found Int"],
     );
     // Rule parameters are not part of the exception scope (the merger lowers with none).
     assert_has(
-        &composition_error(&when("size > limit")),
+        &composition_error(&when("has(rec.size) and size > limit")),
         &["unknown variable 'limit'"],
     );
 }
@@ -845,12 +852,12 @@ fn exception_when_is_typechecked_in_the_scope_of_the_excepted_object() {
 #[test]
 fn exception_when_accepts_implies_and_qualifies_bare_fields_on_both_sides() {
     composition(
-        "exceptions app { except data.no_delete for pdfs when size > 1 implies size > 0 because \"x\" }",
+        "exceptions app { except data.no_delete for pdfs when has(rec.size) and (size > 1 implies size > 0) because \"x\" }",
     )
     .expect("`implies` in an exception `when` guard is supported");
     assert_has(
         &composition_error(
-            "exceptions app { except data.no_delete for pdfs when size > 1 implies nope > 0 because \"x\" }",
+            "exceptions app { except data.no_delete for pdfs when has(rec.size) and (size > 1 implies nope > 0) because \"x\" }",
         ),
         &["nope"],
     );

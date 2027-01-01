@@ -125,6 +125,9 @@ enum Command {
         /// Evaluate governance and block on outstanding approvals as well as validation failures.
         #[arg(long)]
         govern: bool,
+        /// Evaluate the complete Git index, including verifier configuration.
+        #[arg(long, conflicts_with_all=["govern","invalidate_cache"])]
+        staged: bool,
         /// Clear automatic extraction and L1 caches after preflight. Repopulate unless --no-cache is also set.
         #[arg(long, conflicts_with = "govern")]
         invalidate_cache: bool,
@@ -278,6 +281,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             r#static: _,
             evaluation,
             govern,
+            staged,
             invalidate_cache,
             jobs,
             allow_stale,
@@ -312,6 +316,8 @@ fn dispatch(cli: Cli) -> ExitCode {
                 RunOptions {
                     project_root: cli.project,
                     no_cache: evaluation.no_cache,
+                    staged,
+                    against: evaluation.against,
                     invalidate_cache,
                     jobs,
                     allow_stale,

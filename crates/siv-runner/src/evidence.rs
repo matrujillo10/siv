@@ -5,7 +5,7 @@ use crate::declarative::{
     CoverageDomain, coverage_domain, overflow_detail, read_count, register_checked_arithmetic,
 };
 use crate::error::{Result, RunnerError};
-use crate::run::{RunProjectError, RunSource, run_loaded_project};
+use crate::run::{Input, RunProjectError, run_loaded_project};
 use rusqlite::{Connection, params};
 use serde::Serialize;
 use siv_ir::verdict::{BackendVerdict, Finding, GuaranteeReport};
@@ -82,7 +82,7 @@ pub fn evaluate_project(
     let (report, baseline_state, model, evidence) = run_loaded_project(
         project,
         &options,
-        RunSource::Comparison(&scratch.0),
+        Input::Governance(&scratch.0),
         true,
         false,
         &mut crate::profile::Timings::new(),
@@ -136,7 +136,7 @@ pub fn evaluate_fixture(
     let (report, state, _, _) = run_loaded_project(
         project,
         &options,
-        RunSource::Fixture(&scratch.0),
+        Input::Fixture(&scratch.0),
         true,
         false,
         &mut crate::profile::Timings::new(),
