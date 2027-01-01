@@ -23,8 +23,7 @@ use siv_ir::verdict::{
 use siv_lang::TypeEnv;
 use siv_pkg::{LoadedBackend, LoadedProject, PkgError, load_project};
 use siv_solver::{
-    FindingSeverity, MergedModel, SolverConfig, VerificationLevel,
-    analyzer::analyze_model_with_profile, merge_l1_project,
+    FindingSeverity, MergedModel, SolverConfig, analyzer::analyze_runtime_l1, merge_l1_project,
 };
 use siv_store::{
     ExtractorPreflight, ExtractorSchema, FactStore, execute_prepared_extractor,
@@ -730,7 +729,7 @@ fn run_l1(
         scope: solver.default_scope,
         timeout_ms: solver.timeout_ms,
     };
-    match analyze_model_with_profile(merged, VerificationLevel::L1, &cfg, queries) {
+    match analyze_runtime_l1(merged, &cfg, queries) {
         Ok(analysis) => {
             let findings: Vec<L1Finding> = analysis
                 .findings

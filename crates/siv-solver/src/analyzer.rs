@@ -108,7 +108,27 @@ pub fn analyze_model_with_profile(
     model: &MergedModel,
     level: VerificationLevel,
     cfg: &SolverConfig,
+    queries: Option<&mut Vec<SolverQueryProfile>>,
+) -> Result<AnalysisReport> {
+    analyze(model, level, cfg, queries, true)
+}
+
+/// Check the composed model during a run. Implication between rules is an
+/// authoring diagnostic, so only the full analysis runs the redundancy sweep.
+pub fn analyze_runtime_l1(
+    model: &MergedModel,
+    cfg: &SolverConfig,
+    queries: Option<&mut Vec<SolverQueryProfile>>,
+) -> Result<AnalysisReport> {
+    analyze(model, VerificationLevel::L1, cfg, queries, false)
+}
+
+fn analyze(
+    model: &MergedModel,
+    level: VerificationLevel,
+    cfg: &SolverConfig,
     mut queries: Option<&mut Vec<SolverQueryProfile>>,
+    check_redundancy: bool,
 ) -> Result<AnalysisReport> {
     cfg.validate()?;
     let mut enc = SmtEncoder::new(model, cfg.scope);
@@ -555,7 +575,7 @@ pub fn analyze_model_with_profile(
     let has_conflicts = findings
         .iter()
         .any(|f| matches!(f.severity, FindingSeverity::Fail | FindingSeverity::Error));
-    if !has_conflicts && encoded_rules.len() >= 2 {
+    if check_redundancy && !has_conflicts && encoded_rules.len() >= 2 {
         // Share closed formulas within this sweep. Keep :named labels on the
         // individual assertions so the unsat core still identifies each rule.
         for (idx, (_, _, expr)) in encoded_rules.iter().enumerate() {
@@ -587,11 +607,15 @@ pub fn analyze_model_with_profile(
                     });
                 }
                 SatStatus::Unknown => {
-                    findings.push(inconclusive_finding(
+                    // An unknown implication cannot establish redundancy.
+                    // Consistency was determined independently above.
+                    let mut warning = inconclusive_finding(
                         &encoded_rules[i].1,
                         &format!("redundancy check for rule '{}'", encoded_rules[i].1),
                         cfg,
-                    ));
+                    );
+                    warning.severity = FindingSeverity::Warn;
+                    findings.push(warning);
                 }
                 SatStatus::Sat => {}
             }

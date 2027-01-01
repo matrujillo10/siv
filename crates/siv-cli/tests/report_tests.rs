@@ -1275,12 +1275,8 @@ fn profile_attributes_queries_to_their_rules_and_solver_probes() {
     let probes = profile["solver_queries"].as_array().unwrap();
     assert_eq!(probes[0]["kind"], "global");
     assert_eq!(probes[0]["result"], "sat");
-    let subjects: Vec<_> = probes
-        .iter()
-        .filter(|p| p["kind"] == "redundancy")
-        .map(|p| p["subject"].as_str().unwrap())
-        .collect();
-    assert_eq!(subjects, ["mix_pkg.positive", "mix_pkg.next_positive"]);
+    assert!(probes.iter().all(|p| p["kind"] != "redundancy"));
+    assert_eq!(actual["l1"]["status"], "pass", "{actual}");
     let probe_ms: f64 = probes
         .iter()
         .map(|p| p["elapsed_ms"].as_f64().unwrap())

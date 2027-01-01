@@ -1,5 +1,6 @@
 use siv_ir::ast::{Declaration, OpaqueRuleDecl, RuleDecl};
 use siv_lang::{parse_file, typecheck_files};
+use siv_solver::analyzer::analyze_runtime_l1;
 use siv_solver::{
     FindingKind, FindingSeverity, SolverConfig, SolverError, VerificationLevel, analyze_model,
     check_can_exist, merge_l0_package, merge_l1_project, synthesize_models,
@@ -94,6 +95,8 @@ fn golden_set_without_exception_catches_l1_collision_on_invoice_pdfs() {
         ..Default::default()
     };
     let report = analyze_model(&model, VerificationLevel::L1, &cfg).expect("Z3 should run");
+    let runtime = analyze_runtime_l1(&model, &cfg, None).unwrap();
+    assert_eq!(runtime.findings, report.findings);
     assert!(report.has_failures(false));
 
     assert!(
@@ -325,6 +328,13 @@ rule net.min_timeout_50 on Net {
                 .all(|s| !s.contains("siv_sweep_") && s != "rule:net.min_timeout_50")
         );
     }
+
+    let mut probes = Vec::new();
+    let runtime = analyze_runtime_l1(&merged, &cfg, Some(&mut probes)).unwrap();
+    assert_eq!(runtime.rules_checked, 2);
+    assert!(runtime.findings.is_empty(), "{runtime:?}");
+    assert!(probes.iter().any(|p| p.kind == "global"));
+    assert!(probes.iter().all(|p| p.kind != "redundancy"));
 
     let models = synthesize_models(&merged, 3, false, &cfg).unwrap();
     assert_eq!(models.len(), 3);
@@ -2125,4 +2135,48 @@ fn prohibition_cannot_hide_a_conflicting_obligation() {
             );
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn unknown_only_in_redundancy_warns_without_masking_consistency_errors() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = std::env::temp_dir().join(format!("siv_implication_{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let mock = tmp.join("solver.sh");
+    std::fs::write(
+        &mock,
+        r#"#!/bin/sh
+reply=sat
+while IFS= read -r line; do
+    case "$line" in
+        *'(define-fun siv_sweep_'*) reply=unknown ;;
+        *'(check-sat)'*) echo "$reply" ;;
+        *'(exit)'*) exit 0 ;;
+    esac
+done
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&mock, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cfg = SolverConfig {
+        binary: mock.to_string_lossy().into_owned(),
+        scope: 2,
+        timeout_ms: 1000,
+    };
+    let model = golden_model(&golden_project());
+    let report = analyze_model(&model, VerificationLevel::L1, &cfg).unwrap();
+    assert!(!report.has_failures(false), "{report:?}");
+    assert!(report.has_failures(true));
+    assert_eq!(report.findings.len(), model.rules.len());
+    for f in report.findings {
+        assert_eq!(f.kind, FindingKind::Inconclusive);
+        assert_eq!(f.severity, FindingSeverity::Warn);
+        assert!(f.message.contains("redundancy"));
+        assert!(f.message.contains("scope=2"));
+        assert!(f.message.contains("timeout_ms=1000"));
+    }
+    let runtime = analyze_runtime_l1(&model, &cfg, None).unwrap();
+    assert!(runtime.findings.is_empty());
+    std::fs::remove_dir_all(tmp).unwrap();
 }
