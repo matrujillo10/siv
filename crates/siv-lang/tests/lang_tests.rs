@@ -1482,3 +1482,27 @@ fn predicate_field_guards_are_local_even_across_aliases_and_nested_calls() {
         .unwrap();
     }
 }
+
+#[test]
+fn project_exceptions_cannot_exempt_temporal_rules() {
+    for target in [
+        "for functions",
+        r#"fingerprint "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa""#,
+    ] {
+        let src = format!(
+            r#"
+        metamodel Code {{ entity Function {{ complexity: Int }} }}
+        temporal rule code.limit on Code {{
+            summary "Limit complexity" docs "d"
+            invariant {{ for f: Function assert f.complexity <= 15 }}
+        }}
+        binder src {{ bind functions: raw.Function as Code.Function }}
+        exceptions app {{ except legacy on code.limit {target} because "prior approval" }}
+        "#
+        );
+        let check = |s: &str| typecheck_files(&[parse_file("exceptions.siv", s).unwrap()]);
+        let error = check(&src).unwrap_err().to_string();
+        assert!(error.contains("temporal rule 'code.limit'"), "{error}");
+        check(&src.replace("temporal rule", "rule")).unwrap();
+    }
+}
