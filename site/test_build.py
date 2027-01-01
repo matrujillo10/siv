@@ -334,7 +334,7 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn("installs nothing", pages)
         self.assertNotIn("simulated flow", pages.lower())
         links = re.findall(r'href="https://github[.]com/matrujillo10/siv/(blob|tree)/main/([^"]+)"', pages)
-        self.assertEqual((len(links), len(set(links))), (128, 93))
+        self.assertEqual((len(links), len(set(links))), (139, 102))
         self.assertIn(("blob", "skills/discover-rules/SKILL.md"), links)
         self.assertIn(("blob", "siv/README.md"), links)
         self.assertIn("skills/discover-rules/SKILL.md", (self.dist / "index.html").read_text())
@@ -346,11 +346,21 @@ class BuildTest(unittest.TestCase):
         for folder in ("", "go/", "go-api/", "javascript/", "python/", "python-api/", "python-complexity/"):
             self.assertIn(("blob", f"examples/field/{folder}README.md"), links)
         self.assertIn('href="examples/index.html#field"', (self.dist / "index.html").read_text())
+        for study, report in (("migration", "measurements"), ("survey", "results")):
+            self.assertIn(("blob", f"examples/field/{study}/{report}.md"), links)
+            self.assertIn(f'href="examples/index.html#{study}"', (self.dist / "index.html").read_text())
+            self.assertIn(f'href="../examples/index.html#{study}"', (self.dist / "docs/index.html").read_text())
         self.assertEqual(sum(kind == "tree" for kind, _ in links), 20)
         self.assertIn(("tree", "examples/governance"), links)
         self.assertIn('href="docs/cli.html#verifier-governance"', (self.dist / "index.html").read_text())
         self.assertIn("validation_exit_code", (self.dist / "docs/cli.html").read_text())
         examples = (self.dist / "examples/index.html").read_text()
+        trials = examples.split('id="observations"', 1)[1].split('</section>', 1)[0]
+        self.assertEqual(trials.count("<details>"), 6)
+        self.assertEqual(trials.count('<th scope="row">'), 51)
+        self.assertIn('<th scope="row">kubernetes/kubernetes</th><td>32,129</td><td>13,904</td>', trials)
+        self.assertEqual(trials.count('rust-lang/cargo</th>'), 2)
+        self.assertIn('<td>15,465</td><td>0</td><td>1</td>', trials)
         self.assertIn("examples/governance/compare.py", examples)
         self.assertIn("packaged SIV 0.1.1", examples)
         field = examples.split('id="field"', 1)[1].split('</article>', 1)[0]

@@ -46,7 +46,8 @@ assert(read("assets/site.css").includes("input:checked + label + .source-line { 
 assert.match(text,/<details class="solution">\s*<summary>/);
 const el=()=>({events:{},addEventListener(n,f){this.events[n]=f},setAttribute(n,v){this[n]=v}});
 async function run(hash){
- const slides=[...text.matchAll(/<article(?: id="([^"]+)")?>/g)].map(m=>({...el(),id:m[1],scrollIntoView(){this.scrolled=true}}));
+ const carousel=text.match(/<div id="idea-list"[\s\S]*?<\/section>/)[0];
+ const slides=[...carousel.matchAll(/<article(?: id="([^"]+)")?>/g)].map(m=>({...el(),id:m[1],scrollIntoView(){this.scrolled=true}}));
  const blocks=[...text.matchAll(/<div class="code" data-lang="bash"><pre [^>]*aria-label="([^"]+)"><code>([^<]+)<\/code>/g)].map(m=>({append(b){this.button=b},code:{textContent:m[2]},querySelector(n){return n==="pre"?{getAttribute:()=>m[1]}:this.code}}));
  assert.equal(slides.length,4);assert.equal(blocks.length,5);
  assert.match(blocks[0].code.textContent,/brew install matrujillo10\/tools\/siv/);

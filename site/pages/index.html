@@ -61,6 +61,23 @@
   <p>The source build checks whether your rules can hold together within a bounded model. It reuses a successful Z3 check while the logical inputs stay the same. <a href="docs/architecture.html#consistency-levels">Explore verification levels →</a></p>
 </section>
 
+<section class="band field-studies" aria-labelledby="field-title">
+  <span class="kicker">Field studies</span>
+  <h2 id="field-title">What can one edit break?</h2>
+  <div class="study-list">
+    <article>
+      <h3>One edit, six affected packages</h3>
+      <p>We marked one package private in a copy of TanStack Query. SIV pointed to six unchanged consumers that needed it for release.</p>
+      <a href="examples/index.html#survey">Try five rules on 49 open source projects →</a>
+    </article>
+    <article>
+      <h3>45 checks in an 11,549-file monorepo</h3>
+      <p>Two gates agreed on 523 cases after fixture repairs. Then 13 of 82 extra tests exposed different decisions. See what changed and how long the checks took.</p>
+      <a href="examples/index.html#migration">Read the migration study →</a>
+    </article>
+  </div>
+</section>
+
 <section class="challenge" aria-labelledby="h-hero">
   <span class="kicker">Transaction example</span>
   <h2 id="h-hero">Keep external I/O outside transactions.</h2>

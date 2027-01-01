@@ -1,7 +1,7 @@
 <main id="main" class="listing" tabindex="-1">
 <header class="page-head"><h1>Examples</h1>
 <p>For prebuilt tools and bundled examples, see <a href="../index.html#quickstart">Install SIV</a>. Use a matching source checkout and review local extractors before running commands from its root. Some examples contain intentional violations. For commands using <code>target/debug</code>, put Z3 on your <code>PATH</code> and <a href="../docs/tutorial.html#1-build-the-cli">build the CLI</a> first.</p>
-<nav aria-label="Examples on this page" class="jump"><a href="#layers">Database boundaries</a><a href="#field">Open source projects</a><a href="#governance">Governance</a><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
+<nav aria-label="Examples on this page" class="jump"><a href="#layers">Database boundaries</a><a href="#migration">Migration study</a><a href="#survey">49 repositories</a><a href="#field">API and architecture checks</a><a href="#governance">Governance</a><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
 
 <h2 class="chapter">Application architecture</h2>
 <article class="ex" id="layers">
@@ -25,6 +25,54 @@ python3 examples/governance/compare.py ./target/debug/siv
   <p class="links"><a href="../docs/cli.html#verifier-governance">Read the results</a><a href="repo:examples/governance">Example files</a></p></div>
   <div class="ex-code">{{file:examples/governance/governance.siv|Protected policy in siv/governance.siv}}</div>
 </article>
+
+<h2 class="chapter">Field studies</h2>
+<article class="ex" id="migration">
+  <div class="ex-text">
+    <h3>What does it cost to move 45 checks?</h3>
+    <p>A team ran SIV alongside its existing gate in a private Python and TypeScript monorepo. The pilot covered 4,669 of 11,549 tracked files in the current tree, plus a comparison revision. Twenty-one extractors supplied 210 active rules.</p>
+    <p>The two gates agreed on 523 cases after input repairs, with 17 differences in how they reported the findings. On 82 further probes, they made 13 different decisions. For example, the old gate could read a setting inside a comment as live configuration.</p>
+    <dl>
+      <dt>Effort</dt><dd>52,389 added lines, including 34,039 lines of tests and fixtures.</dd>
+      <dt>Cost</dt><dd>One full run took 145.20 s with the SIV cache invalidated. An unchanged repeat took 6.12 s. Editing one file can still rerun a whole extractor.</dd>
+    </dl>
+    <p class="links"><a href="repo:examples/field/migration/measurements.md">Timings and limits</a><a href="repo:examples/field/migration/controls.md">All 45 checks</a></p>
+  </div>
+  <div class="ex-code">
+    <h3>Try the public version</h3>
+    <p>The gallery recreates nine obligations with new inputs. Change the deadline in a pool’s configuration and the unchanged Python job fails. Stage a bad edit and see why an unstaged fix cannot clear it.</p>
+    <p>Use Git, Python 3.12, Z3 and a <a href="repo:examples/field/migration/README.md">source build with the SQL companion</a>. Both drivers check expected failures in disposable Git repositories.</p>
+{{code:bash}}
+python3 examples/field/migration/run.py
+python3 examples/field/migration/changes/run.py
+{{/code}}
+    <p class="links"><a href="repo:examples/field/migration/policy/rules/deadlines.siv">Read the deadlines</a><a href="repo:examples/field/migration/changes/README.md">Compare snapshots</a></p>
+  </div>
+</article>
+<article class="ex" id="survey">
+  <div class="ex-text">
+    <h3>Five checks on 49 open source projects</h3>
+    <p>Which tests vanished from discovery? What breaks if an internal package becomes private? We checked pinned sources, edited one file per trial and restored the original. These independent experiments make no claim of upstream adoption.</p>
+    <p>Use Python 3.12, Z3 and the <a href="repo:examples/field/README.md">source CLI</a>. The first command works offline. The second reads manifests from a pinned GitHub archive and checks all six affected consumers.</p>
+{{code:bash}}
+python3 examples/field/survey/run.py python
+python3 examples/field/survey/run.py --repo TanStack/query
+{{/code}}
+    <p class="links"><a href="repo:examples/field/survey/README.md">Choose a rule</a><a href="repo:examples/field/survey/results.md">Results by repository</a></p>
+  </div>
+  <div class="ex-code">
+    {{file:examples/field/survey/java/policy/rules/no_cycles.siv|One rule for Maven and Cargo}}
+    <p>A dependency is on a cycle if following the build order leads back to that declaration. The <a href="repo:examples/field/survey/java/README.md">Maven example</a> includes test dependencies. The <a href="repo:examples/field/survey/rust-cycles/README.md">Cargo example</a> skips development dependencies that Cargo permits in cycles.</p>
+    <p>The same policy works in both. Coverage still matters. In a separate trial on Maven’s own build, the example saw no eligible dependencies because their versions were managed elsewhere.</p>
+  </div>
+</article>
+
+<section class="trials" aria-labelledby="observations">
+  <h3 id="observations">Compare the measured runs</h3>
+  <p>Each row shows the total files in one snapshot, the files selected and the number of subjects checked. <strong>Found</strong> counts existing findings. <strong>New</strong> counts the findings from one deliberate edit. Cargo and Ruff each appear twice.</p>
+  <p>Times are milliseconds for a fresh project cache, an unchanged repeat and the edit. Each is one observation on a shared machine, excluding download and setup. <a href="repo:examples/field/survey/results.md">Check the commits and method</a>.</p>
+  {{survey}}
+</section>
 
 <article class="ex" id="field">
   <div class="ex-text"><h3>Test a rule on a real codebase</h3>

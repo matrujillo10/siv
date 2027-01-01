@@ -14,6 +14,7 @@ Technical references come from the repository. Short guides are explicit HTML te
 site/pages are templates; `{{file:path}}` and `{{lines:path:a-b}}` quote real files, so a quoted
 rule can never drift from the one SIV runs.
 """
+import csv
 import hashlib
 import html
 import json
@@ -103,6 +104,7 @@ MENU = [(name, [(slug, label) for slug, label, _, _ in items]) for name, items i
 MENU[-1][1].append(("tutorial", TITLES["tutorial"]))
 CURATED = {src: f"docs/{slug}.html" for _, pages in DOCS for slug, _, src in pages}
 LANG = {".siv": "siv", ".py": "python", ".rs": "rust", ".toml": "toml", ".json": "json", ".jsonl": "json",
+        ".go": "go", ".xml": "xml", ".tsx": "tsx", ".csv": "csv",
         ".sql": "sql", ".yml": "yaml", ".yaml": "yaml", ".sh": "bash"}
 IMAGES = {".png", ".gif", ".svg", ".webp"}
 TYPES = set(LANG) | IMAGES | {".md", ".txt", ".lock", ".ts"}
@@ -123,6 +125,8 @@ MAX_SOURCE = 400_000
 # Exact search terms for individual destinations. Keep stable headings and
 # avoid matching "smt" (solver) against "smtp" (email).
 SEARCH_TERMS = {
+    "examples/index.html#migration": ["migration", "pilot", "case study", "monorepo", "benchmark", "cost"],
+    "examples/index.html#survey": ["open source", "survey", "python", "kubernetes", "cargo", "maven", "tanstack", "go", "typescript"],
     "docs/architecture.html#l0": ["python", "intrinsic", "consistency", "policy", "check"],
     "docs/architecture.html#l1": ["python", "composed", "consistency", "binder", "scope", "check"],
     "docs/architecture.html#l2": ["python", "fidelity", "certification", "test", "certify", "fixture", "declarative_exact"],
@@ -495,6 +499,33 @@ class Site:
         example = path.startswith(("examples", "stdlib/examples"))
         self.shell(page, f"{path} | SIV", f'<main id="main" class="prose wide" tabindex="-1">{"".join(body)}</main>', f"{path} in the SIV repository.", "examples" if example else "docs", "is-source")
 
+    def survey_tables(self):
+        """Show the recorded inputs and times, with no downloads at build time."""
+        labels = {
+            "go": "Go test filenames", "python": "Python test names",
+            "rust": "Rust workspace lints", "typescript": "JS and TS package releases",
+            "java": "Maven build order", "rust-cycles": "Cargo build order",
+        }
+        trials = list(csv.DictReader(self.sources.text("examples/field/survey/measurements.csv").splitlines()))
+        if {row["lane"] for row in trials} != set(labels):
+            raise BuildError("Unknown or missing project group in field measurements")
+        tables = []
+        for lane, title in labels.items():
+            rows = [r for r in trials if r["lane"] == lane]
+            tables.append(f'<details><summary>{title} <span>{len(rows)} projects</span></summary>'
+                          f'<div class="table" role="region" aria-label="{title} measurements" tabindex="0">'
+                          '<table><thead><tr><th scope="col">Repository</th>'
+                          + "".join(f'<th scope="col">{col}</th>' for col in
+                                    ("Files", "Selected", "Subjects", "Found", "New", "Cold", "Repeat", "Edit"))
+                          + '</tr></thead><tbody>')
+            for row in rows:
+                cells = "".join(f"<td>{int(row[k]):,}</td>" for k in
+                                ("archive_files", "files", "subjects", "observed", "planted"))
+                times = "".join(f"<td>{float(row[k]):,.0f}</td>" for k in ("cold_ms", "warm_ms", "edit_ms"))
+                tables.append(f'<tr><th scope="row">{esc(row["repo"])}</th>{cells}{times}</tr>')
+            tables.append("</tbody></table></div></details>")
+        return "".join(tables)
+
     def fragment(self, name, page):
         text = self.own[f"pages/{name}"]
 
@@ -530,6 +561,10 @@ class Site:
             return self.destination(page, path, anchor)
 
         text = re.sub(r"repo:([^\"\s]+)", link, text)
+        if name == "examples.html":
+            if text.count("{{survey}}") != 1:
+                raise BuildError("examples.html: expected one survey")
+            text = text.replace("{{survey}}", self.survey_tables())
         if name == "docs.html":
             if text.count("{{references}}") != 1:
                 raise BuildError("docs.html: expected one reference directory")
@@ -546,6 +581,10 @@ class Site:
         self.template("index.html", "index.html", "SIV — Create better systems. Faster.",
                       "Keep your AI agents aligned with your architecture. Verify system invariants as you code, in pre-commit hooks, and in CI.")
         self.template("examples.html", "examples/index.html", "Examples | SIV", "Runnable SIV examples and the result to expect from each.", "examples")
+        self.index.extend([
+            ["Migration case study", "Moving 45 checks into SIV", "examples/index.html#migration"],
+            ["Open source survey", "Five rules on 49 repositories", "examples/index.html#survey"],
+        ])
         self.template("docs.html", "docs/index.html", "Documentation | SIV", "Learn how SIV checks invariants, configure a project and interpret findings.", "docs")
         self.docs()
         if self.docs_only:
