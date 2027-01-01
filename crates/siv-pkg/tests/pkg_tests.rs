@@ -1737,8 +1737,7 @@ fn producer_validation_runs_before_any_fact_exists() {
     fs::create_dir(root.join("siv/ingest")).unwrap();
     let left = root.join("siv/ingest/left.siv");
     let right = root.join("siv/ingest/second.v2.siv");
-    let schema =
-        "metamodel raw { entity Node { label: String enabled: Bool } relation Node.edge(Node) }";
+    let schema = "metamodel raw { entity Node { label: String enabled: Bool opt?: Bool } relation Node.edge(Node) }";
     fs::write(&left, schema).unwrap();
     let check = |body: &str| {
         fs::write(
@@ -1752,6 +1751,14 @@ fn producer_validation_runs_before_any_fact_exists() {
         (
             r#"bind raw.Node where starts_with(missing, "x") as M.Item"#,
             "unknown attribute 'missing'",
+        ),
+        (
+            r#"bind raw.Node where opt == contains(label, "x") as M.Item"#,
+            "cannot compare optional Bool field 'opt'",
+        ),
+        (
+            r#"bind raw.Node where ends_with(label, "x") != x.opt as M.Item"#,
+            "cannot compare optional Bool field 'opt'",
         ),
         (
             r#"bind raw.Node where ends_with(enabled, "x") as M.Item"#,
@@ -1805,6 +1812,8 @@ fn producer_validation_runs_before_any_fact_exists() {
             "{body}: {error}"
         );
     }
+    check(r#"bind raw.Node where enabled == contains(label, "x") and opt == false as M.Item"#)
+        .expect("a required Boolean may be compared to a formula");
     fs::write(
         &left,
         "metamodel raw { enum State { Enabled, Disabled } entity Node { state: State } }",
