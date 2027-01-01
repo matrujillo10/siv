@@ -138,6 +138,9 @@ pub fn load_project_with_cache(
         return Err(PkgError::MissingProjectFile(deps_path));
     }
     let deps: DepsManifest = read_toml_checked(&deps_path, reject_unsupported_dep_keys)?;
+    if let Some(repo) = snapshot {
+        crate::snapshot::check_dependencies(&deps, &siv_dir, repo)?;
+    }
     let governance = load_project_governance(&siv_dir.join("governance.siv"))?;
     reject_governance_in_other_project_files(&siv_dir)?;
 
@@ -146,7 +149,7 @@ pub fn load_project_with_cache(
     // Load ruleset packages
     let mut rulesets = BTreeMap::new();
     for (dep_name, spec) in &deps.rulesets {
-        let pkg_dir = resolve_dep_path(cache_root, &siv_dir, dep_name, spec)?;
+        let pkg_dir = resolve_dep_path(cache_root, &siv_dir, dep_name, spec, snapshot.is_some())?;
         let mut loaded = load_ruleset_package(&pkg_dir)?;
         loaded.origin =
             package_origin(project_root, dep_name, spec, &pkg_dir, PackageKind::Ruleset)?;
@@ -156,7 +159,7 @@ pub fn load_project_with_cache(
     // Load preset packages
     let mut presets = BTreeMap::new();
     for (dep_name, spec) in &deps.presets {
-        let pkg_dir = resolve_dep_path(cache_root, &siv_dir, dep_name, spec)?;
+        let pkg_dir = resolve_dep_path(cache_root, &siv_dir, dep_name, spec, snapshot.is_some())?;
         let loaded = load_preset_package(&pkg_dir)?;
         presets.insert(dep_name.clone(), loaded);
     }
@@ -164,7 +167,7 @@ pub fn load_project_with_cache(
     // Load standalone extractor packages declared in `siv/deps.toml`
     let mut extractors = BTreeMap::new();
     for (dep_name, spec) in &deps.extractors {
-        let pkg_dir = resolve_dep_path(cache_root, &siv_dir, dep_name, spec)?;
+        let pkg_dir = resolve_dep_path(cache_root, &siv_dir, dep_name, spec, snapshot.is_some())?;
         let mut loaded = load_extractor_package(&pkg_dir)?;
         loaded.origin = package_origin(
             project_root,
@@ -368,7 +371,7 @@ pub fn load_project_with_cache(
         &extractors,
         &ingest_schemas,
     )?;
-    Ok(LoadedProject {
+    let project = LoadedProject {
         binding_sources,
         ingest_schemas,
         root: project_root.to_path_buf(),
@@ -382,7 +385,11 @@ pub fn load_project_with_cache(
         governance,
         resolved_binder,
         type_env,
-    })
+    };
+    if let Some(repo) = snapshot {
+        crate::snapshot::check_files(&project, repo, cache_root)?;
+    }
+    Ok(project)
 }
 
 pub fn load_ruleset_package(dir: &Path) -> Result<LoadedRuleset> {
@@ -697,6 +704,7 @@ fn resolve_dep_path(
     base_dir: &Path,
     dep_name: &str,
     spec: &DepSpec,
+    snapshot: bool,
 ) -> Result<PathBuf> {
     if spec.path.is_some() && spec.git.is_some() {
         return Err(PkgError::UnsupportedDepSource {
@@ -864,6 +872,26 @@ fn resolve_dep_path(
                     url: url.clone(),
                     detail: git_failure_detail(&out),
                 });
+            }
+            if snapshot {
+                // A 40-digit abbreviation may resolve in a SHA-256 repository.
+                // Verify the actual commit even when a branch shares the pin's name.
+                let matches = run_git(
+                    &["-C", cache, "rev-parse", "--verify", "HEAD"],
+                    GIT_LOCAL_TIMEOUT,
+                )
+                .is_ok_and(|out| {
+                    out.success()
+                        && out
+                            .stdout
+                            .trim_ascii()
+                            .eq_ignore_ascii_case(target_rev.as_bytes())
+                });
+                if !matches {
+                    return Err(PkgError::SnapshotDependency(format!(
+                        "dependency {dep_name} did not resolve to its pinned commit"
+                    )));
+                }
             }
         }
         return match subdir {
@@ -1340,7 +1368,7 @@ fn parse_siv(path: &Path) -> Result<SivFile> {
     Ok(parse_file(&display, &src)?)
 }
 
-pub(crate) fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     read_toml_checked(path, |_, _| Ok(()))
 }
 

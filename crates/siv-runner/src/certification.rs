@@ -320,14 +320,23 @@ fn backend_fingerprint(
         (environment, &manifest.execution)
         && let Some((program, args)) = command.split_first()
     {
-        let referenced: Vec<_> =
-            std::iter::once(environment.resolve_verifier_program(backend_dir, program)?)
-                .chain(
-                    args.iter()
-                        .filter_map(|arg| environment.verifier_file(backend_dir, arg)),
-                )
-                .collect();
-        return Ok(fingerprint_package_dir(backend_dir, &referenced)?);
+        // Match the ordinary certification fingerprint for a PATH alias
+        // (e.g. python3). Preserve the invocation path for execution.
+        let resolved = environment.resolve_verifier_program(backend_dir, program)?;
+        let referenced: Vec<_> = std::iter::once(resolved.canonicalize().unwrap_or(resolved))
+            .chain(
+                args.iter()
+                    .filter_map(|arg| environment.verifier_file(backend_dir, arg)),
+            )
+            .collect();
+        // The verifier resolves file inputs canonically. The loaded package
+        // can still contain a lexical `siv/../checks` component. Compare the
+        // paths in the same form so a packaged input is counted only once.
+        let canonical = backend_dir.canonicalize();
+        return Ok(fingerprint_package_dir(
+            canonical.as_deref().unwrap_or(backend_dir),
+            &referenced,
+        )?);
     }
     backend_fingerprint_with_env(backend_dir, manifest, &EnvPolicy::default())
 }

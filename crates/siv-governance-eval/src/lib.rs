@@ -125,17 +125,25 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
     let mut projects = Vec::new();
     for (label, root, repo) in [
         ("base", &roots.reference, &roots.base_repo),
-        ("candidate", &proposed, &roots.repository),
+        (
+            "candidate",
+            &proposed,
+            if &proposed == system {
+                &roots.repository
+            } else {
+                &proposed
+            },
+        ),
     ] {
         let cache = temp.join(format!("{label}-deps"));
         // Validate syntax before attempting network access or running any verifier code.
         siv_pkg::loader::load_project_governance(&root.join("siv/governance.siv"))?;
-        evidence!(
-            siv_pkg::snapshot::check_dependencies(root, repo)
-                .with_context(|| format!("{label} snapshot dependencies"))
-        );
         let project = match siv_pkg::loader::load_project_with_cache(root, &cache, Some(repo)) {
             Ok(p) => p,
+            Err(e @ siv_pkg::PkgError::SnapshotDependency(_)) => {
+                incomplete(report, format!("{label} snapshot dependencies: {e}"));
+                return Ok(output);
+            }
             Err(
                 e @ (siv_pkg::PkgError::ProducerBinding(_) | siv_pkg::PkgError::FactSchema { .. }),
             ) if label == "base" => {
@@ -152,10 +160,6 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
             }
             Err(e) => return Err(e).with_context(|| format!("loading {label} project")),
         };
-        evidence!(
-            snapshot::verify_loaded(&project, repo, &cache)
-                .with_context(|| format!("{label} loaded dependencies"))
-        );
         evidence!(project.check_extractor_trust());
         evidence!(project.check_backend_trust());
         let cat = catalog(&project);

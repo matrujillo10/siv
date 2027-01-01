@@ -1556,3 +1556,23 @@ fn migrated_legacy_witness_still_protects_the_original_failing_rule() {
     assert_eq!(v["requests"].as_array().unwrap().len(), 1, "{v}");
     assert_eq!(v["requests"][0]["rule"], "app.first", "{v}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_protected_exception_link_must_stay_inside_its_own_snapshot() {
+    let r = Repo::new("exception-link");
+    r.package();
+    let file = r.0.join("siv/exceptions.siv");
+    fs::rename(&file, r.0.join("old.siv")).unwrap();
+    std::os::unix::fs::symlink(r.0.join("old.siv"), &file).unwrap();
+    r.commit();
+    fs::remove_file(&file).unwrap();
+    fs::copy(r.0.join("old.siv"), &file).unwrap();
+    let report = r.evaluate();
+    assert_eq!(report["complete"], false, "{report}");
+    let diagnostic = report["diagnostics"].to_string();
+    assert!(
+        diagnostic.contains("base") && diagnostic.contains("outside the Git snapshot"),
+        "{report}"
+    );
+}
