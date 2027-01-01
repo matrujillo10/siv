@@ -331,10 +331,10 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn("installs nothing", pages)
         self.assertNotIn("simulated flow", pages.lower())
         links = re.findall(r'href="https://github[.]com/matrujillo10/siv/(blob|tree)/main/([^"]+)"', pages)
-        self.assertEqual((len(links), len(set(links))), (116, 86))
+        self.assertEqual((len(links), len(set(links))), (117, 87))
         self.assertIn(("blob", "examples/python-layers/siv/integration/inline-query.toml"), links)
         self.assertIn(("tree", "examples/python-layers/siv/integration"), links)
-        for folder in ("", "go/", "javascript/", "python/"):
+        for folder in ("", "go/", "javascript/", "python/", "python-api/"):
             self.assertIn(("blob", f"examples/field/{folder}README.md"), links)
         self.assertIn('href="examples/index.html#field"', (self.dist / "index.html").read_text())
         self.assertEqual(sum(kind == "tree" for kind, _ in links), 20)

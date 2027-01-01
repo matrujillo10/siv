@@ -1,0 +1,5 @@
+ruleset api {
+  use api.required_inputs
+  use api.return_hint
+  use api.removal
+}

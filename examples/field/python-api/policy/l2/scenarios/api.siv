@@ -1,0 +1,22 @@
+scenario optional_keyword on API expect pass {
+  previous { Function before { required: 1, return_hint: "str" } }
+  current { Function after { required: 1, return_hint: "str" } }
+  pair after with before modified true
+}
+
+scenario required_keyword on API expect { api.required_inputs: fail, api.return_hint: pass } {
+  previous { Function before { required: 1, return_hint: "str" } }
+  current { Function after { required: 2, return_hint: "str" } }
+  pair after with before modified true
+}
+
+scenario untyped on API expect { api.return_hint: fail, api.required_inputs: pass } {
+  previous { Function before { required: 1, return_hint: "str" } }
+  current { Function after { required: 1 } }
+  pair after with before modified true
+}
+
+scenario deleted on API expect { api.removal: fail } {
+  previous { Function before { required: 1 } }
+  current {}
+}

@@ -1,6 +1,6 @@
 # Verify a design choice on a real codebase
 
-Each walkthrough checks one property of a pinned upstream snapshot. The policies
+The walkthroughs check design choices on pinned upstream snapshots. The policies
 are examples maintained here. They make no claim that upstream runs SIV.
 
 | Example | What the pinned project exercises | Change that must fail |
@@ -8,6 +8,7 @@ are examples maintained here. They make no claim that upstream runs SIV.
 | [chi · Go](go/README.md) | 18 imports outside the middleware package in the selected tree | Add a blank import that registers profiling handlers in the core router |
 | [Express · JavaScript](javascript/README.md) | 31 literal runtime loads checked against 27 production declarations | Load a dependency present only in devDependencies |
 | [Starlette · Python](python/README.md) | 12 middleware wrappers selected across 13 files | Swap the receiver and sender parameters |
+| [Starlette and Flask · temporal Python](python-api/README.md) | Public module signatures across two Git snapshots | Stage a required keyword argument while the local fix is still unstaged |
 
 ## Try one
 
@@ -21,12 +22,13 @@ python3 examples/field/python/run.py
 ```
 
 This runs a small local fixture. Each guide links its exact upstream revision
-and gives a second command to check that snapshot. The drivers copy only the
+and gives commands to check the snapshots. The drivers copy only the
 inputs they need into temporary projects. They check the policy, certify the
 extractor and rule, and compare verdicts, locations and coverage before and
 after an edit. A successful driver run means SIV also caught the planted fault.
 The JavaScript driver installs the locked parser with npm scripts disabled.
 
-Use the policy that matches your dependency structure. The Python and Go
-examples read one file at a time. The JavaScript example uses one target
+Use the policy that matches your dependency structure. The middleware and Go
+examples read one file at a time. The API example pairs two versions of a
+whole target and checks both the index and working tree. The JavaScript example uses one target
 because a manifest edit can change the verdict for untouched source files.
