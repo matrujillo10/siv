@@ -33,19 +33,34 @@ pub fn run_formal_backend(
 pub struct FormalEnvironment<'a> {
     pub verification_root: &'a Path,
     pub system_root: &'a Path,
-    pub scratch: &'a Path,
+    /// Present only for a run with isolated subprocess storage.
+    pub scratch: Option<&'a Path>,
     pub path: Option<&'a OsStr>,
 }
 
-impl FormalEnvironment<'_> {
+impl<'a> FormalEnvironment<'a> {
+    /// Use the same working directory and file resolution in local test,
+    /// certification and execution, even when the caller is outside the project.
+    pub fn project(root: &'a Path) -> Self {
+        Self {
+            verification_root: root,
+            system_root: root,
+            scratch: None,
+            path: None,
+        }
+    }
+
     fn policy(&self) -> EnvPolicy {
-        let mut policy = EnvPolicy::default()
-            .set("SIV_PROJECT_ROOT", self.system_root)
-            .set("SIV_SYSTEM_ROOT", self.system_root)
-            .set("SIV_VERIFICATION_ROOT", self.verification_root)
-            .set("TMPDIR", self.scratch)
-            .set("TEMP", self.scratch)
-            .set("TMP", self.scratch);
+        let mut policy = EnvPolicy::default();
+        if let Some(tmp) = self.scratch {
+            policy = policy
+                .set("SIV_PROJECT_ROOT", self.system_root)
+                .set("SIV_SYSTEM_ROOT", self.system_root)
+                .set("SIV_VERIFICATION_ROOT", self.verification_root)
+                .set("TMPDIR", tmp)
+                .set("TEMP", tmp)
+                .set("TMP", tmp);
+        }
         if let Some(path) = self.path {
             policy = policy.set("PATH", path);
         }
@@ -65,6 +80,11 @@ impl FormalEnvironment<'_> {
         package: &Path,
         program: &str,
     ) -> Result<PathBuf, SubprocessError> {
+        // Bare executables come from the child's PATH, even when a
+        // same-named file happens to exist next to the manifest.
+        if Path::new(program).components().count() == 1 {
+            return self.resolve_with_policy(program.into());
+        }
         let candidate = self
             .verifier_file(package, program)
             .map_or_else(|| OsString::from(program), PathBuf::into_os_string);
@@ -91,29 +111,18 @@ pub(crate) fn formal_spec(
     timeout_ms: u64,
     environment: Option<&FormalEnvironment<'_>>,
 ) -> Result<SubprocessSpec, SubprocessError> {
+    let standalone = FormalEnvironment::project(backend_dir);
+    let env = environment.unwrap_or(&standalone);
+    let program = env.resolve_verifier_program(backend_dir, program)?;
     let args = args.iter().map(|arg| {
-        if let Some(env) = environment {
-            return env
-                .verifier_file(backend_dir, arg)
-                .map_or_else(|| OsString::from(arg), PathBuf::into_os_string);
-        }
-        let candidate = backend_dir.join(arg);
-        if candidate.is_file() {
-            candidate.into_os_string()
-        } else {
-            arg.into()
-        }
+        env.verifier_file(backend_dir, arg)
+            .map_or_else(|| OsString::from(arg), PathBuf::into_os_string)
     });
-    let mut spec = SubprocessSpec::new(program, args)
+    Ok(SubprocessSpec::new(program, args)
+        .cwd(env.verification_root)
+        .env(env.policy())
         .timeout(Duration::from_millis(timeout_ms.max(50)))
-        .max_stdout_bytes(FORMAL_MAX_STDOUT_BYTES);
-    if let Some(env) = environment {
-        spec.program = env
-            .resolve_verifier_program(backend_dir, program)?
-            .into_os_string();
-        spec = spec.cwd(env.verification_root).env(env.policy());
-    }
-    Ok(spec)
+        .max_stdout_bytes(FORMAL_MAX_STDOUT_BYTES))
 }
 
 /// Like [`run_formal_backend`], with an optional verifier-local execution context.

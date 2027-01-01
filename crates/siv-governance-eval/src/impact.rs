@@ -228,9 +228,7 @@ fn command_inputs(
         );
         Ok(())
     };
-    if Path::new(name).components().count() > 1
-        || (extractor.is_none() && env.verifier_file(package, name).is_some())
-    {
+    if Path::new(name).components().count() > 1 {
         local(&program)?;
     }
     let mut digests = vec![siv_store::hash_file_streaming(&program)?];
@@ -260,7 +258,7 @@ pub fn graph(
     let env = FormalEnvironment {
         verification_root: &p.root,
         system_root: &p.root,
-        scratch: cache,
+        scratch: Some(cache),
         path,
     };
     let mut rules = vec![];

@@ -28,5 +28,6 @@ pub use report::{
     MAX_DISCREPANCY_SAMPLES, MIN_DIFF_SCOPE, RuleTestReport, ScenarioObservation, ScenarioOutcome,
 };
 pub use ruleset::{
-    certify_ruleset_package, certify_ruleset_package_with_oracle_tamper, test_ruleset_package,
+    certify_ruleset_package, certify_ruleset_package_in,
+    certify_ruleset_package_with_oracle_tamper, test_ruleset_package, test_ruleset_package_in,
 };

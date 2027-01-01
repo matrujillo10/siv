@@ -682,18 +682,18 @@ pub(crate) fn run_loaded_project(
     let merged = merged?;
     timings.binding.start(timings.detailed);
     let mut exceptions = Exceptions::new(&merged, project_exceptions);
-    let execution = subprocess_tmp.as_deref().map(|scratch| FormalEnvironment {
+    let execution = FormalEnvironment {
         verification_root: &opts.verification_root,
         system_root: &opts.system_root,
-        scratch,
+        scratch: subprocess_tmp.as_deref(),
         path: opts.path.as_deref(),
-    });
+    };
     // A verifier-local launch changes program/argument resolution, cwd, PATH,
     // and child environment. Reuse is restricted to the ordinary project.
     let mut reuse = if !no_cache
         && previous.is_none() // Dual-snapshot verification needs both sets of facts and their pairing.
         && !comparable
-        && execution.is_none()
+        && execution.scratch.is_none()
         && opts.verification_root == project.root
         && opts.system_root == project.root
         && opts.path.is_none()
@@ -1109,7 +1109,7 @@ fn prepare_l1(
         let environment = FormalEnvironment {
             verification_root: &opts.verification_root,
             system_root: &opts.system_root,
-            scratch,
+            scratch: Some(scratch),
             path: opts.path.as_deref(),
         };
         // Resolve under this verifier's PATH. A bare solver name must not
@@ -1237,7 +1237,7 @@ struct ConfiguredBackend<'a> {
 /// Failing to build a Back-end's input is a technical `ERROR` for that rule (fail closed),
 /// never a silently dropped Back-end.
 fn run_custom_backends(
-    execution: Option<FormalEnvironment<'_>>,
+    execution: FormalEnvironment<'_>,
     store: &FactStore,
     backends: &[ConfiguredBackend<'_>],
     subject: RuleSubject<'_>,
@@ -1260,7 +1260,7 @@ fn run_custom_backends(
                 &lb.manifest,
                 subject,
                 env,
-                execution.as_ref(),
+                Some(&execution),
             ),
             Err(err) => TierResolution::uncertified(Some(format!(
                 "cannot read L2 scenario evidence for Back-end '{}': {err}",
@@ -1304,7 +1304,7 @@ fn run_custom_backends(
                 }
             };
         let verdict = match &lb.manifest.execution {
-            BackendExecution::Programmatic { .. } => match execution.map(|e| e.scratch) {
+            BackendExecution::Programmatic { .. } => match execution.scratch {
                 Some(scratch) => run_wasm_backend_with(
                     &lb.dir,
                     &lb.manifest,
@@ -1317,7 +1317,7 @@ fn run_custom_backends(
                 None => run_wasm_backend(&lb.dir, &lb.manifest, &input, tier),
             },
             BackendExecution::Formal { .. } => {
-                run_formal_backend_in(&lb.dir, &lb.manifest, &input, tier, execution)
+                run_formal_backend_in(&lb.dir, &lb.manifest, &input, tier, Some(execution))
             }
             BackendExecution::Declarative => continue,
         };

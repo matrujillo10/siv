@@ -4,7 +4,7 @@ use super::{Reuse, digest};
 use crate::certification::{
     CertificationEvidence, CertificationInputs, RuleSubject, resolve_artifact,
 };
-use crate::formal::formal_spec;
+use crate::formal::{FormalEnvironment, formal_spec};
 use siv_ir::backend::BACKEND_SCHEMA_VERSION;
 use siv_ir::manifest::{BackendExecution, BackendManifest};
 use siv_ir::verdict::{BackendVerdict, L2Tier, VerdictStatus};
@@ -25,7 +25,7 @@ fn file(path: &Path) -> Option<String> {
     ))
 }
 
-fn execution(backend: &LoadedBackend) -> Option<String> {
+fn execution(backend: &LoadedBackend, verifier: &FormalEnvironment<'_>) -> Option<String> {
     let dir = &backend.dir;
     match &backend.manifest.execution {
         BackendExecution::Declarative => None,
@@ -43,7 +43,14 @@ fn execution(backend: &LoadedBackend) -> Option<String> {
         }
         BackendExecution::Formal { command } => {
             let (program, args) = command.split_first()?;
-            let spec = formal_spec(dir, program, args, backend.manifest.timeout_ms, None).ok()?;
+            let spec = formal_spec(
+                dir,
+                program,
+                args,
+                backend.manifest.timeout_ms,
+                Some(verifier),
+            )
+            .ok()?;
             let executable = file(&resolve_program(&spec).ok()?)?;
             let cwd = spec.cwd.clone().or_else(|| std::env::current_dir().ok())?;
             let mut files = Vec::new();
@@ -109,9 +116,17 @@ impl Reuse {
         if !manifest.cacheable || manifest.rule != subject.name() {
             return None;
         }
-        let execution = execution(backend)?;
-        let inputs =
-            CertificationInputs::compute(evidence, &backend.dir, manifest, subject, env).ok()?;
+        let verifier = FormalEnvironment::project(&project.root);
+        let execution = execution(backend, &verifier)?;
+        let inputs = CertificationInputs::compute_in(
+            evidence,
+            &backend.dir,
+            manifest,
+            subject,
+            env,
+            Some(&verifier),
+        )
+        .ok()?;
         let certification = inputs.key();
         let resolution = resolve_artifact(&project.root, manifest, inputs);
         if resolution.warning.is_some() {
