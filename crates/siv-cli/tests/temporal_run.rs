@@ -273,6 +273,32 @@ fn deletion_and_reused_id_do_not_confer_membership_on_the_current_side() {
     assert_eq!(verdict(&report, "code.preserve")["status"], "FAIL");
     assert_eq!(verdict(&report, "code.ratchet")["status"], "PASS");
     assert_eq!(report["extractors"][0]["entities"], 1);
+    // The same path and ID now describe a distinct entity on the current side.
+    // A physical SARIF annotation there would blame an unrelated line.
+    let finding = &verdict(&report, "code.preserve")["findings"][0];
+    assert_eq!(finding["tuple_snapshots"], serde_json::json!(["previous"]));
+    assert_eq!(finding["source_file"], "src/app.fn");
+    assert_eq!(finding["line"], 1);
+    let human = r.cmd(env!("CARGO_BIN_EXE_siv"), &["run"]);
+    assert_eq!(human.status.code(), Some(1), "{human:?}");
+    assert!(
+        String::from_utf8_lossy(&human.stdout).contains("[previous]"),
+        "{human:?}"
+    );
+    let out = r.cmd(env!("CARGO_BIN_EXE_siv"), &["--format", "sarif", "run"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let sarif: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let result = &sarif["runs"][0]["results"][0];
+    assert_eq!(result["ruleId"], "code.preserve");
+    assert!(result["locations"][0].get("physicalLocation").is_none());
+    assert_eq!(
+        result["properties"]["siv.tupleSnapshots"],
+        serde_json::json!(["previous"])
+    );
+    assert_eq!(
+        result["properties"]["siv.previousLocation"],
+        serde_json::json!({"sourceFile":"src/app.fn","line":1})
+    );
 }
 
 #[test]
