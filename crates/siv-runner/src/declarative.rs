@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, HashMap};
 
 mod deferred;
 mod graph;
+#[cfg(test)]
+mod plan_probes;
 
 /// `Finding::entity_id` of a violation of a rule without top-level `for` variables (a global
 /// rule such as `acyclic`): its tuple is empty and the rule instance alone identifies it.
@@ -856,6 +858,26 @@ impl<'a> SqlCtx<'a> {
         }
     }
 
+    /// Quantified names still range over members of the declared type.
+    /// Repeated edges cannot change an existential or universal decision.
+    fn related_members(&mut self, alias: &str, ty: &str, drv: RelDriver) -> String {
+        let schema = self.schema;
+        let ra = self.fresh("rd");
+        let (bound_side, new_side) = if drv.new_var_is_target {
+            ("from_id", "to_id")
+        } else {
+            ("to_id", "from_id")
+        };
+        format!(
+            "{schema}mm_rels {ra} CROSS JOIN {schema}mm_members {alias} \
+             ON {alias}.canonical_type = {} AND {alias}.entity_id = {ra}.{new_side} \
+             WHERE {ra}.canonical_rel = {} AND {ra}.{bound_side} = {}",
+            sql_str(ty),
+            sql_str(&drv.rel),
+            drv.bound_col
+        )
+    }
+
     fn lower_formula(
         &mut self,
         f: &CoreFormula,
@@ -903,19 +925,29 @@ impl<'a> SqlCtx<'a> {
                 // `exists v: T where <bound>.rel(v) and ..`: drive the join from the (indexed)
                 // relation tuples of the bound endpoint instead of scanning every member of `T`
                 // and probing the relation once per member.
+                // For "exists x, y where (a.r(x) and x.s(y))", also look
+                // through consecutive existential binders for a required edge
+                // to an already bound variable. A small typed subset can be
+                // cheaper to scan than an entire neighbourhood.
+                let mut predicate = body.as_ref();
+                if !self.model.env.subset_parent.contains_key(ty) {
+                    while let CoreFormula::Exists { body, .. } = predicate {
+                        predicate = body;
+                    }
+                }
                 let mut conjuncts = Vec::new();
-                flatten_and(body, &mut conjuncts);
+                flatten_and(predicate, &mut conjuncts);
                 if let Some((pos, drv)) = conjuncts
                     .iter()
                     .enumerate()
                     .find_map(|(i, c)| rel_driver(c, var, var_cols).map(|d| (i, d)))
                 {
-                    let ra = self.fresh("rd");
-                    let (bound_side, new_side) = if drv.new_var_is_target {
-                        ("from_id", "to_id")
-                    } else {
-                        ("to_id", "from_id")
-                    };
+                    let domain = self.related_members(&alias, ty, drv);
+                    if matches!(body.as_ref(), CoreFormula::Exists { .. }) {
+                        // Retain the nested predicate in its own scope.
+                        let sql = self.lower_formula(body, &next_cols, &next_types)?;
+                        return Ok(self.existential(&domain, &sql));
+                    }
                     let mut rest = Vec::new();
                     for (i, c) in conjuncts.iter().enumerate() {
                         if i != pos {
@@ -930,14 +962,6 @@ impl<'a> SqlCtx<'a> {
                     };
                     // A missing edge makes the conjunction false even if
                     // another term is unknown. Both plans can use the index.
-                    let domain = format!(
-                        "{schema}mm_rels {ra} CROSS JOIN {schema}mm_members {alias} \
-                         ON {alias}.canonical_type = {} AND {alias}.entity_id = {ra}.{new_side} \
-                         WHERE {ra}.canonical_rel = {} AND {ra}.{bound_side} = {}",
-                        sql_str(ty),
-                        sql_str(&drv.rel),
-                        drv.bound_col
-                    );
                     return Ok(self.existential(&domain, &rest));
                 }
                 let bsql = self.lower_formula(body, &next_cols, &next_types)?;
@@ -953,11 +977,23 @@ impl<'a> SqlCtx<'a> {
                 let mut next_types = var_types.clone();
                 next_cols.insert(var.clone(), format!("{alias}.entity_id"));
                 next_types.insert(var.clone(), ty.clone());
-                let bsql = self.lower_formula(body, &next_cols, &next_types)?;
-                let domain = format!(
-                    "{schema}mm_members {alias} WHERE {alias}.canonical_type = {}",
-                    sql_str(ty)
-                );
+                // Outside the edge domain the implication is already true.
+                // Keep the universal counterexample test, including empty domains.
+                let (domain, predicate) = if let CoreFormula::Implies(guard, tail) = body.as_ref()
+                    && !self.model.env.subset_parent.contains_key(ty)
+                    && let Some(drv) = rel_driver(guard, var, var_cols)
+                {
+                    (self.related_members(&alias, ty, drv), tail)
+                } else {
+                    (
+                        format!(
+                            "{schema}mm_members {alias} WHERE {alias}.canonical_type = {}",
+                            sql_str(ty)
+                        ),
+                        body,
+                    )
+                };
+                let bsql = self.lower_formula(predicate, &next_cols, &next_types)?;
                 if self.deferred {
                     Ok(format!("(0 NOT IN (SELECT ({bsql}) FROM {domain}))"))
                 } else {
@@ -1035,6 +1071,15 @@ impl<'a> SqlCtx<'a> {
             CoreFormula::Cmp { op, left, right } => {
                 let sl = self.lower_term(left, var_cols, var_types)?;
                 let sr = self.lower_term(right, var_cols, var_types)?;
+                // Bound variables name non-null mm_members.entity_id columns.
+                // A bare equality lets SQLite use both parts of the member key.
+                // Keep the bivalent wrapper for optional attributes and arithmetic.
+                if matches!(
+                    (op, left, right),
+                    (CoreCmpOp::Eq, CoreTerm::Var(_), CoreTerm::Var(_))
+                ) {
+                    return Ok(format!("({sl} = {sr})"));
+                }
                 let sql_op = match op {
                     CoreCmpOp::Eq => "=",
                     CoreCmpOp::Ne => "!=",
@@ -1339,7 +1384,7 @@ fn flatten_and<'f>(f: &'f CoreFormula, out: &mut Vec<&'f CoreFormula>) {
     }
 }
 
-/// A relation atom of an `exists` body that links the new variable to an already-bound one.
+/// A relation atom linking a quantified variable to an already-bound one.
 struct RelDriver {
     rel: String,
     /// SQL column of the bound endpoint.
@@ -1476,6 +1521,44 @@ mod tests {
                 "{inv}: {sql}"
             );
             assert!(!sql.contains("mm_rels rd_"), "{inv}: {sql}");
+        }
+    }
+
+    #[test]
+    fn only_mandatory_edges_drive_the_new_quantifier_plans() {
+        for deferred in [false, true] {
+            for (inv, plan) in [
+                (
+                    "for a: S assert exists b: N, c: N where (a.calls(b) and b.calls(c))",
+                    "CROSS JOIN mm_members ex_",
+                ),
+                (
+                    "for a: S assert exists b: N, c: N where (b.calls(a) and c.w > 0)",
+                    "CROSS JOIN mm_members ex_",
+                ),
+                (
+                    "for a: S assert forall b: N where (a.calls(b) implies b.w + 1 > 0)",
+                    "CROSS JOIN mm_members fa_",
+                ),
+                (
+                    "for a: S assert forall b: N where (b.calls(a) implies b.w > 0)",
+                    "CROSS JOIN mm_members fa_",
+                ),
+            ] {
+                let sql = violation_sql_mode(inv, deferred);
+                assert!(sql.contains(plan), "{inv}: {sql}");
+            }
+            for inv in [
+                "for a: S assert exists b: N, c: N where (a.calls(b) or c.w > 0)",
+                "for a: S assert exists b: N where forall c: N where (a.calls(b) and c.w > 0)",
+                "for a: S assert exists b: S, c: N where (a.calls(b) and c.w > 0)",
+                "for a: S assert forall b: N where ((a.calls(b) or b.w > 0) implies b.w > 0)",
+                "for a: S assert forall b: S where (b.calls(a) implies b.w > 0)",
+                "for a: S assert forall b: N where (b.calls(b) implies b.w > 0)",
+            ] {
+                let sql = violation_sql_mode(inv, deferred);
+                assert!(!sql.contains("mm_rels rd_"), "{inv}: {sql}");
+            }
         }
     }
 
