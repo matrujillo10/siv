@@ -228,7 +228,7 @@ The default `behavioral` policy looks for lost evidence and other protected chan
 
 In the JSON evaluation, each `affected` row reports the effective `protection`. A rule can change while all observed violations and covered tuples survive. For example, raising a limit from 10 to 12 leaves a system containing only values 5 and 20 unchanged. The `rule_edit_without_observed_loss` marker describes this observation. It cannot prove equivalence on future inputs. Check the separate approval requests for replay losses and other reasons.
 
-For lost violations, `lost_examples` links sample fingerprints back to subjects and source locations available in the reference run. Paths and lines are hints on the candidate code inspected by the old verifier. The full counts and digests still determine the evidence. If a local package cannot be resolved, check the named snapshot, alias and configured path in `siv/deps.toml` on that side.
+For lost violations, `lost_examples` links sample fingerprints back to subjects and source locations available in the reference run. Hybrid rules omit location hints when the merged finding cannot identify the reporting backend. Paths and lines are hints on the candidate code inspected by the old verifier. The full counts and digests still determine the evidence. If a local package cannot be resolved, check the named snapshot, alias and configured path in `siv/deps.toml` on that side.
 
 ### Before requiring the status
 

@@ -295,22 +295,35 @@ struct Sides<'a> {
 }
 impl Sides<'_> {
     // Report-only hints. Keep approval identity independent of paths and lines.
-    fn lost_examples(&self, rule: &str, sample: &[String]) -> Vec<Value> {
+    fn lost_examples(&self, rule: &str, backend: &str, sample: &[String]) -> Vec<Value> {
         if sample.is_empty() {
             return vec![];
         }
         let Some(reference) = self.reference else {
             return vec![];
         };
+        // Rule-level rows merge duplicate fingerprints across backends. Only
+        // use their locations when provenance is unambiguous. Exempted rows
+        // retain the producer ID even for hybrid rules.
+        let matches = |id: &str| {
+            if backend == "declarative" {
+                id.strip_prefix("declarative:") == Some(rule)
+            } else {
+                id == backend
+            }
+        };
         let findings = reference
             .verdicts
             .iter()
-            .filter(|v| v.rule == rule)
+            .filter(|v| {
+                v.rule == rule && matches!(v.backends.as_slice(), [b] if matches(&b.backend_id))
+            })
             .flat_map(|v| v.findings.iter().chain(&v.baselined_findings))
             .chain(
                 reference
                     .exempted_findings
                     .iter()
+                    .filter(|row| matches(&row.backend_id))
                     .map(|row| &row.finding)
                     .filter(|f| f.rule == rule),
             );
@@ -515,7 +528,7 @@ fn compare(
                 if let Some(d) = delta {
                     if d.violations.lost.count > 0 {
                         affected["lost_examples"] =
-                            json!(s.lost_examples(rule, &d.violations.lost.sample));
+                            json!(s.lost_examples(rule, backend, &d.violations.lost.sample));
                     }
                     if changed
                         && (changes.contains_key("rule") || changes.contains_key("parameters"))

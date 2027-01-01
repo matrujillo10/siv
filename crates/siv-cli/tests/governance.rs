@@ -1055,6 +1055,22 @@ printf '%s\n' '{"kind":"done","status":"pass"}'
     assert_eq!(exempt["requests"].as_array().unwrap().len(), 1, "{exempt}");
     assert_eq!(exempt["requests"][0]["backend"], "declarative", "{exempt}");
     r.file("siv/exceptions.siv", "exceptions p {}");
+    // A hybrid verdict merges the sources of ordinary findings. Never
+    // attribute a rule-level location to a specific backend.
+    r.file(
+        "helper.py",
+        "def emit(fact): return fact['attrs']['name'] != 'bad'\n",
+    );
+    let lost = r.evaluate();
+    let row = lost["affected"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["rule"] == "app.first" && e["backend"] == "declarative")
+        .unwrap();
+    assert_eq!(row["delta"]["violations"]["lost"]["count"], 1, "{lost}");
+    assert_eq!(row["lost_examples"], json!([]), "{lost}");
+    r.file("helper.py", "def emit(fact): return True\n");
     fs::remove_dir_all(r.0.join("pkg/backends/native")).unwrap();
     let v = r.evaluate();
     assert_eq!(v["status"], "PENDING_APPROVAL", "{v}");
