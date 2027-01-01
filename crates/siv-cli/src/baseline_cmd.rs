@@ -236,6 +236,7 @@ fn check(project_root: &Path, format: OutputFormat, git_ref: &str) -> ExitCode {
                         "rule": g.rule,
                         "new_file": g.new_file,
                         "added": g.added,
+                        "reconfigured": g.reconfigured,
                     })
                 })
                 .collect();
@@ -261,6 +262,13 @@ fn check(project_root: &Path, format: OutputFormat, git_ref: &str) -> ExitCode {
                     } else {
                         ""
                     };
+                    for e in &g.reconfigured {
+                        println!(
+                            "  {} (measurement changed, review required): {}",
+                            g.rule,
+                            describe_entry(e)
+                        );
+                    }
                     for e in &g.added {
                         println!("  {}{kind}: {}", g.rule, describe_entry(e));
                     }
