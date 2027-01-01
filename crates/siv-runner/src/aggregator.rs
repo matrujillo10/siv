@@ -287,6 +287,7 @@ pub fn build_guarantee_report(
         baseline_warnings: Vec::new(),
         exempted_findings: Vec::new(),
         stale_exceptions: Vec::new(),
+        undetermined_exception_rules: Vec::new(),
         data_quality_unattributed: Vec::new(),
         verdicts,
         exit_code,

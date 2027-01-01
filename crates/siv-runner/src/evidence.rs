@@ -8,7 +8,7 @@ use crate::error::{Result, RunnerError};
 use crate::run::{RunProjectError, run_loaded_project};
 use rusqlite::{Connection, params};
 use serde::Serialize;
-use siv_ir::verdict::{BackendVerdict, Finding, GuaranteeReport, VerdictStatus};
+use siv_ir::verdict::{BackendVerdict, Finding, GuaranteeReport};
 use siv_pkg::LoadedProject;
 use siv_solver::MergedModel;
 pub use siv_store::comparison::IdentitySet;
@@ -214,9 +214,7 @@ impl RunEvidence {
                 verdict.rule
             )));
         }
-        let valid = matches!(verdict.status, VerdictStatus::Pass | VerdictStatus::Fail)
-            && (verdict.status != VerdictStatus::Fail || !verdict.findings.is_empty());
-        if !valid {
+        if !verdict.has_conclusive_findings() {
             let reason = verdict.error.as_ref().map_or_else(
                 || format!("backend returned {}", verdict.status),
                 |error| error.stderr_excerpt.clone(),

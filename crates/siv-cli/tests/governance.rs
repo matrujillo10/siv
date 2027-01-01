@@ -1298,6 +1298,9 @@ fn identical_invalid_graphs_do_not_supply_governance_evidence() {
         "siv/binder.siv",
         "binder p { bind things: raw.Thing as M.T bind relation raw.Thing.link as M.T.link }",
     );
+    r.cli(&["baseline", "freeze"], 0);
+    let path = r.0.join("siv/baselines/app.first.json");
+    let frozen = fs::read(&path).unwrap();
     let mut rows = fs::read_to_string(r.0.join("data/rows.jsonl")).unwrap();
     rows.push_str(r#"{"kind":"relation","name":"raw.Thing.link","from":"x","to":["absent"],"source_file":"data/rows.jsonl","line":3}"#);
     r.file("data/rows.jsonl", &rows);
@@ -1326,4 +1329,14 @@ fn identical_invalid_graphs_do_not_supply_governance_evidence() {
             assert!(validation.get("verdicts").is_none());
         }
     }
+    for command in ["freeze", "prune"] {
+        r.cli(&["baseline", command], 3);
+        assert_eq!(fs::read(&path).unwrap(), frozen);
+    }
+    // Both verifiers run on the repaired system. The original violation is still present.
+    facts(&r, "x");
+    let recovered = r.cli(&["run", "--govern", "--against", "HEAD"], 0);
+    assert_eq!(recovered["complete"], true, "{recovered}");
+    assert_eq!(recovered["validation"]["baselined_findings"], 1);
+    assert_eq!(fs::read(&path).unwrap(), frozen);
 }

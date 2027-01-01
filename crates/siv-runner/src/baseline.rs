@@ -465,7 +465,7 @@ pub struct BaselineState {
     pub params_hashes: BTreeMap<String, String>,
     /// The baseline files loaded at the start of the run.
     pub files: BTreeMap<String, BaselineFile>,
-    /// Rules whose evaluation was conclusive (every Back-end `PASS`/`FAIL`, consolidated status
+    /// Rules whose evaluation was conclusive (every Back-end passed or failed with findings, consolidated status
     /// `PASS`/`FAIL`): only these can have stale entries or be frozen.
     pub conclusive: BTreeSet<String>,
 }
@@ -480,7 +480,7 @@ impl BaselineState {
             if !self.active_rules.contains(rule) {
                 out.push(format!(
                     "baseline siv/baselines/{rule}.json belongs to no active rule and is not applied; \
-                     `siv baseline prune` deletes it"
+                     restore the rule or explicitly remove this file when retiring the rule"
                 ));
             } else {
                 if file.schema_version == LEGACY_BASELINE_SCHEMA_VERSION {
@@ -551,6 +551,8 @@ pub fn apply_baselines(
     state: &mut BaselineState,
     allow_stale: bool,
 ) {
+    // Evidence only applies to this run, even if the caller reuses a loaded state.
+    state.conclusive.clear();
     for v in verdicts.iter_mut() {
         v.findings = dedupe_by_fingerprint(std::mem::take(&mut v.findings));
 
@@ -559,9 +561,7 @@ pub fn apply_baselines(
             .filter(|b| b.rule == v.rule)
             .collect();
         let conclusive = !items.is_empty()
-            && items
-                .iter()
-                .all(|b| matches!(b.status, VerdictStatus::Pass | VerdictStatus::Fail))
+            && items.iter().all(|b| b.has_conclusive_findings())
             && matches!(v.status, VerdictStatus::Pass | VerdictStatus::Fail);
         if conclusive {
             state.conclusive.insert(v.rule.clone());
@@ -636,7 +636,7 @@ pub fn apply_baselines(
 pub enum BaselineCommand {
     /// Create a baseline, or tighten an existing one; adding entries needs `allow_grow`.
     Freeze { allow_grow: bool },
-    /// Remove stale entries (and baselines of rules that no longer exist); never adds.
+    /// Remove stale entries from conclusively evaluated rules. Never adds entries.
     Prune,
 }
 
@@ -762,28 +762,21 @@ pub fn plan_baseline(
     for rule in selected {
         let existing = state.files.get(&rule);
         if !state.active_rules.contains(&rule) {
-            // Orphan baseline: no rule can ever produce its violations.
-            let file = existing.expect("selected rule has a file or is active");
-            plan.rules.push(RulePlan {
+            refused.push((
                 rule,
-                action: PlanAction::Delete,
-                existed: true,
-                added: Vec::new(),
-                removed: file.entries.clone(),
-                kept: 0,
-                file: None,
-            });
+                "rule is inactive. Restore it or explicitly remove its baseline when retiring the rule".into(),
+            ));
             continue;
         }
         let verdict = report.verdicts.iter().find(|v| v.rule == rule);
-        if !state.conclusive.contains(&rule) {
+        if !state.conclusive.contains(&rule) || verdict.is_none() {
             let freezing = matches!(command, BaselineCommand::Freeze { .. });
             if freezing || existing.is_some() {
                 let status = verdict.map_or("not evaluated".to_string(), |v| v.status.to_string());
                 refused.push((
                     rule,
                     format!(
-                        "evaluation is {status}, not a conclusive PASS/FAIL; a violation set that is not fully known cannot be recorded or pruned"
+                        "evaluation is {status}, not a conclusive PASS/FAIL. Each backend must pass or fail with findings"
                     ),
                 ));
             }
@@ -1613,9 +1606,23 @@ mod tests {
             backend("c", "r", VerdictStatus::Fail, vec![]),
         ];
         let mut verdicts = vec![consolidate("r", &backends)];
-        let mut state = state_with("r", &["a"]);
+        let mut state = state_with("r", &["a", "missing"]);
+        state.conclusive.insert("r".into()); // A previous run cannot supply the missing evidence.
         apply_baselines(&mut verdicts, &backends, &mut state, false);
         assert_eq!(verdicts[0].status, VerdictStatus::Fail);
+        assert!(verdicts[0].stale_baseline_entries.is_empty());
+        assert!(!state.conclusive.contains("r"));
+        let report =
+            crate::aggregator::build_guarantee_report("p".into(), verdicts, vec![], vec![]).0;
+        for command in [
+            BaselineCommand::Prune,
+            BaselineCommand::Freeze { allow_grow: true },
+        ] {
+            assert!(matches!(
+                plan_baseline(command, None, &report, &state),
+                Err(PlanError::Refused(_))
+            ));
+        }
     }
 
     #[test]

@@ -3130,6 +3130,15 @@ fn baseline_invalid_or_unknown_schema_files_are_exit_3_and_inconclusive_rules_ar
     std::fs::remove_file(dir.join("base.min.json")).unwrap();
 
     // A rule that is in ERROR (data-quality: `v` is absent in the source) never makes entries stale.
+    let original = [("item:a", 1, 0, "a.sql", 1), ("item:b", 2, 0, "b.sql", 1)];
+    fx.ingest(&original);
+    std::fs::write(
+        fx.proj.join("siv/exceptions.siv"),
+        r#"exceptions consumer {
+            except base.min for items when v == 2 because "Legacy"
+        }"#,
+    )
+    .unwrap();
     assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
     let frozen = std::fs::read(fx.baseline_path("base.min")).unwrap();
     std::fs::create_dir_all(fx.proj.join("siv/ingest")).unwrap();
@@ -3154,6 +3163,21 @@ fn baseline_invalid_or_unknown_schema_files_are_exit_3_and_inconclusive_rules_ar
         0,
         "an ERROR rule is not judged for staleness"
     );
+    assert_eq!(len_of(&report, "stale_exceptions"), 0);
+    assert_eq!(
+        report["undetermined_exception_rules"],
+        serde_json::json!(["base.min"])
+    );
+    assert!(
+        fx.cmd(&["run"])
+            .1
+            .contains("Exception usage undetermined for base.min")
+    );
+    assert!(
+        fx.cmd(&["--format", "sarif", "run"])
+            .1
+            .contains("undetermined_exception_usage")
+    );
     // Neither can it be frozen or pruned.
     let (code, _, stderr) = fx.cmd(&["baseline", "freeze"]);
     assert_eq!(code, Some(3));
@@ -3163,6 +3187,64 @@ fn baseline_invalid_or_unknown_schema_files_are_exit_3_and_inconclusive_rules_ar
     );
     assert_eq!(fx.cmd(&["baseline", "prune"]).0, Some(3));
     assert_eq!(std::fs::read(fx.baseline_path("base.min")).unwrap(), frozen);
+    // The same witness and exempted finding reappear after repairing the input.
+    fx.ingest(&original);
+    let (code, report, _) = fx.run(&["--static"]);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(status_of(&report, "base.min"), "BASELINED");
+    assert_eq!(len_of(&report, "exempted_findings"), 1);
+    assert_eq!(len_of(&report, "undetermined_exception_rules"), 0);
+    assert_eq!(fx.cmd(&["baseline", "prune"]).0, Some(0));
+    assert_eq!(std::fs::read(fx.baseline_path("base.min")).unwrap(), frozen);
+
+    // A conclusive run can now establish the exception is unused.
+    fx.ingest(&[original[0]]);
+    let (code, report, _) = fx.run(&["--static"]);
+    assert_eq!(code, Some(1), "{report}");
+    assert_eq!(len_of(&report, "stale_exceptions"), 1);
+    assert_eq!(len_of(&report, "undetermined_exception_rules"), 0);
+}
+
+#[test]
+fn inactive_rule_cannot_retire_debt_or_allow_partial_updates() {
+    let fx = BaselineFx::new("inactive", "use base.min(floor: 10)\n  use base.pair");
+    let rules = fx.proj.join("siv/ruleset.siv");
+    let active = std::fs::read(&rules).unwrap();
+    let original = [("item:a", 1, 0, "a.sql", 1), ("item:b", 2, 0, "b.sql", 1)];
+    fx.ingest(&original);
+    assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
+    let min = fx.baseline_path("base.min");
+    let pair = fx.baseline_path("base.pair");
+    let frozen_min = std::fs::read(&min).unwrap();
+    let frozen_pair = std::fs::read(&pair).unwrap();
+
+    // Both min violations are resolved. The second rule is missing, not fixed.
+    fx.ingest(&[("item:a", 11, 0, "a.sql", 1), ("item:b", 12, 0, "b.sql", 1)]);
+    std::fs::write(&rules, "ruleset consumer { use base.min(floor: 10) }").unwrap();
+    for args in [
+        &["baseline", "freeze", "--allow-grow"][..],
+        &["baseline", "prune"],
+        &["baseline", "freeze", "--rule", "base.pair"],
+        &["baseline", "prune", "--rule", "base.pair"],
+    ] {
+        let (code, out, err) = fx.cmd(args);
+        assert_eq!(code, Some(3), "{args:?} {out}{err}");
+        assert!(err.contains("base.pair: rule is inactive"), "{err}");
+        assert_eq!(std::fs::read(&min).unwrap(), frozen_min);
+        assert_eq!(std::fs::read(&pair).unwrap(), frozen_pair);
+    }
+
+    // Explicitly selecting an independent, conclusive rule remains safe.
+    assert_eq!(
+        fx.cmd(&["baseline", "prune", "--rule", "base.min"]).0,
+        Some(0)
+    );
+    assert!(!min.exists());
+    std::fs::write(&rules, active).unwrap();
+    let (code, report, _) = fx.run(&["--static"]);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(status_of(&report, "base.pair"), "BASELINED");
+    assert_eq!(std::fs::read(&pair).unwrap(), frozen_pair);
 }
 
 #[test]

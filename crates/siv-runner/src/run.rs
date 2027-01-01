@@ -658,6 +658,7 @@ pub(crate) fn run_loaded_project(
     report.unbound_relations = proj.unbound_relations;
     report.baseline_warnings = baseline_warnings;
     report.stale_exceptions = stale_exceptions;
+    report.undetermined_exception_rules = exceptions.undetermined(&baseline_state.conclusive);
     report.exempted_findings = exceptions.exempted;
     report.extractors = extractor_reports;
     timings.stage("reporting");
