@@ -33,7 +33,7 @@ jobs:
           echo "$SHA  $RUNNER_TEMP/siv" | sha256sum --check --strict
           chmod +x "$RUNNER_TEMP/siv"
       # Provision extractor dependencies for both snapshots here, without approval credentials.
-      # Add --strict-coverage and/or --l1 (requires Z3) to the command below if required.
+      # Add --l1 to the command below for consistency checks (requires Z3).
       # Authorization enforces the validation exit code from this same comparison.
       # A successful producer job only means the report is available for review.
       - name: Validate the merge and compare both verifiers

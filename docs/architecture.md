@@ -94,7 +94,7 @@ The shared intermediate representation spoken by every component:
   - Enforces rules *about* the rules (requiring human sign-off to relax gates/baselines or add binder exclusions; flagging stale exceptions); (`v2`) tracks gate telemetry.
 
 ### Layer 3 — Entry Point & Projections
-- **CLI / Orchestrator**: single Rust binary (`siv init`, `siv doctor`, `siv run [--static|--no-cache|--strict-coverage|--allow-stale|--profile]`, `siv facts --stats`, `siv cache clear`, `siv baseline freeze|prune|check`, `siv emit-rules [--check]`, `siv ingest`, `siv verify [--strict|--scope|--can-exist]`, `siv binder --resolved`, `siv test-l2`), `--format human|json|sarif`, and 4 semantic exit codes (`0` PASS, `1` FAIL/L0-L1 conflict, `2` blocking `NO_EVIDENCE`/unclassified, `3` technical `ERROR` or `Inconclusive`).
+- **CLI / Orchestrator**: single Rust binary (`siv init`, `siv doctor`, `siv run [--static|--no-cache|--allow-stale|--profile]`, `siv facts --stats`, `siv cache clear`, `siv baseline freeze|prune|check`, `siv emit-rules [--check]`, `siv ingest`, `siv verify [--strict|--scope|--can-exist]`, `siv binder --resolved`, `siv test-l2`), `--format human|json|sarif`, and 4 semantic exit codes (`0` PASS, `1` FAIL/L0-L1 conflict, `2` blocking `NO_EVIDENCE`/unclassified, `3` technical `ERROR` or `Inconclusive`).
 - **`rules.siv.md` Projector:** compiles active Front-ends + resolved Binder names + active exceptions into agent-ready instructions at the repository root, linked to each check's self-contained docs.
 - **Guarantee Report Generator:** renders human- and machine-readable coverage, L1 status, L2 tier, disagreements, opaque rules, and declared blind spots.
 
@@ -114,7 +114,7 @@ In the Python profile example, the users service imports the sites service and i
 | **L1 — Composed consistency** | The project's active rules after binding and composition. | `siv verify --strict` includes the mappings from `py.Query` and `py.Dependency` to the Layers model. The configured rules remain consistent. |
 | **L2 — Fidelity** | Evidence for each rule implementation or extractor. | `siv test-l2 policy` reports both rules as `declarative_exact`. The separate `siv test-l2 extractor` check fails on the original example because it has no L2 fixtures. |
 
-**Reading the results.** With SIV 0.1.1 and Z3 5.5.0, L0 and L1 passed at scope 6. This bounds the solver's model. The original application had 14 extracted entities. Running `siv run --l1 --strict-coverage` reported L1 passing and `arch.queries_in_db` failing at `app/users/service.py:5`. After the service delegated to `find_user()`, both rules passed with the same L1 result.
+**Reading the results.** With SIV 0.1.1 and Z3 5.5.0, L0 and L1 passed at scope 6. This bounds the solver's model. The original application had 14 extracted entities. Running `siv run --l1` reported L1 passing and `arch.queries_in_db` failing at `app/users/service.py:5`. After the service delegated to `find_user()`, both rules passed with the same L1 result.
 
 **Extractor evidence.** In a separate copy, a small fixture for the original service matched one import and one query. Changing only the expected query layer from `"service"` to `"db"` caused a mismatch even though the entity counts agreed. This exercise covers the two facts in that file. The original extractor package has no such fixture.
 

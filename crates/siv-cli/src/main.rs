@@ -266,7 +266,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                     format,
                     ExitCode::Error,
                     "arguments",
-                    None,
+                    &[],
                     "governance arguments require --govern",
                 );
                 return ExitCode::Error;
@@ -275,7 +275,6 @@ fn dispatch(cli: Cli) -> ExitCode {
                 RunOptions {
                     project_root: cli.project,
                     no_cache: evaluation.no_cache,
-                    strict_coverage: evaluation.strict_coverage,
                     l1: evaluation.l1,
                     allow_stale,
                 },
@@ -982,12 +981,15 @@ fn emit_run_error(
     format: OutputFormat,
     code: ExitCode,
     phase: &str,
-    extractor: Option<&str>,
+    diagnostics: &[siv_runner::ExtractorDiagnostic],
     message: &str,
 ) {
     match format {
         OutputFormat::Json => {
-            println!("{}", report::json::aborted(code, phase, extractor, message))
+            println!(
+                "{}",
+                report::json::aborted(code, phase, diagnostics, message)
+            )
         }
         OutputFormat::Human => eprintln!("error: {message}"),
     }
@@ -1028,7 +1030,7 @@ fn cmd_run(
                     OutputFormat::Json,
                     err.exit_code,
                     err.phase,
-                    err.extractor.as_deref(),
+                    &err.diagnostics,
                     &err.message,
                 ),
                 CliFormat::Human | CliFormat::Markdown => {

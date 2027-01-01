@@ -14,9 +14,9 @@ From the repository root with the [CLI built](../../docs/tutorial.md#1-build-the
 and Python 3.10+ on `PATH`, run any command. Each original project exits 1.
 
 ```bash
-./target/debug/siv --project examples/no-io-in-tx/quickstart run --strict-coverage
-./target/debug/siv --project examples/no-io-in-tx/inventory-sync run --strict-coverage
-./target/debug/siv --project examples/no-io-in-tx/example-project run --strict-coverage
+./target/debug/siv --project examples/no-io-in-tx/quickstart run
+./target/debug/siv --project examples/no-io-in-tx/inventory-sync run
+./target/debug/siv --project examples/no-io-in-tx/example-project run
 ```
 
 ## Applying it to your project
@@ -33,7 +33,7 @@ and Python 3.10+ on `PATH`, run any command. Each original project exits 1.
    [`siv/ruleset.siv`](quickstart/siv/ruleset.siv).
 4. Configure custom transaction wrappers, I/O calls, hooks and source roots with
    [extractor options](extractors/python-transactions/README.md#options-extractorspython-transactionsoptions-in-sivruntimetoml).
-5. Run with `--strict-coverage` and inspect `facts --stats`. A plain run can
+5. Inspect the tuple count and `siv facts --stats`. A run can
    pass vacuously when it detects no transactions. Counts alone cannot establish
    that a call was resolved. Check a known violation and review the
    [blind spots](extractors/python-transactions/siv.extractor.toml).

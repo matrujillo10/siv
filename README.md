@@ -79,7 +79,7 @@ For the packaged 0.1.1 CLI, use the [compatible example snapshot](https://github
 With SIV and Python 3.10+ installed, review the [local extractor](examples/python-layers/extractor/extract.py) and run from the repository root. No database or app server required.
 
 ```sh
-siv --project examples/python-layers run --strict-coverage
+siv --project examples/python-layers run
 ```
 
 **Exit 1 is expected.** The query rule flags `app/users/service.py:5`. Run the [example tests](examples/python-layers/test_example.py) to check both versions in a temporary copy.
@@ -94,7 +94,7 @@ python3 examples/python-layers/test_example.py
 
 Run `siv doctor` to identify starter rules and extractors. Once configured, use `siv run` while you code or ask your agent to run it after each change.
 
-Add [`siv run --strict-coverage`](docs/reference/cli.md) to your pre-commit hook and CI workflow to catch gaps in coverage. A [baseline](docs/reference/baselines.md) lets you block new violations while fixing existing ones.
+Add [`siv run`](docs/reference/cli.md) to your pre-commit hook and CI workflow and check the reported counts against the subjects you expect. A [baseline](docs/reference/baselines.md) lets you block new violations while fixing existing ones.
 
 ### Review changes to the verifier
 

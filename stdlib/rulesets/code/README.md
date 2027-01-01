@@ -63,7 +63,7 @@ blind spots, which the report lists under every rule: indexes must be fresh (sta
 **`calls` over-approximates** (a SCIP reference is not a call site). Only `arch.layer_calls` reads `calls`; its
 page says what that means for a finding. `arch.ports_have_implementations` depends on what the indexer records as
 an implementation (its page lists it per language). A layer name that matches nothing makes a rule evaluate zero
-tuples: `siv run` shows `PASS (0 tuples evaluated)` and `--strict-coverage` turns it into `NO_EVIDENCE`.
+tuples: `siv run` shows `PASS (0 tuples evaluated)`. Check the count and test a known violation.
 
 ## Certification
 

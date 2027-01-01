@@ -26,7 +26,7 @@ siv verify --strict
 <p><strong class="success-label">L1 · PASS</strong> The two rules remain consistent with the two bindings. SIV checks the configuration before looking at any application queries. Both L0 and L1 reported <code>scope=6</code>. The solver considers a bounded model with six entity slots. The extractor counts the actual queries and imports separately.</p>
 <p>A regular <code>siv run</code> reports L1 as <code>NOT RUN</code>. Add <code>--l1</code> to see consistency and the findings from your source code together.</p>
 {{code:bash}}
-siv run --l1 --strict-coverage
+siv run --l1
 {{/code}}
 <div class="query-results">
 <p><strong>Original · exit 1</strong>L1 passes. One of four queries sits in <code>users/service.py</code>, so the query rule fails. The import rule passes.</p>

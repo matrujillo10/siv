@@ -202,7 +202,6 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
     let mut run_b = EvaluationOptions::new(&candidate.root, system);
     run_b.path = opts.proposed_path.clone();
     run_b.temp_dir = Some(temp.clone());
-    run_b.strict_coverage = report.validation_options.strict_coverage;
     run_b.allow_stale = report.validation_options.allow_stale;
     run_b.l1 = report.validation_options.l1;
     let reference = evaluate_project(base, &run_a);

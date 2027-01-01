@@ -624,21 +624,6 @@ fn notifications(
             VerdictStatus::NoEvidence => {
                 let reason = if v.opaque && v.backends.is_empty() {
                     "opaque rule with no configured Back-end: nothing evaluates it"
-                } else if v.entities_evaluated.unwrap_or(0) == 0 && v.blocking_no_evidence {
-                    use siv_ir::verdict::CoverageKind;
-                    match (v.coverage_kind, v.entities_evaluated) {
-                        (CoverageKind::Global, _) => {
-                            "a global rule has no subject count (--strict-coverage)"
-                        }
-                        (_, None) => "subject count unknown (--strict-coverage)",
-                        (CoverageKind::Tuples, _) => {
-                            "the rule evaluated 0 tuples (--strict-coverage)"
-                        }
-                        (CoverageKind::Witnesses | CoverageKind::WitnessTuples, _) => {
-                            "the rule found no witnesses (--strict-coverage)"
-                        }
-                        _ => "the rule evaluated 0 entities (--strict-coverage)",
-                    }
                 } else {
                     "a Back-end reported no evidence"
                 };
@@ -696,7 +681,7 @@ fn notifications(
         "warning"
     };
     let dangling_suffix = if report.blocking_dangling_endpoints {
-        " (blocking NO_EVIDENCE under --strict-coverage)"
+        " (blocking NO_EVIDENCE)"
     } else {
         ""
     };

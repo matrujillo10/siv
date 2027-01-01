@@ -38,8 +38,8 @@ does not resolve (dynamic `importlib`, `__import__`) are not seen.
 ## When it passes vacuously
 
 If `layer` matches no module that imports anything (a typo such as `orderdesk.domian`), the rule evaluates zero
-tuples. `siv run` reports `PASS (0 tuples evaluated)` and `siv run --strict-coverage` reports `NO_EVIDENCE`.
-Run CI with `--strict-coverage` so a misspelt layer cannot hide.
+tuples. `siv run` reports `PASS (0 tuples evaluated)`.
+Check that a fixture with a known violation produces the expected finding.
 
 ## Exceptions
 

@@ -33,7 +33,6 @@ pub struct EvaluationOptions {
     pub temp_dir: Option<PathBuf>,
     /// Search path for subprocesses of this verifier.
     pub path: Option<OsString>,
-    pub strict_coverage: bool,
     pub allow_stale: bool,
     pub l1: bool,
 }
@@ -45,7 +44,6 @@ impl EvaluationOptions {
             system_root: system_root.into(),
             temp_dir: None,
             path: None,
-            strict_coverage: false,
             allow_stale: false,
             l1: false,
         }

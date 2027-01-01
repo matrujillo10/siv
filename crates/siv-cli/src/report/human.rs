@@ -513,7 +513,7 @@ fn dangling_section(out: &mut String, report: &GuaranteeReport) {
         return;
     }
     let label = if report.blocking_dangling_endpoints {
-        "DANGLING ENDPOINT — BLOCKING (--strict-coverage)"
+        "DANGLING ENDPOINT — BLOCKING"
     } else {
         "DANGLING ENDPOINT"
     };
@@ -531,13 +531,13 @@ fn dangling_section(out: &mut String, report: &GuaranteeReport) {
         let exit_detail = match report.exit_code {
             ExitCode::NoEvidence => "block the run (exit 2)".to_string(),
             other => format!(
-                "are blocking under --strict-coverage (effective exit {} due to higher-precedence findings/errors)",
+                "are blocking (effective exit {} due to higher-precedence findings/errors)",
                 other.as_i32()
             ),
         };
         let _ = writeln!(
             out,
-            "  ! NO_EVIDENCE (--strict-coverage): {} dangling relation endpoint(s) {exit_detail}",
+            "  ! NO_EVIDENCE: {} dangling relation endpoint(s) {exit_detail}",
             report.dangling_endpoints.len()
         );
     }

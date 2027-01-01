@@ -22,7 +22,7 @@ readinessProbe:
 </div>
 <p>Run this command from the repository root with <code>siv-extract-k8s</code> installed alongside SIV. Both runs exit with code 1 because the example still violates other rules.</p>
 {{code:bash}}
-siv --project stdlib/examples/infra run --static --strict-coverage
+siv --project stdlib/examples/infra run --static
 {{/code}}
 <p><a href="repo:stdlib/rulesets/infra/docs/serving_workloads_have_readiness_probe.md">Read the rule and fix</a></p>
 <h2 id="project">Example project</h2>

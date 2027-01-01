@@ -17,8 +17,8 @@
 </ol>
 <p><a href="rules-code.html#extract">Inspect the extracted fact and its source location →</a></p>
 <h2 id="coverage">Results and coverage</h2>
-<p>From the configured example directory, <code>siv run --strict-coverage</code> checks both queries and imports. Three of the four queries belong to <code>db/</code>. The fourth causes <code>arch.queries_in_db</code> to fail. The import rule passes independently.</p>
-<p>Strict coverage blocks a pass when coverage is zero or unknown. The example recognizes a specific set of method names, so a custom database wrapper can escape detection. SIV inspects the source without running the application or connecting to PostgreSQL.</p>
+<p>From the configured example directory, <code>siv run</code> checks both queries and imports. Three of the four queries belong to <code>db/</code>. The fourth causes <code>arch.queries_in_db</code> to fail. The import rule passes independently.</p>
+<p>Check the reported count when you expect the rule to see queries. The example recognizes a specific set of method names, so a custom database wrapper can escape detection. SIV inspects the source without running the application or connecting to PostgreSQL.</p>
 <p>The next guide shows how to express the database constraint in a <code>.siv</code> rule.</p>
 <details class="related-example"><summary>Related example · Python transactions and external I/O</summary>
 <h2 id="fixture">Example · External I/O in a transaction</h2>
@@ -34,7 +34,7 @@
 <h2 id="shop">Example · Evaluating the shop project</h2>
 <p>The runnable example uses the same rule on a different upload. In <a href="repo:examples/no-io-in-tx/example-project/app/exports.py">exports.py:9</a>, the invoice export opens a transaction around S3 and a subprocess.</p>
 <p>This example uses the source checkout, a <a href="tutorial.html#1-build-the-cli">debug build of the CLI</a> and Python 3.10 or later. Run the command from the repository root.</p>
-<div class="code" data-lang="bash"><pre tabindex="0" role="group" aria-label="Run the shop check"><code>./target/debug/siv --project examples/no-io-in-tx/example-project run <span class="flag">--strict-coverage</span></code></pre></div>
+<div class="code" data-lang="bash"><pre tabindex="0" role="group" aria-label="Run the shop check"><code>./target/debug/siv --project examples/no-io-in-tx/example-project run</code></pre></div>
 <p><strong class="fail-text">Expected exit 1.</strong> The <a href="repo:crates/siv-cli/tests/cli_tests.rs">CLI test</a> expects seven findings across three transactions. The export reaches <code>boto3.client</code>, <code>put_object</code> and <code>subprocess.run</code>. <a href="tutorial.html#try-the-three-case-shop">See the three fixes</a>.</p>
 <p>The <a href="tutorial.html#move-an-external-http-read-out-of-a-database-transaction">inventory example</a> shows how moving an HTTP read before the transaction changes the extracted calls.</p>
 </details>

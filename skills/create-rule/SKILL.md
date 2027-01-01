@@ -43,7 +43,7 @@ parameters, relations, subsets and graph predicates.
   summary, docs path and invariant. Put applicability in `for` and `when`
   (or a typed subset). Put the obligation in `assert`. Hiding a role filter
   in `assert` counts unrelated entities toward coverage and can mask an empty
-  domain in both strict coverage and governance.
+  domain when reviewing coverage and governance.
   Keep repository paths and concrete layer names configurable where they
   vary. If the language cannot express the requirement, explain the gap.
   For an agreed external check, include its backend manifest, implementation

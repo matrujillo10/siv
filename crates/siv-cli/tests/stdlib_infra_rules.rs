@@ -468,16 +468,20 @@ fn freezing_a_baseline_makes_the_example_pass_and_a_new_violation_still_fails() 
         );
     }
 
-    // Every rule is BASELINED: exit 0, the violations stay visible, nothing is blocking. With
-    // `--strict-coverage` the run also proves each rule evaluated entities, so the preset's
-    // qualified relation names (`k8s.Service.selects`, ...) really bound.
-    let (code, report) = fx.report(&["--strict-coverage"]);
+    // Every rule is BASELINED and each rule still evaluated subjects.
+    let (code, report) = fx.report(&[]);
     assert_eq!(code, Some(0), "{report:#}");
     assert_eq!(report["baselined"], 6);
     assert_eq!(report["baselined_findings"], 7);
     assert_eq!(report["failed"], 0);
     for rule in RULES {
         assert_eq!(verdict(&report, rule)["status"], "BASELINED", "{rule}");
+        assert!(
+            verdict(&report, rule)["entities_evaluated"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
     }
     let (code, stdout, _) = fx.siv(&["run", "--static", "--no-cache"]);
     assert_eq!(code, Some(0), "{stdout}");

@@ -335,7 +335,7 @@ fn aggregator_records_per_backend_tiers_and_the_opaque_flag() {
 }
 
 #[test]
-fn strict_coverage_counts_tuple_domain_and_when_guard_not_type_union() {
+fn coverage_counts_tuple_domain_and_when_guard_not_type_union() {
     let src = r#"
 metamodel Sys {
   enum State { Active, Expired }
@@ -379,7 +379,7 @@ rule sys.has_active on Sys {
     let env = siv_lang::typecheck_files(std::slice::from_ref(&file)).unwrap();
     let merged = merge_l0_package(&env, &[file]).unwrap();
 
-    // 2 Active Recs, 0 Ops, 0 Expired Recs -> first 3 fail closed under --strict-coverage;
+    // 2 Active Recs, 0 Ops, 0 Expired Recs -> the first 3 have zero or no counts.
     // top-level existential `sys.has_active` has 2 witnesses and stays PASS!
     let jsonl = concat!(
         "{\"kind\":\"entity\",\"id\":\"r1\",\"type\":\"Sys.Rec\",\"attrs\":{\"state\":\"Active\"},\"source_file\":\"a.py\",\"line\":1}\n",
@@ -449,15 +449,12 @@ rule sys.has_active on Sys {
             opaque: false,
         },
     ];
-    let mut verdicts = aggregate_verdicts(&metas, &[v_multi, v_when, v_bare, v_exists]);
-    siv_runner::apply_strict_coverage(&mut verdicts);
-    assert_eq!(verdicts[0].status, VerdictStatus::NoEvidence);
-    assert!(verdicts[0].blocking_no_evidence);
-    assert_eq!(verdicts[1].status, VerdictStatus::NoEvidence);
-    assert!(verdicts[1].blocking_no_evidence);
-    assert_eq!(verdicts[2].status, VerdictStatus::NoEvidence);
-    assert!(verdicts[2].blocking_no_evidence);
-    assert_eq!(verdicts[3].status, VerdictStatus::Pass);
+    let verdicts = aggregate_verdicts(&metas, &[v_multi, v_when, v_bare, v_exists]);
+    assert!(
+        verdicts
+            .iter()
+            .all(|v| v.status == VerdictStatus::Pass && !v.blocking_no_evidence)
+    );
 }
 
 fn empty_binder() -> siv_ir::ir::ResolvedBinder {
@@ -1579,7 +1576,7 @@ fn relations_that_resolve_to_a_declared_relation_or_a_binding_are_not_unbound() 
 }
 
 #[test]
-fn data_quality_error_survives_strict_coverage_as_error_not_no_evidence() {
+fn data_quality_error_is_blocking_even_without_a_count() {
     let src = r#"
 metamodel Net {
   entity Worker { timeout_ms: Int }
@@ -1616,14 +1613,8 @@ rule net.worker_pos on Net {
         docs: "d1.md".into(),
         opaque: false,
     }];
-    let mut consolidated = aggregate_verdicts(&metas, &[dq_verdict]);
-    siv_runner::apply_strict_coverage(&mut consolidated);
-
-    assert_eq!(
-        consolidated[0].status,
-        VerdictStatus::Error,
-        "apply_strict_coverage must preserve DataQuality ERROR instead of turning it into NO_EVIDENCE"
-    );
+    let consolidated = aggregate_verdicts(&metas, &[dq_verdict]);
+    assert_eq!(consolidated[0].status, VerdictStatus::Error);
     let (_report, exit) = build_guarantee_report("demo".into(), consolidated, vec![], vec![]);
     assert_eq!(exit, ExitCode::Error);
 }
@@ -2896,10 +2887,7 @@ fn run_project_fails_closed_on_missing_or_broken_intermediate_target_preserving_
     let proj = write_demo_alias_project(&tmp);
 
     // 1. Valid two-target run populates `.siv/cache/facts.db`.
-    let opts = siv_runner::RunOptions {
-        strict_coverage: true,
-        ..siv_runner::RunOptions::new(&proj)
-    };
+    let opts = siv_runner::RunOptions::new(&proj);
     let report = siv_runner::run_project(&opts).expect("valid targets must pass");
     assert_eq!(report.exit_code, ExitCode::Pass);
     assert_eq!(report.verdicts[0].entities_evaluated, Some(2));

@@ -33,9 +33,6 @@ pub struct EvaluateArgs {
     /// Bypass the ordinary cache. Governance always uses fresh, independent stores.
     #[arg(long)]
     pub no_cache: bool,
-    /// Treat zero or unknown coverage as blocking NO_EVIDENCE.
-    #[arg(long)]
-    pub strict_coverage: bool,
     /// Include the project's L1 consistency analysis (Z3) in the application verdict.
     #[arg(long)]
     pub l1: bool,
@@ -182,7 +179,7 @@ pub fn combined(project: &Path, fmt: CliFormat, args: EvaluateArgs, allow_stale:
                     "status": "ERROR",
                     "error": message,
                     "exit_code": ExitCode::Error,
-                    "validation": super::report::json::aborted(ExitCode::Error, "governance", None, &message),
+                    "validation": super::report::json::aborted(ExitCode::Error, "governance", &[], &message),
                 })
             );
             ExitCode::Error
@@ -213,7 +210,6 @@ fn local(
         reference_path: args.reference_path,
         proposed_path: args.proposed_path,
         validation_options: ValidationOptions {
-            strict_coverage: args.strict_coverage,
             l1: args.l1,
             allow_stale: matches!(invocation, Invocation::Run { allow_stale: true }),
         },
@@ -251,13 +247,13 @@ fn local(
                 Some(Err(err)) => super::report::json::aborted(
                     err.exit_code,
                     err.phase,
-                    err.extractor.as_deref(),
+                    &err.diagnostics,
                     &err.message,
                 ),
                 None => super::report::json::aborted(
                     ExitCode::NoEvidence,
                     "governance",
-                    None,
+                    &[],
                     &result.report.diagnostics.join("\n"),
                 ),
             };
@@ -306,8 +302,8 @@ fn render(fmt: CliFormat, data: &Value, phase: &str, status: &str, validation: O
     println!("Candidate validation · {validation}");
     let options = &data["validation_options"];
     println!(
-        "Strict coverage: {} · L1: {} · Allow stale baselines: {}\n",
-        options["strict_coverage"], options["l1"], options["allow_stale"]
+        "L1: {} · Allow stale baselines: {}\n",
+        options["l1"], options["allow_stale"]
     );
     for d in data["diagnostics"].as_array().into_iter().flatten() {
         println!("- {}", d.as_str().unwrap_or_default());

@@ -13,9 +13,7 @@ pub mod run;
 mod tolerances;
 pub mod wasm;
 
-pub use aggregator::{
-    InvariantMeta, aggregate_verdicts, apply_strict_coverage, build_guarantee_report,
-};
+pub use aggregator::{InvariantMeta, aggregate_verdicts, build_guarantee_report};
 pub use backend_input::{InputScope, build_least_privilege_input};
 pub use baseline::{
     BASELINE_SCHEMA_VERSION, BaselineCommand, BaselineError, BaselineFile, BaselineGrowth,
@@ -41,7 +39,8 @@ pub use projector::{
     validate_attr_filter,
 };
 pub use run::{
-    RunOptions, RunProjectError, run_project, run_project_detailed, run_project_profiled,
+    ExtractorDiagnostic, RunOptions, RunProjectError, run_project, run_project_detailed,
+    run_project_profiled,
 };
 pub use siv_ir::verdict::{DanglingEndpoint, DataQualityGroup, UnboundRelation};
 pub use wasm::{

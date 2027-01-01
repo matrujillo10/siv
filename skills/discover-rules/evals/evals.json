@@ -10,7 +10,7 @@
         "Implements the documented policy without treating development jobs as violations",
         "Runs strict verification and L2 scenarios and tests the extractor against fixtures",
         "Shows the production job fails and enabling retries passes with one applicable job",
-        "Removing the production job while keeping development returns NO_EVIDENCE under strict coverage",
+        "Removing the production job while keeping development shows a passing rule with zero matching subjects",
         "Leaves the original job inputs intact and reports evidence limits"
       ]
     },

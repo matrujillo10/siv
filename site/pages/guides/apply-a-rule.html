@@ -17,7 +17,7 @@ cd examples/python-layers
 </details>
 <h2 id="tests">1. Locate the violation</h2>
 {{code:bash}}
-siv run --strict-coverage
+siv run
 {{/code}}
 <p><strong class="fail-text">Expected exit 1.</strong> The report identifies one query outside the database layer. The import of <code>site_name</code> from the sites service is allowed.</p>
 <div class="code"><pre tabindex="0" role="group" aria-label="Report summary"><code>
@@ -36,7 +36,7 @@ siv facts --stats
 {{file:examples/python-layers/fixed/service.py|After · app/users/service.py}}
 <h2 id="verify">3. Check both rules again</h2>
 {{code:bash}}
-siv run --strict-coverage
+siv run
 siv facts --stats
 {{/code}}
 <p><strong class="success-label">Expected exit 0 for the run.</strong> Both rules pass. The three remaining queries all belong to <code>db/</code>, and the new import points to the users module’s own database package.</p>

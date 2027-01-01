@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent
 
 
 def check(label, expected, *markers):
-    result = run(["siv", "--project", str(project), "run", "--strict-coverage"],
+    result = run(["siv", "--project", str(project), "run"],
                  capture_output=True, text=True)
     report = result.stdout + result.stderr
     if result.returncode != expected or any(marker not in report for marker in markers):

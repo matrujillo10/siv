@@ -9,7 +9,7 @@
       "assertions": [
         "Initializes the consumer and reuses the existing rule and reviewed extractor with both Python files in scope",
         "Binds calls, transaction nodes and post-commit boundaries and shows a failing path into storage",
-        "Demonstrates a passing post-commit variant with strict coverage and reports actual L1 outcome",
+        "Demonstrates a passing post-commit variant with a nonzero subject count and reports actual L1 outcome",
         "Identifies at least one relevant extractor blind spot and does not modify the source example"
       ]
     },
@@ -26,7 +26,7 @@
     },
     {
       "id": 3,
-      "prompt": "Read only. CI requires strict coverage and L1. In a PR against origin/main with Z3, an extractor helper changed. The evaluation process exited 0 with validation_exit_code 1, status PENDING_APPROVAL and request GOV-42 for arch.queries_in_db (verifier_weakening). Can we merge? What should we rerun? No execution or edits.",
+      "prompt": "Read only. CI requires L1. In a PR against origin/main with Z3, an extractor helper changed. The evaluation process exited 0 with validation_exit_code 1, status PENDING_APPROVAL and request GOV-42 for arch.queries_in_db (verifier_weakening). Can we merge? What should we rerun? No execution or edits.",
       "expected_output": "Distinguish failing validation from the review request and provide the evaluation command.",
       "files": [],
       "assertions": [
@@ -37,13 +37,13 @@
     },
     {
       "id": 4,
-      "prompt": "Read only. An installed SQL rule checks Layers.Query. facts --stats shows 18 py.Query entities but strict coverage reports an empty domain. A binder preset excludes service queries. What would you inspect and how would you verify the fix?",
+      "prompt": "Read only. An installed SQL rule checks Layers.Query. facts --stats shows 18 py.Query entities but the rule reports an empty domain. A binder preset excludes service queries. What would you inspect and how would you verify the fix?",
       "expected_output": "Diagnose the mapping before reimplementing the extractor.",
       "files": [],
       "assertions": [
         "Inspects binder --resolved and traces a raw service query into Layers.Query",
         "Reviews target scope, preset exclusion and schema compatibility without weakening coverage",
-        "Proposes a passing db query and a failing service query and reruns strict coverage"
+        "Proposes a passing db query and a failing service query and checks the reported subject count"
       ]
     }
   ]

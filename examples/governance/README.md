@@ -35,7 +35,7 @@ whereas the baseline records the identity of the current finding.
 
 ## Read a PR report
 
-The script uses `siv govern evaluate --against HEAD --strict-coverage --format json`.
+The script uses `siv govern evaluate --against HEAD --format json`.
 Exit 0 means a report was produced. Check `validation_exit_code` even when
 `status` is `PASSED`. The first row still blocks authorization.
 

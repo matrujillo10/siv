@@ -462,7 +462,7 @@ fn sarif_is_valid_and_carries_every_finding_with_file_line_and_fingerprint() {
 }
 
 #[test]
-fn a_misspelt_layer_evaluates_nothing_and_strict_coverage_refuses_the_pass() {
+fn a_misspelt_layer_evaluates_nothing_and_reports_zero_subjects() {
     let (tmp, root) = example_project("typo");
     let ruleset = root.join("siv/ruleset.siv");
     let text = fs::read_to_string(&ruleset).unwrap();
@@ -490,7 +490,7 @@ fn a_misspelt_layer_evaluates_nothing_and_strict_coverage_refuses_the_pass() {
             v["entities_evaluated"].as_u64().unwrap(),
         )
     };
-    // A PASS over zero evaluated tuples: the report says so ...
+    // A PASS over zero evaluated tuples: the report says so.
     assert_eq!(
         status_of(&report, "arch.layer_isolation"),
         ("PASS".into(), 0)
@@ -500,22 +500,7 @@ fn a_misspelt_layer_evaluates_nothing_and_strict_coverage_refuses_the_pass() {
         status_of(&report, "arch.forbidden_external_imports"),
         ("PASS".into(), 0)
     );
-    // ... and `--strict-coverage` turns it into NO_EVIDENCE instead of a pass.
-    let (code, stdout, stderr) = siv(
-        &root,
-        &[
-            "--format",
-            "json",
-            "run",
-            "--static",
-            "--no-cache",
-            "--strict-coverage",
-        ],
-    );
-    assert_eq!(code, Some(1), "{stderr}");
-    let report = json(&stdout);
-    assert_eq!(report["no_evidence"], 3, "{report:#}");
-    assert_eq!(status_of(&report, "arch.layer_isolation").0, "NO_EVIDENCE");
+    assert_eq!(report["no_evidence"], 0);
     let _ = fs::remove_dir_all(&tmp);
 }
 
@@ -571,14 +556,7 @@ fn forbidden_external_imports_partial_explicit_and_gapped_slots_on_orderdesk() {
         .unwrap();
         let (code, stdout, stderr) = siv(
             &root,
-            &[
-                "--format",
-                "json",
-                "run",
-                "--static",
-                "--no-cache",
-                "--strict-coverage",
-            ],
+            &["--format", "json", "run", "--static", "--no-cache"],
         );
         let report = json(&stdout);
         assert_eq!(report["errors"], 0, "{label}: {report:#}\n{stderr}");
@@ -679,14 +657,7 @@ fn layer_isolation_and_layer_calls_partial_explicit_and_gapped_slots_on_orderdes
         fs::write(&ruleset_path, format!("ruleset orderdesk {{\n{body}\n}}\n")).unwrap();
         let (code, stdout, stderr) = siv(
             &root,
-            &[
-                "--format",
-                "json",
-                "run",
-                "--static",
-                "--no-cache",
-                "--strict-coverage",
-            ],
+            &["--format", "json", "run", "--static", "--no-cache"],
         );
         let report = json(&stdout);
         assert_eq!(report["errors"], 0, "{label}: {report:#}\n{stderr}");
@@ -839,10 +810,7 @@ siv-stdlib-code-preset = { path = "../../../presets/code" }
 
     // 1. Omitted/default "" secondary slots must NEVER match empty package, empty ext name,
     //    or empty Namespace.name, while still evaluating all real tuples.
-    let (code, stdout, stderr) = siv(
-        &root,
-        &["--format", "json", "run", "--static", "--strict-coverage"],
-    );
+    let (code, stdout, stderr) = siv(&root, &["--format", "json", "run", "--static"]);
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
     let report = json(&stdout);
     assert_eq!(report["errors"], 0, "{report:#}");
@@ -870,10 +838,7 @@ siv-stdlib-code-preset = { path = "../../../presets/code" }
 "#,
     )
     .unwrap();
-    let (code, stdout, stderr) = siv(
-        &root,
-        &["--format", "json", "run", "--static", "--strict-coverage"],
-    );
+    let (code, stdout, stderr) = siv(&root, &["--format", "json", "run", "--static"]);
     assert_eq!(code, Some(1), "{stdout}\n{stderr}");
     let report = json(&stdout);
     assert_eq!(report["errors"], 0, "{report:#}");
@@ -1140,10 +1105,7 @@ siv-extract-scip = { path = "../../../scip" }
     // 4. Pruning one target (`services/billing-py`) leaves `services/shop`'s authentic `typing`
     //    row intact (no dangling endpoints) and preserves manual facts.
     set_targets(&root_cold, "[\"services/shop\"]");
-    let (code, stdout, stderr) = siv(
-        &root_cold,
-        &["--format", "json", "run", "--static", "--strict-coverage"],
-    );
+    let (code, stdout, stderr) = siv(&root_cold, &["--format", "json", "run", "--static"]);
     assert_eq!(
         code,
         Some(0),

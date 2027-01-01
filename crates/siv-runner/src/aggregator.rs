@@ -213,18 +213,6 @@ pub fn aggregate_verdicts(
     out
 }
 
-/// Converts vacuous or unknown-coverage `PASS` verdicts (`entities_evaluated` is `None` or `Some(0)`)
-/// into blocking `NO_EVIDENCE` when `siv run --strict-coverage` is enabled (ADR-010).
-/// `ERROR` and `FAIL` verdicts are left untouched.
-pub fn apply_strict_coverage(verdicts: &mut [InvariantVerdict]) {
-    for v in verdicts {
-        if v.status == VerdictStatus::Pass && v.entities_evaluated.unwrap_or(0) == 0 {
-            v.status = VerdictStatus::NoEvidence;
-            v.blocking_no_evidence = true;
-        }
-    }
-}
-
 /// Builds the full `GuaranteeReport` and derives the exact semantic CLI exit code (ADR-011).
 pub fn build_guarantee_report(
     project: String,

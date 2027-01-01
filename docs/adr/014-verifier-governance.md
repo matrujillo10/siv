@@ -138,7 +138,7 @@ Preserve the relative project path under each repository root. Resolve the verif
 
 Run all active rules on each side in v1. The dependency graph explains impact and selects policies. It does not prune evaluation. Compare the union of identities across revisions so removal or deactivation stays visible. Governance cannot change the candidate verdict. Authorization requires both a passing verdict and satisfaction of the governance policy.
 
-**Application scope.** Both verifiers see the same candidate inputs. Moving a file outside configured targets can hide it from both. Review target coverage, tool suppression directives and any scripts that generate evidence. Regenerate SCIP indexes and SARIF reports with trusted tooling. Use `siv govern evaluate --strict-coverage` to block on empty domains. Invalid relation endpoints abort projection independently on each side of a comparison. Even this check cannot prove all intended files were analyzed.
+**Application scope.** Both verifiers see the same candidate inputs. Moving a file outside configured targets can hide it from both. Review target coverage, tool suppression directives and any scripts that generate evidence. Regenerate SCIP indexes and SARIF reports with trusted tooling. An empty domain can be valid. Compare reported counts with expected inputs. Invalid relation endpoints abort projection independently on each side of a comparison. Even this check cannot prove all intended files were analyzed.
 
 ### 3. Structural change and impact
 
@@ -331,14 +331,14 @@ siv init --ci github
 siv run
 siv run --govern --against origin/main
 siv govern
-siv govern evaluate --against "$BASE_SHA" --strict-coverage --l1 --report governance-report.json
+siv govern evaluate --against "$BASE_SHA" --l1 --report governance-report.json
 
 siv govern authorize governance-report.json \
   --provider github --repository acme/payments --pr 42 \
   --mode enforce --format markdown --report governance-result.json
 ```
 
-- `siv govern` aliases `siv govern evaluate`. Evaluation supports `--project`, `--against`, `--no-cache` and `--report`. As with `siv run`, both `--strict-coverage` and `--l1` are opt-in. Select them in the protected workflow to apply them to the candidate execution used for comparison. L1 requires Z3. It can show local requirements without credentials. `siv run --govern` still reports and enforces ordinary validation failures.
+- `siv govern` aliases `siv govern evaluate`. Evaluation supports `--project`, `--against`, `--no-cache` and `--report`. As with `siv run`, select `--l1` in the protected workflow to check consistency during the candidate execution. L1 requires Z3. It can show local requirements without credentials. `siv run --govern` still reports and enforces ordinary validation failures.
 - `authorize` requires the evaluation report. Resolve provider, repository and PR independently from trusted CI context or explicit arguments. Never infer them solely from the report. Verify live base and head SHAs. Missing context or a mismatch prevents authorization and requires corrected context or fresh evaluation.
 - Both governance commands support `--format human|json|markdown` with `human` by default. `--report <path>` writes JSON independently of console format. Keep machine-readable output free of progress logs. SARIF stays with `siv run`.
 - Only `authorize` takes `--mode audit|enforce`. Default to `enforce`. Audit preserves the actual decision in the report.
@@ -352,7 +352,7 @@ Both artifacts carry a schema version and revision context. Keep the request and
 | `governance-report.json` | Repository, PR when available, base/head SHAs, `validation_options`, `validation_exit_code`, evaluation completeness, affected components and paths, policy decisions, grouped request IDs and full fingerprints, resolved conditions, evidence states, coverage and violation deltas, relevant identities and blocking diagnostics |
 | `governance-result.json` | Same context, evaluation time, `validation_options`, `validation_exit_code`, mode, overall status and counts, request identity and decision, evidence summary, required and received votes, provider references, approval validity, PR approval state and pending or blocking reasons |
 
-Both `govern evaluate` and `run --govern` record the exit code and validation options from the candidate execution used for comparison. Both reports expose `strict_coverage`, `l1` and `allow_stale` under `validation_options`. Only `run` accepts `--allow-stale`. The evaluation status describes governance alone. Authorization combines it with validation, even with no requests or a full quorum. Code 0 permits normal authorization, 1 adds a denial, 2 makes the result inconclusive and 3 adds a technical error. Apply the usual status precedence. A missing verdict is inconclusive. A report missing the required options is malformed. Regenerate earlier development reports before use. The application verdict is independent of request fingerprints.
+Both `govern evaluate` and `run --govern` record the exit code and validation options from the candidate execution used for comparison. Both reports expose `l1` and `allow_stale` under `validation_options`. Only `run` accepts `--allow-stale`. The evaluation status describes governance alone. Authorization combines it with validation, even with no requests or a full quorum. Code 0 permits normal authorization, 1 adds a denial, 2 makes the result inconclusive and 3 adds a technical error. Apply the usual status precedence. A missing verdict is inconclusive. A report missing the required options is malformed. Regenerate earlier development reports before use. The application verdict is independent of request fingerprints.
 
 The first report carries enough resolved policy to authorize independently. The second summarizes evidence and links back by fingerprint. Raw databases stay ephemeral. Retain reviewed evaluation reports as CI artifacts for implicit approvals. Persist no provider credentials in either report.
 

@@ -104,11 +104,7 @@ fn automatic_and_warm_rows_are_checked_before_where() {
         "data/jobs.jsonl",
         &VALID.replace("\"active\":true,\"cost\":30", "\"cost\":30"),
     );
-    for args in [
-        &["run"][..],
-        &["run", "--no-cache"],
-        &["run", "--strict-coverage"],
-    ] {
+    for args in [&["run"][..], &["run", "--no-cache"]] {
         rejected(&p.cli(args, 3));
     }
     let store = FactStore::open_project(&p.0).unwrap();
@@ -293,4 +289,102 @@ fn agent_guide_tracks_producer_changes_without_a_binder_edit() {
         );
         p.cli(&["emit-rules", "--check"], 0);
     }
+}
+
+#[test]
+fn independent_preflight_and_execution_failures_abort_before_projection() {
+    let p = Project::new("failure-batch");
+    p.automatic();
+    p.write("siv/extractors/jobs/schema.siv", SCHEMA);
+    p.write(
+        "siv/extractors/slow/siv.extractor.toml",
+        r#"[package]
+name='other-package'
+version='1.0.0'
+[extractor]
+dependencies=[]
+cache_scope='per_file'
+file_patterns=['**/*.jsonl']
+command=['python3','emit.py']
+"#,
+    );
+    p.write(
+        "siv/extractors/slow/schema.siv",
+        "metamodel Other { entity Task {} }",
+    );
+    p.write(
+        "siv/extractors/slow/emit.py",
+        "import sys\nsys.stdin.read()\n",
+    );
+    // A previous PASS must never substitute for a failed execution.
+    p.write("data/jobs.jsonl", VALID.lines().next().unwrap());
+    let runtime = "[extractors.slow]\ntargets=['data']\n[extractors.jobs]\ntargets=['data']\n";
+    p.write("siv/runtime.toml", runtime);
+    p.cli(&["run"], 0);
+    p.write("siv/runtime.toml", &runtime.replace("'data'", "'missing'"));
+    let check = |report: &Value, phase: &str| {
+        assert_eq!(report["phase"], phase, "{report}");
+        assert_eq!(report["status"], "aborted");
+        assert_eq!(
+            report["diagnostics"].as_array().unwrap().len(),
+            2,
+            "{report}"
+        );
+        assert_eq!(report["diagnostics"][0]["extractor"], "jobs");
+        assert_eq!(report["diagnostics"][1]["extractor"], "slow");
+        for field in ["verdicts", "stale_exceptions", "passed", "baselined"] {
+            assert!(report.get(field).is_none());
+        }
+    };
+    check(&p.cli(&["run"], 3), "preflight");
+    p.write(
+        "siv/extractors/jobs/emit.py",
+        "import sys\nsys.stdin.read()\nraise SystemExit('cannot parse')\n",
+    );
+    p.write(
+        "siv/extractors/slow/emit.py",
+        "import time\ntime.sleep(60)\n",
+    );
+    p.write(
+        "siv/runtime.toml",
+        &runtime.replace("[extractors.slow]", "[extractors.slow]\ntimeout_ms=100"),
+    );
+    for args in [&["run"][..], &["run", "--profile"], &["run", "--no-cache"]] {
+        let doc = p.cli(args, 3);
+        check(&doc, "extraction");
+        assert_eq!(
+            doc["diagnostics"][1]["timeout_key"],
+            "extractors.slow.timeout_ms"
+        );
+        let text = doc["message"].as_str().unwrap();
+        for fragment in [
+            "[extractors.jobs]",
+            "cannot parse",
+            "other-package",
+            "siv/runtime.toml",
+            "extractors.slow.timeout_ms",
+        ] {
+            assert!(text.contains(fragment), "{text}");
+        }
+    }
+    let human = Command::new(env!("CARGO_BIN_EXE_siv"))
+        .current_dir(&p.0)
+        .arg("run")
+        .output()
+        .unwrap();
+    assert_eq!(human.status.code(), Some(3));
+    assert!(human.stdout.is_empty());
+    let errors = String::from_utf8(human.stderr).unwrap();
+    assert!(
+        errors.contains("cannot parse") && errors.contains("extractors.slow.timeout_ms"),
+        "{errors}"
+    );
+    p.automatic();
+    p.write("siv/runtime.toml", runtime);
+    p.write(
+        "siv/extractors/slow/emit.py",
+        "import sys\nsys.stdin.read()\n",
+    );
+    p.write("data/jobs.jsonl", VALID);
+    p.cli(&["run"], 1);
 }

@@ -117,12 +117,17 @@ fn run_project_returns_the_guarantee_report_cold_and_warm() {
 }
 
 #[test]
-fn run_project_strict_coverage_maps_to_blocking_no_evidence() {
-    let root = golden_set_copy("strict");
-    let mut opts = RunOptions::new(&root);
-    opts.strict_coverage = true;
-    let report = run_project(&opts).unwrap();
-    assert_eq!(report.exit_code, ExitCode::NoEvidence);
+fn run_project_reports_zero_subjects_without_overriding_the_formula() {
+    let root = golden_set_copy("empty");
+    let report = run_project(&RunOptions::new(&root)).unwrap();
+    assert_eq!(report.exit_code, ExitCode::Pass);
+    assert!(
+        report
+            .verdicts
+            .iter()
+            .any(|v| v.entities_evaluated == Some(0))
+    );
+    assert_eq!(report.no_evidence, 0);
 }
 
 #[test]
@@ -236,7 +241,7 @@ fn run_project_validates_all_extractors_before_mutating_sqlite() {
 
 #[cfg(unix)]
 #[test]
-fn per_file_equivalent_and_case_variant_targets_never_omit_violations_under_strict_coverage() {
+fn per_file_equivalent_and_case_variant_targets_never_omit_violations() {
     use siv_store::FactStore;
 
     let root = golden_set_copy("pf_equiv_strict");
@@ -249,7 +254,6 @@ fn per_file_equivalent_and_case_variant_targets_never_omit_violations_under_stri
     std::os::unix::fs::symlink(root.join("a/sub"), root.join("link")).unwrap();
 
     let mut opts = RunOptions::new(&root);
-    opts.strict_coverage = true;
 
     // 1. Canonical target `topology`: catches the violation (FAIL) and populates SQLite entities/relations.
     let initial = run_project(&opts).expect("initial run with violation");

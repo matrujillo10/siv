@@ -51,7 +51,7 @@ siv test-l2 [path]                    # Certifies rulesets (L0 + scenarios + Z3 
 |---|---|---|
 | **`0`** | All checks passed (no blocking failures); rules whose violations are all `BASELINED` do not block | Ready to commit / merge |
 | **`1`** | Invariant violation (`FAIL`) or L0/L1 conflict | Fix application code, rules, or binder/exceptions |
-| **`2`** | Blocking `NO_EVIDENCE` (0-entity / unknown-coverage rules under `--strict-coverage`, active `opaque` rule with no Back-end, missing dynamic coverage in `v2`, or unclassified entity under `unclassified => fail`) | Fix missing extracted facts, configure a Back-end, or classify entity in Binder |
+| **`2`** | Blocking `NO_EVIDENCE` (active `opaque` rule with no Back-end, missing dynamic coverage in `v2`, or unclassified entity under `unclassified => fail`) | Fix missing extracted facts, configure a Back-end, or classify entity in Binder |
 | **`3`** | Technical `ERROR` (`.siv` syntax/type error, Back-end/Extractor crash or timeout, missing solver) | Debug tooling, package, or runtime configuration |
 
 **Planned producer validation.** Once automatic and manual sources declare schemas, a statically impossible mapping for a required rule input will be a configuration error (exit `3`). See [ADR-010](010-verdict-aggregator.md#planned-validation-of-producer-bindings). A valid mapping can produce zero tuples. The table above still governs missing evidence at runtime. The proposed preflight is pending and does not apply to existing projects.
@@ -68,7 +68,7 @@ siv test-l2 [path]                    # Certifies rulesets (L0 + scenarios + Z3 
 ## Amendments (`v1` / `v2` Surface Alignment)
 
 1. **`v1` Command & Flag Surface:**
-   - Added to `v1`: `siv doctor`, `siv facts --stats`, `siv cache clear [--extractor <name>]`, `siv baseline freeze [--rule <name>] [--allow-grow]`, `siv baseline prune [--rule <name>]`, `siv baseline migrate [--rule <name>]`, `siv baseline check --against <git-ref>`, `siv run --strict-coverage`, `siv run --allow-stale`, `siv run --include-baselined`, and `--format sarif`.
+   - Added to `v1`: `siv doctor`, `siv facts --stats`, `siv cache clear [--extractor <name>]`, `siv baseline freeze [--rule <name>] [--allow-grow]`, `siv baseline prune [--rule <name>]`, `siv baseline migrate [--rule <name>]`, `siv baseline check --against <git-ref>`, `siv run --allow-stale`, `siv run --include-baselined`, and `--format sarif`.
    - `siv doctor` is a report: it exits `0` whether or not tools are missing (it probes the fixed canonical names, not `solver.binary`). Amendment 6 adds the `siv-stdlib` recommendations.
 2. **Deferred to `v2` (Hidden/Removed from `v1` `--help`):**
    - `siv run --dynamic` (ADR-006), `siv verify --diff` (Semantic Diff), and `siv test-l2 --formal` (Formal L2 Port) are **not part of the `v1` CLI**: the flags do not exist, so `clap` rejects them as unknown arguments (exit code `2` from the argument parser) instead of accepting them as silent no-ops.

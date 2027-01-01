@@ -78,7 +78,7 @@ root so this project can find the certificate. Check the tier in the report.
 
 ```bash
 siv --project <root> verify --strict
-siv --project <root> run --static --strict-coverage
+siv --project <root> run --static
 siv --project <root> facts --stats
 siv --project <root> binder --resolved
 ```
@@ -86,7 +86,11 @@ siv --project <root> binder --resolved
 Test a direct violation, an indirect one, a similar safe case and an
 unresolved path in isolated fixtures. Check the expected rule and line,
 actual bound inputs and visible coverage gaps. Compare expected subjects
-with the reported domain. After extractor changes, compare cached and
+with the reported domain. A PASS with zero subjects can be intentional.
+If you expect subjects, inspect target selections, producer schemas, bindings and
+filters. A failed extractor aborts the run. Read every diagnostic in the failed
+phase, correct the underlying issues and rerun before claiming success.
+After extractor changes, compare cached and
 `--no-cache` results, including a helper-only edit.
 
 Report `blind_spots` and the original verdict separately from your conclusion.
@@ -101,7 +105,7 @@ establish safety.
 
 When `siv govern` is available, compare against the protected Git revision.
 Use the checks required by CI in the same run, for example
-`siv govern evaluate --against origin/main --strict-coverage --l1 --format json`
+`siv govern evaluate --against origin/main --l1 --format json`
 with Z3. Exit 0 means a report was produced. Report `validation_exit_code`,
 governance status, affected rules, operations and full request IDs separately.
 Copy the entire `GOV-` ID (64 hex digits) for explicit approvals.

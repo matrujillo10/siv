@@ -5,7 +5,7 @@ Each feature has an HTTP controller, a service and a db package. The example use
 From the SIV repository root, use an installed SIV 0.1.1 and Python 3.10 or later. Review the local extractor before running it. This example is in the source tree and is separate from the prebuilt 0.1.1 downloads.
 
 ```bash
-siv --project examples/python-layers run --strict-coverage
+siv --project examples/python-layers run
 ```
 
 The initial result is exit 1. The service in app/users/service.py calls conn.execute directly on line 5. The import rule passes. The queries rule reports that line. In a working copy, replace app/users/service.py with fixed/service.py. The service now imports find_user from its own db package. Repeating the check returns exit 0.

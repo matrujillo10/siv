@@ -72,7 +72,7 @@ With SIV, Python 3.10+ and Z3 available, run from the scratch root.
 
 ```bash
 siv verify --strict
-siv run --static --strict-coverage
+siv run --static
 siv facts --stats
 siv binder --resolved
 ```
@@ -102,8 +102,7 @@ encode that decision explicitly before enabling the rule.
 
 In the scratch copy, rename both `app/sites/controller.py` and
 `app/users/controller.py` to `handlers.py` in their respective directories.
-The extractor now labels them `handlers`. Expect `NO_EVIDENCE` (exit 2)
-with strict coverage, even though other imports still exist. Restore both
+The extractor now labels them `handlers`. Expect `PASS` with zero matching subjects, even though other imports still exist. Restore both
 files. A partial rename can still leave a nonempty domain, so check the
 expected count and locations too.
 
@@ -116,9 +115,9 @@ replace the binding with this deliberately empty filter.
 bind imports: py.Dependency where layer == "absent" as Layers.Dependency
 ```
 
-Run `siv run --strict-coverage`, then `siv facts --stats` and
+Run `siv run`, then `siv facts --stats` and
 `siv binder --resolved`. The sample still emits ten `py.Dependency`
 entities. The filter projects none of them into `Layers.Dependency`, so
-strict coverage returns `NO_EVIDENCE` (exit 2). Restore the original
+the rule passes with zero subjects. Restore the original
 binding and rerun the pass and fail cases. This fix belongs in the
 consumer binder. The extractor and rule can stay unchanged.
