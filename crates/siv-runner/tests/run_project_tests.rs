@@ -1106,7 +1106,8 @@ fn per_file_profile_counts_only_changed_and_removed_scopes() {
         (299, 1, 0)
     );
     assert_eq!(edit.entities_written, 1);
-    fs::remove_file(worker).unwrap();
+    // Removing an independent scope keeps the graph valid for profiling.
+    fs::remove_file(root.join("topology/w3.json")).unwrap();
     let removed = profile();
     assert_eq!(
         (
@@ -1120,6 +1121,15 @@ fn per_file_profile_counts_only_changed_and_removed_scopes() {
     let mut forced = opts.clone();
     forced.no_cache = true;
     assert_eq!(run_project(&opts).unwrap(), run_project(&forced).unwrap());
+
+    // Removing the referenced scope invalidates a cached edge. There must
+    // be no partial profile or verdict on either path.
+    fs::remove_file(worker).unwrap();
+    for options in [&opts, &forced] {
+        let err = siv_runner::run_project_profiled(options).unwrap_err();
+        assert_eq!(err.phase, "binding");
+        assert!(err.message.contains("topology:billing-worker"), "{err:?}");
+    }
     fs::remove_dir_all(root.parent().unwrap()).unwrap();
 }
 
