@@ -97,7 +97,11 @@ fn modify(
         return ExitCode::Error;
     }
     if matches!(format, OutputFormat::Human) && plan.rules.is_empty() {
-        println!("no eligible rules. Only the rule author can declare `allow baseline`");
+        if state.eligible_rules.is_disjoint(&state.active_rules) {
+            println!("no eligible rules. Only the rule author can declare `allow baseline`");
+        } else {
+            println!("no baseline changes to apply");
+        }
     } else {
         print_plan(&plan, format);
     }

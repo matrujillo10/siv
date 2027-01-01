@@ -465,3 +465,7 @@ Install the [evaluation](../../crates/siv-cli/templates/siv-governance-evaluate.
 Before enabling governance on an existing project, migrate both revisions to manifests with explicit extractor dependencies. Retain legacy unnamed predicates for compatibility. New fingerprint exceptions require names. Cross-session caches, automatic runtime provisioning, installed-package inventories, historical comment recovery, hostile native code isolation, exceptional termination cleanup and signed provenance remain outside v1. Measure multi-variable domains before adding specialized fast paths. Revisit changes to the violation fingerprint only as a versioned migration.
 
 Future extensions include semantic diff via Z3, sandboxed extractor access, cross-session cache reuse, an official reusable GitHub Action and stronger artifact provenance. See the [roadmap](../roadmap.md).
+
+## Migration across the baseline permission change
+
+A repair may delete a legacy baseline that lacks author permission. The protected reference warns and evaluates raw findings. The proposed verifier must pass the ordinary permission check. If it restores permission while retaining entries, they are subject to the protected growth policy in ADR-013.

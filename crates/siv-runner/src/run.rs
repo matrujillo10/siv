@@ -5,7 +5,7 @@
 use crate::aggregator::{InvariantMeta, aggregate_verdicts, build_guarantee_report};
 use crate::attribution;
 use crate::backend_input::build_least_privilege_input;
-use crate::baseline::{BaselineState, apply_baselines, params_hash};
+use crate::baseline::{BaselineState, apply_baselines, load_baselines, params_hash};
 use crate::certification::{
     CertificationEvidence, L2_MODELS_PER_POLARITY, RuleSubject, TierResolution,
     resolve_backend_tier_in,
@@ -184,8 +184,10 @@ pub(crate) fn run_loaded_project(
     }
 
     // Committed baselines (ADR-013): invalid or unknown-schema files fail before any extractor runs.
-    let mut baseline_state = BaselineState::load(project_root, &project.type_env)
-        .map_err(RunProjectError::loading_error)?;
+    let mut baseline_state = BaselineState {
+        files: load_baselines(project_root).map_err(RunProjectError::loading_error)?,
+        ..BaselineState::default()
+    };
 
     // Fail closed on misconfigured extractors between siv/deps.toml and siv/runtime.toml (ADR-009 / ADR-012)
     for rt_ext in project.runtime.extractors.keys() {
@@ -195,6 +197,10 @@ pub(crate) fn run_loaded_project(
             )));
         }
     }
+
+    baseline_state
+        .check_permission(&project.type_env, comparable && opts.governance_reference)
+        .map_err(RunProjectError::loading_error)?;
 
     // Reject ambiguous extractor aliases that map to the same Fact Store identity (`package.name`)
     // before opening or mutating `.siv/cache/facts.db` (ADR-012 amendment 10).

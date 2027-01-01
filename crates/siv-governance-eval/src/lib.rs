@@ -203,6 +203,7 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
     ));
     let mut comparison = RunComparison::default();
     let mut run_a = EvaluationOptions::new(&base.root, system);
+    run_a.governance_reference = true;
     run_a.path = opts.reference_path.clone();
     run_a.temp_dir = Some(temp.clone());
     let mut run_b = EvaluationOptions::new(&candidate.root, system);

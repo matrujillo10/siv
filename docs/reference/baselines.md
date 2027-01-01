@@ -42,3 +42,9 @@ Use `--rule <name>` with freeze, prune or migrate to limit the operation to one 
 If the rule is absent, a backend fails without identifying the violation, or evaluation is inconclusive, SIV cannot tell whether a recorded violation was fixed. Both `freeze` and `prune` refuse to change a selected baseline in this state. The command exits with code `3` and leaves every selected file untouched. The same protection applies with `--allow-grow`.
 
 Restore the rule and its inputs, then rerun verification. Use `--rule <name>` to work on an independent rule with a conclusive verdict. When retiring a rule intentionally, remove its file from `siv/baselines/` explicitly and review the deletion with the rule change.
+
+## Upgrading a governed project with existing baselines
+
+A protected branch created before `allow baseline` may still contain a file for a rule with no permission. Only the governance reference reads those files without applying them. The reference retains every raw violation. All files must still parse and validate. An ordinary run and the proposed verifier reject unpermitted files.
+
+A repair change can remove the file and fix the violations. If the rule author instead enables permission and the project retains the old file, the comparison treats those entries as newly accepted debt, subject to the protected branch’s baseline approval policy.

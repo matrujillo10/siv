@@ -476,10 +476,24 @@ pub struct BaselineState {
 impl BaselineState {
     /// Validate author permission before extraction. An unknown rule remains an orphan
     /// (reported by `warnings`), never a source of waivers for a different rule.
-    pub(crate) fn load(root: &Path, env: &siv_lang::TypeEnv) -> Result<Self, BaselineError> {
-        let files = load_baselines(root)?;
-        for name in files.keys() {
-            if env.rules.get(name).is_some_and(|rule| !rule.allow_baseline) {
+    pub(crate) fn check_permission(
+        &mut self,
+        env: &siv_lang::TypeEnv,
+        reference: bool,
+    ) -> Result<(), BaselineError> {
+        // A pre-upgrade protected branch cannot be amended retroactively. Its
+        // raw findings still constrain the candidate. Exclude unpermitted debt
+        // *before* collecting comparison evidence, so re-enabling a waiver in
+        // the candidate is subject to the normal baseline growth policy.
+        for (name, rule) in &env.rules {
+            if !rule.allow_baseline && self.files.contains_key(name) {
+                if reference {
+                    self.files.remove(name);
+                    eprintln!(
+                        "warning: governance reference ignores {BASELINE_DIR}/{name}.json because rule '{name}' lacks `allow baseline`"
+                    );
+                    continue;
+                }
                 return Err(BaselineError::Invalid {
                     path: format!("{BASELINE_DIR}/{name}.json"),
                     message: format!(
@@ -488,16 +502,13 @@ impl BaselineState {
                 });
             }
         }
-        Ok(Self {
-            files,
-            eligible_rules: env
-                .rules
-                .values()
-                .filter(|r| r.allow_baseline)
-                .map(|r| r.name.clone())
-                .collect(),
-            ..Self::default()
-        })
+        self.eligible_rules = env
+            .rules
+            .values()
+            .filter(|r| r.allow_baseline)
+            .map(|r| r.name.clone())
+            .collect();
+        Ok(())
     }
 
     /// Rules with a baseline file but no active rule, and rules whose header `params_hash`

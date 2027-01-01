@@ -2884,6 +2884,27 @@ fn baseline_bulk_freeze_selects_only_rules_with_permission_even_with_growth() {
 }
 
 #[test]
+fn baseline_prune_does_not_mislabel_inconclusive_eligible_rules() {
+    let fx = BaselineFx::new("prune-without-evidence", "use base.min");
+    std::fs::write(
+        fx.tmp.join("pkg/rules/min.siv"),
+        r#"opaque rule base.min on M {
+  allow baseline
+  summary "v >= 10"
+  reason "checked by a separate program"
+  docs "d.md"
+}"#,
+    )
+    .unwrap();
+    fx.ingest(&[("a", 10, 0, "a.sql", 1)]);
+    let (code, out, err) = fx.cmd(&["baseline", "prune"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains("no baseline changes"), "{out}");
+    assert!(!out.contains("no eligible rules"), "{out}");
+    assert!(!fx.baseline_path("base.min").exists());
+}
+
+#[test]
 fn baseline_permission_revocation_blocks_existing_debt_until_explicit_removal() {
     let fx = BaselineFx::new("revoke", "use base.min(floor: 10)");
     fx.ingest(&[("a", 1, 0, "a.sql", 1)]);

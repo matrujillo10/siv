@@ -104,3 +104,7 @@ Implemented in `crates/siv-runner/src/baseline.rs` (fingerprints, files, matchin
 8. **`check --against`.** Reads the working-tree baselines and, for each, the version at the ref via `git show`; growth means new fingerprints or a new file. Deleted files and removed entries pass.
 
 Not implemented: the optional Back-end `tuple` field (decision 2).
+
+## Migration across the baseline permission change
+
+When the reference predates author permission, governance excludes unauthorized files from its accepted debt after validating their structure. This keeps the raw findings available for comparison. Restoring permission on the candidate is new debt for approval purposes.
