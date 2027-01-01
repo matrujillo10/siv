@@ -31,6 +31,7 @@ python3 examples/governance/compare.py ./target/debug/siv
   <p>Start with a local fixture or use a pinned upstream revision. Change one detail in a temporary copy and see which finding appears.</p>
   <dl>
     <dt><a href="repo:examples/field/go/README.md">chi · Go</a></dt><dd>Keep imports that register profiling handlers out of the core router.</dd>
+    <dt><a href="repo:examples/field/go-api/README.md">HttpRouter · Go API changes</a></dt><dd>Catch a callback type change that breaks a client interface even though the argument count stays at three.</dd>
     <dt><a href="repo:examples/field/javascript/README.md">Express · JavaScript</a></dt><dd>Check each runtime package load against production dependencies.</dd>
     <dt><a href="repo:examples/field/python/README.md">Starlette · Python</a></dt><dd>Catch a middleware wrapper that swaps receive and send.</dd>
     <dt><a href="repo:examples/field/python-api/README.md">Starlette and Flask · API changes</a></dt><dd>Catch a new required argument in the staged version, even when the fix is already in the working tree.</dd>

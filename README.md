@@ -125,7 +125,7 @@ Add [`siv run`](docs/reference/cli.md) to your pre-commit hook and CI workflow a
 
 ### Check a real project
 
-[Run SIV against chi, Express, Starlette or Flask](examples/field/README.md). Each walkthrough tests a pinned snapshot and plants violations in a disposable copy. The temporal Python example catches a staged API regression even when the working tree contains a fix. Start with the local fixtures to explore the rules without cloning an application.
+[Run SIV against chi, HttpRouter, Express, Starlette or Flask](examples/field/README.md). Each walkthrough tests a pinned snapshot and plants violations in a disposable copy. The Go API example confirms a callback signature break with the Go compiler. The temporal Python example catches a staged API regression even when the working tree contains a fix. Start with the local fixtures to explore the rules without cloning an application.
 
 ### Review changes to the verifier
 
