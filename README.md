@@ -110,7 +110,7 @@ See the [CLI migration guide](docs/reference/cli.md#test-a-rule-and-certify-its-
 ## Check SIV itself
 
 The [workspace policy](siv/README.md) checks that `siv-ir` stays independent
-of the engines and uses the standard import-cycle rule on Cargo dependencies.
+of the engines, first-party extractors depend on the SDK, and Cargo dependencies stay acyclic.
 Run `./target/debug/siv run` from a source build with Python 3.11+.
 
 ## Keep improvements after adopting a rule

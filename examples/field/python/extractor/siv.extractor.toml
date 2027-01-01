@@ -11,6 +11,6 @@ cache_scope = "per_file"
 file_patterns = ["**/*.py"]
 command = ["python3", "-I", "-B", "extract.py"]
 blind_spots = [
-  "Module-level classes only. The wrapper naming convention can miss renamed classes.",
+  "Module-level classes only. Local and nested classes are outside this scope.",
   "Only direct method definitions are visible. Inheritance, decorators, runtime assignments and typing behavior are not resolved."
 ]

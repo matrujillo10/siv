@@ -3,3 +3,17 @@ scenario downstream on Workspace expect pass {
   Crate cli { name: "siv-cli" }
   cli.depends(ir)
 }
+
+scenario sdk_consumer on Workspace expect pass {
+  Crate ir { name: "siv-ir" }
+  Crate sdk { name: "siv-extractor-sdk" }
+  Crate adapter { name: "siv-extract-sql" }
+  adapter.depends(sdk)
+}
+
+scenario bypass on Workspace expect { core.extractors_use_sdk: fail } {
+  Crate ir { name: "siv-ir" }
+  Crate sdk { name: "siv-extractor-sdk" }
+  Crate adapter { name: "siv-extract-sql" }
+  adapter.depends(ir)
+}

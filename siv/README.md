@@ -2,13 +2,14 @@
 
 [The architecture](../docs/architecture.md) puts `siv-ir` at layer zero and
 requires an acyclic graph. An agent onboarding this repository can start with
-[discover-rules](../skills/discover-rules/SKILL.md). The three checks here use
+[discover-rules](../skills/discover-rules/SKILL.md). The four checks here use
 one [extractor](cargo/extract.py) and [binder](binder.siv).
 
 | Rule | What fails | Where to look |
 | --- | --- | --- |
 | [core.ir_present](architecture/contracts.siv) | The shared contract package disappeared | Workspace members and the crate name |
 | [core.ir_is_a_leaf](architecture/contracts.siv) | `siv-ir` depends on a local workspace package | Dependencies in `crates/siv-ir/Cargo.toml` |
+| [core.extractors_use_sdk](architecture/contracts.siv) | A first-party extractor loses its direct SDK dependency | `stdlib/*/Cargo.toml` and the `siv-extract-` prefix |
 | [arch.no_import_cycles](../stdlib/rulesets/code/rules/no_import_cycles.siv) | A package can reach itself through one or more dependency edges | Manifests of each package in the cycle |
 
 ## Run from the source checkout

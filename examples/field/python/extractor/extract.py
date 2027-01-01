@@ -25,7 +25,7 @@ def extract(path, root):
             "source_file": relative,
             "line": (call or cls).lineno,
             "attrs": {
-                "middleware_name": cls.name.endswith("Middleware") and cls.name != "Middleware",
+                "name": cls.name,
                 "async_call": isinstance(call, ast.AsyncFunctionDef),
                 "positional": ",".join(arg.arg for arg in positional),
                 "required_keywords": args.kw_defaults.count(None) if args else 0,

@@ -1,6 +1,6 @@
 metamodel py {
   entity Class {
-    middleware_name: Bool
+    name: String
     async_call: Bool
     positional: String
     required_keywords: Int

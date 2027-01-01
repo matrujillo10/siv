@@ -1,3 +1,5 @@
 binder web {
-  bind wrappers: py.Class where middleware_name == true as Web.Wrapper
+  bind wrappers: py.Class
+    where ends_with(name, "Middleware") and name != "Middleware"
+    as Web.Wrapper
 }
