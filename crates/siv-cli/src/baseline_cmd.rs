@@ -21,12 +21,18 @@ pub enum BaselineAction {
         /// Allow adding new violations to an existing baseline (an explicit, reviewable waiver)
         #[arg(long)]
         allow_grow: bool,
+        /// Use the same concurrency limit as siv run --jobs
+        #[arg(long)]
+        jobs: Option<std::num::NonZeroUsize>,
     },
     /// Remove stale entries (violations that no longer occur); never adds any
     Prune {
         /// Only this rule (default: every rule)
         #[arg(long)]
         rule: Option<String>,
+        /// Use the same concurrency limit as siv run --jobs
+        #[arg(long)]
+        jobs: Option<std::num::NonZeroUsize>,
     },
     /// Convert legacy schema_version 1 baseline files to schema_version 2 without running
     /// extractors or changing recorded debt (preserves rules, tuples, source_hint, extra metadata,
@@ -46,17 +52,23 @@ pub enum BaselineAction {
 
 pub fn cmd_baseline(project_root: &Path, format: OutputFormat, action: BaselineAction) -> ExitCode {
     match action {
-        BaselineAction::Freeze { rule, allow_grow } => modify(
+        BaselineAction::Freeze {
+            rule,
+            allow_grow,
+            jobs,
+        } => modify(
             project_root,
             format,
             BaselineCommand::Freeze { allow_grow },
             rule.as_deref(),
+            jobs,
         ),
-        BaselineAction::Prune { rule } => modify(
+        BaselineAction::Prune { rule, jobs } => modify(
             project_root,
             format,
             BaselineCommand::Prune,
             rule.as_deref(),
+            jobs,
         ),
         BaselineAction::Migrate { rule } => migrate(project_root, format, rule.as_deref()),
         BaselineAction::Check { against } => check(project_root, format, &against),
@@ -68,10 +80,12 @@ fn modify(
     format: OutputFormat,
     command: BaselineCommand,
     rule: Option<&str>,
+    jobs: Option<std::num::NonZeroUsize>,
 ) -> ExitCode {
     // Stale entries are what these commands act on, so they must not change the statuses.
     let opts = RunOptions {
         allow_stale: true,
+        jobs,
         ..RunOptions::new(project_root)
     };
     let (report, state) = match run_project_detailed(&opts) {
