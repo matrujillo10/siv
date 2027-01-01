@@ -1351,26 +1351,30 @@ fn a_missing_selection_aborts_before_opening_the_cache_even_with_other_targets()
 #[test]
 fn rule_counts_describe_the_domain_independently_of_file_selection() {
     let (tmp, proj) = quickstart_copy("coverage_unit");
-    for (invariant, kind, count, label) in [
+    for (decl, invariant, kind, count, label) in [
         (
-            "for n: CallNode when n.kind == \"missing\" forbid true",
+            "prohibition rule",
+            "for n: CallNode when n.kind == \"missing\"",
             "entities",
             Some(0),
             "0 entities",
         ),
         (
+            "rule",
             "assert count(n: CallNode) > 0",
             "global",
             None,
             "subject count not applicable",
         ),
         (
+            "rule",
             "assert exists n: CallNode where n.kind == \"tx_scope\"",
             "witnesses",
             Some(1),
             "1 witness",
         ),
         (
+            "rule",
             r#"assert exists n: CallNode where exists m: CallNode where n.kind == "tx_scope" and m.kind == "external_io""#,
             "witness_tuples",
             Some(2),
@@ -1378,7 +1382,7 @@ fn rule_counts_describe_the_domain_independently_of_file_selection() {
         ),
     ] {
         let rule = format!(
-            "rule reliability.no_io_in_tx on Execution {{\n summary \"Count\"\n docs \"./docs/no_io_in_tx.md\"\n invariant {{ {invariant} }}\n}}\n"
+            "{decl} reliability.no_io_in_tx on Execution {{\n summary \"Count\"\n docs \"./docs/no_io_in_tx.md\"\n invariant {{ {invariant} }}\n}}\n"
         );
         std::fs::write(tmp.join("rules/no_io_in_tx.siv"), rule).unwrap();
         let result = run(&proj, Some("json"), &["--profile"]);

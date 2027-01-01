@@ -54,7 +54,7 @@
       "patterns": [
         {
           "name": "storage.type.siv",
-          "match": "\\b(metamodel|enum|entity|subset|relation|predicate|rule|opaque|ruleset|binder|exceptions|scenario)\\b"
+          "match": "\\b(metamodel|enum|entity|subset|relation|predicate|rule|prohibition|opaque|ruleset|binder|exceptions|scenario)\\b"
         },
         {
           "name": "keyword.other.metadata.siv",

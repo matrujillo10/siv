@@ -835,28 +835,26 @@ fn legitimate_single_rule_prohibitions_pass_l0_while_self_contradictory_guard_fa
     if !require_z3() {
         return;
     }
-    // 1. Both unguarded (`for c: LegacyCall forbid true`) and guarded (`for c: Call when c.raw forbid true`)
+    // 1. Both unguarded (`for c: LegacyCall`) and guarded (`for c: Call when c.raw`)
     //    are legitimate single-rule prohibitions and must PASS L0.
     let legit_src = r#"
 metamodel M {
   entity Call { raw: Bool }
   subset LegacyCall of Call
 }
-rule m.no_legacy on M {
+prohibition rule m.no_legacy on M {
   summary "No legacy calls"
   docs "d1.md"
   invariant {
     for c: LegacyCall
-    forbid true
   }
 }
-rule m.no_raw on M {
+prohibition rule m.no_raw on M {
   summary "No raw calls"
   docs "d2.md"
   invariant {
     for c: Call
     when c.raw == true
-    forbid true
   }
 }
 "#;
@@ -1477,15 +1475,15 @@ rule m.contra on M {
         .unwrap_or_else(|| panic!("expected DeadAntecedent on m.contra: {rep:#?}"));
     assert_eq!(finding.unsat_core, vec!["rule:m.contra"]);
 
-    // A separate explicit `forbid true` rule killing another rule's antecedent is also reported.
+    // An explicit prohibition makes a narrower ordinary obligation redundant.
     let cross_forbid = r#"
 metamodel M {
   entity Call { raw: Bool  x: Int }
 }
-rule m.no_raw on M {
+prohibition rule m.no_raw on M {
   summary "s"
   docs "d.md"
-  invariant { for c: Call when c.raw == true forbid true }
+  invariant { for c: Call when c.raw == true }
 }
 rule m.check_raw on M {
   summary "s"
@@ -1497,11 +1495,12 @@ rule m.check_raw on M {
     let env2 = typecheck_files(std::slice::from_ref(&f2)).unwrap();
     let model2 = merge_l0_package(&env2, &[f2]).unwrap();
     let rep2 = analyze_model(&model2, VerificationLevel::L0, &cfg).unwrap();
+    assert!(!rep2.has_failures(false), "{rep2:#?}");
     let finding2 = rep2
         .findings
         .iter()
-        .find(|f| f.kind == FindingKind::DeadAntecedent && f.subject == "m.check_raw")
-        .unwrap_or_else(|| panic!("expected DeadAntecedent on m.check_raw: {rep2:#?}"));
+        .find(|f| f.kind == FindingKind::RedundantRule && f.subject == "m.check_raw")
+        .unwrap_or_else(|| panic!("expected redundancy on m.check_raw: {rep2:#?}"));
     assert_eq!(finding2.unsat_core, vec!["rule:m.no_raw"]);
 }
 
@@ -1809,4 +1808,305 @@ opaque rule m.heuristic on M {
             .expect("valid [l2.params] should merge cleanly");
     assert_eq!(merged.rules.len(), 1);
     assert_eq!(merged.rules[0].params["threshold"], serde_json::json!(10));
+}
+
+#[test]
+fn prohibition_uses_domain_for_reachability_and_composition_for_redundancy() {
+    if !require_z3() {
+        return;
+    }
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    let model = |guard: &str, more: &str| {
+        synth_model(&format!(
+            r#"
+        metamodel M {{ entity Call {{ raw: Bool }} }}
+        prohibition rule m.no_raw on M {{ summary "s" docs "d" invariant {{ for c: Call when {guard} }} }}
+        {more}"#
+        ))
+    };
+    let dead = model("c.raw and not c.raw", "");
+    let report = analyze_model(&dead, VerificationLevel::L0, &cfg).unwrap();
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.kind == FindingKind::DeadAntecedent
+                && f.subject == "m.no_raw"
+                && f.severity == FindingSeverity::Fail),
+        "{report:#?}"
+    );
+
+    let redundant = model(
+        "c.raw",
+        r#"rule m.restrict on M { summary "s" docs "d" invariant { for c: Call assert not c.raw } }"#,
+    );
+    let report = analyze_model(&redundant, VerificationLevel::L0, &cfg).unwrap();
+    assert!(!report.has_failures(false), "{report:#?}");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.kind == FindingKind::RedundantRule
+                && f.subject == "m.no_raw"
+                && f.severity == FindingSeverity::Warn),
+        "{report:#?}"
+    );
+
+    let split = model(
+        "c.raw",
+        r#"prohibition rule m.no_safe on M { summary "s" docs "d" invariant { for c: Call when not c.raw } }"#,
+    );
+    let report = analyze_model(&split, VerificationLevel::L0, &cfg).unwrap();
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.kind == FindingKind::VacuousType && f.subject == "M.Call"),
+        "{report:#?}"
+    );
+}
+
+#[test]
+fn total_prohibition_allows_empty_bound_subsets_but_cannot_mask_other_contradictions() {
+    if !require_z3() {
+        return;
+    }
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    let analyze = |more: &str| {
+        let mut model = synth_model(&format!(
+            r#"
+            metamodel M {{ entity Call {{ raw: Bool }} subset Legacy of Call }}
+            prohibition rule m.no_calls on M {{ summary "s" docs "d" invariant {{ for c: Call }} }}
+            {more}"#
+        ));
+        model.bound_classes.push(siv_solver::merger::BoundClass {
+            id: "legacy".into(),
+            source_type: "x.Func".into(),
+            targets: vec!["M.Legacy".into()],
+        });
+        analyze_model(&model, VerificationLevel::L1, &cfg).unwrap()
+    };
+    let pass = analyze("");
+    assert!(!pass.has_failures(true), "{pass:#?}");
+    let impossible = analyze(
+        r#"rule m.contra on M { summary "s" docs "d" invariant { for c: Legacy assert false } }"#,
+    );
+    assert!(
+        impossible
+            .findings
+            .iter()
+            .any(|f| f.kind == FindingKind::DeadBoundClass && f.subject == "legacy"),
+        "{impossible:#?}"
+    );
+    let conflict = analyze(
+        r#"rule m.required on M { summary "s" docs "d" invariant { assert count(c: Call) > 0 } }"#,
+    );
+    assert!(
+        conflict
+            .findings
+            .iter()
+            .any(|f| f.kind == FindingKind::GlobalUnsat),
+        "{conflict:#?}"
+    );
+}
+
+#[test]
+fn guard_may_have_witnesses_outside_a_bound_subtype() {
+    if !require_z3() {
+        return;
+    }
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    let mut model = synth_model(
+        r#"
+        metamodel M { entity Call { raw: Bool n: Int } subset Safe of Call }
+        rule m.safe on M { summary "s" docs "d" invariant { for c: Safe assert not c.raw } }
+        rule m.guarded on M { summary "s" docs "d" invariant { for c: Call when c.raw assert c.n > 0 } }
+    "#,
+    );
+    let l0 = analyze_model(&model, VerificationLevel::L0, &cfg).unwrap();
+    assert!(!l0.has_failures(true), "{l0:#?}");
+    model.bound_classes.push(siv_solver::merger::BoundClass {
+        id: "safe".into(),
+        source_type: "x.Func".into(),
+        targets: vec!["M.Safe".into()],
+    });
+    let l1 = analyze_model(&model, VerificationLevel::L1, &cfg).unwrap();
+    assert!(!l1.has_failures(true), "{l1:#?}");
+}
+
+#[test]
+fn total_bans_allow_ordinary_guarded_and_tuple_rules_but_do_not_hide_dead_guards() {
+    if !require_z3() {
+        return;
+    }
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    let analyze = |invariant: &str| {
+        let model = synth_model(&format!(
+            r#"
+            metamodel M {{ entity Call {{ raw: Bool }} subset Legacy of Call entity Site {{ line: Int }} }}
+            prohibition rule m.no_calls on M {{ summary "s" docs "d" invariant {{ for c: Call }} }}
+            rule m.ordinary on M {{ summary "s" docs "d" invariant {{ {invariant} }} }}
+        "#
+        ));
+        analyze_model(&model, VerificationLevel::L0, &cfg).unwrap()
+    };
+    for invariant in [
+        "for c: Call assert c.raw",
+        "for c: Call when true assert c.raw",
+        "for c: Legacy when true assert c.raw",
+        "for s: Site, c: Legacy assert c.raw",
+        "for c: Call, s: Site when c.raw assert s.line > 0",
+    ] {
+        let report = analyze(invariant);
+        assert!(!report.has_failures(false), "{invariant}: {report:#?}");
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.kind == FindingKind::RedundantRule && f.subject == "m.ordinary"),
+            "{invariant}: {report:#?}"
+        );
+    }
+    for invariant in [
+        "for c: Call when c.raw and not c.raw assert c.raw",
+        "for c: Legacy when c.raw assert not c.raw",
+        "for c: Legacy, s: Site when s.line < 0 assert s.line > 0",
+        "for s: Site, c: Call assert false",
+    ] {
+        let report = analyze(invariant);
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.kind == FindingKind::DeadAntecedent
+                    && f.subject == "m.ordinary"
+                    && f.severity == FindingSeverity::Fail),
+            "{invariant}: {report:#?}"
+        );
+    }
+}
+
+#[test]
+fn ban_on_a_fused_target_preserves_the_ordinary_cross_package_collision_check() {
+    if !require_z3() {
+        return;
+    }
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    let analyze = |extra: &str| {
+        let mut model = synth_model(&format!(
+            r#"
+            metamodel M {{ entity A {{ x: Int }} entity B {{ x: Int }} }}
+            prohibition rule m.no_b on M {{ summary "s" docs "d" invariant {{ for b: B }} }}
+            rule m.guard on M {{ summary "s" docs "d" invariant {{ for a: A when a.x > 0 assert a.x < 10 }} }}
+            {extra}
+        "#
+        ));
+        model.bound_classes.push(siv_solver::merger::BoundClass {
+            id: "fused".into(),
+            source_type: "x.Host".into(),
+            targets: vec!["M.A".into(), "M.B".into()],
+        });
+        analyze_model(&model, VerificationLevel::L1, &cfg).unwrap()
+    };
+    let pass = analyze("");
+    assert!(!pass.has_failures(false), "{pass:#?}");
+    let conflict = analyze(
+        r#"rule m.other on M { summary "s" docs "d" invariant { for b: B assert b.x <= 0 or b.x >= 10 } }"#,
+    );
+    assert!(
+        conflict
+            .findings
+            .iter()
+            .any(|f| f.kind == FindingKind::DeadAntecedent && f.subject == "m.guard @ fused"),
+        "{conflict:#?}"
+    );
+}
+
+#[test]
+fn cross_root_conflict_survives_subsetting_either_side_of_the_binding() {
+    if !require_z3() {
+        return;
+    }
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    for (domain, target) in [("A", "Part"), ("Part", "A"), ("Part", "Part")] {
+        let mut model = synth_model(&format!(
+            r#"
+            metamodel M {{ entity A {{ x: Int }} subset Part of A entity B {{ x: Int }} }}
+            rule m.guard on M {{ summary "s" docs "d" invariant {{ for a: {domain} when a.x > 0 assert a.x < 10 }} }}
+            rule m.other on M {{ summary "s" docs "d" invariant {{ for b: B assert b.x <= 0 or b.x >= 10 }} }}
+        "#
+        ));
+        model.bound_classes.push(siv_solver::merger::BoundClass {
+            id: "fused".into(),
+            source_type: "x.Host".into(),
+            targets: vec![format!("M.{target}"), "M.B".into()],
+        });
+        let report = analyze_model(&model, VerificationLevel::L1, &cfg).unwrap();
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.kind == FindingKind::DeadAntecedent && f.subject == "m.guard @ fused"),
+            "domain={domain} target={target}: {report:#?}"
+        );
+    }
+}
+
+#[test]
+fn prohibition_cannot_hide_a_conflicting_obligation() {
+    if !require_z3() {
+        return;
+    }
+    for (guard, assertion) in [("t.expired", "t.physical"), ("t.physical", "t.expired")] {
+        let model = synth_model(&format!(
+            r#"
+            metamodel M {{ entity Table {{ expired: Bool physical: Bool }} }}
+            prohibition rule m.policy on M {{ summary "s" docs "d" invariant {{ for t: Table when t.physical }} }}
+            rule m.cleanup on M {{ summary "s" docs "d" invariant {{ for t: Table when {guard} assert {assertion} }} }}
+        "#
+        ));
+        let cfg = SolverConfig {
+            scope: 2,
+            ..Default::default()
+        };
+        let report = analyze_model(&model, VerificationLevel::L1, &cfg).unwrap();
+        if guard == "t.expired" {
+            assert!(
+                report
+                    .findings
+                    .iter()
+                    .any(|f| f.kind == FindingKind::DeadAntecedent
+                        && f.subject == "m.cleanup"
+                        && f.unsat_core.len() == 2),
+                "{report:#?}"
+            );
+        } else {
+            assert!(!report.has_failures(false), "{report:#?}");
+            assert!(
+                report
+                    .findings
+                    .iter()
+                    .any(|f| f.kind == FindingKind::RedundantRule && f.subject == "m.cleanup"),
+                "{report:#?}"
+            );
+        }
+    }
 }

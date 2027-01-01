@@ -32,6 +32,7 @@ pub struct MergedRule {
     pub name: String,
     pub metamodels: Vec<String>,
     pub formula: CoreFormula,
+    pub is_prohibition: bool,
     /// Top-level `for` variables `(var_name, canonical_type)`.
     pub for_vars: Vec<(String, String)>,
     /// Optional lowered `when` guard for dead-antecedent / vacuous-truth checks.
@@ -553,6 +554,7 @@ fn build_merged_rule(
         name: lowered.name.clone(),
         metamodels: lowered.metamodels.clone(),
         formula: lowered.formula(),
+        is_prohibition: lowered.kind == InvariantKind::Prohibition,
         for_vars: lowered.vars.clone(),
         when_guard: lowered.guard.clone(),
         exception_indices: Vec::new(),

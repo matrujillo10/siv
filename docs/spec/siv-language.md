@@ -39,7 +39,7 @@ metamodel DataModel {
 }
 ```
 
-### Parameterized Rule & Prohibition
+### Parameterized rules and conditional assertions
 ```text
 rule multi_tenant.require_column(column_name: String = "tenant_id") on DataModel {
   summary "Every tenant-scoped table must have the tenant identifier column"
@@ -62,6 +62,36 @@ rule multi_tenant.no_physical_delete on DataModel {
   }
 }
 ```
+
+### Prohibition rules
+
+Write a `prohibition rule` when **every** tuple selected by `for` and the optional `when` violates policy. The selection is the entire invariant. For example, a project that has no physical tables satisfies this prohibition.
+
+```text
+prohibition rule policy.no_physical on DataModel {
+  summary "Physical deletion is disabled"
+  docs "./rules/no_physical.md"
+  invariant {
+    for t: Table
+    when t.delete_policy == DeletePolicy.Physical
+  }
+}
+```
+
+To prohibit a whole group, use a single variable and omit `when`, e.g. `invariant { for t: TenantScoped }`. An explicit total prohibition allows that group to be empty. Two conditional prohibitions that together force the same group to be empty signal a conflict. A requirement that a prohibited group contain an instance also conflicts.
+
+An ordinary guard made unreachable by an explicit prohibition can make its rule redundant. Guards that are impossible under ordinary constraints still fail.
+
+Migrate `for x: A when P forbid true` (or `for x: A when P assert false`) by changing the declaration to `prohibition rule` and deleting `forbid true`. Keep ordinary `forbid Q` when some selected tuples can comply. An ordinary rule that contradicts its own selection fails consistency analysis. In L2 tests, demonstrate an offending tuple and a passing scenario with no matches.
+
+#### Upgrading governed projects
+
+A single `siv govern evaluate` invocation reads both snapshots with the same parser. Moving directly from `forbid true` to `prohibition rule` leaves no shared syntax. Use separate reviewed revisions.
+
+1. With the previous binary, keep the ordinary rule and replace the literal `forbid true` with `assert false`. Preserve the domain, guard and rule name. Run the existing tests and governance checks and land this intermediate revision, including the equivalent package pin for each consumer.
+2. With the new binary, replace the declaration with `prohibition rule` and remove `assert false`. Compare against the intermediate revision with `siv govern evaluate --against HEAD --l1` for a local, uncommitted migration. Check completeness, approval status and the candidate exit code. Test the candidate package again. Treat the intermediate version only as a readable reference for the new binary. Its ordinary assertion can fail the new consistency analysis if left active on the candidate.
+
+If a dependency cannot supply an intermediate version, keep the previous toolchain until its publisher provides a compatible migration. A parse error provides no governance evidence.
 
 ### Cross-Layer Arithmetic & Multi-Metamodel Rules
 ```text
@@ -239,6 +269,8 @@ Every `.siv` formula lowers deterministically to a minimal decidable core over f
 | `for x: A when P assert Q` | `forall(x: A, implies(P, Q))` |
 | `for x: A assert Q` | `forall(x: A, Q)` |
 | `for x: A when P forbid Q` | `forall(x: A, implies(P, not(Q)))` |
+| `prohibition rule` with `for x: A when P` | `forall(x: A, implies(P, false))` |
+| `prohibition rule` with `for x: A` | `forall(x: A, false)` |
 | `for x: A forbid Q` | `forall(x: A, not(Q))` |
 | `P implies Q` | `implies(P, Q)` |
 | `forall x: A where P implies Q` | `forall(x: A, implies(P, Q))` (the `where` clause *is* the body, not a filter) |
@@ -258,6 +290,7 @@ file            = { declaration } ;
 declaration     = metamodel_decl
                 | predicate_decl
                 | rule_decl
+                | prohibition_decl
                 | opaque_rule_decl
                 | ruleset_decl
                 | binder_decl
@@ -281,6 +314,11 @@ rule_decl       = "rule" qual_ident [ param_list ] "on" qual_ident { "," qual_id
                     "summary" STRING
                     "docs" STRING
                     invariant_blk
+                  "}" ;
+prohibition_decl = "prohibition" "rule" qual_ident [ param_list ] "on" qual_ident { "," qual_ident } "{"
+                    "summary" STRING
+                    "docs" STRING
+                    "invariant" "{" "for" var_decl { "," var_decl } [ "when" expr ] "}"
                   "}" ;
 opaque_rule_decl = "opaque" "rule" qual_ident "on" qual_ident { "," qual_ident } "{"
                     "summary" STRING

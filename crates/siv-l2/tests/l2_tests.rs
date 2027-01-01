@@ -1689,6 +1689,41 @@ fn tier1_declarative_failure_does_not_mask_an_opaque_crash_or_grant_credit() {
 }
 
 #[test]
+fn prohibition_certifies_absence_and_detects_matching_subjects_in_sql_and_smt() {
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_l2_prohibition_{}", std::process::id()));
+    write_two_rule_package(&tmp, POSITIVE_V_PY);
+    std::fs::remove_dir_all(tmp.join("backends")).unwrap();
+    std::fs::write(tmp.join("rules/w.siv"), "").unwrap();
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    for (guard, passing) in [
+        ("", ""),
+        ("when i.v < 0 or i.w < 0", "Item a { v: 1, w: 1 }"),
+    ] {
+        std::fs::write(tmp.join("rules/v.siv"),format!(
+            r#"prohibition rule m.invalid on M {{ summary "invalid" docs "d" invariant {{ for i: Item {guard} }} }}"#)).unwrap();
+        std::fs::write(
+            tmp.join("l2/positive/ok.siv"),
+            format!("scenario ok on M expect pass {{ {passing} }}"),
+        )
+        .unwrap();
+        let report = certify_ruleset_package(&tmp, &cfg, 3).unwrap();
+        assert!(report.certified, "{report:#?}");
+        assert_eq!(report.scenarios.len(), 3);
+        let row = &report.backends[0];
+        assert!(row.positive_worlds_tested > 0, "{row:#?}");
+        assert_eq!(row.positive_worlds_exercising_guard, 0);
+        assert!(row.negative_worlds_tested > 0, "{row:#?}");
+    }
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
 fn executable_backend_without_comparisons_is_uncertified() {
     if !require_z3() {
         return;

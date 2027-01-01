@@ -192,7 +192,9 @@ impl Parser {
     // --- Rules ---
 
     pub(super) fn parse_rule(&mut self) -> Result<RuleDecl> {
-        let start = self.expect_kw("rule")?;
+        let start = self.peek().span.clone();
+        let prohibition = self.eat_kw("prohibition");
+        self.expect_kw("rule")?;
         let name = self.parse_qual_ident()?;
         let params = if self.eat(&TokenKind::LParen) {
             let mut ps = Vec::new();
@@ -258,7 +260,7 @@ impl Parser {
                 if invariant.is_some() {
                     return Err(self.error_here("duplicate 'invariant' block in rule".to_string()));
                 }
-                invariant = Some(self.parse_invariant_block()?);
+                invariant = Some(self.parse_invariant_block(prohibition)?);
             } else {
                 return Err(self.error_here(
                     "expected 'summary', 'docs', or 'invariant' inside rule body".to_string(),
@@ -361,7 +363,7 @@ impl Parser {
         })
     }
 
-    fn parse_invariant_block(&mut self) -> Result<InvariantBlock> {
+    fn parse_invariant_block(&mut self, prohibition: bool) -> Result<InvariantBlock> {
         let start = self.expect_kw("invariant")?;
         self.expect(&TokenKind::LBrace, "'{'")?;
 
@@ -381,7 +383,15 @@ impl Parser {
             None
         };
 
-        let kind = if self.eat_kw("assert") {
+        let kind = if prohibition {
+            if vars.is_empty() {
+                return Err(self.error_here("a prohibition rule requires a 'for' domain".into()));
+            }
+            if !matches!(self.peek().kind, TokenKind::RBrace) {
+                return Err(self.error_here("a prohibition rule ends after its 'for' domain and optional 'when' guard, without 'assert' or 'forbid'".into()));
+            }
+            InvariantKind::Prohibition
+        } else if self.eat_kw("assert") {
             InvariantKind::Assert
         } else if self.eat_kw("forbid") {
             InvariantKind::Forbid
@@ -389,7 +399,22 @@ impl Parser {
             return Err(self.error_here("expected 'assert' or 'forbid'".to_string()));
         };
 
-        let body = self.parse_expr()?;
+        let body = if prohibition {
+            Expr {
+                kind: ExprKind::Literal(Literal::Bool(true)),
+                span: start.clone(),
+            }
+        } else {
+            self.parse_expr()?
+        };
+        if kind == InvariantKind::Forbid
+            && matches!(body.kind, ExprKind::Literal(Literal::Bool(true)))
+        {
+            return Err(LangError::Parse {
+                span: body.span,
+                message: "replace 'rule' with 'prohibition rule' and remove 'forbid true'".into(),
+            });
+        }
         let end = self.expect(&TokenKind::RBrace, "'}'")?;
         Ok(InvariantBlock {
             vars,

@@ -35,11 +35,12 @@ pub(super) struct World {
 /// SMT <-> SQL cross-check of one Z3 world: returns why the declarative SQL oracle's verdict
 /// contradicts what the Z3 encoding asserted about the world, if it does.
 ///
-/// * a positive world must `PASS` the rule *and* exercise its guard (when the SQL coverage is
+/// * a positive world must `PASS` the rule and, unless a prohibition, exercise its guard (when the SQL coverage is
 ///   known: `entities_evaluated == Some(0)` means no `for` tuple satisfies the `when` guard);
 /// * a negative world must `FAIL` the rule.
 pub(super) fn cross_check_world(
     polarity: WorldPolarity,
+    is_prohibition: bool,
     oracle: &BackendVerdict,
 ) -> Option<String> {
     match polarity {
@@ -49,7 +50,7 @@ pub(super) fn cross_check_world(
                     "Z3 says the world satisfies the rule, the SQL oracle says {}",
                     oracle.status
                 ))
-            } else if oracle.entities_evaluated == Some(0) {
+            } else if !is_prohibition && oracle.entities_evaluated == Some(0) {
                 Some(
                     "Z3 says the world exercises the rule's guard, but the SQL oracle finds no tuple of the `for` domain satisfying the `when` guard"
                         .to_string(),
@@ -177,7 +178,7 @@ pub(super) fn oracle_checked_world(
     if let Some(tamper) = ctx.oracle_tamper {
         oracle = tamper(&world.source, oracle);
     }
-    if let Some(reason) = cross_check_world(polarity, &oracle) {
+    if let Some(reason) = cross_check_world(polarity, rule.is_prohibition, &oracle) {
         let detail = format!(
             "SMT/SQL semantics mismatch (internal siv error, not attributable to the Back-end): {reason}\n{}\nworld ({} facts):\n{}",
             render_rule(rule),
@@ -244,17 +245,20 @@ mod tests {
     fn cross_check_accepts_agreeing_oracles() {
         let pos = oracle(VerdictStatus::Pass, Some(2));
         let neg = oracle(VerdictStatus::Fail, Some(1));
-        assert!(cross_check_world(WorldPolarity::Positive, &pos).is_none());
-        assert!(cross_check_world(WorldPolarity::Negative, &neg).is_none());
+        assert!(cross_check_world(WorldPolarity::Positive, false, &pos).is_none());
+        assert!(cross_check_world(WorldPolarity::Negative, false, &neg).is_none());
+        let absence = oracle(VerdictStatus::Pass, Some(0));
+        assert!(cross_check_world(WorldPolarity::Positive, true, &absence).is_none());
         // Unknown coverage (bare invariants) cannot contradict the guard-exercise claim
         let unknown = oracle(VerdictStatus::Pass, None);
-        assert!(cross_check_world(WorldPolarity::Positive, &unknown).is_none());
+        assert!(cross_check_world(WorldPolarity::Positive, false, &unknown).is_none());
     }
 
     #[test]
     fn cross_check_flags_every_kind_of_disagreement() {
         let r = cross_check_world(
             WorldPolarity::Positive,
+            false,
             &oracle(VerdictStatus::Fail, Some(3)),
         )
         .expect("positive world failing in SQL");
@@ -265,6 +269,7 @@ mod tests {
 
         let r = cross_check_world(
             WorldPolarity::Positive,
+            false,
             &oracle(VerdictStatus::Pass, Some(0)),
         )
         .expect("positive world with unexercised guard");
@@ -272,6 +277,7 @@ mod tests {
 
         let r = cross_check_world(
             WorldPolarity::Negative,
+            false,
             &oracle(VerdictStatus::Pass, Some(3)),
         )
         .expect("negative world passing in SQL");
