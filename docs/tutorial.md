@@ -68,8 +68,8 @@ Guarantee Report (checkout) — total=1 pass=0 fail=1 error=0 no_evidence=0 skip
       target app (required): 2 matched files
   [FAIL] reliability.no_io_in_tx (L2: declarative_exact, 2 tuples)
     extractors: python-transactions (8 declared blind spot(s), see Blind spots)
-    - app/checkout.py:6: Code running inside a database transaction must not reach external I/O without crossing a post-commit or async boundary (violating entity: app.checkout.place#tx@6; tuple: app.checkout.place#tx@6, io:app:boto3.client) (docs: ./docs/no_io_in_tx.md)
-    - app/checkout.py:6: Code running inside a database transaction must not reach external I/O without crossing a post-commit or async boundary (violating entity: app.checkout.place#tx@6; tuple: app.checkout.place#tx@6, io:app:boto3.client.put_object) (docs: ./docs/no_io_in_tx.md)
+    - app/checkout.py:6: Code running inside a database transaction must not reach external I/O without crossing a post-commit or async boundary (violating entity: app.checkout.place#tx@6; tuple: app.checkout.place#tx@6, io:app:boto3.client) (docs relative to rule package: ./docs/no_io_in_tx.md)
+    - app/checkout.py:6: Code running inside a database transaction must not reach external I/O without crossing a post-commit or async boundary (violating entity: app.checkout.place#tx@6; tuple: app.checkout.place#tx@6, io:app:boto3.client.put_object) (docs relative to rule package: ./docs/no_io_in_tx.md)
   Blind spots (what a passing verdict does not cover):
     extractor python-transactions (affects: reliability.no_io_in_tx)
       - Each target is analysed on its own ...
