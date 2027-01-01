@@ -148,6 +148,11 @@ pub(super) mod tests {
             error: None,
             blind_spots: Vec::new(),
             entities_evaluated: coverage,
+            coverage_kind: if coverage.is_some() {
+                siv_ir::verdict::CoverageKind::Entities
+            } else {
+                siv_ir::verdict::CoverageKind::Unknown
+            },
         }
     }
 

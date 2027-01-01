@@ -207,6 +207,7 @@ pub fn run_formal_backend_in(
     let mut bv = parse_backend_findings(manifest, l2_tier, &stdout, elapsed_ms);
     if bv.status != VerdictStatus::Error {
         bv.entities_evaluated = Some(input.entities.len());
+        bv.coverage_kind = siv_ir::verdict::CoverageKind::Entities;
     }
     bv
 }
