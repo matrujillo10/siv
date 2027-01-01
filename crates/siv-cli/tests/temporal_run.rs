@@ -806,7 +806,16 @@ print(json.dumps({"kind":"entity","type":"raw.Function","id":name,
 
 #[test]
 fn staged_l2_uses_local_artifacts_only_for_the_indexed_backend_and_evidence() {
-    let r = Repo::new("l2");
+    check_l2_script("l2", "checks/backends/limit/check.py", "check.py");
+}
+
+#[test]
+fn staged_l2_project_arguments_follow_content_across_checkouts() {
+    check_l2_script("l2-project", "tools/check.py", "tools/check.py");
+}
+
+fn check_l2_script(name: &str, backend: &str, argument: &str) {
+    let r = Repo::new(name);
     ordinary_extractor(&r);
     r.write(
         "checks/rules.siv",
@@ -815,16 +824,17 @@ fn staged_l2_uses_local_artifacts_only_for_the_indexed_backend_and_evidence() {
     r.write("siv/ruleset.siv", "ruleset app { use code.limit }");
     r.write(
         "checks/backends/limit/backend.toml",
-        r#"
+        &r#"
 id="limit"
 rule="code.limit"
 kind="formal"
 regime="exact_static"
+cacheable=true
 command=["python3","check.py"]
 timeout_ms=10000
-"#,
+"#
+        .replace("check.py", argument),
     );
-    let backend = "checks/backends/limit/check.py";
     let script = r#"import json, sys
 failed = False
 for e in json.load(sys.stdin)["entities"]:
@@ -840,11 +850,15 @@ scenario okay on Code expect pass { Function a {complexity: 15} }
 scenario over on Code expect { code.limit: fail } { Function a {complexity: 16} }
 "#;
     r.write(cases, suite);
-    r.git(&["add", "audit", "checks", "siv"]);
+    // A file named like the interpreter cannot shadow a bare PATH invocation.
+    r.write("checks/backends/limit/python3", "unrelated package file");
+    r.git(&["add", "audit", "checks", "siv", backend]);
     let package = r.0.join("checks");
+    let test = r.outside(&["test", package.to_str().unwrap()]);
+    assert!(test.status.success(), "{test:?}");
     let certify = r.outside(&["certify", package.to_str().unwrap()]);
     assert!(certify.status.success(), "{certify:?}");
-    let tier = |staged: bool| {
+    let tier = |staged: bool, hit: bool| {
         let mut args = vec!["run", "--format", "json"];
         if staged {
             args.push("--staged");
@@ -852,22 +866,25 @@ scenario over on Code expect { code.limit: fail } { Function a {complexity: 16} 
         let out = r.outside(&args);
         assert!(out.status.success(), "{out:?}");
         let doc = serde_json::from_slice(&out.stdout).unwrap();
-        verdict(&doc, "code.limit")["l2_tier"].clone()
+        let rule = verdict(&doc, "code.limit");
+        assert_eq!(rule["backends"][0]["cache_hit"], hit, "{doc}");
+        rule["l2_tier"].clone()
     };
-    assert_eq!(tier(false), "empirical");
-    assert_eq!(tier(true), "empirical");
+    assert_eq!(tier(false, false), "empirical");
+    assert_eq!(tier(false, true), "empirical");
+    assert_eq!(tier(true, false), "empirical");
     r.write(backend, &format!("{script}# different program bytes\n"));
-    assert_eq!(tier(false), "uncertified");
-    assert_eq!(tier(true), "empirical");
+    assert_eq!(tier(false, false), "uncertified");
+    assert_eq!(tier(true, false), "empirical");
     r.git(&["add", backend]);
     r.write(backend, script);
-    assert_eq!(tier(true), "uncertified");
-    assert_eq!(tier(false), "empirical");
+    assert_eq!(tier(true, false), "uncertified");
+    assert_eq!(tier(false, false), "empirical");
     r.write(cases, &suite.replace("16", "18"));
     r.git(&["add", backend, cases]);
     r.write(cases, suite);
-    assert_eq!(tier(true), "uncertified");
-    assert_eq!(tier(false), "empirical");
+    assert_eq!(tier(true, false), "uncertified");
+    assert_eq!(tier(false, true), "empirical");
 }
 
 #[test]

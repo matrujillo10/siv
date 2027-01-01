@@ -733,6 +733,11 @@ fn previously_pruned_real_legacy_key_recovers_violation_then_hits() {
         .join("extractors/python-transactions");
     let manifest = package.join("siv.extractor.toml");
     let sdk = package.join("src/siv_extractor.py");
+    // Baseline opt-in was added after this CLI. The seed must reach
+    // extraction instead of failing to parse the updated rule.
+    let rule = root.parent().unwrap().join("rules/no_io_in_tx.siv");
+    let current_rule = fs::read_to_string(&rule).unwrap();
+    fs::write(&rule, current_rule.replace("  allow baseline\n", "\n")).unwrap();
     let current_manifest = fs::read_to_string(&manifest).unwrap();
     let current_sdk = fs::read_to_string(&sdk).unwrap();
     fs::write(
@@ -753,7 +758,8 @@ fn previously_pruned_real_legacy_key_recovers_violation_then_hits() {
         assert_eq!(
             output.status.code(),
             Some(status),
-            "{}",
+            "legacy CLI output: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
     };
@@ -777,6 +783,7 @@ fn previously_pruned_real_legacy_key_recovers_violation_then_hits() {
     assert!(pruned[2].is_empty());
     run_old(0);
     assert_eq!(stored_rows(&db, ext), pruned);
+    fs::write(rule, current_rule).unwrap();
     fs::write(manifest, current_manifest).unwrap();
     fs::write(sdk, current_sdk).unwrap();
 

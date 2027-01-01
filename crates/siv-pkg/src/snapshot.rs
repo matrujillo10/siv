@@ -50,6 +50,9 @@ fn command_files(command: &[String], package: &Path, project: &Path, formal: boo
     let mut files = Vec::new();
     for (i, value) in command.iter().enumerate() {
         let arg = Path::new(value);
+        if i == 0 && arg.components().count() == 1 {
+            continue;
+        }
         if (i != 0 || formal) && package.join(arg).is_file() {
             files.push(package.join(arg));
             continue;

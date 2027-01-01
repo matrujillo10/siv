@@ -32,7 +32,7 @@ use siv_ir::ast::{Declaration, OpaqueRuleDecl, RuleDecl, ScenarioDecl};
 use siv_ir::ir::ResolvedBinder;
 use siv_ir::manifest::PackageKind;
 use siv_ir::verdict::ExitCode;
-use siv_l2::{ExtractorL2Report, L2Report, certify_extractor_package, certify_ruleset_package};
+use siv_l2::{ExtractorL2Report, L2Report, certify_extractor_package, certify_ruleset_package_in};
 use siv_pkg::{PkgError, detect_package_kind, load_project, load_ruleset_package};
 use siv_runner::{RunOptions, revoke_artifact, run_project, write_artifact};
 use siv_solver::{
@@ -373,6 +373,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             integration: true, ..
         } => integration::run(&cli.project, format),
         Command::Test { path, rule, .. } => cmd_test(
+            &cli.project,
             path.as_deref().unwrap_or(&cli.project),
             rule.as_deref(),
             format,
@@ -1232,14 +1233,19 @@ fn cmd_emit_rules(project_root: &Path, format: OutputFormat, check: bool) -> Exi
     ExitCode::Pass
 }
 
-fn cmd_test(pkg_dir: &Path, rule: Option<&str>, format: OutputFormat) -> ExitCode {
+fn cmd_test(
+    project_root: &Path,
+    pkg_dir: &Path,
+    rule: Option<&str>,
+    format: OutputFormat,
+) -> ExitCode {
     let error = |message: &str| {
         emit_cli_error(format, ExitCode::Error, message);
         ExitCode::Error
     };
     match detect_package_kind(pkg_dir) {
         Ok((PackageKind::Ruleset, _)) => {
-            let report = match siv_l2::test_ruleset_package(pkg_dir, rule) {
+            let report = match siv_l2::test_ruleset_package_in(pkg_dir, rule, project_root) {
                 Ok(report) => report,
                 Err(e) => return error(&e.to_string()),
             };
@@ -1318,8 +1324,12 @@ fn cmd_certify(pkg_dir: &Path, project_root: &Path, format: OutputFormat) -> Exi
                     return ExitCode::Error;
                 }
             };
-            match certify_ruleset_package(pkg_dir, &solver_cfg, siv_runner::L2_MODELS_PER_POLARITY)
-            {
+            match certify_ruleset_package_in(
+                pkg_dir,
+                &solver_cfg,
+                siv_runner::L2_MODELS_PER_POLARITY,
+                project_root,
+            ) {
                 Ok(report) => {
                     // Persist (or revoke) artifacts before printing anything, so that a failure
                     // yields a single structured error document under `--format json`.

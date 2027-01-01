@@ -1,6 +1,6 @@
 //! Author scenarios, opaque backend certification and SMT/SQL cross-checks.
 
-use super::oracle::{eval_all_declarative_on_facts, run_custom_backend_on_facts};
+use super::oracle::{empty_binder, eval_all_declarative_on_facts, run_custom_backend_on_facts_in};
 use super::report::{BackendL2Summary, L2Report, RuleTestReport, ScenarioOutcome};
 use super::tally::Tally;
 use super::worlds::cross_check_declarative_rule;
@@ -12,6 +12,7 @@ use siv_ir::manifest::BackendExecution;
 use siv_ir::verdict::{BackendVerdict, L2Tier, Regime, VerdictStatus};
 use siv_lang::{TypeEnv, typecheck_files};
 use siv_pkg::{LoadedBackend, load_ruleset_package};
+use siv_runner::formal::FormalEnvironment;
 use siv_runner::{CertificationEvidence, CertificationInputs, RuleSubject};
 use siv_solver::merger::MergedModel;
 use siv_solver::{SolverConfig, VerificationLevel, analyze_model, merge_l0_package_with_params};
@@ -31,8 +32,18 @@ enum Purpose<'a> {
 /// Run author examples without certification, synthesis or artifact access.
 /// Selection applies to execution only. Parse and typecheck the complete package.
 pub fn test_ruleset_package(pkg_dir: &Path, rule: Option<&str>) -> Result<RuleTestReport> {
+    test_ruleset_package_in(pkg_dir, rule, pkg_dir)
+}
+
+/// Run examples with access to project-relative formal backend commands.
+pub fn test_ruleset_package_in(
+    pkg_dir: &Path,
+    rule: Option<&str>,
+    project_root: &Path,
+) -> Result<RuleTestReport> {
     let report = run_suite(
         pkg_dir,
+        project_root,
         Purpose::Test { rule },
         &SolverConfig::default(),
         0,
@@ -64,8 +75,19 @@ pub fn certify_ruleset_package(
     solver_cfg: &SolverConfig,
     synth_models_per_polarity: usize,
 ) -> Result<L2Report> {
+    certify_ruleset_package_in(pkg_dir, solver_cfg, synth_models_per_polarity, pkg_dir)
+}
+
+/// Certify with the same verifier root used to resolve formal commands at runtime.
+pub fn certify_ruleset_package_in(
+    pkg_dir: &Path,
+    solver_cfg: &SolverConfig,
+    synth_models_per_polarity: usize,
+    project_root: &Path,
+) -> Result<L2Report> {
     run_suite(
         pkg_dir,
+        project_root,
         Purpose::Certify,
         solver_cfg,
         synth_models_per_polarity,
@@ -85,6 +107,7 @@ pub fn certify_ruleset_package_with_oracle_tamper(
 ) -> Result<L2Report> {
     run_suite(
         pkg_dir,
+        pkg_dir,
         Purpose::Certify,
         solver_cfg,
         synth_models_per_polarity,
@@ -94,12 +117,14 @@ pub fn certify_ruleset_package_with_oracle_tamper(
 
 fn run_suite(
     pkg_dir: &Path,
+    project_root: &Path,
     purpose: Purpose<'_>,
     solver_cfg: &SolverConfig,
     synth_models_per_polarity: usize,
     oracle_tamper: Option<OracleTamper<'_>>,
 ) -> Result<L2Report> {
     let pkg = load_ruleset_package(pkg_dir)?;
+    let execution = FormalEnvironment::project(project_root);
     let mut all_files = pkg.files.clone();
 
     let mut scenario_entries = Vec::new();
@@ -186,7 +211,14 @@ fn run_suite(
         let certification = evidence
             .as_ref()
             .map(|evidence| {
-                CertificationInputs::compute(evidence, &lb.dir, &lb.manifest, subject, &env)
+                CertificationInputs::compute_in(
+                    evidence,
+                    &lb.dir,
+                    &lb.manifest,
+                    subject,
+                    &env,
+                    Some(&execution),
+                )
             })
             .transpose()?;
         if let Some(inputs) = &certification {
@@ -270,6 +302,7 @@ fn run_suite(
     let mut backend_summaries = Vec::new();
     let mut rules_with_custom_backends = std::collections::HashSet::new();
     let ctx = CertifyCtx {
+        execution,
         env: &env,
         merged: &merged,
         summaries: &summaries,
@@ -478,6 +511,7 @@ pub(super) struct ScenarioRun {
 
 /// Everything `certify_single_backend` needs from the package-level run.
 pub(super) struct CertifyCtx<'a> {
+    execution: FormalEnvironment<'a>,
     pub(super) env: &'a TypeEnv,
     pub(super) merged: &'a MergedModel,
     pub(super) summaries: &'a BTreeMap<String, String>,
@@ -503,7 +537,15 @@ pub(super) fn certify_single_backend(
     // errors and unexpected failures block the scenario, passes earn no credit.
     for (sc, outcome) in ctx.scenarios.iter().zip(outcomes.iter_mut()) {
         let expected = outcome.expected_rules.get(&lb.manifest.rule).copied();
-        let bv = run_custom_backend_on_facts(env, lb, subject, &rule_params, &sc.facts)?;
+        let bv = run_custom_backend_on_facts_in(
+            env,
+            lb,
+            subject,
+            &rule_params,
+            &sc.facts,
+            &empty_binder(),
+            Some(&ctx.execution),
+        )?;
         outcome.observations.push((&bv).into());
         // Merge opaque Back-end verdicts into the package scenario outcome (`Error > Fail > Pass`).
         outcome.actual = match (outcome.actual, bv.status) {

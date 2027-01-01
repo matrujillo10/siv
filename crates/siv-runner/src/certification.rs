@@ -15,13 +15,13 @@ use siv_ir::manifest::{BackendExecution, BackendManifest};
 use siv_ir::verdict::L2Tier;
 use siv_lang::TypeEnv;
 use siv_pkg::loader::ScenarioSuite;
-use siv_process::{EnvPolicy, SubprocessError, SubprocessSpec, resolve_program};
+use siv_process::SubprocessError;
 use siv_solver::merger::MergedRule;
 use siv_store::{StoreError, fingerprint_package_dir, sha256_hex};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
@@ -206,7 +206,8 @@ impl CertificationInputs {
         Self::compute_in(evidence, backend_dir, manifest, subject, env, None)
     }
 
-    fn compute_in(
+    /// Use the same verifier and file resolution as the formal backend launch.
+    pub fn compute_in(
         evidence: &CertificationEvidence,
         backend_dir: &Path,
         manifest: &BackendManifest,
@@ -316,66 +317,40 @@ fn backend_fingerprint(
     manifest: &BackendManifest,
     environment: Option<&FormalEnvironment<'_>>,
 ) -> Result<String, CertificationError> {
-    if let (Some(environment), BackendExecution::Formal { command }) =
-        (environment, &manifest.execution)
-        && let Some((program, args)) = command.split_first()
-    {
-        // Match the ordinary certification fingerprint for a PATH alias
-        // (e.g. python3). Preserve the invocation path for execution.
-        let resolved = environment.resolve_verifier_program(backend_dir, program)?;
-        let referenced: Vec<_> = std::iter::once(resolved.canonicalize().unwrap_or(resolved))
-            .chain(
-                args.iter()
-                    .filter_map(|arg| environment.verifier_file(backend_dir, arg)),
-            )
-            .collect();
-        // The verifier resolves file inputs canonically. The loaded package
-        // can still contain a lexical `siv/../checks` component. Compare the
-        // paths in the same form so a packaged input is counted only once.
-        let canonical = backend_dir.canonicalize();
-        return Ok(fingerprint_package_dir(
-            canonical.as_deref().unwrap_or(backend_dir),
-            &referenced,
-        )?);
-    }
-    backend_fingerprint_with_env(backend_dir, manifest, &EnvPolicy::default())
-}
-
-fn backend_fingerprint_with_env(
-    backend_dir: &Path,
-    manifest: &BackendManifest,
-    env_policy: &EnvPolicy,
-) -> Result<String, CertificationError> {
-    let referenced: Vec<PathBuf> = match &manifest.execution {
-        BackendExecution::Declarative => Vec::new(),
-        BackendExecution::Programmatic { entry } => vec![backend_dir.join(entry)],
-        // Resolve a bare `command[0]` through `PATH` (same lookup as `run_subprocess`), and
-        // fingerprint every file argument (relative to the package or absolute) so upgrading a
-        // `PATH`-resolved checker (e.g. `z3`) or editing an external script invalidates the key.
-        BackendExecution::Formal { command } => command
-            .iter()
-            .enumerate()
-            .map(|(i, a)| {
-                let p = Path::new(a.as_str());
-                if p.is_absolute() {
-                    return p.to_path_buf();
-                }
-                let is_bare_name = {
-                    let mut comps = p.components();
-                    matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
-                };
-                if i == 0 && is_bare_name {
-                    let spec = SubprocessSpec::new(a.as_str(), Vec::<std::ffi::OsString>::new())
-                        .env(env_policy.clone());
-                    if let Ok(resolved) = resolve_program(&spec) {
-                        return resolved.canonicalize().unwrap_or(resolved);
-                    }
-                }
-                backend_dir.join(p)
-            })
-            .collect(),
+    let dir = backend_dir.canonicalize();
+    let dir = dir.as_deref().unwrap_or(backend_dir);
+    let BackendExecution::Formal { command } = &manifest.execution else {
+        let files = match &manifest.execution {
+            BackendExecution::Programmatic { entry } => vec![dir.join(entry)],
+            _ => Vec::new(),
+        };
+        return Ok(fingerprint_package_dir(dir, &files)?);
     };
-    Ok(fingerprint_package_dir(backend_dir, &referenced)?)
+
+    // The manifest fixes the order and spelling of arguments. Bind each
+    // file to its argument position and its actual bytes. Keep scratch roots
+    // out of the key, including for inputs shared across packages.
+    let standalone = FormalEnvironment::project(dir);
+    let env = environment.unwrap_or(&standalone);
+    let mut inputs = Vec::new();
+    for (i, name) in command.iter().enumerate() {
+        let file = if i == 0 {
+            let resolved = env.resolve_verifier_program(dir, name)?;
+            resolved.canonicalize().unwrap_or(resolved)
+        } else if let Some(file) = env.verifier_file(dir, name) {
+            file
+        } else {
+            continue;
+        };
+        inputs.push((
+            i,
+            name,
+            file.starts_with(dir),
+            siv_store::hash_file_streaming(&file)?,
+        ));
+    }
+    let package = fingerprint_package_dir(dir, &[])?;
+    Ok(sha256_hex(&serde_json::to_vec(&(package, inputs))?))
 }
 
 /// Persisted certification (`<project>/.siv/cache/l2/<key>.json`).
@@ -1237,15 +1212,16 @@ mod tests {
         m.execution = BackendExecution::Formal {
             command: vec!["siv-fake-checker".into()],
         };
-        let env_policy = EnvPolicy::default().set("PATH", &bin_dir);
-        let before = backend_fingerprint_with_env(&d, &m, &env_policy).unwrap();
+        let mut execution = FormalEnvironment::project(&d);
+        execution.path = Some(bin_dir.as_os_str());
+        let before = backend_fingerprint(&d, &m, Some(&execution)).unwrap();
         assert_eq!(
             before,
-            backend_fingerprint_with_env(&d, &m, &env_policy).unwrap()
+            backend_fingerprint(&d, &m, Some(&execution)).unwrap()
         );
         // Updating the executable resolved via PATH must change the fingerprint.
         fs::write(&exe, b"#!/bin/sh\necho v2\n").unwrap();
-        let after = backend_fingerprint_with_env(&d, &m, &env_policy).unwrap();
+        let after = backend_fingerprint(&d, &m, Some(&execution)).unwrap();
         assert_ne!(
             before, after,
             "upgrading a PATH-resolved formal binary must invalidate certification"
