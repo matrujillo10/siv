@@ -149,13 +149,15 @@ pub(super) fn certify_ruleset_package_inner(
             ScenarioExpect::Pass => VerdictStatus::Pass,
             ScenarioExpect::Fail => VerdictStatus::Fail,
         };
-        let actual = eval_all_declarative_on_facts(&env, &merged, &summaries, &facts)?;
+        let (actual, observations) =
+            eval_all_declarative_on_facts(&env, &merged, &summaries, &facts)?;
         scenario_outcomes.push(ScenarioOutcome {
             name: sc.name.clone(),
             bucket: bucket.clone(),
             expected: expected_status.to_string(),
             actual,
             passed: actual == expected_status,
+            observations,
         });
         scenario_runs.push(ScenarioRun {
             name: sc.name.clone(),
@@ -406,6 +408,7 @@ pub(super) fn certify_single_backend(
         // Even an unattributed scenario can expose a technical failure. Run it
         // without granting credit for a failure already explained by the oracle.
         let bv = run_custom_backend_on_facts(env, lb, subject, &rule_params, &sc.facts)?;
+        outcome.observations.push((&bv).into());
         // Merge opaque Back-end verdicts into the package scenario outcome (`Error > Fail > Pass`).
         if opaque_metamodels.is_some() {
             outcome.actual = match (outcome.actual, bv.status) {

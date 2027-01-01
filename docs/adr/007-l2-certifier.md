@@ -87,3 +87,11 @@ When the declarative rules pass and a single opaque rule can explain an expected
 An expected violation never terminates the scenario early. An evaluation error in another rule blocks certification regardless of declaration order. Every executable Back-end needs at least one credited scenario or differential comparison.
 
 An extractor relation with a nonempty array of destinations represents one unary edge per destination. L2 checks each known endpoint against the declared parameter type, as in the runtime projection.
+
+### Evidence from shared author scenarios
+
+`siv --format json test-l2 <ruleset>` reports `scenarios[].observations` for each completed execution. Each observation identifies the rule and backend, the actual status, the number of findings, the evaluation count where available and its `coverage_kind`. An unknown count stays null. A global check can have a meaningful result without a subject count.
+
+Consider two rules requiring positive values for `v` and `w`. An example with `v = 1` and `w = -1` satisfies the first rule and violates the second. Both outcomes accompany the package failure. The measurements come from the existing evaluation of the example. A backend that never executed contributes no observation. Solver-generated worlds have separate counts.
+
+Observations describe what happened. Only the author can specify what should have happened for each rule. In particular, a package-wide `expect fail` alone cannot establish that a particular rule fired on its intended subject. This report field leaves certification eligibility and stored artifact identity unchanged. Older reports have no such observations.

@@ -3,7 +3,7 @@
 
 use crate::error::Result;
 use serde::{Deserialize, Serialize};
-use siv_ir::verdict::{L2Tier, Regime, VerdictStatus};
+use siv_ir::verdict::{CoverageKind, L2Tier, Regime, VerdictStatus};
 use siv_runner::{CertificationArtifact, CertificationInputs};
 
 /// Maximum number of discrepancy samples reported per class (Back-end discrepancies, and
@@ -44,6 +44,34 @@ pub struct ScenarioOutcome {
     pub expected: String,
     pub actual: VerdictStatus,
     pub passed: bool,
+    /// Actual executions, independent of the author's package-wide expectation.
+    #[serde(default)]
+    pub observations: Vec<ScenarioObservation>,
+}
+
+/// Measurements from a single rule evaluation on a hand-authored scenario.
+/// Observations never substitute for independently authored expectations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScenarioObservation {
+    pub rule: String,
+    pub backend_id: String,
+    pub status: VerdictStatus,
+    pub entities_evaluated: Option<usize>,
+    pub coverage_kind: CoverageKind,
+    pub findings: usize,
+}
+
+impl From<&siv_ir::verdict::BackendVerdict> for ScenarioObservation {
+    fn from(v: &siv_ir::verdict::BackendVerdict) -> Self {
+        Self {
+            rule: v.rule.clone(),
+            backend_id: v.backend_id.clone(),
+            status: v.status,
+            entities_evaluated: v.entities_evaluated,
+            coverage_kind: v.coverage_kind,
+            findings: v.findings.len(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

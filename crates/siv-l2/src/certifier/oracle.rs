@@ -1,6 +1,7 @@
 //! Evaluation of facts with the declarative SQL oracle and with custom Back-ends (the shared
 //! building blocks of Tier 1 scenarios, Z3 worlds and mutants).
 
+use super::report::ScenarioObservation;
 use crate::error::Result;
 use siv_ir::fact::FactRecord;
 use siv_ir::ir::ResolvedBinder;
@@ -21,7 +22,7 @@ pub(super) fn eval_all_declarative_on_facts(
     merged: &MergedModel,
     summaries: &BTreeMap<String, String>,
     facts: &[FactRecord],
-) -> Result<VerdictStatus> {
+) -> Result<(VerdictStatus, Vec<ScenarioObservation>)> {
     let mut store = FactStore::open_in_memory()?;
     store.replace_scope_facts("l2", "0", "scenario", "h", facts)?;
     let proj = project_binder_to_sqlite(&mut store, env, &empty_binder())?;
@@ -33,14 +34,17 @@ pub(super) fn eval_all_declarative_on_facts(
 
     // A violation settles the logical expectation, but a later evaluation error
     // invalidates the evidence for the whole scenario.
+    let mut observations = Vec::with_capacity(merged.rules.len());
     let mut status = VerdictStatus::Pass;
     let mut first_error = None;
     for rule in &merged.rules {
         let sum = summaries.get(&rule.name).map(String::as_str).unwrap_or("");
         match eval_declarative_rule(store.connection(), merged, rule, sum) {
-            Ok(bv) if bv.status == VerdictStatus::Fail => status = VerdictStatus::Fail,
             Ok(bv) => {
-                if let Err(error) = reject_undecided_oracle(&bv) {
+                observations.push(ScenarioObservation::from(&bv));
+                if bv.status == VerdictStatus::Fail {
+                    status = VerdictStatus::Fail;
+                } else if let Err(error) = reject_undecided_oracle(&bv) {
                     first_error.get_or_insert(error);
                 }
             }
@@ -49,7 +53,7 @@ pub(super) fn eval_all_declarative_on_facts(
             }
         }
     }
-    first_error.map_or(Ok(status), Err)
+    first_error.map_or(Ok((status, observations)), Err)
 }
 
 /// A declarative `ERROR` verdict (e.g. `i64` overflow, crash, data quality) is neither PASS nor
