@@ -935,6 +935,45 @@ fn monorepo_uses_the_same_project_subdirectory_and_ignores_nonsemantic_edits() {
 }
 
 #[test]
+fn moving_one_filter_between_arguments_replays_the_protected_fixture() {
+    let r = Repo::new("filter-positions");
+    r.extractor();
+    let manifest = "extractor/siv.extractor.toml";
+    let config = fs::read_to_string(r.0.join(manifest)).unwrap();
+    r.file(
+        manifest,
+        &config.replace(
+            "'src/extract.py'",
+            "'src/extract.py','keep.list','omit.list'",
+        ),
+    );
+    let script = "extractor/src/extract.py";
+    let source = fs::read_to_string(r.0.join(script)).unwrap();
+    r.file(
+        script,
+        &source.replace(
+            "    print(json.dumps",
+            r#"    def listed(name):
+        if not os.path.isfile(name): return False
+        with open(name) as entries: return text in entries.read().split()
+    if listed(sys.argv[2]) and not listed(sys.argv[1]): continue
+    print(json.dumps"#,
+        ),
+    );
+    r.file("keep.list", "alpha\n");
+    r.commit();
+    assert_eq!(r.evaluate()["requests"], json!([]));
+    // The application only contains "app". Only the original fixture can
+    // demonstrate the behavior change, and both files have identical bytes.
+    fs::rename(r.0.join("keep.list"), r.0.join("omit.list")).unwrap();
+    let report = r.evaluate();
+    assert_eq!(report["complete"], true, "{report}");
+    let changes = &report["requests"][0]["evidence"]["l2"]["extractors"]["toy"]["small"];
+    assert_eq!(changes["count"], 1, "{report}");
+    assert_eq!(changes["sample"][0]["kind"], "removed", "{report}");
+}
+
+#[test]
 fn fixture_replay_explains_an_attribute_change_without_a_count_change() {
     let r = Repo::new("replay-attribute");
     r.extractor();

@@ -247,10 +247,17 @@ fn command_inputs(
         local(&program)?;
     }
     let mut digests = vec![siv_store::hash_file_streaming(&program)?];
-    for arg in args {
+    for (position, arg) in args.iter().enumerate() {
         if let Some(file) = env.verifier_file(package, arg) {
             local(&file)?;
-            digests.push(siv_store::hash_file_streaming(&file)?);
+            // If only one of two optional inputs exists, the same bytes can
+            // switch roles (e.g. keep vs omit) without changing the manifest.
+            digests.push(hash(&(
+                position + 1,
+                arg,
+                file.starts_with(package),
+                siv_store::hash_file_streaming(&file)?,
+            )));
         } else if Path::new(arg).is_absolute()
             || Path::new(arg)
                 .components()
