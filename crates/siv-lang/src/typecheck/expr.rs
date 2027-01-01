@@ -58,11 +58,12 @@ pub(super) struct Scope<'a> {
     /// Two formal parameters can alias the same argument after inlining.
     present: BTreeSet<(VarId, String, String)>,
     previous_present: BTreeSet<(VarId, String)>,
-    require_presence: bool,
     pub(super) temporal: bool,
     previous: BTreeSet<VarId>,
     historical: BTreeSet<VarId>,
     current: BTreeSet<VarId>,
+    /// The innermost aggregate row may lack a value. Other reads still need guards.
+    aggregate_row: Option<VarId>,
 }
 
 impl<'a> Scope<'a> {
@@ -73,11 +74,11 @@ impl<'a> Scope<'a> {
             implicit_receiver: None,
             present: BTreeSet::new(),
             previous_present: BTreeSet::new(),
-            require_presence: true,
             temporal: false,
             previous: BTreeSet::new(),
             historical: BTreeSet::new(),
             current: BTreeSet::new(),
+            aggregate_row: None,
         }
     }
 
@@ -128,7 +129,7 @@ impl<'a> Scope<'a> {
     }
 
     fn check_presence(&self, id: VarId, target: &str, field: &str, span: &Span) -> Result<()> {
-        if self.require_presence
+        if self.aggregate_row != Some(id)
             && !self
                 .present
                 .contains(&(id, target.to_owned(), field.to_owned()))
@@ -529,7 +530,7 @@ impl<'e> Resolver<'e> {
             ExprKind::Count { var, filter } => {
                 let mut inner = scope.clone();
                 let binding = self.bind_quantified(scope, &mut inner, var)?;
-                inner.require_presence = true;
+                inner.aggregate_row = None;
                 let filter = match filter {
                     Some(f) => Some(Box::new(self.formula(&inner, f)?)),
                     None => None,
@@ -550,14 +551,14 @@ impl<'e> Resolver<'e> {
             } => {
                 let mut inner = scope.clone();
                 let binding = self.bind_quantified(scope, &mut inner, var)?;
-                inner.require_presence = true;
+                inner.aggregate_row = None;
                 let filter = match filter {
                     Some(f) => Some(Box::new(self.formula(&inner, f)?)),
                     None => None,
                 };
-                // Aggregates already specify which values contribute. Missing
-                // values are skipped. Their filters still use ordinary guards.
-                inner.require_presence = false;
+                // Skip a missing contribution only for the aggregate's row.
+                // An unguarded outer operand could silently omit every row.
+                inner.aggregate_row = Some(binding.var.id);
                 let (vt, value_term) = self.int_term(&inner, value)?;
                 if vt != Ty::Prim(PrimType::Int) {
                     return Err(LangError::Type {
@@ -786,7 +787,7 @@ impl<'e> Resolver<'e> {
     ) -> Result<Typed> {
         let (id, info) = self.previous_field(scope, target, field, span)?;
         if info.optional
-            && scope.require_presence
+            && scope.aggregate_row != Some(id)
             && !scope.previous_present.contains(&(id, field.to_owned()))
         {
             return Err(LangError::Type {
