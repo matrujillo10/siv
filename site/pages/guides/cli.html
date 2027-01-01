@@ -11,6 +11,7 @@ echo $?
 <p><strong>Original · exit 1</strong><code>arch.queries_in_db</code> reports <code>app/users/service.py:5</code>. The import rule passes.</p>
 <p><strong>Corrected · exit 0</strong>All three queries belong to <code>db/</code>. The import of <code>find_user</code> from the users module’s own database package is allowed.</p>
 </div>
+<p>To check which commands your executable supports, run <code>siv --help</code>. Source builds include <a href="cli-reference.html#inspect-the-installed-cli"><code>siv reference --format json</code></a> for tools that need to look up flags before running a check.</p>
 <h2 id="inspect">Inspect the facts and their mapping</h2>
 <p>To see what the extractor recorded and how the rules read those facts, run these commands in the same directory.</p>
 {{code:bash}}

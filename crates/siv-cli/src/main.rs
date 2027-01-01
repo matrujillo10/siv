@@ -24,6 +24,7 @@ mod doctor;
 mod emit_rules;
 mod govern;
 mod integration;
+mod reference;
 mod report;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -85,6 +86,9 @@ enum OutputFormat {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// List this build's commands and arguments without loading a project
+    Reference,
+
     /// Probe repository stacks and the canonical 6-rung extractor toolset
     Doctor,
 
@@ -135,7 +139,7 @@ enum Command {
         /// Evaluate the complete Git index, including verifier configuration.
         #[arg(long, conflicts_with_all=["govern","invalidate_cache"])]
         staged: bool,
-        /// Clear automatic extraction and L1 caches after preflight. Repopulate unless --no-cache is also set.
+        /// Clear automatic facts, verification evidence and L1 success after preflight. Repopulate unless --no-cache is also set.
         #[arg(long, conflicts_with = "govern")]
         invalidate_cache: bool,
         /// Limit concurrent extractors and Z3 combined (default: available parallelism, capped at 2).
@@ -215,7 +219,7 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum CacheCommand {
-    /// Clear cached facts and L1 consistency, or clear one extractor via --extractor
+    /// Clear automatic facts, verification evidence and L1 success, or clear one extractor via --extractor
     Clear {
         #[arg(long)]
         extractor: Option<String>,
@@ -267,6 +271,10 @@ fn plain_format(format: CliFormat, command: &Command) -> OutputFormat {
 fn dispatch(cli: Cli) -> ExitCode {
     let format = plain_format(cli.format, &cli.command);
     match cli.command {
+        Command::Reference => {
+            reference::print(format);
+            ExitCode::Pass
+        }
         Command::Doctor => cmd_doctor(&cli.project, format),
         Command::Init { ci } => cmd_init(&cli.project, format, ci.is_some()),
         Command::Govern(args) => {
