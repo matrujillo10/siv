@@ -14,6 +14,18 @@ fn new_project(name: &str) -> PathBuf {
     write_deps(&root, "");
     write(
         &root,
+        "siv/ingest/manual.siv",
+        r#"metamodel root { entity T { v: Int } }
+metamodel b { entity T { v: Int } }
+metamodel c { entity T { v: Int } }
+metamodel d { entity T { v: Int } }
+metamodel e { entity X { v: Int } entity Y { v: Int } }
+metamodel pg { entity Table { v: Int } }
+metamodel x { entity T { v: Int } entity E { v: Int } }
+metamodel common { entity T { v: Int } }"#,
+    );
+    write(
+        &root,
         "model/siv.ruleset.toml",
         "[package]\nname = \"model\"\nversion = \"0.1.0\"\n\n[ruleset]\nmetamodel = \"metamodel.siv\"\nrules = []\n",
     );
