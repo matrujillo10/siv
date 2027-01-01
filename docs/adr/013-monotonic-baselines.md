@@ -14,6 +14,8 @@ Keying baselined violations by `source_file:line` breaks on every routine refact
 
 **Author opt-in.** Rule bodies may declare `allow baseline`. Without it, projects cannot freeze or apply debt for that rule. Bulk plans skip ineligible rules. An explicit request, or a retained file for a rule without permission, fails with exit 3. Removing permission requires explicit removal of that file. This also applies to prohibitions and opaque rules. Existing governance approval requirements still apply.
 
+**Optional ceiling on inherited debt.** The declarative form `allow baseline when f.complexity <= baseline.f.complexity` retains one required integer from a top-level subject as `frozen` entry metadata. The measurement is independent of tuple identity. Only a matching current value at or below that ceiling may consume the entry. A violation over the ceiling keeps the entry live and blocks verification. Explicit exceptions retain precedence. The CLI preserves the original on refresh, and comparisons against a trusted base reject edits to retained evidence. An ordinary run trusts its local baseline. This decision permits equality and does not require comparing against an intermediate improvement.
+
 ### 1. Stable Canonical Violation Fingerprint
 
 Every static violation emitted by `siv` carries a deterministic, line- and parameter-independent fingerprint keyed by the **rule name** and the **violating bound tuple**:

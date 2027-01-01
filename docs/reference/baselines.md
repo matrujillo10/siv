@@ -10,6 +10,26 @@ Bulk `freeze` and `prune` select eligible rules. Targeting an ineligible rule ex
 
 **Upgrade.** Review each committed baseline with its rule author. If the declaration lacks `allow baseline`, verification rejects the file before extraction. Remove that file explicitly and address the findings, or upgrade to an author-approved rule that permits baselining. A format-only `baseline migrate` never grants permission. A file for a removed rule still produces an orphan warning and prevents automatic pruning.
 
+### Frozen measurements
+
+A rule author can restrict how much existing debt a baseline may cover. Consider a rule that checks `f.complexity <= 10` for each function. Give it this permission inside the rule body.
+
+```text
+allow baseline when f.complexity <= baseline.f.complexity
+```
+
+Only one required `Int` field on a top-level subject can be compared, and the field on each side must match. For a function with complexity 15, `siv baseline freeze` records `"frozen": {"f.complexity": 15}` on its entry. Changes to a measurement never change a finding’s identity.
+
+| Complexity now | Result for that same function |
+| --- | --- |
+| 16 | `FAIL`. The CLI reports both values. |
+| 15 or 12 | `BASELINED`. The stored ceiling stays at 15. |
+| 10 | The rule passes. The old entry is stale and can be pruned after conclusive evaluation. |
+
+The ceiling compares against the original snapshot. An improvement from 15 to 12 followed by a rise to 13 can still use this permission. To enforce progress between project revisions use a separate revision comparison. A matching exception takes precedence. Removing the exception restores the original ceiling.
+
+The JSON report includes `evidence.baseline` with `field`, `current` and, when recorded, `frozen`. Neither `prune` nor `freeze --allow-grow` rewrites a retained measurement, even after a breach. `--allow-grow` can add new identities only. Replacing a retained value in the file fails `baseline check --against <ref>` and the protected comparison. A local run without a reference trusts the committed file. If the rule starts requiring a measurement, remove the old entry and review any fresh freeze. The format migration cannot reconstruct a missing historical value.
+
 ## 1. Stable canonical violation fingerprint
 
 A match depends on the rule name and ordered identifiers of the violating entities. Moving an import down a few lines preserves the match. Renaming a module can change its identifier and produce both a new finding and a stale entry.

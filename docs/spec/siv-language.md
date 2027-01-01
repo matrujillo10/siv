@@ -43,6 +43,8 @@ metamodel DataModel {
 
 A rule, prohibition or opaque rule may declare `allow baseline` once in its body, alongside `summary` and `docs`. The default is off. This permission belongs to the author. It changes which findings projects can record under [monotonic baselines](../reference/baselines.md) without changing the rule’s truth conditions, test expectations or solver obligations.
 
+Declarative rules may qualify that permission with `allow baseline when f.complexity <= baseline.f.complexity`. Both sides refer to the same required `Int` field of the same top-level `for` variable. The right side reads the measurement stored by `baseline freeze`. This comparison is applied to an existing finding after exception handling. It cannot turn a passing rule into a failure. The stored value stays fixed until the entry is removed. See [frozen measurements](../reference/baselines.md#frozen-measurements).
+
 ### Parameterized rules and conditional assertions
 ```text
 rule multi_tenant.require_column(column_name: String = "tenant_id") on DataModel {
@@ -338,13 +340,13 @@ predicate_decl  = "predicate" IDENT "(" [ var_decl { "," var_decl } ] ")" "=" ex
 
 (* --- Rules --- *)
 rule_decl       = "rule" qual_ident [ param_list ] "on" qual_ident { "," qual_ident } "{"
-                    [ "allow" "baseline" ]
+                    [ "allow" "baseline" [ "when" IDENT "." IDENT "<=" "baseline" "." IDENT "." IDENT ] ]
                     "summary" STRING
                     "docs" STRING
                     invariant_blk
                   "}" ;
 prohibition_decl = "prohibition" "rule" qual_ident [ param_list ] "on" qual_ident { "," qual_ident } "{"
-                    [ "allow" "baseline" ]
+                    [ "allow" "baseline" [ "when" IDENT "." IDENT "<=" "baseline" "." IDENT "." IDENT ] ]
                     "summary" STRING
                     "docs" STRING
                     "invariant" "{" "for" var_decl { "," var_decl } [ "when" expr ] "}"

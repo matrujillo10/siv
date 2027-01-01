@@ -456,6 +456,7 @@ fn collect_predicates_and_rules(files: &[SivFile], env: &mut TypeEnv, errors: &m
                             RuleSignature {
                                 name: rname,
                                 allow_baseline: rule.allow_baseline,
+                                baseline_limit: rule.baseline_limit.clone(),
                                 is_opaque: false,
                                 params: rule.params.clone(),
                                 metamodels: mms,
@@ -475,6 +476,7 @@ fn collect_predicates_and_rules(files: &[SivFile], env: &mut TypeEnv, errors: &m
                             RuleSignature {
                                 name: rname,
                                 allow_baseline: rule.allow_baseline,
+                                baseline_limit: None,
                                 is_opaque: true,
                                 params: Vec::new(),
                                 metamodels: mms,

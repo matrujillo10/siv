@@ -290,7 +290,13 @@ fn query_rule(
         timing.mark("prepare_graph");
     }
 
-    let results = run_violation_query(conn, rule, summary, &sql);
+    let limit = ctx
+        .model
+        .env
+        .rules
+        .get(&rule.name)
+        .and_then(|r| r.baseline_limit.as_ref());
+    let results = run_violation_query(conn, rule, summary, &sql, limit);
     timing.mark("violations");
     let (mut findings, matched) = results?;
     let mut entities_evaluated = None;
@@ -387,6 +393,7 @@ fn run_violation_query(
     rule: &MergedRule,
     summary: &str,
     sql: &str,
+    limit: Option<&siv_ir::ast::BaselineLimit>,
 ) -> rusqlite::Result<ViolationRows> {
     let mut stmt = conn.prepare(sql)?;
     let arity = rule.for_vars.len().max(1);
@@ -402,6 +409,15 @@ fn run_violation_query(
             }
         }
         let mut evidence = siv_ir::verdict::FindingEvidence::default();
+        if let Some(limit) = limit {
+            // Always appended after the identity, source and exception columns.
+            let idx = row.as_ref().column_count() - 1;
+            evidence.baseline = Some(siv_ir::verdict::BaselineReading {
+                field: limit.path(),
+                current: row.get(idx)?,
+                frozen: None,
+            });
+        }
         if let Some((op, _, _, expected)) = measurement {
             let idx = arity + 2 + rule.exception_indices.len();
             // Do not turn a missing value or a deferred marker into an integer.
@@ -937,6 +953,29 @@ impl<'a> SqlCtx<'a> {
         );
         if measured.is_some() {
             selected.extend(["lhs".to_owned(), "rhs".to_owned()]);
+        }
+        if let Some(limit) = self
+            .model
+            .env
+            .rules
+            .get(&rule.name)
+            .and_then(|r| r.baseline_limit.as_ref())
+        {
+            // Top-level variables are in declaration order. Retrieve the
+            // ceiling operand alongside each raw violation, even on freeze.
+            let index = rule
+                .for_vars
+                .iter()
+                .position(|(name, _)| name == &limit.variable)
+                .ok_or_else(|| {
+                    RunnerError::Lowering(format!("missing baseline subject '{}'", limit.variable))
+                })?;
+            selected.push(format!(
+                "(SELECT val_int FROM {}mm_attrs WHERE entity_id = {} AND attr_name = {})",
+                self.schema,
+                domain.ids[index],
+                sql_str(&limit.field)
+            ));
         }
         let filter = format!("{} = 0", self.decision(&inner_sql));
         let mut sql = prefix + &domain.select(&selected.join(", "), Some(filter));

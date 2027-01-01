@@ -90,6 +90,7 @@ pub struct RuleSignature {
     pub name: String,
     pub is_opaque: bool,
     pub allow_baseline: bool,
+    pub baseline_limit: Option<BaselineLimit>,
     pub params: Vec<ParamDecl>,
     pub metamodels: Vec<String>,
 }

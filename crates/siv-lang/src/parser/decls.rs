@@ -204,6 +204,31 @@ impl Parser {
         Ok(())
     }
 
+    fn parse_baseline_limit(&mut self) -> Result<BaselineLimit> {
+        let current = self.parse_qual_ident()?;
+        let [variable, field] = current.parts.as_slice() else {
+            return Err(LangError::Parse {
+                span: current.span,
+                message: "expected a top-level subject and field, for example `f.complexity`"
+                    .into(),
+            });
+        };
+        self.expect(&TokenKind::Le, "`<=` in a baseline condition")?;
+        let frozen = self.parse_qual_ident()?;
+        if frozen.parts != ["baseline", variable, field] {
+            return Err(LangError::Parse {
+                span: frozen.span,
+                message: format!(
+                    "expected `baseline.{variable}.{field}` to compare the same field"
+                ),
+            });
+        }
+        Ok(BaselineLimit {
+            variable: variable.clone(),
+            field: field.clone(),
+        })
+    }
+
     pub(super) fn parse_rule(&mut self) -> Result<RuleDecl> {
         let start = self.peek().span.clone();
         let prohibition = self.eat_kw("prohibition");
@@ -247,11 +272,15 @@ impl Parser {
 
         let mut summary = None;
         let mut allow_baseline = false;
+        let mut baseline_limit = None;
         let mut docs = None;
         let mut invariant = None;
         while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
             if self.at_kw("allow") {
                 self.parse_allow_baseline(&mut allow_baseline)?;
+                if self.eat_kw("when") {
+                    baseline_limit = Some(self.parse_baseline_limit()?);
+                }
             } else if self.at_kw("summary") {
                 let kw_span = self.advance().span;
                 if summary.is_some() {
@@ -290,6 +319,7 @@ impl Parser {
         Ok(RuleDecl {
             name,
             allow_baseline,
+            baseline_limit,
             params,
             metamodels,
             summary: summary.ok_or_else(|| LangError::Parse {

@@ -257,6 +257,35 @@ impl BaselineFile {
         }
     }
 
+    /// A reviewed entry retains its original measurements. Removing an
+    /// entry is allowed. A newly recorded identity is governed separately.
+    pub(crate) fn check_frozen(&self, previous: &Self) -> Result<(), BaselineError> {
+        let old: BTreeMap<_, _> = previous
+            .entries
+            .iter()
+            .map(|item| {
+                (
+                    previous.canonical_fingerprint(item),
+                    item.extra.get("frozen"),
+                )
+            })
+            .collect();
+        for entry in &self.entries {
+            let id = self.canonical_fingerprint(entry);
+            if let Some(frozen) = old.get(&id)
+                && *frozen != entry.extra.get("frozen")
+            {
+                return Err(BaselineError::Invalid {
+                    path: format!("{BASELINE_DIR}/{}.json", self.rule),
+                    message: format!(
+                        "frozen evidence changed for {id}. Restore the recorded value or remove the entry"
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Parses and validates one baseline file (`schema_version` 1 or 2). `expected_rule` is the
     /// rule named by the file name.
     pub fn parse(text: &str, expected_rule: &str, path: &str) -> Result<Self, BaselineError> {
@@ -501,6 +530,32 @@ impl BaselineState {
                     ),
                 });
             }
+            if let Some(file) = self.files.get(name) {
+                let path = rule.baseline_limit.as_ref().map(|limit| limit.path());
+                for item in &file.entries {
+                    let valid = match (&path, item.extra.get("frozen")) {
+                        (Some(field), Some(values)) => values.as_object().is_some_and(|fields| {
+                            fields.len() == 1
+                                && values.get(field).is_some_and(serde_json::Value::is_i64)
+                        }),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if !valid {
+                        let need = path
+                            .as_ref()
+                            .map(|field| format!("one frozen integer for '{field}'"))
+                            .unwrap_or_else(|| "no frozen values".into());
+                        return Err(BaselineError::Invalid {
+                            path: format!("{BASELINE_DIR}/{name}.json"),
+                            message: format!(
+                                "entry {} requires {need}. Restore the matching evidence or remove the entry",
+                                item.fingerprint
+                            ),
+                        });
+                    }
+                }
+            }
         }
         self.eligible_rules = env
             .rules
@@ -632,25 +687,49 @@ pub fn apply_baselines(
         let Some(file) = state.files.get(&v.rule) else {
             continue;
         };
-        let recorded: HashSet<String> = file
+        let recorded: BTreeMap<_, _> = file
             .entries
             .iter()
-            .map(|e| file.canonical_fingerprint(e))
+            .map(|e| (file.canonical_fingerprint(e), e))
             .collect();
-
+        for finding in &mut v.findings {
+            if let Some(reading) = &mut finding.evidence.baseline {
+                reading.frozen = recorded
+                    .get(&finding.fingerprint)
+                    .and_then(|item| item.extra.get("frozen"))
+                    .and_then(|values| values.get(&reading.field))
+                    .and_then(serde_json::Value::as_i64);
+                if let Some(limit) = reading.frozen {
+                    finding.message.push_str(&format!(
+                        " ({} = {}, frozen limit = {})",
+                        reading.field, reading.current, limit
+                    ));
+                }
+            }
+        }
+        let accepted = |f: &Finding| {
+            let Some(item) = recorded.get(&f.fingerprint) else {
+                return false;
+            };
+            match (&f.evidence.baseline, item.extra.get("frozen")) {
+                (None, None) => true,
+                (Some(current), Some(frozen)) => frozen
+                    .get(&current.field)
+                    .and_then(serde_json::Value::as_i64)
+                    .is_some_and(|limit| current.current <= limit),
+                _ => false,
+            }
+        };
         let (baselined, new): (Vec<Finding>, Vec<Finding>) = std::mem::take(&mut v.findings)
             .into_iter()
-            .partition(|f| recorded.contains(f.fingerprint.as_str()));
+            .partition(|f| accepted(f));
         v.findings = new;
         v.baselined_findings = baselined;
 
         if v.status == VerdictStatus::Fail {
             let blocking_fail = items.iter().any(|b| {
                 b.status == VerdictStatus::Fail
-                    && (b.findings.is_empty()
-                        || b.findings
-                            .iter()
-                            .any(|f| !recorded.contains(f.fingerprint.as_str())))
+                    && (b.findings.is_empty() || b.findings.iter().any(|f| !accepted(f)))
             });
             if !blocking_fail && !v.baselined_findings.is_empty() {
                 if items.iter().any(|b| b.status == VerdictStatus::Error) {
@@ -782,6 +861,13 @@ pub fn describe_entry(e: &BaselineEntry) -> String {
 }
 
 fn new_entry(f: &Finding) -> BaselineEntry {
+    let mut extra = BTreeMap::new();
+    if let Some(reading) = &f.evidence.baseline {
+        extra.insert(
+            "frozen".into(),
+            serde_json::json!({(reading.field.as_str()):reading.current}),
+        );
+    }
     BaselineEntry {
         fingerprint: f.fingerprint.clone(),
         tuple: violation_ids(f),
@@ -792,7 +878,7 @@ fn new_entry(f: &Finding) -> BaselineEntry {
                 format!("{}:{}", f.source_file, f.line)
             }
         }),
-        extra: BTreeMap::new(),
+        extra,
     }
 }
 
@@ -864,9 +950,12 @@ pub fn plan_baseline(
             .get(&rule)
             .expect("active rule has a params hash");
 
+        // A violation above its ceiling is still present. Retain the
+        // original entry on prune, and never re-freeze it with --allow-grow.
         let kept_fps: HashSet<&str> = verdict
             .baselined_findings
             .iter()
+            .chain(&verdict.findings)
             .map(|f| f.fingerprint.as_str())
             .collect();
         let mut kept = Vec::new();
@@ -888,7 +977,7 @@ pub fn plan_baseline(
 
         let mut added = Vec::new();
         if matches!(command, BaselineCommand::Freeze { .. }) {
-            let mut seen = HashSet::new();
+            let mut seen: HashSet<_> = kept.iter().map(|e| e.fingerprint.as_str()).collect();
             for f in &verdict.findings {
                 if seen.insert(f.fingerprint.as_str()) {
                     added.push(new_entry(f));
@@ -1299,6 +1388,7 @@ pub fn check_against(
             )));
         }
         let old = BaselineFile::parse(&shown.stdout_lossy(), rule, &format!("{git_ref}:{rel}"))?;
+        file.check_frozen(&old)?;
         let old_fps: HashSet<String> = old
             .entries
             .iter()

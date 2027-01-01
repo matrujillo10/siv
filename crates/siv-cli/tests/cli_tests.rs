@@ -2837,6 +2837,208 @@ impl BaselineFx {
     }
 }
 
+fn ceiling_fixture(tag: &str) -> BaselineFx {
+    let fx = BaselineFx::new(tag, "use base.min");
+    std::fs::write(
+        fx.tmp.join("pkg/rules/min.siv"),
+        r#"rule base.min on M {
+            allow baseline when i.v <= baseline.i.v
+            summary "Maximum 10"
+            docs "d.md"
+            invariant { for i: Item assert i.v <= 10 }
+        }"#,
+    )
+    .unwrap();
+    fx
+}
+
+#[test]
+fn frozen_ceiling_does_not_move_on_an_improvement_an_overrun_or_allow_grow() {
+    let fx = ceiling_fixture("ceiling");
+    let set_value = |value| fx.ingest(&[("a", value, 0, "src/a", 10)]);
+    set_value(15);
+    let (code, out, err) = fx.cmd(&["baseline", "freeze"]);
+    assert_eq!(code, Some(0), "{out} {err}");
+    let first = fx.baseline("base.min");
+    assert_eq!(first["entries"][0]["frozen"], serde_json::json!({"i.v":15}));
+    for (value, code, expected) in [(15, 0, "BASELINED"), (12, 0, "BASELINED"), (16, 1, "FAIL")] {
+        set_value(value);
+        for flags in [&[][..], &["--no-cache"][..]] {
+            let (actual, report, err) = fx.run(flags);
+            assert_eq!(actual, Some(code), "{report} {err}");
+            let verdict = verdict_of(&report, "base.min");
+            assert_eq!(verdict["status"], expected);
+            let key = if code == 0 {
+                "baselined_findings"
+            } else {
+                "findings"
+            };
+            assert_eq!(
+                verdict[key][0]["evidence"]["baseline"],
+                serde_json::json!({"field":"i.v","current":value,"frozen":15})
+            );
+            assert_eq!(
+                verdict[key][0]["fingerprint"],
+                first["entries"][0]["fingerprint"]
+            );
+            assert_eq!(report["stale_baseline_entries"], 0);
+        }
+        for args in [
+            &["baseline", "prune"][..],
+            &["baseline", "freeze", "--allow-grow"][..],
+        ] {
+            let (code, out, err) = fx.cmd(args);
+            assert_eq!(code, Some(0), "{out} {err}");
+            assert_eq!(fx.baseline("base.min"), first);
+        }
+    }
+    // The old identity remains above its ceiling, a new one can be recorded.
+    fx.ingest(&[("a", 16, 0, "src/a", 12), ("b", 21, 0, "src/b", 3)]);
+    assert_eq!(fx.cmd(&["baseline", "freeze", "--allow-grow"]).0, Some(0));
+    assert!(
+        fx.baseline("base.min")["entries"]
+            .as_array()
+            .unwrap()
+            .contains(&first["entries"][0])
+    );
+    let (code, report, err) = fx.run(&[]);
+    assert_eq!(code, Some(1), "{report} {err}");
+    let v = verdict_of(&report, "base.min");
+    assert_eq!(v["findings"][0]["entity_id"], "a");
+    assert_eq!(v["baselined_findings"][0]["entity_id"], "b");
+    set_value(10);
+    assert_eq!(fx.cmd(&["baseline", "prune"]).0, Some(0));
+    assert!(!fx.baseline_path("base.min").exists());
+}
+
+#[test]
+fn frozen_ceiling_validates_input_and_rejects_edits_against_a_revision() {
+    let fx = ceiling_fixture("ceiling-integrity");
+    fx.ingest(&[("a", 15, 0, "src/a", 1)]);
+    assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
+    let old = fx.baseline("base.min");
+    git(&fx.proj, &["init", "-q", "-b", "main"]);
+    git(&fx.proj, &["add", "siv/baselines"]);
+    git(&fx.proj, &["commit", "-q", "-m", "record"]);
+    let mut edited = old.clone();
+    edited["entries"][0]["frozen"]["i.v"] = 17.into();
+    let path = fx.baseline_path("base.min");
+    std::fs::write(&path, edited.to_string()).unwrap();
+    let (code, out, err) = fx.cmd(&["baseline", "check", "--against", "HEAD"]);
+    assert_ne!(code, Some(0));
+    assert!(
+        format!("{out} {err}").contains("frozen evidence changed"),
+        "{out} {err}"
+    );
+    for bad in [
+        serde_json::json!({"i.g":15}),
+        serde_json::json!({"i.v":15.5}),
+        serde_json::Value::Null,
+    ] {
+        edited["entries"][0]["frozen"] = bad;
+        std::fs::write(&path, edited.to_string()).unwrap();
+        let (code, out, err) = fx.run(&[]);
+        assert_eq!(code, Some(3), "{out} {err}");
+        assert!(
+            format!("{out} {err}").contains("one frozen integer"),
+            "{out} {err}"
+        );
+    }
+    edited["entries"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("frozen");
+    std::fs::write(&path, edited.to_string()).unwrap();
+    assert_eq!(fx.run(&[]).0, Some(3));
+}
+
+#[test]
+fn frozen_ceiling_requires_a_single_declared_integer_read() {
+    let fx = ceiling_fixture("ceiling-types");
+    let path = fx.tmp.join("pkg/rules/min.siv");
+    let valid = std::fs::read_to_string(&path).unwrap();
+    for invalid in [
+        "i.x <= baseline.i.x",
+        "i.v <= baseline.i.g",
+        "absent.v <= baseline.absent.v",
+        "i.v < baseline.i.v",
+        "i.v <= 15",
+        "i.v <= baseline.i.v allow baseline",
+    ] {
+        std::fs::write(&path, valid.replace("i.v <= baseline.i.v", invalid)).unwrap();
+        let (code, out, err) = fx.cmd(&["run"]);
+        assert_eq!(code, Some(3), "{invalid} {out} {err}");
+    }
+}
+
+#[test]
+fn frozen_ceiling_tracks_the_specified_tuple_member_and_respects_exceptions() {
+    let fx = BaselineFx::new("tuple-ceiling", "use base.pair");
+    let path = fx.tmp.join("pkg/rules/pair.siv");
+    let src = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        src.replace("allow baseline", "allow baseline when b.v <= baseline.b.v"),
+    )
+    .unwrap();
+    let set_pair = |value| fx.ingest(&[("a", 4, 0, "src/a", 1), ("b", value, 0, "src/b", 1)]);
+    set_pair(15);
+    let (code, out, err) = fx.cmd(&["baseline", "freeze"]);
+    assert_eq!(code, Some(0), "{out} {err}");
+    let first = fx.baseline("base.pair");
+    let entry = &first["entries"][0];
+    assert_eq!(entry["frozen"], serde_json::json!({"b.v":15}));
+    set_pair(16);
+    let (code, report, err) = fx.run(&[]);
+    assert_eq!(code, Some(1), "{report} {err}");
+    let expected = &verdict_of(&report, "base.pair")["findings"][0];
+    assert_eq!(expected["evidence"]["baseline"]["current"], 16);
+    let exceptions = fx.proj.join("siv/exceptions.siv");
+    std::fs::write(
+        &exceptions,
+        format!(
+            r#"exceptions consumer {{
+        except by_id on base.pair fingerprint {} because "Override for this pair"
+    }}"#,
+            entry["fingerprint"]
+        ),
+    )
+    .unwrap();
+    let (code, report, err) = fx.run(&[]);
+    assert_eq!(code, Some(0), "{report} {err}");
+    assert_eq!(report["exempted_violations"], 1);
+    assert_eq!(report["baselined_findings"], 0);
+    assert_eq!(fx.cmd(&["baseline", "freeze", "--allow-grow"]).0, Some(0));
+    assert_eq!(first, fx.baseline("base.pair"));
+    std::fs::remove_file(exceptions).unwrap();
+    assert_eq!(fx.run(&[]).0, Some(1));
+}
+
+#[test]
+fn frozen_ceiling_rejects_optional_or_non_integer_fields_even_in_an_empty_model() {
+    for (tag, field) in [("optional", "v?: Int"), ("text", "v: String")] {
+        let fx = ceiling_fixture(tag);
+        std::fs::write(
+            fx.tmp.join("pkg/metamodel.siv"),
+            format!("metamodel M {{ entity Item {{ {field} g: Int }} }}"),
+        )
+        .unwrap();
+        let path = fx.tmp.join("pkg/rules/min.siv");
+        let src = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, src.replace("assert i.v <= 10", "assert i.g <= 10")).unwrap();
+        std::fs::remove_file(fx.tmp.join("pkg/rules/pair.siv")).unwrap();
+        let manifest = fx.tmp.join("pkg/siv.ruleset.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, text.replace(", \"rules/pair.siv\"", "")).unwrap();
+        let (code, out, err) = fx.cmd(&["run"]);
+        assert_eq!(code, Some(3), "{tag} {out} {err}");
+        assert!(
+            format!("{out}{err}").contains("non-optional Int"),
+            "{tag} {out} {err}"
+        );
+    }
+}
+
 #[test]
 fn global_evidence_reaches_json_human_and_sarif_without_becoming_identity() {
     let fx = BaselineFx::new("global-evidence", "use base.min\n use base.pair");

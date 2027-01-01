@@ -350,6 +350,12 @@ pub fn compare_evaluations(
         .chain(candidate.baseline_state.files.keys())
         .collect();
     for rule in rules {
+        if let (Some(old), Some(current)) = (
+            base.baseline_state.files.get(rule),
+            candidate.baseline_state.files.get(rule),
+        ) {
+            current.check_frozen(old)?;
+        }
         report
             .baselines
             .insert(rule.clone(), compare_stored(&store, rule, None, false)?);

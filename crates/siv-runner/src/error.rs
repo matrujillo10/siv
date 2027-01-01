@@ -4,6 +4,9 @@ pub type Result<T> = std::result::Result<T, RunnerError>;
 
 #[derive(Debug, Error)]
 pub enum RunnerError {
+    #[error(transparent)]
+    Baseline(#[from] crate::baseline::BaselineError),
+
     #[error("store error: {0}")]
     Store(#[from] siv_store::StoreError),
 

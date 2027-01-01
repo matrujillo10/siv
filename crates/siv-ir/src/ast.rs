@@ -167,6 +167,20 @@ pub struct VarDecl {
 
 // --- Rules ---
 
+/// A per-finding ceiling on one required integer of a top-level subject.
+/// This policy is evaluated after the ordinary invariant on current facts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaselineLimit {
+    pub variable: String,
+    pub field: String,
+}
+
+impl BaselineLimit {
+    pub fn path(&self) -> String {
+        format!("{}.{}", self.variable, self.field)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleDecl {
     pub name: QualIdent,
@@ -177,6 +191,8 @@ pub struct RuleDecl {
     /// Only the author of a rule can make its violations eligible for a project baseline.
     #[serde(default)]
     pub allow_baseline: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_limit: Option<BaselineLimit>,
     pub invariant: InvariantBlock,
     pub span: Span,
 }
