@@ -1,5 +1,5 @@
 //! The temporal process protocol stops at typed, independent batches. Never
-//! send either half to the ordinary single-snapshot Fact Store.
+//! persist either half in the ordinary single-snapshot cache.
 use super::*;
 use crate::{TemporalSnapshot, store::validate_record_ids};
 use serde::{Deserialize, Deserializer};
@@ -25,6 +25,13 @@ pub struct TemporalScope {
     pub pairs: BTreeMap<String, EntityPair>,
 }
 
+pub struct PreparedTemporal<'a> {
+    plan: PreparedExtractor,
+    inputs: BTreeMap<String, (Input<'a>, Input<'a>)>,
+    pub stats: ExtractorRunStats,
+    pub previous_targets: Vec<TargetReport>,
+}
+
 impl TemporalSnapshot {
     /// Low-level process host for an already trusted producer. Callers must use the
     /// candidate's verifier configuration, including its producer schema.
@@ -35,6 +42,22 @@ impl TemporalSnapshot {
         runtime: &ExtractorRuntimeConfig,
         schema: &ExtractorSchema,
     ) -> Result<Vec<TemporalScope>> {
+        self.prepare_extractor(extractor_dir, manifest, runtime, schema)?
+            .execute()
+    }
+
+    pub fn prepare_extractor(
+        &self,
+        extractor_dir: &Path,
+        manifest: &ExtractorManifest,
+        runtime: &ExtractorRuntimeConfig,
+        schema: &ExtractorSchema,
+    ) -> Result<PreparedTemporal<'_>> {
+        if !manifest.extractor.temporal {
+            return Err(invalid(
+                "set [extractor] temporal = true for paired extraction",
+            ));
+        }
         if manifest.extractor.cache_scope != CacheScope::PerTarget {
             return Err(invalid("temporal extractors require per_target"));
         }
@@ -69,8 +92,15 @@ impl TemporalSnapshot {
                 .collect::<BTreeMap<_, _>>();
             Ok((plan, scopes))
         };
-        let (plan, current) = side(self.candidate())?;
-        let (_, previous) = side(self.previous())?;
+        let (mut plan, mut current) = side(self.candidate())?;
+        let (prior, mut previous) = side(self.previous())?;
+        plan.hashing += prior.hashing;
+        let mut stats = ExtractorRunStats {
+            extractor_id: manifest.package.name.clone(),
+            cache_env: plan.cache_env.clone(),
+            ..Default::default()
+        };
+        let mut previous_targets = Vec::new();
         let mut inputs = BTreeMap::new();
         let producer = &manifest.package.name;
         for target in &runtime.targets {
@@ -85,8 +115,16 @@ impl TemporalSnapshot {
                     target_b: key,
                 });
             }
-            let new = Input::from_scope(self.candidate(), &key, current.get(&key))?;
-            let old = Input::from_scope(self.previous(), &key, previous.get(&key))?;
+            let new = Input::from_scope(self.candidate(), &key, current.remove(&key))?;
+            let old = Input::from_scope(self.previous(), &key, previous.remove(&key))?;
+            let report = |matched_files| TargetReport {
+                path: target.path().to_owned(),
+                optional: target.is_optional(),
+                matched_files,
+            };
+            stats.targets.push(report(new.files.len()));
+            previous_targets.push(report(old.files.len()));
+            stats.files += new.files.len() + old.files.len();
             if new.files.is_empty() && old.files.is_empty() {
                 if target.is_optional() {
                     continue;
@@ -101,6 +139,30 @@ impl TemporalSnapshot {
             inputs.insert(key, (new, old));
         }
 
+        stats.scopes_extracted = inputs.len();
+        Ok(PreparedTemporal {
+            plan,
+            inputs,
+            stats,
+            previous_targets,
+        })
+    }
+}
+
+impl PreparedTemporal<'_> {
+    pub fn active_scope_keys(&self) -> Vec<&str> {
+        self.inputs.keys().map(String::as_str).collect()
+    }
+    pub fn hashing_time(&self) -> Duration {
+        self.plan.hashing
+    }
+    pub fn execute(self) -> Result<Vec<TemporalScope>> {
+        let Self { plan, inputs, .. } = self;
+        let schema = plan
+            .schema
+            .as_ref()
+            .expect("temporal preflight sets schema");
+        let producer = &plan.manifest.package.name;
         // One isolated pair per invocation. A move across independent targets is
         // a deletion and an addition. Group dependent files in one target.
         let mut results = Vec::new();
@@ -108,10 +170,10 @@ impl TemporalSnapshot {
         let mut previous_ids = HashSet::new();
         for (key, (new, old)) in inputs {
             let payload = serde_json::json!({
-                "project_root": self.candidate(),
-                "previous_project_root": self.previous(),
+                "project_root": new.root,
+                "previous_project_root": old.root,
                 "cache_scope": "per_target",
-                "options": runtime.options,
+                "options": plan.runtime_cfg.options,
                 "targets": [{
                     "scope_key": key, "path": new.path, "files": new.files,
                     "previous": { "path": old.path, "files": old.files }
@@ -120,7 +182,7 @@ impl TemporalSnapshot {
             let stdout = launch(&plan, &payload)?;
             let fingerprint = combine_hashes(
                 &combine_hashes("temporal/v1", &key),
-                &combine_hashes(old.digest, new.digest),
+                &combine_hashes(&old.digest, &new.digest),
             );
             let mut scope = decode(&stdout, key, fingerprint)?;
             validate_side(&mut scope.current, &new, producer, schema, &mut current_ids)?;
@@ -172,14 +234,14 @@ fn present(root: &Path, target: &str) -> Result<bool> {
 struct Input<'a> {
     root: &'a Path,
     path: PathBuf,
-    files: &'a [PathBuf],
-    digest: &'a str,
+    files: Vec<PathBuf>,
+    digest: String,
 }
 impl<'a> Input<'a> {
-    fn from_scope(root: &'a Path, key: &str, scope: Option<&'a ScopeEntry>) -> Result<Self> {
+    fn from_scope(root: &'a Path, key: &str, scope: Option<ScopeEntry>) -> Result<Self> {
         let (path, files, digest) = match scope {
-            Some((_, path, hash, files)) => (path.clone(), files.as_slice(), hash.as_str()),
-            None => (root.join(key), [].as_slice(), "absent"),
+            Some((_, path, hash, files)) => (path, files, hash),
+            None => (root.join(key), Vec::new(), "absent".into()),
         };
         if root.to_str().is_none()
             || path.to_str().is_none()

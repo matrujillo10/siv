@@ -7,7 +7,7 @@ pub mod ingest;
 mod schema;
 pub mod store;
 mod temporal;
-pub use temporal::TemporalSnapshot;
+pub use temporal::{SnapshotCandidate, TemporalSnapshot};
 pub mod walk;
 
 pub use error::{Result, StoreError};

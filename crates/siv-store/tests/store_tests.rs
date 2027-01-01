@@ -304,6 +304,7 @@ fn extractor_code_change_busts_cache_and_timeout_and_per_file_attribution_enforc
             repository: None,
         },
         extractor: ExtractorConfig {
+            temporal: false,
             dependencies: vec![],
             schema: None,
             reference_types: vec![],
@@ -582,6 +583,7 @@ for t in req["targets"]:
             repository: None,
         },
         extractor: ExtractorConfig {
+            temporal: false,
             dependencies: vec![],
             schema: None,
             reference_types: vec![],
@@ -644,6 +646,7 @@ fn host_manifest(tag: &str) -> siv_ir::manifest::ExtractorManifest {
             repository: None,
         },
         extractor: ExtractorConfig {
+            temporal: false,
             dependencies: vec![],
             schema: None,
             reference_types: vec![],

@@ -1,0 +1,341 @@
+//! Real Git repositories, candidate policy, producer subprocesses and SQLite.
+//! The miniature uses one source row per function and an explicit predecessor ID.
+use serde_json::Value;
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+};
+
+const RUNTIME: &str = "[temporal]\nagainst='main'\n[extractors.audit]\ntargets=['src']\n";
+const RULES: &str = r#"
+temporal rule code.ratchet on Code {
+  summary "No regression"
+  docs "ratchet.md"
+  invariant { for f: Function when exists(previous.f) assert f.complexity <= 10 or f.complexity <= previous.f.complexity }
+}
+temporal rule code.preserve on Code {
+  summary "Keep the API"
+  docs "api.md"
+  invariant { for f: previous.Function assert not deleted(f) }
+}
+rule code.limit on Code {
+  summary "Regular candidate rule"
+  docs "limit.md"
+  invariant { for f: Function assert f.complexity <= 15 }
+}
+"#;
+const EXTRACT: &str = r#"
+import json,pathlib,sys
+target,=json.load(sys.stdin)["targets"]
+seen={}
+for snapshot,side in [("previous",target["previous"]),("current",target)]:
+ for path in side["files"]:
+  for line,row in enumerate(pathlib.Path(path).read_text().splitlines(),1):
+   name,value,*old=row.split()
+   result={"snapshot":snapshot,"fact":{"kind":"entity","type":"raw.Function","id":name,
+           "attrs":{"complexity":int(value)},"source_file":path,"line":line}}
+   if snapshot=="previous": seen[name]=value
+   elif old: result["pair"]={"previous_id":old[0],"modified":seen.get(old[0])!=value}
+   print(json.dumps(result))
+"#;
+
+struct Repo(PathBuf);
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+impl Repo {
+    fn new(label: &str) -> Self {
+        let r = Self(std::env::temp_dir().join(format!("siv-t01-{label}-{}", std::process::id())));
+        fs::create_dir(&r.0).unwrap();
+        r.git(&["init", "-q", "-b", "main"]);
+        r.write(
+            "siv/deps.toml",
+            "[rulesets]\nchecks={path='../checks'}\n[extractors]\naudit={path='../audit'}\n",
+        );
+        r.write("siv/runtime.toml", RUNTIME);
+        r.write(
+            "siv/binder.siv",
+            "binder app { bind raw.Function as Code.Function }",
+        );
+        r.write(
+            "siv/ruleset.siv",
+            "ruleset app { use code.ratchet use code.preserve use code.limit }",
+        );
+        r.write("checks/siv.ruleset.toml","[package]\nname='checks'\nversion='1.0.0'\n[ruleset]\nmetamodel='model.siv'\nrules=['rules.siv']\n");
+        r.write(
+            "checks/model.siv",
+            "metamodel Code {entity Function {complexity: Int}}",
+        );
+        r.write("checks/rules.siv", RULES);
+        r.write("audit/siv.extractor.toml","[package]\nname='audit'\nversion='1.0.0'\n[extractor]\ntemporal=true\ndependencies=[]\ncache_scope='per_target'\ncommand=['python3','-I','-B','extract.py']\nfile_patterns=['*.fn']\n");
+        r.write(
+            "audit/schema.siv",
+            "metamodel raw {entity Function {complexity: Int}}",
+        );
+        r.write("audit/extract.py", EXTRACT);
+        r.write("src/app.fn", "original 15 original\n");
+        r.git(&["add", "."]);
+        r.git(&["commit", "-qm", "reference"]);
+        r.git(&["switch", "-qc", "topic"]);
+        r
+    }
+    fn write(&self, path: &str, body: &str) {
+        let p = self.0.join(path);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap()
+    }
+    fn cmd(&self, binary: &str, args: &[&str]) -> Output {
+        let mut cmd = Command::new(binary);
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("GIT_") {
+                cmd.env_remove(key);
+            }
+        }
+        cmd.current_dir(&self.0).args(args).output().unwrap()
+    }
+    fn git(&self, args: &[&str]) -> String {
+        let out = self.cmd(
+            "git",
+            &[
+                &[
+                    "-c",
+                    "user.name=SIV",
+                    "-c",
+                    "user.email=ci@example.org",
+                    "-c",
+                    "commit.gpgSign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ][..],
+                args,
+            ]
+            .concat(),
+        );
+        assert!(out.status.success(), "{args:?} {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+    fn run(&self, args: &[&str], code: i32) -> Value {
+        let out = self.cmd(
+            env!("CARGO_BIN_EXE_siv"),
+            &[&["--format", "json", "run"][..], args].concat(),
+        );
+        assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+}
+fn verdict<'a>(report: &'a Value, rule: &str) -> &'a Value {
+    report["verdicts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["rule"] == rule)
+        .unwrap()
+}
+
+#[test]
+fn staged_index_pins_all_verifier_inputs_and_uses_the_same_pr_base_as_local() {
+    let r = Repo::new("staged");
+    let reference = r.git(&["rev-parse", "main"]);
+    r.write("src/app.fn", "original 12 original\n");
+    r.git(&["commit", "-qam", "first improvement"]);
+    // The target advances independently. Both explicit and configured forms
+    // compare to the common ancestor, preserving the PR's net improvement.
+    r.git(&["switch", "-q", "main"]);
+    r.write("src/app.fn", "original 11 original\n");
+    r.git(&["commit", "-qam", "upstream improvement"]);
+    r.git(&["switch", "-q", "topic"]);
+    r.write("src/app.fn", "renamed 14 original\n");
+    r.git(&["add", "src/app.fn"]);
+    let tree = r.git(&["write-tree"]);
+    r.write("src/app.fn", "renamed 16 original\n");
+    let local = r.run(&["--profile"], 1);
+    assert_eq!(local["snapshots"]["base_commit"], reference);
+    assert_eq!(verdict(&local, "code.ratchet")["status"], "FAIL");
+    assert_eq!(verdict(&local, "code.limit")["status"], "FAIL");
+    assert_eq!(verdict(&local, "code.preserve")["status"], "PASS");
+    // Neither the candidate inputs nor its policy, settings or extractor can
+    // leak from the working tree.
+    for path in [
+        "siv/runtime.toml",
+        "siv/ruleset.siv",
+        "siv/binder.siv",
+        "siv/exceptions.siv",
+        "siv/baselines/code.limit.json",
+        "checks/rules.siv",
+        "audit/extract.py",
+        "audit/schema.siv",
+    ] {
+        r.write(path, "broken");
+    }
+    for args in [
+        &["--staged"][..],
+        &["--staged", "--against", "main"],
+        &["--staged", "--against", &reference],
+    ] {
+        let report = r.run(args, 0);
+        assert_eq!(report["snapshots"]["staged_tree"], tree);
+        assert_eq!(report["snapshots"]["base_commit"], reference);
+        assert_eq!(
+            report["snapshots"]["previous_targets"]["audit"][0]["matched_files"],
+            1
+        );
+        assert_eq!(report["total_invariants"], 3);
+    }
+    let head = r.run(&["--staged", "--against", "HEAD"], 1);
+    assert_eq!(verdict(&head, "code.ratchet")["status"], "FAIL");
+    assert_eq!(verdict(&head, "code.limit")["status"], "PASS");
+    assert_eq!(tree, r.git(&["write-tree"]));
+    assert!(!r.0.join(".siv/cache/facts.db").exists());
+}
+
+#[test]
+fn missing_context_and_malformed_pair_abort_without_verdict() {
+    let r = Repo::new("missing");
+    r.write("siv/runtime.toml", "[extractors.audit]\ntargets=['src']\n");
+    for args in [&[][..], &["--against", "unknown-ref"]] {
+        let report = r.run(args, 3);
+        assert_eq!(report["phase"], "snapshot");
+        assert!(report.get("verdicts").is_none());
+    }
+    r.run(&["--against", "HEAD"], 0);
+    r.write("src/app.fn", "renamed 11 missing\n");
+    let err = r.run(&["--against", "HEAD"], 3);
+    assert_eq!(err["phase"], "extraction");
+    assert!(err["message"].as_str().unwrap().contains("missing"));
+    assert!(!r.0.join(".siv/cache/facts.db").exists());
+}
+
+#[test]
+fn deletion_and_reused_id_do_not_confer_membership_on_the_current_side() {
+    let r = Repo::new("deletion");
+    r.git(&["rm", "-q", "src/app.fn"]);
+    let report = r.run(&["--staged"], 1);
+    assert_eq!(verdict(&report, "code.preserve")["status"], "FAIL");
+    assert_eq!(verdict(&report, "code.limit")["status"], "PASS");
+    assert_eq!(report["extractors"][0]["entities"], 0);
+    r.write("src/app.fn", "original 12\n");
+    let report = r.run(&[], 1);
+    assert_eq!(verdict(&report, "code.preserve")["status"], "FAIL");
+    assert_eq!(verdict(&report, "code.ratchet")["status"], "PASS");
+    assert_eq!(report["extractors"][0]["entities"], 1);
+}
+
+#[test]
+fn temporal_debt_and_waivers_are_refused_while_ordinary_baselines_still_work() {
+    let r = Repo::new("debt");
+    r.write("src/app.fn", "renamed 16 original\n");
+    let freeze = |rule: &str| {
+        r.cmd(
+            env!("CARGO_BIN_EXE_siv"),
+            &["baseline", "freeze", "--rule", rule],
+        )
+    };
+    let denied = freeze("code.ratchet");
+    assert_eq!(denied.status.code(), Some(3), "{denied:?}");
+    assert!(!r.0.join("siv/baselines/code.ratchet.json").exists());
+    let allowed = freeze("code.limit");
+    assert!(allowed.status.success(), "{allowed:?}");
+    let report = r.run(&[], 1);
+    assert_eq!(verdict(&report, "code.limit")["status"], "BASELINED");
+    assert_eq!(verdict(&report, "code.ratchet")["status"], "FAIL");
+    r.git(&["add", "src", "siv/baselines"]);
+    fs::remove_file(r.0.join("siv/baselines/code.limit.json")).unwrap();
+    let staged = r.run(&["--staged"], 1);
+    assert_eq!(verdict(&staged, "code.limit")["status"], "BASELINED");
+    assert_eq!(verdict(&r.run(&[], 1), "code.limit")["status"], "FAIL");
+    r.write("siv/exceptions.siv",r#"exceptions app {
+  except legacy on code.ratchet fingerprint "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" because "test"
+}"#);
+    let err = r.run(&[], 3);
+    assert!(
+        err["message"].as_str().unwrap().contains("temporal rule"),
+        "{err}"
+    );
+}
+
+#[test]
+fn ordinary_domains_can_coexist_without_implicitly_creating_temporal_additions() {
+    let r = Repo::new("mixed");
+    r.write("siv/deps.toml","[rulesets]\nchecks={path='../checks'}\n[extractors]\naudit={path='../audit'}\npresent={path='../present'}\n");
+    r.write(
+        "siv/runtime.toml",
+        &format!("{RUNTIME}\n[extractors.present]\ntargets=['settings']\n"),
+    );
+    r.write("present/siv.extractor.toml","[package]\nname='present'\nversion='1.0.0'\n[extractor]\ndependencies=[]\ncache_scope='per_file'\ncommand=['python3','-I','-B','report.py']\nfile_patterns=['**/*.conf']\n");
+    r.write(
+        "present/schema.siv",
+        "metamodel data { entity Setting { complexity: Int } }",
+    );
+    r.write("present/report.py",r#"
+import json,sys
+target,=json.load(sys.stdin)['targets']
+print(json.dumps({"kind":"entity","type":"data.Setting","id":"setting","attrs":{"complexity":18},"source_file":target["path"]}))
+"#);
+    r.write("settings/a.conf", "18");
+    r.write(
+        "checks/model.siv",
+        "metamodel Code {entity Function {complexity: Int} entity Setting {complexity: Int}}",
+    );
+    r.write(
+        "siv/binder.siv",
+        "binder app { bind raw.Function as Code.Function bind data.Setting as Code.Setting }",
+    );
+    r.write("checks/rules.siv",&format!("{RULES}\nrule code.config on Code {{ summary \"Setting\" docs \"setting.md\" invariant {{ for s: Setting assert s.complexity < 18 }} }}"));
+    r.write(
+        "siv/ruleset.siv",
+        "ruleset app { use code.ratchet use code.preserve use code.config }",
+    );
+    let report = r.run(&[], 1);
+    assert_eq!(verdict(&report, "code.ratchet")["status"], "PASS");
+    assert_eq!(verdict(&report, "code.config")["status"], "FAIL");
+    r.write("siv/ruleset.siv", "ruleset app { use code.ratchet }");
+    for bindings in [
+        "bind raw.Function as Code.Function bind data.Setting as Code.Function",
+        "bind data.Setting as Code.Function",
+    ] {
+        r.write("siv/binder.siv", &format!("binder app {{ {bindings} }}"));
+        let err = r.run(&[], 3);
+        assert!(
+            err["message"]
+                .as_str()
+                .unwrap()
+                .contains("temporal producers"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn unsupported_modes_cannot_fall_back_to_a_normal_run() {
+    let r = Repo::new("unsupported");
+    for flag in ["--govern", "--invalidate-cache"] {
+        let out = r.cmd(env!("CARGO_BIN_EXE_siv"), &["run", "--staged", flag]);
+        assert!(!out.status.success(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--staged"));
+    }
+    let out = r.cmd(
+        env!("CARGO_BIN_EXE_siv"),
+        &["run", "--govern", "--against", "HEAD"],
+    );
+    assert!(!out.status.success(), "{out:?}");
+    let text = format!(
+        "{} {}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(text.contains("temporal"), "{text}");
+    r.write(
+        "siv/runtime.toml",
+        &format!("{RUNTIME}\n[ingest.local]\nschema='manual.siv'\n"),
+    );
+    r.write(
+        "manual.siv",
+        "metamodel manual { entity Setting { value: Int } }",
+    );
+    r.git(&["add", "siv/runtime.toml", "manual.siv"]);
+    let err = r.run(&["--staged"], 3);
+    assert!(err["message"].as_str().unwrap().contains("manual"), "{err}");
+}

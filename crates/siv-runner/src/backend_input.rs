@@ -34,6 +34,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InputScope {
     types: BTreeSet<String>,
+    /// Current domains whose members need explicit cross-snapshot correspondence.
+    paired: BTreeSet<String>,
     attrs: BTreeMap<String, BTreeSet<String>>,
     /// Fields read through a variable whose type could not be resolved (never expected from a
     /// type-checked rule); granted to every projected entity so the scope can only over-share.
@@ -106,6 +108,21 @@ impl InputScope {
         &self.types
     }
 
+    pub(crate) fn paired_types(&self) -> impl Iterator<Item = &str> {
+        self.paired.iter().map(String::as_str).chain(
+            self.types
+                .iter()
+                .filter_map(|ty| siv_ir::ir::previous_base(ty)),
+        )
+    }
+
+    fn require_pair(&mut self, vars: &[(String, String)], var: &str) {
+        if let Some((_, ty)) = vars.iter().rev().find(|(v, _)| v == var) {
+            self.paired
+                .insert(siv_ir::ir::previous_base(ty).unwrap_or(ty).to_owned());
+        }
+    }
+
     /// Canonical names of the relations whose tuples are projected.
     pub fn relations(&self) -> &BTreeSet<String> {
         &self.relations
@@ -167,7 +184,7 @@ impl InputScope {
                     self.types.insert(av.clone());
                 }
             }
-            CoreFormula::Temporal { .. } => {}
+            CoreFormula::Temporal { var, .. } => self.require_pair(vars, var),
             CoreFormula::Has { var, field } => self.read_attr(vars, var, field),
             CoreFormula::Cmp { left, right, .. } => {
                 self.walk_term(left, vars, env);
@@ -178,9 +195,11 @@ impl InputScope {
 
     fn walk_term(&mut self, t: &CoreTerm, vars: &mut Vec<(String, String)>, env: &TypeEnv) {
         match t {
-            CoreTerm::PreviousAttr { var, field } | CoreTerm::Attr { var, field } => {
+            CoreTerm::PreviousAttr { var, field } => {
+                self.require_pair(vars, var);
                 self.read_attr(vars, var, field)
             }
+            CoreTerm::Attr { var, field } => self.read_attr(vars, var, field),
             CoreTerm::Var(_) | CoreTerm::Literal(_) => {}
             CoreTerm::Arith { left, right, .. } => {
                 self.walk_term(left, vars, env);

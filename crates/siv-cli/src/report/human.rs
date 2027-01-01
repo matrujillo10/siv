@@ -13,6 +13,23 @@ use std::fmt::Write;
 pub fn render(report: &GuaranteeReport) -> String {
     let mut out = String::new();
     header(&mut out, report);
+    if let Some(roots) = &report.snapshots {
+        if let Some(tree) = &roots.staged_tree {
+            let _ = writeln!(out, "Staged tree {tree}");
+        }
+        if let Some(base) = &roots.base_commit {
+            let _ = writeln!(out, "Temporal merge base {base}");
+        }
+        for (producer, targets) in &roots.previous_targets {
+            for target in targets {
+                let _ = writeln!(
+                    out,
+                    "  {producer} previous target {} matched {} files",
+                    target.path, target.matched_files
+                );
+            }
+        }
+    }
     for v in &report.verdicts {
         rule_block(&mut out, report, v);
     }
@@ -661,6 +678,7 @@ mod tests {
 
     fn report(verdicts: Vec<InvariantVerdict>) -> GuaranteeReport {
         GuaranteeReport {
+            snapshots: None,
             profile: None,
             schema_version: REPORT_SCHEMA_VERSION,
             project: "p".into(),

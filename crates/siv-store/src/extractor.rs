@@ -1,5 +1,5 @@
 mod temporal;
-pub use temporal::{EntityPair, TemporalScope};
+pub use temporal::{EntityPair, PreparedTemporal, TemporalScope};
 
 use crate::error::{Result, StoreError};
 use crate::fingerprint::{fingerprint_package_dir, hex_encode};
@@ -549,6 +549,9 @@ fn execute(
     fixture: bool,
 ) -> Result<ExtractorRunStats> {
     let manifest = &prepared.manifest;
+    if manifest.extractor.temporal {
+        return Err(StoreError::FactSchema("temporal producer requires paired inputs, single-snapshot extraction cannot validate it".into()));
+    }
     let runtime_cfg = &prepared.runtime_cfg;
     let project_root = &prepared.project_root;
     let scopes = std::mem::take(&mut prepared.scopes);

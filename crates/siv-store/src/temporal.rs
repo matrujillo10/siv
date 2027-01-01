@@ -11,30 +11,81 @@ use std::{
 
 /// Keeps both project roots alive through discovery, hashing and extractor execution.
 pub struct TemporalSnapshot {
-    _scratch: Scratch,
+    pinned: SnapshotCandidate,
     base: String,
-    candidate: PathBuf,
     previous: PathBuf,
+}
+
+/// Pin before loading the verifier. In staged mode even the configured
+/// comparison ref comes from the index. An ordinary staged run needs no base.
+pub struct SnapshotCandidate {
+    scratch: Scratch,
+    repo: PathBuf,
+    relative: PathBuf,
+    candidate: PathBuf,
     index_tree: Option<String>,
 }
 
-impl TemporalSnapshot {
-    /// Resolve the chosen reference exactly once. Configured and explicit refs share this path.
-    pub fn prepare(project: &Path, against: &str, staged: bool) -> io::Result<Self> {
-        if against.trim().is_empty() {
-            return Err(Error::other(
-                "temporal extraction requires a comparison revision",
-            ));
-        }
+impl SnapshotCandidate {
+    pub fn staged(project: &Path) -> io::Result<Self> {
+        Self::pin(project, true)
+    }
+
+    fn pin(project: &Path, staged: bool) -> io::Result<Self> {
         let project = project.canonicalize()?;
         let repo = git_path(checked(
             command(&project).args(["rev-parse", "--show-toplevel"]),
         )?)?
         .canonicalize()?;
-        let relative = project.strip_prefix(&repo).map_err(Error::other)?;
-        let head = commit(&repo, "HEAD")?;
-        let reference = commit(&repo, against)?;
-        let base = query(&repo, &["merge-base", "--all", &head, &reference])
+        let relative = project
+            .strip_prefix(&repo)
+            .map_err(Error::other)?
+            .to_owned();
+
+        let scratch = Scratch::create(&repo)?;
+        let index_tree = if staged {
+            let scratch_repo = scratch.0.join("candidate");
+            initialize(&repo, &scratch_repo)?;
+            copy_index(&repo, &scratch_repo.join(".git"))?;
+            // Reject unmerged entries and exclude intent-to-add placeholders. Read
+            // the pinned tree back so skip-worktree bits cannot hide staged files.
+            let tree = query(&scratch_repo, &["write-tree"])?;
+            materialize(&scratch_repo, &tree, &relative)?;
+            Some(tree)
+        } else {
+            None
+        };
+
+        let candidate = if staged {
+            project_path(&scratch.0.join("candidate"), &relative)?
+        } else {
+            project
+        };
+        Ok(Self {
+            scratch,
+            repo,
+            relative,
+            candidate,
+            index_tree,
+        })
+    }
+    pub fn candidate(&self) -> &Path {
+        &self.candidate
+    }
+    pub fn candidate_tree(&self) -> Option<&str> {
+        self.index_tree.as_deref()
+    }
+
+    pub fn compare(self, against: &str) -> io::Result<TemporalSnapshot> {
+        let repo = &self.repo;
+        if against.trim().is_empty() {
+            return Err(Error::other(
+                "temporal extraction requires a comparison revision",
+            ));
+        }
+        let head = commit(repo, "HEAD")?;
+        let reference = commit(repo, against)?;
+        let base = query(repo, &["merge-base", "--all", &head, &reference])
             .map_err(|e| Error::other(format!("no merge base for HEAD and {against:?}. Check out both histories in full before running temporal extraction. {e}")))?;
         if base.lines().count() != 1 {
             return Err(Error::other(format!(
@@ -42,75 +93,64 @@ impl TemporalSnapshot {
             )));
         }
 
-        let scratch = Scratch::create(&repo)?;
-        // A shared clone may silently fall back to copying only reachable objects
-        // for a shallow source, losing the index's uncommitted blobs. Instead,
-        // write trees to a private object database that reads the original objects.
-        let format = query(&repo, &["rev-parse", "--show-object-format"])?;
-        let objects = git_path(checked(command(&repo).args([
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-path",
-            "objects",
-        ]))?)?;
-        let objects = objects.as_os_str().as_encoded_bytes();
-        if objects.contains(&b'\n') || objects.contains(&b'\r') {
-            return Err(Error::other("Git object directory contains a line break"));
-        }
-        // A private index per side preserves tracked-but-ignored files for the
-        // normal discovery path, including when the project is a subdirectory.
-        let init = |name: &str| -> io::Result<PathBuf> {
-            let root = scratch.0.join(name);
-            checked(
-                command(&repo)
-                    .args([
-                        "init",
-                        "--quiet",
-                        "--template=",
-                        &format!("--object-format={format}"),
-                        "--",
-                    ])
-                    .arg(&root),
-            )?;
-            let git_dir = root.join(".git");
-            fs::write(
-                git_dir.join("objects/info/alternates"),
-                [objects, b"\n"].concat(),
-            )?;
-            fs::create_dir_all(git_dir.join("info"))?;
-            // Override checkout byte rewriting and export-only filters.
-            fs::write(
-                git_dir.join("info/attributes"),
-                b"* -text -crlf -eol -ident -filter -working-tree-encoding\n",
-            )?;
-            Ok(root)
-        };
-
-        let index_tree = if staged {
-            let scratch_repo = init("candidate")?;
-            copy_index(&repo, &scratch_repo.join(".git"))?;
-            // Reject unmerged entries and exclude intent-to-add placeholders. Read
-            // the pinned tree back so skip-worktree bits cannot hide staged files.
-            let tree = query(&scratch_repo, &["write-tree"])?;
-            materialize(&scratch_repo, &tree, relative)?;
-            Some(tree)
-        } else {
-            None
-        };
-        materialize(&init("previous")?, &base, relative)?;
-        let previous = project_path(&scratch.0.join("previous"), relative)?;
-        let candidate = if staged {
-            project_path(&scratch.0.join("candidate"), relative)?
-        } else {
-            project
-        };
-        Ok(Self {
-            _scratch: scratch,
+        let root = self.scratch.0.join("previous");
+        initialize(repo, &root)?;
+        materialize(&root, &base, &self.relative)?;
+        let previous = project_path(&root, &self.relative)?;
+        Ok(TemporalSnapshot {
+            pinned: self,
             base,
-            candidate,
             previous,
-            index_tree,
         })
+    }
+}
+
+fn initialize(repo: &Path, root: &Path) -> io::Result<()> {
+    // A shared clone may silently fall back to copying only reachable objects
+    // for a shallow source, losing the index's uncommitted blobs. Instead,
+    // write trees to a private object database that reads the original objects.
+    let format = query(repo, &["rev-parse", "--show-object-format"])?;
+    let objects = git_path(checked(command(repo).args([
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "objects",
+    ]))?)?;
+    let objects = objects.as_os_str().as_encoded_bytes();
+    if objects.contains(&b'\n') || objects.contains(&b'\r') {
+        return Err(Error::other("Git object directory contains a line break"));
+    }
+    // A private index per side preserves tracked-but-ignored files for the
+    // normal discovery path, including when the project is a subdirectory.
+
+    checked(
+        command(repo)
+            .args([
+                "init",
+                "--quiet",
+                "--template=",
+                &format!("--object-format={format}"),
+                "--",
+            ])
+            .arg(root),
+    )?;
+    let git_dir = root.join(".git");
+    fs::write(
+        git_dir.join("objects/info/alternates"),
+        [objects, b"\n"].concat(),
+    )?;
+    fs::create_dir_all(git_dir.join("info"))?;
+    // Override checkout byte rewriting and export-only filters.
+    fs::write(
+        git_dir.join("info/attributes"),
+        b"* -text -crlf -eol -ident -filter -working-tree-encoding\n",
+    )?;
+    Ok(())
+}
+
+impl TemporalSnapshot {
+    pub fn prepare(project: &Path, against: &str, staged: bool) -> io::Result<Self> {
+        SnapshotCandidate::pin(project, staged)?.compare(against)
     }
 
     pub fn base_commit(&self) -> &str {
@@ -118,12 +158,12 @@ impl TemporalSnapshot {
     }
 
     pub fn candidate_tree(&self) -> Option<&str> {
-        self.index_tree.as_deref()
+        self.pinned.candidate_tree()
     }
 
     /// Full candidate project, including the verifier, config and tolerances.
     pub fn candidate(&self) -> &Path {
-        &self.candidate
+        self.pinned.candidate()
     }
 
     /// The corresponding project can be absent on the previous side of an addition.

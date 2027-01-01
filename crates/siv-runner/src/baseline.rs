@@ -460,6 +460,8 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), BaselineError> {
 /// Baseline facts of one run that are not part of the JSON report.
 #[derive(Debug, Clone, Default)]
 pub struct BaselineState {
+    /// Cross-snapshot findings cannot be frozen as standing permissions.
+    pub temporal_rules: BTreeSet<String>,
     /// Rules the project evaluates (formal and opaque).
     pub active_rules: BTreeSet<String>,
     /// Params hash of every active rule instance.
@@ -778,6 +780,15 @@ pub fn plan_baseline(
     let mut growth = Vec::new();
     let exempted = exempted_fingerprints(&report.exempted_findings);
     for rule in selected {
+        if state.temporal_rules.contains(&rule) {
+            if rule_filter.is_some() {
+                return Err(PlanError::Refused(vec![(
+                    rule,
+                    "temporal rules do not support baselines".into(),
+                )]));
+            }
+            continue;
+        }
         let existing = state.files.get(&rule);
         if !state.active_rules.contains(&rule) {
             refused.push((

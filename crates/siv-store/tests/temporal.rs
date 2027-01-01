@@ -453,7 +453,7 @@ use siv_store::ExtractorSchema;
 fn extractor() -> ExtractorManifest {
     serde_json::from_value(json!({
         "package":{"name":"changes","version":"1.0.0"},
-        "extractor":{"dependencies": [], "command":["python3", "emit.py"], "file_patterns":["*.fn"], "cache_scope":"per_target"}
+        "extractor":{"temporal":true,"dependencies": [], "command":["python3", "emit.py"], "file_patterns":["*.fn"], "cache_scope":"per_target"}
     })).unwrap()
 }
 
