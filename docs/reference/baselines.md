@@ -4,7 +4,7 @@ A baseline records known violations that a project accepts temporarily. A new vi
 
 ## Author permission
 
-Rules block new and existing violations by default. The author can put `allow baseline` next to `summary` in the body of a rule, prohibition or opaque rule. The [Python example](../../examples/python-layers/policy/rules/queries_in_db.siv) and the standard library rules used in the adoption guides opt in. No project setting grants this permission. Governance still controls approval of particular baseline changes.
+Rules block new and existing violations by default. The author can put `allow baseline` next to `summary` in the body of a rule, prohibition or opaque rule. The rule `arch.queries_in_db` in `examples/python-layers` and the standard library rules used in the adoption guides opt in. No project setting grants this permission. Governance still controls approval of particular baseline changes.
 
 Bulk `freeze` and `prune` select eligible rules. Targeting an ineligible rule explicitly exits with code `3`, even when it has no findings. Neither `--allow-grow` nor `--allow-stale` can grant permission.
 
