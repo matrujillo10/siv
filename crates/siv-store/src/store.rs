@@ -230,6 +230,7 @@ impl FactStore {
                 r#"
                 DROP TABLE IF EXISTS l1_consistency;
                 DROP TABLE IF EXISTS verification;
+                DROP TABLE IF EXISTS verification_witnesses;
                 DROP TABLE IF EXISTS cache_entries;
                 DROP TABLE IF EXISTS raw_entities;
                 DROP TABLE IF EXISTS raw_relations;
@@ -242,6 +243,10 @@ impl FactStore {
             self.conn.execute_batch(
                 "CREATE TABLE IF NOT EXISTS l1_consistency (
                 slot INTEGER PRIMARY KEY CHECK (slot = 1), digest TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS verification_witnesses (
+                slot INTEGER PRIMARY KEY CHECK (slot = 1),
+                digest TEXT NOT NULL, payload BLOB NOT NULL
             );
             CREATE TABLE IF NOT EXISTS verification (
                 slot INTEGER PRIMARY KEY CHECK (slot = 1),
@@ -298,6 +303,7 @@ impl FactStore {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM main.l1_consistency", [])?;
         tx.execute("DELETE FROM main.verification", [])?;
+        tx.execute("DELETE FROM main.verification_witnesses", [])?;
         tx.execute("DELETE FROM main.cache_entries", [])?;
         tx.execute("DELETE FROM main.raw_entities", [])?;
         tx.execute("DELETE FROM main.raw_relations", [])?;

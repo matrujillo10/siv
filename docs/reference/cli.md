@@ -172,7 +172,7 @@ For a failed top-level `acyclic` assertion, `evidence.cycles[]` contains the rel
 
 ### Explaining quantifier witnesses
 
-`--explain` can reuse previously collected witnesses, including partial evidence from overflow or the collection limit. Partial results retain their warning and are recomputed if an exception or baseline changes which findings receive priority. A missing explanation or a previous query failure requires rebuilding the temporary projection and rerunning only the affected rules. Ordinary runs omit extra witnesses, including after a cache hit.
+`--explain` can reuse previously collected witnesses, including partial evidence from overflow or the collection limit. Partial results retain their warning and are recomputed if an exception or baseline changes which findings receive priority. A missing explanation or a previous query failure requires rebuilding the temporary projection and rerunning only the affected rules. The cache stores witnesses separately from ordinary decisions. A plain run skips the witness payload, even when it refreshes another rule. `--invalidate-cache` clears both. A missing or damaged witness payload leaves the ordinary decisions usable.
 
 Use `siv --format json run --explain` to investigate a violation without rewriting the rule. For example, a rule that forbids an operation when a matching call exists reports one violation for that operation. The finding's `evidence.quantifiers[]` lists each matching call under `matches`, ordered by entity ID. A universal assertion reports counterexamples. If a required witness is absent, the match list is empty.
 
