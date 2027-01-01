@@ -53,6 +53,83 @@ impl TemporalSnapshot {
         runtime: &ExtractorRuntimeConfig,
         schema: &ExtractorSchema,
     ) -> Result<PreparedTemporal<'_>> {
+        PreparedTemporal::prepare_pair(
+            self.candidate(),
+            self.previous(),
+            extractor_dir,
+            manifest,
+            runtime,
+            schema,
+            Some(self),
+        )
+    }
+}
+
+impl TemporalScope {
+    /// Run a trusted package against two explicit fixture roots without Git.
+    /// The host performs the same preflight, schema and pair checks as a paired run.
+    pub fn run_fixture(
+        input: &Path,
+        extractor_dir: &Path,
+        manifest: &ExtractorManifest,
+        options: &serde_json::Map<String, serde_json::Value>,
+        schema: &ExtractorSchema,
+    ) -> Result<(usize, Self)> {
+        let root = |name| {
+            let path = input.join(name);
+            let meta = path.symlink_metadata().map_err(|source| StoreError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            if !meta.is_dir() {
+                return Err(invalid(format!(
+                    "expected a fixture directory at {}",
+                    path.display()
+                )));
+            }
+            path.canonicalize()
+                .map_err(|source| StoreError::Io { path, source })
+        };
+        let current = root("current")?;
+        let previous = root("previous")?;
+        let runtime = ExtractorRuntimeConfig {
+            targets: vec![ExtractorTarget::optional(".")],
+            trusted: true,
+            options: options.clone(),
+            ..Default::default()
+        };
+        let plan = PreparedTemporal::prepare_pair(
+            &current,
+            &previous,
+            extractor_dir,
+            manifest,
+            &runtime,
+            schema,
+            None,
+        )?;
+        let selected = plan.stats.files;
+        // A single optional target produces no batch if both sides are empty.
+        Ok((selected, plan.execute()?.pop().unwrap_or_default()))
+    }
+
+    /// Parse the oracle with the same row and pair grammar as producer output.
+    pub fn expected_fixture(bytes: &[u8]) -> Result<Self> {
+        let scope = decode(bytes, ".".into(), String::new())?;
+        validate_pairs(&scope)?;
+        Ok(scope)
+    }
+}
+
+impl<'a> PreparedTemporal<'a> {
+    fn prepare_pair(
+        current_root: &'a Path,
+        previous_root: &'a Path,
+        extractor_dir: &Path,
+        manifest: &ExtractorManifest,
+        runtime: &ExtractorRuntimeConfig,
+        schema: &ExtractorSchema,
+        git: Option<&TemporalSnapshot>,
+    ) -> Result<Self> {
         if !manifest.extractor.temporal {
             return Err(invalid(
                 "set [extractor] temporal = true for paired extraction",
@@ -80,7 +157,7 @@ impl TemporalSnapshot {
                 &cfg,
                 root,
                 Some(&mut digests),
-                (self.candidate(), None),
+                (current_root, None),
                 &mut Index::default(),
             )?;
             plan.set_schema(schema.clone());
@@ -92,8 +169,8 @@ impl TemporalSnapshot {
                 .collect::<BTreeMap<_, _>>();
             Ok((plan, scopes))
         };
-        let (mut plan, mut current) = side(self.candidate())?;
-        let (prior, mut previous) = side(self.previous())?;
+        let (mut plan, mut current) = side(current_root)?;
+        let (prior, mut previous) = side(previous_root)?;
         plan.hashing += prior.hashing;
         let mut stats = ExtractorRunStats {
             extractor_id: manifest.package.name.clone(),
@@ -115,10 +192,12 @@ impl TemporalSnapshot {
                     target_b: key,
                 });
             }
-            let new = Input::from_scope(self.candidate(), &key, current.remove(&key))?;
-            let old = Input::from_scope(self.previous(), &key, previous.remove(&key))?;
-            self.validate_inputs(&new.files, &old.files)
-                .map_err(invalid)?;
+            let new = Input::from_scope(current_root, &key, current.remove(&key))?;
+            let old = Input::from_scope(previous_root, &key, previous.remove(&key))?;
+            if let Some(git) = git {
+                git.validate_inputs(&new.files, &old.files)
+                    .map_err(invalid)?;
+            }
             let report = |matched_files| TargetReport {
                 path: target.path().to_owned(),
                 optional: target.is_optional(),

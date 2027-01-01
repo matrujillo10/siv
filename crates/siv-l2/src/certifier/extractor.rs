@@ -1,6 +1,8 @@
 //! Extractor-package certification: fact-schema validation, fixture comparison and the
 //! determinism checks (see [`super::incremental`]).
 
+mod paired;
+
 use super::incremental::{ScratchDir, run_determinism_check};
 use super::report::{ExtractorFixtureSummary, ExtractorL2Report};
 use crate::error::{L2Error, Result};
@@ -38,6 +40,7 @@ pub fn certify_extractor_package(pkg_dir: &Path) -> Result<ExtractorL2Report> {
     let mut fixtures = Vec::new();
     let mut largest: Option<(usize, FixtureInput)> = None;
 
+    let mut largest_pair = None;
     let mut selected_files = 0;
     let mut duplicate_ids = false;
     let mut missing_types: BTreeSet<_> = ext
@@ -70,11 +73,44 @@ pub fn certify_extractor_package(pkg_dir: &Path) -> Result<ExtractorL2Report> {
             continue;
         }
 
-        let input = FixtureInput::load(&fdir)?;
         let exp_src = fs::read_to_string(&expected_path).map_err(|source| L2Error::Io {
             path: expected_path.clone(),
             source,
         })?;
+        if ext.manifest.extractor.temporal {
+            let expected =
+                siv_store::extractor::TemporalScope::expected_fixture(exp_src.as_bytes())?;
+            let input = FixtureInput {
+                dir: fdir.join("input"),
+                options: load_fixture_options(&fdir)?,
+                _scratch: None,
+            };
+            let (files, actual) = paired::run(&ext, &schema, &input)?;
+            let report = paired::compare(&schema, &size, &expected, &actual)?;
+            if report.passed {
+                for row in actual.current.iter().chain(&actual.previous) {
+                    match row {
+                        FactRecord::Entity { fact_type, .. } => {
+                            missing_types.remove(fact_type.as_str());
+                        }
+                        FactRecord::Relation { name, .. } => {
+                            if let Some(canonical) = schema.canonical_relation(name) {
+                                missing_relations.remove(canonical);
+                            }
+                        }
+                        FactRecord::Header { .. } => unreachable!(),
+                    }
+                }
+            }
+            selected_files += files;
+            if files > largest.as_ref().map_or(0, |(n, _)| *n) {
+                largest = Some((files, input));
+                largest_pair = Some(actual);
+            }
+            fixtures.push(report);
+            continue;
+        }
+        let input = FixtureInput::load(&fdir)?;
         let (expected_recs, _) = parse_jsonl(Cursor::new(exp_src))?;
 
         let mut store = FactStore::open_in_memory()?;
@@ -161,7 +197,11 @@ pub fn certify_extractor_package(pkg_dir: &Path) -> Result<ExtractorL2Report> {
 
     let (incremental_determinism_passed, incremental_determinism_detail) =
         if let Some((count, input)) = largest.filter(|_| !duplicate_ids) {
-            let outcome = run_determinism_check(&ext.root, &ext.manifest, &input, count)?;
+            let outcome = if let Some(pair) = largest_pair {
+                paired::repeat(&ext, &schema, &input, count, &pair)?
+            } else {
+                run_determinism_check(&ext.root, &ext.manifest, &input, count)?
+            };
             (Some(outcome.passed), Some(outcome.detail))
         } else {
             (None, None)

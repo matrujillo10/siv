@@ -75,6 +75,22 @@ The extractor decides identity and semantic modification. Include `pair` on each
 
 SIV validates and binds each model independently, then connects corresponding entities for [temporal rules](../spec/siv-language.md#temporal-rules). Use only temporal producers to populate any domain that a rule compares across snapshots. Other domains may use ordinary extractors. A previous-side relationship must resolve within that model. Ordinary current facts cannot supply a missing previous endpoint.
 
+### Certifying temporal producers
+
+Use `siv test <extractor-package>` for feedback and `siv certify <extractor-package>` for the complete suite. Both read paired fixtures without needing Git. Use the following layout for a rename case.
+
+```text
+l2/fixtures/rename/
+  input/previous/before.fn
+  input/current/after.fn
+  expected.facts.jsonl
+  options.json
+```
+
+Keep both input directories present. For an addition or deletion, an otherwise empty directory can contain a tracked marker that your file patterns ignore. The optional `options.json` applies to both snapshots. In `expected.facts.jsonl`, include the same labeled rows as the producer, including `pair` and `modified`. Source locations are relative to each side. Equal IDs may occur once per side. Omitting a pair explicitly models independent entities.
+
+Counts include both sides. Only matching fixtures earn coverage for output types and relations. The suite needs at least one selected file. SIV repeats the fixture with the most selected files in two fresh roots, reversing creation order in one, and compares all facts and correspondences. Temporal replay is uncached.
+
 ## Migrating cross-file extractors
 
 Rename `cache_scope = "directory"` to `cache_scope = "per_target"`. The manifest and the stdin payload use the same spelling. The old value is rejected. Update vendored Python SDK copies, check custom payload parsers and rebuild Rust extractors with `CacheScope::PerTarget`. The standard SQL, Kubernetes and SCIP packages require matching host and extractor versions. Existing `per_file` manifests stay valid.
