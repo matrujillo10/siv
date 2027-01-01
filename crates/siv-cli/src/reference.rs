@@ -14,7 +14,7 @@ struct Entry {
 
 #[derive(Serialize)]
 struct Argument {
-    id: String,
+    position: Option<usize>,
     syntax: String,
     long: Option<String>,
     short: Option<char>,
@@ -44,7 +44,7 @@ fn argument(arg: &Arg) -> Argument {
             .collect()
     };
     Argument {
-        id: arg.get_id().to_string(),
+        position: arg.get_index(),
         syntax: arg.to_string(),
         long: arg.get_long().map(|flag| format!("--{flag}")),
         short: arg.get_short(),
@@ -119,6 +119,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn positions_do_not_depend_on_the_internal_field_name() {
+        let inventory = |first, second| {
+            let mut cmd = Command::new("tool")
+                .arg(Arg::new(first).value_name("SOURCE"))
+                .arg(Arg::new(second).value_name("DEST"));
+            cmd.build();
+            let mut entries = Vec::new();
+            collect(&mut cmd, &mut entries);
+            serde_json::to_value(&entries[0].arguments).unwrap()
+        };
+        let original = inventory("src", "dst");
+        assert_eq!(original, inventory("input", "output"));
+        assert_eq!(original[0]["position"], 1);
+        assert_eq!(original[1]["position"], 2);
+    }
+
+    #[test]
     fn hidden_commands_flags_and_choices_stay_out_of_the_inventory() {
         let mut cli = Command::new("tool")
             .subcommand(Command::new("internal").hide(true))
@@ -132,9 +149,13 @@ mod tests {
         collect(&mut cli, &mut entries);
         assert_eq!(entries.len(), 1);
         let flags = &entries[0].arguments;
-        assert!(flags.iter().all(|a| a.id != "private"));
+        assert!(flags.iter().all(|a| a.long.as_deref() != Some("--private")));
         assert_eq!(
-            flags.iter().find(|a| a.id == "mode").unwrap().choices,
+            flags
+                .iter()
+                .find(|a| a.long.as_deref() == Some("--mode"))
+                .unwrap()
+                .choices,
             ["public"]
         );
     }

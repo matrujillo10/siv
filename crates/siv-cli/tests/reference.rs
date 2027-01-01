@@ -45,6 +45,21 @@ fn installed_reference_is_read_only_and_includes_nested_commands() {
         assert!(commands.iter().any(|c| c["path"] == path), "{path}");
     }
     assert!(commands.iter().all(|c| c["path"] != "siv help"));
+    for cmd in commands {
+        for arg in cmd["arguments"].as_array().unwrap() {
+            assert!(arg.get("id").is_none());
+            let positional = arg["long"].is_null() && arg["short"].is_null();
+            assert_eq!(arg["position"].is_number(), positional, "{arg}");
+        }
+    }
+    for (path, name) in [
+        ("siv test", "PACKAGE"),
+        ("siv certify", "PACKAGE"),
+        ("siv ingest", "SOURCE"),
+    ] {
+        let arg = args(path).iter().find(|a| a["position"] == 1).unwrap();
+        assert!(arg["syntax"].as_str().unwrap().contains(name), "{arg}");
+    }
     let mode = args("siv govern authorize")
         .iter()
         .find(|arg| arg["long"] == "--mode")

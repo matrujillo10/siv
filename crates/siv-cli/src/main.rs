@@ -187,6 +187,7 @@ enum Command {
     /// Validate JSONL against the declared producer schema and replace one scope in .siv/data/ingest.db.
     Ingest {
         /// Path to JSONL file or '-' for stdin
+        #[arg(value_name = "SOURCE")]
         source: String,
         /// Optional logical extractor identifier (defaults to 'manual')
         #[arg(long, default_value = "manual")]

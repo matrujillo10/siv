@@ -26,7 +26,9 @@ starting Z3 or invoking an extractor. For automation, use
 
 Select a command by its full `path`, such as `siv baseline freeze`. Each entry
 includes `usage`, `about` and `arguments`. Match a long option by `long`, such as
-`--allow-grow`. A positional argument has no long or short flag. The root
+`--allow-grow`. Match positional arguments by their one-based `position` in the
+command. For example, the package in `siv test` has `position: 1` and no long
+or short flag. Options have `position: null`. The root
 entry `siv` lists inherited options once with `global: true`. Use `syntax` and `help` for display.
 `defaults` and `choices` contain values declared by the parser. An empty list
 does not rule out runtime defaults or additional validation. For example,
