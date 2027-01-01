@@ -68,7 +68,7 @@ For `run --govern`, the outer `status` remains the governance decision. The cand
 
 For a failed global comparison such as `assert sum(i.cost for i: Item) <= 40`, the message includes the observed values. The JSON finding includes `evidence.comparison` with `left`, `operator`, `right` and `expected`. The expected truth value is false for a forbidden comparison. SQL returns both integer values from the same evaluation. Compound conditions do not trigger extra queries to obtain missing operands.
 
-For a failed top-level `acyclic` assertion, `evidence.cycles[]` contains the relation and a complete closed list of node IDs, even when the displayed cycle is abbreviated. SIV selects the first node of the witness with a path and a positive line number for the physical location in SARIF. If none has a location, SARIF keeps a logical location. Global identity stays `__system__` with an empty tuple. Measurements, paths and witness IDs are excluded from the violation fingerprint.
+For a failed top-level `acyclic` assertion, `evidence.cycles[]` contains the relation and a complete closed list of node IDs, even when the displayed cycle is abbreviated. The first witness node with a path and a positive line supplies `source_file` and `line` on the finding itself. Human output, SARIF and baseline hints reuse this location, which may change across runs. If no node qualifies, the finding stays unlocated and SARIF keeps a logical location. Global identity stays `__system__` with an empty tuple. Measurements, paths and witness IDs are excluded from the violation fingerprint.
 
 ### Exception usage
 
