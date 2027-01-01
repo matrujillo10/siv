@@ -1,0 +1,16 @@
+[previous_files]
+"src/routes.py" = """
+def lookup(*, name: str) -> str: ...
+def list_all() -> list: ...
+"""
+
+[files]
+"src/routes.py" = """
+def lookup(*, name: str, tenant: str) -> str: ...
+def list_all(*, limit: int = 10) -> list: ...
+"""
+
+[expect]
+"api.required_inputs" = { fail = [["routes.py:lookup"]] }
+"api.return_hint" = "pass"
+"api.removal" = "pass"

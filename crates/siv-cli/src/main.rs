@@ -190,7 +190,7 @@ enum Command {
 
     /// Run author scenarios or extractor fixtures without writing or revoking certificates
     Test {
-        /// Test the project's source fixtures in siv/integration/ against its extractors, binder and rules
+        /// Test source fixtures in siv/integration/ against the project's extractors, binder and rules. Temporal extractors require [previous_files].
         #[arg(long, conflicts_with_all = ["path", "rule"])]
         integration: bool,
         /// Package directory (defaults to the project root)

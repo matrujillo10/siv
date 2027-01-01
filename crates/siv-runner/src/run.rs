@@ -273,7 +273,10 @@ pub(crate) enum Input<'a> {
     Staged,
     Temporal(&'a TemporalSnapshot),
     Governance(&'a Path),
-    Fixture(&'a Path),
+    Fixture {
+        scratch: &'a Path,
+        previous: Option<&'a Path>,
+    },
 }
 
 pub(crate) fn run_loaded_project(
@@ -291,21 +294,34 @@ pub(crate) fn run_loaded_project(
         Input::Local => (None, None, false),
         Input::Staged => (None, None, true),
         Input::Temporal(roots) => (None, Some(roots), roots.candidate_tree().is_some()),
-        Input::Governance(path) | Input::Fixture(path) => (Some(path), None, false),
+        Input::Governance(path) | Input::Fixture { scratch: path, .. } => (Some(path), None, false),
     };
     let comparable = matches!(input, Input::Governance(_));
-    let fixture = matches!(input, Input::Fixture(_));
+    let fixture = matches!(input, Input::Fixture { .. });
     let project_exceptions = if fixture {
         None
     } else {
         project.exceptions.as_ref()
     };
-    if fixture && paired::configured(project) {
-        return Err(RunProjectError::at(
-            "integration",
-            "a single-snapshot integration case cannot supply previous inputs for a temporal extractor",
-        ));
-    }
+    let fixture_base = if let Input::Fixture { previous, .. } = input {
+        match (paired::configured(project), previous) {
+            (true, None) => {
+                return Err(RunProjectError::at(
+                    "integration",
+                    "a temporal extractor requires an explicit [previous_files] table in every integration case",
+                ));
+            }
+            (false, Some(_)) => {
+                return Err(RunProjectError::at(
+                    "integration",
+                    "[previous_files] requires a configured temporal extractor",
+                ));
+            }
+            _ => previous,
+        }
+    } else {
+        None
+    };
     if comparable && paired::configured(project) {
         return Err(RunProjectError::at(
             "governance",
@@ -384,12 +400,25 @@ pub(crate) fn run_loaded_project(
             let start = Instant::now();
             let schema = ExtractorSchema::new(ext_pkg.schema.clone());
             let prepared = if ext_pkg.manifest.extractor.temporal {
-                let roots = roots.ok_or_else(|| {
-                    RunProjectError::at("snapshot", "temporal extraction requires a comparison")
-                })?;
-                roots
-                    .prepare_extractor(&ext_pkg.root, &ext_pkg.manifest, rt_cfg, &schema)
-                    .map(paired::Plan::Both)
+                if let Some(roots) = roots {
+                    roots.prepare_extractor(&ext_pkg.root, &ext_pkg.manifest, rt_cfg, &schema)
+                } else if let (Some(base), Some(temp)) = (fixture_base, subprocess_tmp.as_deref()) {
+                    siv_store::extractor::PreparedTemporal::prepare_integration(
+                        (&opts.system_root, base),
+                        &ext_pkg.root,
+                        &ext_pkg.manifest,
+                        rt_cfg,
+                        &schema,
+                        project_root,
+                        temp,
+                    )
+                } else {
+                    return Err(RunProjectError::at(
+                        "snapshot",
+                        "temporal extraction requires a comparison",
+                    ));
+                }
+                .map(paired::Plan::Both)
             } else {
                 let ordinary_plan = if let Some(preflight) = &mut ordinary {
                     preflight.prepare(&ext_pkg.root, &ext_pkg.manifest, rt_cfg)
@@ -432,8 +461,8 @@ pub(crate) fn run_loaded_project(
     drop(ordinary);
     check_extraction_phase("preflight", failures)?;
     timings.preflight(hashing);
-    let mut previous = roots
-        .map(paired::Previous::new)
+    let mut previous = (roots.is_some() || fixture_base.is_some())
+        .then(|| paired::Previous::new(roots))
         .transpose()
         .map_err(|e| RunProjectError::at("store_open", e))?;
     let mut store = match scratch {

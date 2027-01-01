@@ -107,6 +107,9 @@ siv certify [package]                    # Certifies rulesets (L0 + scenarios + 
    about whether to change certification state.
 8. **Consumer tests.** `siv test --integration` runs each source fixture in
    isolation with the project's producers, real binder and active rules.
+   Cases supply `[files]` and, for configured temporal producers, an explicit
+   `[previous_files]`. Both snapshots use the consumer's verifier. Neither
+   requires a Git checkout. Ordinary producers read only the candidate.
    The command cannot select a package or rule. Every unexpected failure
    blocks the case. Missing inputs or inconclusive checks are errors.
    Order cases by file name and prefer exit 3 over mismatch exit 1.

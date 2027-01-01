@@ -142,13 +142,15 @@ pub(super) struct Previous {
 }
 
 impl Previous {
-    pub(super) fn new(roots: &TemporalSnapshot) -> siv_store::Result<Self> {
+    pub(super) fn new(roots: Option<&TemporalSnapshot>) -> siv_store::Result<Self> {
         Ok(Self {
             store: FactStore::open_temporary()?,
             pairs: BTreeMap::new(),
             report: SnapshotReport {
-                base_commit: Some(roots.base_commit().to_owned()),
-                staged_tree: roots.candidate_tree().map(str::to_owned),
+                base_commit: roots.map(|r| r.base_commit().to_owned()),
+                staged_tree: roots
+                    .and_then(TemporalSnapshot::candidate_tree)
+                    .map(str::to_owned),
                 ..Default::default()
             },
         })
