@@ -78,7 +78,7 @@ The shared intermediate representation spoken by every component:
   - *Model Merger:* 4-step deterministic pipeline (strict Binder flattening without implicit precedence, inclusion-based metamodel fusion, parameter/predicate inlining, and resolution of runtime exception scopes).
   - *L1 Analyzer (via SMT-LIB2 / Z3 Port):* bounded-scope `QF_LIA` solver answering **5 formal questions** without reading project code (eliminating vacuous-truth false greens):
     1. **Global satisfiability:** minimized conflicting core via `:named` unsat cores (`smt.core.minimize`), reported together with the scope it holds within (`FAIL`).
-    2. **Redundancy:** rules already implied by the rest (`WARN`, `FAIL` under `--strict`).
+    2. **Redundancy:** rules already implied by the remaining rules that disallow baselines (`WARN`, `FAIL` under `--strict`).
     3. **Non-vacuity** detects impossible rules, quantified types, bound classes and `when` guards (`FAIL`). Runtime exceptions cannot resolve policy conflicts.
     4. **Witness & counterexample synthesis:** concrete models for L2 differential testing (cross-checked against the SQL oracle) and Semantic Diff (`v2`).
     5. **Derived obligations (`siv check --can-exist`):** tests whether a desired architectural scenario is permitted or blocked by the combined rule set.

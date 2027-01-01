@@ -588,7 +588,7 @@ fn analyze(
                         severity: FindingSeverity::Warn,
                         subject: candidate.clone(),
                         message: format!(
-                            "Rule '{}' is already implied by the remaining active rules (within scope {})",
+                            "Rule '{}' is already implied by the remaining rules that disallow baselines (within scope {})",
                             candidate, cfg.scope
                         ),
                         unsat_core: z3.get_unsat_core()?.into_iter().map(|s| enc.human_label(&s)).collect(),

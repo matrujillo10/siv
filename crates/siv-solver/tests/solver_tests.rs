@@ -2272,6 +2272,11 @@ rule m.loose on M { summary "loose" docs "d" allow baseline invariant { for j: J
     let mut subjects = Vec::new();
     for finding in &report.findings {
         assert_eq!(finding.kind, FindingKind::RedundantRule, "{report:#?}");
+        assert!(
+            finding
+                .message
+                .contains("remaining rules that disallow baselines")
+        );
         assert!(!finding.unsat_core.is_empty());
         assert!(
             finding
