@@ -8,7 +8,7 @@
 //! * [`extractor`] / [`incremental`]: extractor-package certification and its
 //!   incremental-determinism check.
 
-mod extractor;
+pub(crate) mod extractor;
 mod incremental;
 mod oracle;
 mod report;

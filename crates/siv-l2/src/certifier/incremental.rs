@@ -3,7 +3,7 @@
 
 use crate::error::{L2Error, Result};
 use siv_ir::manifest::{CacheScope, ExtractorRuntimeConfig};
-use siv_store::{FactStore, run_cli_extractor};
+use siv_store::FactStore;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -105,9 +105,23 @@ fn diff_snapshots(
 }
 
 /// Throw-away directory removed on drop.
-pub(super) struct ScratchDir(PathBuf);
+pub(super) struct ScratchDir(pub(super) PathBuf);
 
 impl ScratchDir {
+    pub(super) fn flat_input(dir: &Path) -> Result<Self> {
+        let copy = Self::new()?;
+        copy_dir_all(dir, &copy.0, false)?;
+        for name in ["expected.facts.jsonl", "options.json"] {
+            let path = copy.0.join(name);
+            match fs::remove_file(&path) {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(source) => return Err(L2Error::Io { path, source }),
+            }
+        }
+        Ok(copy)
+    }
+
     pub(super) fn new() -> Result<Self> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -212,7 +226,8 @@ pub(super) fn extractor_input_files(dir: &Path, patterns: &[String]) -> Vec<Stri
 pub(super) fn run_determinism_check(
     ext_root: &Path,
     manifest: &siv_ir::manifest::ExtractorManifest,
-    fixture_inputs: &[super::extractor::FixtureInput],
+    best: &super::extractor::FixtureInput,
+    best_count: usize,
 ) -> Result<IncrementalOutcome> {
     let per_file = manifest.extractor.cache_scope == CacheScope::PerFile;
     let snapshot_kind = if per_file {
@@ -221,29 +236,6 @@ pub(super) fn run_determinism_check(
         SnapshotKind::Identity
     };
     let patterns = &manifest.extractor.file_patterns;
-    // Prefer the fixture exercising the most files (ties: first, i.e. smallest declared)
-    let Some(first_input) = fixture_inputs.first() else {
-        return Ok(IncrementalOutcome {
-            passed: false,
-            detail: "no fixture input to run the incremental determinism check on".to_string(),
-        });
-    };
-    let file_count = |dir: &Path| -> Result<usize> {
-        if per_file {
-            Ok(extractor_input_files(dir, patterns).len())
-        } else {
-            Ok(siv_store::scope_files_filtered_in_project(dir, dir, patterns)?.len())
-        }
-    };
-    let mut best = first_input;
-    let mut best_count = file_count(&first_input.dir)?;
-    for d in &fixture_inputs[1..] {
-        let n = file_count(&d.dir)?;
-        if n > best_count {
-            best = d;
-            best_count = n;
-        }
-    }
     // The fixture's own `options.json` applies to every run of its scratch copy.
     let (best, options) = (&best.dir, &best.options);
     let fail = |detail: String| {
@@ -252,13 +244,6 @@ pub(super) fn run_determinism_check(
             detail,
         })
     };
-    if per_file && best_count == 0 {
-        return fail(format!(
-            "fixture input '{}' has no file matching file_patterns {patterns:?}: nothing to modify",
-            best.display()
-        ));
-    }
-
     let rt = ExtractorRuntimeConfig {
         targets: vec![siv_ir::manifest::ExtractorTarget::optional(".")],
         trusted: true,
@@ -266,7 +251,13 @@ pub(super) fn run_determinism_check(
         ..Default::default()
     };
     let extract = |root: &Path, store: &mut FactStore, no_cache: bool| {
-        run_cli_extractor(ext_root, manifest, &rt, root, store, no_cache)
+        let stats = super::extractor::run_fixture(ext_root, manifest, &rt, root, store, no_cache)?;
+        if let Some(id) = stats.fixture_duplicate_id {
+            return Err(siv_store::StoreError::FactSchema(format!(
+                "duplicate entity ID '{id}' during fixture determinism check"
+            )));
+        }
+        Ok(stats)
     };
     let clean_store = |root: &Path| -> Result<FactStore> {
         let mut store = FactStore::open_in_memory()?;

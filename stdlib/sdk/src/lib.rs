@@ -308,6 +308,8 @@ pub struct Emitter {
 /// identical `(type, attrs)` preserves each scope's authentic `(source_file, line)` so the host
 /// can attribute, cache, and prune each scope independently, while differing `(type, attrs)` still
 /// fails closed as a semantic conflict.
+/// L2 fixtures have one expected record per entity ID across the entire fixture.
+/// Give each shared ID one owner when certifying such inputs (ADR-007, ADR-012).
 pub struct ScopedEmitter<'a> {
     inner: &'a mut Emitter,
     scope_key: String,

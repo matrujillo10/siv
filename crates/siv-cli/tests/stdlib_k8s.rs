@@ -84,7 +84,7 @@ fn stdlib_k8s_package_is_l2_certified() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(stdout.contains("L2 CERTIFIED"), "{stdout}");
-    for size in ["small", "medium", "large"] {
+    for size in ["small", "medium", "large", "labels"] {
         assert!(
             stdout.contains(&format!("[fixture PASS] {size}")),
             "{stdout}"
