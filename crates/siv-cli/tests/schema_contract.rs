@@ -314,8 +314,18 @@ if name == 'jobs':
     // go to extraction on a consistency cache hit.
     p.write("data/jobs.jsonl", &format!("{VALID}\n"));
     let mut parallel = p.cli(&["run", "--jobs", "2"], 1);
-    assert_eq!(parallel["l1"]["cache_hit"], true);
-    parallel["l1"]["cache_hit"] = Value::Bool(false);
+    // All scopes ran, yet their actual output did not change. Both the
+    // solver and the raw violation evidence are eligible for replay.
+    let verify_replay = |value: &mut Value| {
+        assert_eq!(value["l1"]["cache_hit"], true);
+        assert_eq!(value["projection_skipped"], true);
+        value["l1"]["cache_hit"] = false.into();
+        value["projection_skipped"] = false.into();
+        let backend = &mut value["verdicts"][0]["backends"][0];
+        assert_eq!(backend["cache_hit"], true);
+        backend["cache_hit"] = false.into();
+    };
+    verify_replay(&mut parallel);
     assert_eq!(parallel, serial);
     for name in ["jobs", "second", "third"] {
         assert!(p.0.join(format!("{name}.done")).exists());
@@ -327,8 +337,7 @@ if name == 'jobs':
     }
     warm.as_object_mut().unwrap().remove("profile");
     assert_eq!(serial["l1"]["cache_hit"], false);
-    assert_eq!(warm["l1"]["cache_hit"], true);
-    warm["l1"]["cache_hit"] = Value::Bool(false);
+    verify_replay(&mut warm);
     assert_eq!(warm, serial);
 }
 

@@ -87,6 +87,16 @@ fn golden_set_copy(tag: &str) -> PathBuf {
     dst.join("project")
 }
 
+fn assert_same_verdicts(
+    mut actual: siv_ir::verdict::GuaranteeReport,
+    expected: &siv_ir::verdict::GuaranteeReport,
+) {
+    let mut reference = expected.clone();
+    clear_verification_provenance(&mut actual);
+    clear_verification_provenance(&mut reference);
+    assert_eq!(actual.verdicts, reference.verdicts);
+}
+
 fn clear_verification_provenance(report: &mut siv_ir::verdict::GuaranteeReport) {
     report.projection_skipped = false;
     for backend in report.verdicts.iter_mut().flat_map(|v| &mut v.backends) {
@@ -688,20 +698,20 @@ fn mixed_versions_keep_the_violating_hit_and_prune_only_retired_scopes() {
             .connection()
             .execute_batch("DROP TRIGGER abort_refresh")
             .unwrap();
-        assert_eq!(run_project(&opts).unwrap().verdicts, clean.verdicts);
+        assert_same_verdicts(run_project(&opts).unwrap(), &clean);
         assert_eq!(stored_rows(&db, ext), expected);
 
         store
             .replace_scope_facts(ext, "old", "retired", "obsolete", &[])
             .unwrap();
-        assert_eq!(run_project(&opts).unwrap().verdicts, clean.verdicts);
+        assert_same_verdicts(run_project(&opts).unwrap(), &clean);
         assert_eq!(stored_rows(&db, ext), expected);
         store
             .connection()
             .execute_batch("DROP TRIGGER keep_hit; DROP TRIGGER no_rewrite;")
             .unwrap();
         opts.no_cache = true;
-        assert_eq!(run_project(&opts).unwrap().verdicts, clean.verdicts);
+        assert_same_verdicts(run_project(&opts).unwrap(), &clean);
         assert_eq!(stored_rows(&db, ext)[1..], expected[1..]);
         opts.no_cache = false;
     }
@@ -784,12 +794,12 @@ fn previously_pruned_real_legacy_key_recovers_violation_then_hits() {
         BEGIN SELECT RAISE(ABORT, 'unexpected refresh'); END;",
     )
     .unwrap();
-    assert_eq!(run_project(&opts).unwrap().verdicts, upgraded.verdicts);
+    assert_same_verdicts(run_project(&opts).unwrap(), &upgraded);
     assert_eq!(stored_rows(&db, ext), refreshed);
     conn.execute_batch("DROP TRIGGER forbid_refresh").unwrap();
     drop(conn);
     opts.no_cache = true;
-    assert_eq!(run_project(&opts).unwrap().verdicts, upgraded.verdicts);
+    assert_same_verdicts(run_project(&opts).unwrap(), &upgraded);
     assert_eq!(stored_rows(&db, ext)[1..], refreshed[1..]);
     fs::remove_dir_all(tmp).unwrap();
 }
@@ -946,7 +956,8 @@ fn historical_upgrade_recovers_verdicts_and_coverage_and_guards_manual_collision
     // 4. Subsequent warm run keeps exact verdict, coverage, and facts.
     let warm_report = run_project(&RunOptions::new(&root)).expect("subsequent warm run");
     assert_eq!(warm_report.exit_code, ExitCode::Fail);
-    assert_eq!(warm_report.verdicts, clean_report.verdicts);
+    assert!(warm_report.projection_skipped);
+    assert_same_verdicts(warm_report, &clean_report);
     assert_eq!(snapshot(&FactStore::open_project(&root).unwrap()), upgraded);
 
     // 5. Historical exact manual/automatic collision on `("python-transactions", "app")` fails
