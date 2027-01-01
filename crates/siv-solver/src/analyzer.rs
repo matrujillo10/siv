@@ -4,7 +4,7 @@ use crate::smt::{SmtEncoder, attr_sym, bc_sym, cartesian_slots, has_sym, in_sym,
 use crate::z3::{SatStatus, SolverConfig, Z3Session};
 use serde::{Deserialize, Serialize};
 use siv_ir::ast::{PrimType, ScenarioDecl};
-use siv_ir::ir::previous_type;
+use siv_ir::ir::{previous_base, previous_type};
 use siv_ir::profile::SolverQueryProfile;
 use siv_lang::typecheck::Ty;
 use std::collections::{BTreeMap, BTreeSet};
@@ -167,7 +167,17 @@ fn analyze(
             _ => None,
         })
         .collect();
-    let banned = |ty: &str| total_bans.iter().any(|t| model.env.is_subtype(ty, t));
+    // The type environment stores ancestry once. A total ban covers
+    // subsets on its own snapshot only.
+    let banned = |ty: &str| {
+        total_bans
+            .iter()
+            .any(|parent| match (previous_base(ty), previous_base(parent)) {
+                (Some(ty), Some(parent)) => model.env.is_subtype(ty, parent),
+                (None, None) => model.env.is_subtype(ty, parent),
+                _ => false,
+            })
+    };
 
     // Encode probes before taking the encoder's lazy reachability declarations.
     struct AntecedentProbe {

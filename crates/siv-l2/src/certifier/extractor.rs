@@ -86,6 +86,17 @@ pub fn certify_extractor_package(pkg_dir: &Path) -> Result<ExtractorL2Report> {
                 _scratch: None,
             };
             let (files, actual) = paired::run(&ext, &schema, &input)?;
+            selected_files += files;
+            let actual = match actual {
+                Ok(actual) => actual,
+                Err(error) => {
+                    if let siv_store::StoreError::FactSchema(reason) = &error {
+                        schema_violations.push(format!("{size}: {reason}"));
+                    }
+                    fixtures.push(paired::failed(&size, &expected, error));
+                    continue;
+                }
+            };
             let report = paired::compare(&schema, &size, &expected, &actual)?;
             if report.passed {
                 for row in actual.current.iter().chain(&actual.previous) {
@@ -102,7 +113,6 @@ pub fn certify_extractor_package(pkg_dir: &Path) -> Result<ExtractorL2Report> {
                     }
                 }
             }
-            selected_files += files;
             if files > largest.as_ref().map_or(0, |(n, _)| *n) {
                 largest = Some((files, input));
                 largest_pair = Some(actual);
