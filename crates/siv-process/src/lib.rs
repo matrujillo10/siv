@@ -54,6 +54,9 @@
 //! (`0` disables the limit). JVM/Node based tools reserve large virtual ranges; raise or disable
 //! the limit for them.
 
+mod verifier;
+pub use verifier::{ResolvedPart, VerifierPart};
+
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::PathBuf;

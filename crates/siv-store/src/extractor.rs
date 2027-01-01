@@ -13,8 +13,8 @@ use siv_ir::fact::FactRecord;
 use siv_ir::manifest::{CacheScope, ExtractorManifest, ExtractorRuntimeConfig};
 use siv_ir::verdict::TargetReport;
 use siv_process::{
-    AddressSpaceLimit, EnvPolicy, SubprocessError, SubprocessSpec, resolve_program, run_subprocess,
-    truncate_excerpt,
+    AddressSpaceLimit, EnvPolicy, SubprocessError, SubprocessSpec, VerifierPart, resolve_program,
+    run_subprocess, truncate_excerpt,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Cursor;
@@ -735,17 +735,11 @@ fn launch(prepared: &PreparedExtractor, input_payload: &serde_json::Value) -> Re
         ..
     } = prepared;
     let extractor_id = &manifest.package.name;
-    let mut args: Vec<std::ffi::OsString> = Vec::new();
-    for arg in &manifest.extractor.command[1..] {
-        // Resolve relative script paths inside the extractor package directory as absolute paths
-        // so `current_dir(project_root)` never breaks relative invocations.
-        let candidate = extractor_dir.join(arg);
-        if candidate.is_file() {
-            args.push(candidate.canonicalize().unwrap_or(candidate).into());
-        } else {
-            args.push(arg.into());
-        }
-    }
+    let args = manifest.extractor.command[1..].iter().map(|arg| {
+        VerifierPart::ExtractorArg(extractor_dir)
+            .resolve(verification_root, arg)
+            .value
+    });
     let timeout_ms = runtime_cfg.timeout_ms.max(1);
     let spec = SubprocessSpec::new(program.path.as_os_str(), args)
         .cwd(verification_root)
@@ -1293,7 +1287,8 @@ fn prepare_program(
         // Explicit paths and custom commands retain the child's cwd and PATH policy.
         #[cfg(windows)]
         validate_windows_command(Path::new(name))?;
-        let spec = SubprocessSpec::new(name, Vec::<&str>::new())
+        let program = VerifierPart::ExtractorProgram.resolve(project_root, name);
+        let spec = SubprocessSpec::new(program.value, Vec::<&str>::new())
             .cwd(project_root)
             .env(env.clone());
         let path = resolve_program(&spec).map_err(|e| launch_error(extractor_id, e))?;

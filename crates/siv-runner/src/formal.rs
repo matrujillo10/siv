@@ -3,7 +3,8 @@ use siv_ir::backend::BackendInput;
 use siv_ir::manifest::{BackendExecution, BackendManifest};
 use siv_ir::verdict::{BackendVerdict, ErrorKind, L2Tier, VerdictStatus};
 use siv_process::{
-    EnvPolicy, SubprocessError, SubprocessSpec, resolve_program, run_subprocess, truncate_excerpt,
+    EnvPolicy, SubprocessError, SubprocessSpec, VerifierPart, resolve_program, run_subprocess,
+    truncate_excerpt,
 };
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -68,11 +69,11 @@ impl<'a> FormalEnvironment<'a> {
     }
 
     pub fn verifier_file(&self, package: &Path, name: &str) -> Option<PathBuf> {
-        [package, self.verification_root]
-            .into_iter()
-            .map(|root| root.join(name))
-            .find(|candidate| candidate.is_file())
-            .and_then(|file| file.canonicalize().ok())
+        VerifierPart::FormalArg(package)
+            .resolve(self.verification_root, name)
+            .input
+            .filter(|p| p.is_file())
+            .and_then(|p| p.canonicalize().ok())
     }
 
     pub fn resolve_verifier_program(
@@ -80,14 +81,9 @@ impl<'a> FormalEnvironment<'a> {
         package: &Path,
         program: &str,
     ) -> Result<PathBuf, SubprocessError> {
-        // Bare executables come from the child's PATH, even when a
-        // same-named file happens to exist next to the manifest.
-        if Path::new(program).components().count() == 1 {
-            return self.resolve_with_policy(program.into());
-        }
-        let candidate = self
-            .verifier_file(package, program)
-            .map_or_else(|| OsString::from(program), PathBuf::into_os_string);
+        let candidate = VerifierPart::FormalProgram(package)
+            .resolve(self.verification_root, program)
+            .value;
         self.resolve_with_policy(candidate)
     }
 
@@ -115,8 +111,9 @@ pub(crate) fn formal_spec(
     let env = environment.unwrap_or(&standalone);
     let program = env.resolve_verifier_program(backend_dir, program)?;
     let args = args.iter().map(|arg| {
-        env.verifier_file(backend_dir, arg)
-            .map_or_else(|| OsString::from(arg), PathBuf::into_os_string)
+        VerifierPart::FormalArg(backend_dir)
+            .resolve(env.verification_root, arg)
+            .value
     });
     Ok(SubprocessSpec::new(program, args)
         .cwd(env.verification_root)
