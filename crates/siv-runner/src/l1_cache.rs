@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 // Bump when changing the encoding, required probes, or the meaning of success,
 // even if the SIV release version stays the same.
-const ANALYSIS: &str = "runtime-l1-consistency-v2";
+const ANALYSIS: &str = "runtime-l1-consistency-v3";
 
 pub(crate) struct Entry {
     key: String,

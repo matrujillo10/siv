@@ -659,7 +659,7 @@ fn load_merged_model(
             }
         }
 
-        let merged = merge_l1_project(
+        let mut merged = merge_l1_project(
             &project.type_env,
             &all_rules,
             &all_opaques,
@@ -669,7 +669,7 @@ fn load_merged_model(
         )
         .map_err(|e| (ExitCode::Error, e.to_string()))?;
 
-        siv_runner::attribution::check_supply(&project, &merged)
+        siv_runner::attribution::check_supply(&project, &mut merged)
             .map_err(|err| (ExitCode::Error, err))?;
 
         let cfg = SolverConfig::for_project(root, &project.runtime.solver)

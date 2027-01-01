@@ -523,14 +523,14 @@ pub(crate) fn run_loaded_project(
         project.exceptions.as_ref(),
     )
     .map_err(|err| RunProjectError::at("model_merge", err))
-    .and_then(|model| {
+    .and_then(|mut model| {
         if model.has_temporal_rules() && previous.is_none() {
             return Err(RunProjectError::at(
                 "model_merge",
                 "active temporal rules require a temporal producer and two validated snapshots",
             ));
         }
-        attribution::check_supply(project, &model)
+        attribution::check_supply(project, &mut model)
             .map_err(|err| RunProjectError::at("model_merge", err))?;
         Ok(model)
     });

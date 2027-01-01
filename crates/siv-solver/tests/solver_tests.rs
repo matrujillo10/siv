@@ -1916,6 +1916,7 @@ fn total_prohibition_allows_empty_bound_subsets_but_cannot_mask_other_contradict
             {more}"#
         ));
         model.bound_classes.push(siv_solver::merger::BoundClass {
+            temporal: false,
             id: "legacy".into(),
             source_type: "x.Func".into(),
             targets: vec!["M.Legacy".into()],
@@ -1965,6 +1966,7 @@ fn guard_may_have_witnesses_outside_a_bound_subtype() {
     let l0 = analyze_model(&model, VerificationLevel::L0, &cfg).unwrap();
     assert!(!l0.has_failures(true), "{l0:#?}");
     model.bound_classes.push(siv_solver::merger::BoundClass {
+        temporal: false,
         id: "safe".into(),
         source_type: "x.Func".into(),
         targets: vec!["M.Safe".into()],
@@ -2047,6 +2049,7 @@ fn ban_on_a_fused_target_preserves_the_ordinary_cross_package_collision_check() 
         "#
         ));
         model.bound_classes.push(siv_solver::merger::BoundClass {
+            temporal: false,
             id: "fused".into(),
             source_type: "x.Host".into(),
             targets: vec!["M.A".into(), "M.B".into()],
@@ -2085,6 +2088,7 @@ fn cross_root_conflict_survives_subsetting_either_side_of_the_binding() {
         "#
         ));
         model.bound_classes.push(siv_solver::merger::BoundClass {
+            temporal: false,
             id: "fused".into(),
             source_type: "x.Host".into(),
             targets: vec![format!("M.{target}"), "M.B".into()],
