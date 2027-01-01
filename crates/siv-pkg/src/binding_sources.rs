@@ -1,7 +1,7 @@
 //! Resolve raw selectors against each active producer independently. A project's
 //! rule vocabulary describes projection targets, not the names a producer emits.
 
-use crate::{LoadedExtractor, Result};
+use crate::{LoadedExtractor, PkgError, Result};
 use siv_ir::Span;
 use siv_ir::ast::{Expr, ExprKind};
 use siv_ir::ir::ResolvedBinder;
@@ -10,7 +10,7 @@ use siv_lang::{LangError, TypeEnv};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BoundSource {
     pub alias: String,
     pub extractor_id: String,
@@ -69,9 +69,26 @@ impl BindingSources {
             }))
             .collect();
         let mut sources = Self::default();
+        // Flattening checks selectors as written. Qualification and short names
+        // introduce alternate spellings of the same producer and canonical type.
+        let mut selectors = BTreeMap::new();
         for binding in &binder.bindings {
             let (source, schema) =
                 resolve(&producers, &binding.source_type, &binding.defined_in, false)?;
+            let key = (
+                source.clone(),
+                binding.filter.as_ref().map(Expr::structural_key),
+            );
+            if let Some(first) = selectors.insert(key, binding.defined_in.clone()) {
+                return Err(PkgError::BinderConflict {
+                    message: format!(
+                        "conflicting binding for '{}' from producer '{}', combine targets with `as A, B`",
+                        source.name, source.alias
+                    ),
+                    first,
+                    second: binding.defined_in.clone(),
+                });
+            }
             for filter in binding
                 .filter
                 .iter()
@@ -81,8 +98,19 @@ impl BindingSources {
             }
             sources.entities.insert(binding.source_type.clone(), source);
         }
+        let mut policies = BTreeMap::new();
         for policy in &binder.unclassified_policies {
             let (source, _) = resolve(&producers, &policy.source_type, &policy.defined_in, false)?;
+            if let Some(first) = policies.insert(source.clone(), policy) {
+                return Err(PkgError::BinderConflict {
+                    message: format!(
+                        "duplicate unclassified policy for '{}' from producer '{}'",
+                        source.name, source.alias
+                    ),
+                    first: first.defined_in.clone(),
+                    second: policy.defined_in.clone(),
+                });
+            }
             sources.entities.insert(policy.source_type.clone(), source);
         }
         for binding in &binder.relation_bindings {
@@ -179,7 +207,12 @@ fn resolve<'a>(
                 .iter()
                 .map(|(s, _)| format!("{:?}.{}", s.alias, s.name))
                 .collect::<Vec<_>>();
-            let hint = if options[0] == options[1] {
+            let hint = if options
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                < options.len()
+            {
                 "rename one of the overlapping extractor and ingest aliases".to_owned()
             } else {
                 format!(
