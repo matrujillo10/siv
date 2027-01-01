@@ -87,6 +87,8 @@ impl TemporalSnapshot {
             }
             let new = Input::from_scope(self.candidate(), &key, current.get(&key))?;
             let old = Input::from_scope(self.previous(), &key, previous.get(&key))?;
+            self.validate_inputs(new.files, old.files)
+                .map_err(invalid)?;
             if new.files.is_empty() && old.files.is_empty() {
                 if target.is_optional() {
                     continue;

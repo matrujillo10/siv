@@ -71,7 +71,7 @@ The consuming project owns the policy in `siv/governance.siv`. Use the [governan
 
 ## Language changes after the initial v1 milestones
 
-- **Optional reads (breaking).** The proposed advisory `has()` lint for v1.x became a type error. Authors must say whether a missing attribute excludes a subject or violates its rule. [ADR-002 amendment 11](adr/002-frontend-binder-language.md) explains the two guard forms and the [language reference](spec/siv-language.md#typed-predicate-parameters) describes the upgrade.
+- **Optional reads (breaking).** The proposed advisory `has()` lint for v1.x became a type error. Authors must say whether a missing attribute excludes a subject or violates its rule. The [language reference](spec/siv-language.md#typed-predicate-parameters) describes both guard forms and the upgrade.
 - **Typed predicate arguments.** A predicate can check a value shared across unrelated entity types. For example, one HTTP method policy can apply to both an outgoing request and a retry record. Optional arguments follow the same presence checks as direct reads.
 
 ---
@@ -82,7 +82,7 @@ The consuming project owns the policy in `siv/governance.siv`. Use the [governan
 
 A temporal extractor will compare two file sets per target, identify corresponding entities and report which ones changed. A temporal rule could then check a function’s complexity against its previous value even after a rename. The Git snapshot helper in `siv-store` is the first step. No temporal CLI flag or rule syntax is available yet.
 
-For a PR-level comparison, the reference side is the unique merge base of HEAD and a supplied revision. A future project default and a caller-supplied revision will use this same calculation. A missing revision, shallow history that omits the base or multiple merge bases must block the comparison. The candidate is either the working tree or the complete staged tree, including verifier inputs. Each materialized root retains its own tracked inventory and repository bytes.
+For a PR-level comparison, the reference side is the unique merge base of HEAD and a supplied revision. A future project default and a caller-supplied revision will use this same calculation. A missing revision, shallow history that omits the base or multiple merge bases must block the comparison. The candidate is either the working tree or the complete staged tree, including verifier inputs. Each materialized root retains its own tracked inventory. Staged comparisons use raw stored bytes on both sides. Local comparisons preserve working-tree bytes and apply built-in Git text and ident conversion to the reference.
 
 Governance answers a separate question about changes to the verifier. Its explicit `siv govern --against` still selects the exact protected revision. Governance compares two verifiers against one candidate. Temporal extraction needs two source trees for one producer, including a possible uncommitted index. The two paths keep distinct revision selection and checkout requirements.
 
