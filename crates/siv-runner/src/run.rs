@@ -168,16 +168,15 @@ fn run_project_inner(
     let snapshot_repo = staged
         .as_ref()
         .and_then(SnapshotCandidate::staged_repository);
-    if let Some(repo) = &snapshot_repo {
-        siv_pkg::snapshot::check_dependencies(project_root, repo)
-            .map_err(|err| RunProjectError::at("snapshot", err))?;
-    }
     let project = siv_pkg::loader::load_project_with_cache(
         project_root,
         project_root,
         snapshot_repo.as_deref(),
     )
     .map_err(|err| {
+        if matches!(&err, PkgError::SnapshotDependency(_)) {
+            return RunProjectError::at("snapshot", err);
+        }
         let exit_code = match &err {
             PkgError::BinderConflict { .. }
             | PkgError::ImportCycle { .. }
@@ -190,10 +189,6 @@ fn run_project_inner(
         }
     })?;
 
-    if let Some(repo) = &snapshot_repo {
-        siv_pkg::snapshot::check_staged_files(&project, repo)
-            .map_err(|err| RunProjectError::at("snapshot", err))?;
-    }
     if opts.staged && !project.ingest_schemas.is_empty() {
         return Err(RunProjectError::at(
             "snapshot",
@@ -239,10 +234,10 @@ fn run_project_inner(
             .unwrap_or(std::num::NonZeroUsize::MIN)
             .min(std::num::NonZeroUsize::new(2).unwrap())
     });
-    let input = match &roots {
-        Some(roots) => Input::Temporal(roots),
-        None if opts.staged => Input::Staged,
-        None => Input::Local,
+    let input = match (snapshot_repo.as_deref(), roots.as_ref()) {
+        (Some(repo), roots) => Input::Staged(repo, roots),
+        (None, Some(roots)) => Input::Temporal(roots),
+        (None, None) => Input::Local,
     };
     let (mut report, baseline, _, _) = run_loaded_project(
         &project,
@@ -270,7 +265,7 @@ fn run_project_inner(
 #[derive(Clone, Copy)]
 pub(crate) enum Input<'a> {
     Local,
-    Staged,
+    Staged(&'a Path, Option<&'a TemporalSnapshot>),
     Temporal(&'a TemporalSnapshot),
     Governance(&'a Path),
     Fixture(&'a Path),
@@ -287,12 +282,13 @@ pub(crate) fn run_loaded_project(
 ) -> Result<(GuaranteeReport, BaselineState, MergedModel, RunEvidence), RunProjectError> {
     let jobs = opts.jobs;
     let project_root = opts.verification_root.as_path();
-    let (scratch, roots, staged) = match input {
-        Input::Local => (None, None, false),
-        Input::Staged => (None, None, true),
-        Input::Temporal(roots) => (None, Some(roots), roots.candidate_tree().is_some()),
-        Input::Governance(path) | Input::Fixture(path) => (Some(path), None, false),
+    let (scratch, roots, indexed_repo) = match input {
+        Input::Local => (None, None, None),
+        Input::Staged(repo, roots) => (None, roots, Some(repo)),
+        Input::Temporal(roots) => (None, Some(roots), None),
+        Input::Governance(path) | Input::Fixture(path) => (Some(path), None, None),
     };
+    let staged = indexed_repo.is_some();
     let comparable = matches!(input, Input::Governance(_));
     let fixture = matches!(input, Input::Fixture(_));
     let project_exceptions = if fixture {
@@ -312,7 +308,11 @@ pub(crate) fn run_loaded_project(
             "governance cannot replay temporal producers yet. Run temporal verification independently",
         ));
     }
-    let subprocess_tmp = scratch.map(|path| path.join("tmp"));
+    // Use the indexed checkout as the verifier cwd for commands that fall
+    // back from a package-relative script to a project-relative one.
+    let subprocess_tmp = scratch
+        .map(|path| path.join("tmp"))
+        .or_else(|| indexed_repo.map(|repo| repo.join(".git/siv-tmp")));
     if let Some(path) = &subprocess_tmp {
         std::fs::create_dir(path).map_err(RunProjectError::loading_error)?;
     }

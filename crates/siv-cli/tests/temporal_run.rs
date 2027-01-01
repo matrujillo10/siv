@@ -871,6 +871,50 @@ scenario over on Code expect { code.limit: fail } { Function a {complexity: 16} 
 }
 
 #[test]
+fn staged_formal_backend_uses_the_indexed_project_script_from_any_cwd() {
+    let r = Repo::new("staged-formal-fallback");
+    ordinary_extractor(&r);
+    r.write(
+        "checks/rules.siv",
+        r#"opaque rule code.limit on Code { summary "Limit" reason "External" docs "limit.md" }"#,
+    );
+    r.write("siv/ruleset.siv", "ruleset app { use code.limit }");
+    r.write(
+        "checks/backends/limit/backend.toml",
+        r#"
+id="limit"
+rule="code.limit"
+kind="formal"
+regime="exact_static"
+command=["python3","tools/report.py"]
+timeout_ms=10000
+"#,
+    );
+    let helper = "tools/report.py";
+    r.write(
+        helper,
+        r#"import json, pathlib, sys
+assert pathlib.Path("tools/report.py").resolve() == pathlib.Path(__file__).resolve()
+assert json.load(sys.stdin)["entities"]
+print(json.dumps({"kind":"done","status":"pass"}))
+"#,
+    );
+    r.git(&["add", "."]);
+    r.write(helper, "raise ValueError('working tree only')");
+    let out = r.outside(&["run", "--format", "json", "--staged"]);
+    assert!(out.status.success(), "{out:?}");
+
+    #[cfg(unix)]
+    {
+        fs::remove_file(r.0.join(helper)).unwrap();
+        std::os::unix::fs::symlink(r.0.join("audit/extract.py"), r.0.join(helper)).unwrap();
+        r.git(&["add", helper]);
+        let err = r.run(&["--staged"], 3);
+        assert_eq!(err["phase"], "snapshot", "{err}");
+    }
+}
+
+#[test]
 fn temporal_explanation_resolves_witness_values_via_pairs_in_both_directions() {
     let r = Repo::new("explain");
     r.write("src/app.fn", "renamed 16 original\noriginal 3\n");
@@ -1137,5 +1181,83 @@ fn staged_verifier_links_must_stay_in_the_snapshot_even_for_nested_helpers() {
         if let Some(original) = original {
             symlink(original, link).unwrap();
         }
+    }
+}
+
+#[test]
+fn staged_git_dependencies_accept_full_pins_for_both_object_formats() {
+    for format in ["sha1", "sha256"] {
+        let r = Repo::new(&format!("pin-{format}"));
+        r.git(&[
+            "init",
+            "-q",
+            &format!("--object-format={format}"),
+            "upstream",
+        ]);
+        for name in ["siv.ruleset.toml", "model.siv", "rules.siv"] {
+            fs::copy(
+                r.0.join("checks").join(name),
+                r.0.join("upstream").join(name),
+            )
+            .unwrap();
+        }
+        r.git(&["-C", "upstream", "add", "."]);
+        r.git(&["-C", "upstream", "commit", "-qm", "pinned"]);
+        let rev = r.git(&["-C", "upstream", "rev-parse", "HEAD"]);
+        let pin = |revision: &str| {
+            r.write("siv/deps.toml", &format!(
+                "[rulesets]\nchecks={{git='{}',rev='{revision}'}}\n[extractors]\naudit={{path='../audit'}}\n",
+                r.0.join("upstream").display()
+            ));
+            r.git(&["add", "siv/deps.toml"]);
+        };
+        pin(&rev);
+        assert_eq!(r.run(&["--staged"], 0)["status"], "completed");
+        pin(&rev[..12]);
+        assert_eq!(r.run(&["--staged"], 3)["phase"], "snapshot");
+        if format == "sha256" {
+            // The prefix looks like a complete SHA-1 and Git can resolve it.
+            pin(&rev[..40]);
+            let err = r.run(&["--staged"], 3);
+            assert!(
+                err["message"].as_str().unwrap().contains("pinned commit"),
+                "{err}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn staged_commands_cover_sibling_scripts_and_project_fallback_files() {
+    use std::os::unix::fs::symlink;
+    let r = Repo::new("command-file");
+    let manifest = fs::read_to_string(r.0.join("audit/siv.extractor.toml")).unwrap();
+    for (name, arg) in [
+        ("tools/emit.py", "../tools/emit.py"),
+        ("fallback.py", "fallback.py"),
+    ] {
+        r.write("sibling.py", EXTRACT);
+        r.write(name, EXTRACT);
+        r.write(
+            "audit/siv.extractor.toml",
+            &manifest.replace("extract.py", arg),
+        );
+        r.git(&["add", "."]);
+        r.write(name, "raise RuntimeError('unstaged script')");
+        assert_eq!(r.run(&["--staged"], 0)["status"], "completed");
+        fs::remove_file(r.0.join(name)).unwrap();
+        symlink(r.0.join("sibling.py"), r.0.join(name)).unwrap();
+        r.git(&["add", "."]);
+        let err = r.run(&["--staged"], 3);
+        assert_eq!(err["phase"], "snapshot", "{err}");
+        assert!(
+            err["message"]
+                .as_str()
+                .unwrap()
+                .contains("outside the Git snapshot"),
+            "{err}"
+        );
+        fs::remove_file(r.0.join(name)).unwrap();
     }
 }

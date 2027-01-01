@@ -20,7 +20,13 @@ pub fn fingerprint_package_dir(dir: &Path, extra_files: &[PathBuf]) -> Result<St
     let mut files = Vec::new();
     collect_fingerprint_files(dir, &mut files)?;
     files.extend(extra_files.iter().filter(|f| f.is_file()).cloned());
-    files.sort();
+    // Moving an indexed package from one side of a PATH executable to
+    // the other must not change the order of the hashed file names.
+    files.sort_by(|a, b| {
+        b.starts_with(dir)
+            .cmp(&a.starts_with(dir))
+            .then_with(|| a.cmp(b))
+    });
     files.dedup();
     let mut hasher = Sha256::new();
     for f in files {
@@ -151,6 +157,21 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_package_across_external_program_does_not_change_key() {
+        let d = tmp("program-order");
+        let tool = d.join("middle");
+        fs::write(&tool, "checker").unwrap();
+        let key = |name: &str| {
+            let pkg = d.join(name);
+            fs::create_dir_all(&pkg).unwrap();
+            fs::write(pkg.join("entry.py"), "verify").unwrap();
+            fingerprint_package_dir(&pkg, std::slice::from_ref(&tool)).unwrap()
+        };
+        assert_eq!(key("first"), key("z-last"));
+        fs::remove_dir_all(d).unwrap();
+    }
 
     #[test]
     fn fingerprint_hex_matches_the_existing_cache_format() {
