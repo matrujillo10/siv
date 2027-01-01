@@ -88,13 +88,23 @@ impl Repo {
         fs::write(p, body).unwrap()
     }
     fn cmd(&self, binary: &str, args: &[&str]) -> Output {
-        let mut cmd = Command::new(binary);
+        self.local(Command::new(binary).args(args))
+    }
+    fn local(&self, cmd: &mut Command) -> Output {
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().starts_with("GIT_") {
                 cmd.env_remove(key);
             }
         }
-        cmd.current_dir(&self.0).args(args).output().unwrap()
+        // Each fixture is a local repository. An outer CI pull request has
+        // unrelated parent SHAs and must never select the PR governance path.
+        cmd.current_dir(&self.0)
+            .env_remove("GITHUB_EVENT_NAME")
+            .env_remove("GITHUB_EVENT_PATH")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_TOKEN")
+            .output()
+            .unwrap()
     }
     fn git(&self, args: &[&str]) -> String {
         let out = self.cmd(
@@ -316,9 +326,11 @@ fn unsupported_modes_cannot_fall_back_to_a_normal_run() {
         assert!(!out.status.success(), "{out:?}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("--staged"));
     }
-    let out = r.cmd(
-        env!("CARGO_BIN_EXE_siv"),
-        &["run", "--govern", "--against", "HEAD"],
+    let out = r.local(
+        Command::new(env!("CARGO_BIN_EXE_siv"))
+            .env("GITHUB_EVENT_NAME", "pull_request")
+            .env("GITHUB_EVENT_PATH", "outer-ci-event.json")
+            .args(["run", "--govern", "--against", "HEAD"]),
     );
     assert!(!out.status.success(), "{out:?}");
     let text = format!(
