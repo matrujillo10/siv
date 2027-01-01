@@ -5,7 +5,7 @@ This roadmap describes the source tree. Published binaries have their own versio
 ## Using this checkout
 
 - **Confidence in a verdict.** Every producer declares a schema. SIV validates facts before filtering, checks required targets and resolves typed endpoints after combining producers. Entity bindings determine membership. Relationship bindings check it. A valid model may have zero subjects for a rule.
-- **Evidence.** Use `siv test` for a package or selected rule, `siv test --integration` for the consumer’s bindings and `siv certify` for the complete package. A package cannot earn credit from an unattributed failure. [Authoring guides](../skills/) include executable examples.
+- **Evidence.** Use `siv test` for a package or selected rule, `siv test --integration` for the consumer’s bindings and `siv certify` for the complete package. A package cannot earn credit from an unattributed failure. [Authoring guides](../skills/discover-rules/SKILL.md) include executable examples.
 - **Review.** Exceptions and [baselines](reference/baselines.md) apply after evaluation. A recorded measurement and a temporal comparison answer different questions. [Try the 15 → 12 → 13 case](../examples/field/python-complexity/README.md).
 - **Repeated runs.** SIV can reuse successful consistency analysis and raw findings. It checks dependencies through the affected metamodels, including fact locations. Read [the profile](reference/cli.md#profiling-an-ordinary-run) before changing the job limit. A persistent incremental projection and delta evaluation remain deferred.
 - **Working examples.** [Run the six walkthroughs](../examples/field/README.md) on pinned projects or [run SIV on its own dependency graph](../siv/README.md).

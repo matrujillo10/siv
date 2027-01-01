@@ -257,7 +257,9 @@ if __name__ == "__main__":
 ```
 
 Choose a Python interpreter that can parse the project's syntax. Check
-`python3 --version` against the project's Python requirement. Pin the
+the exact interpreter used in the manifest against the project's Python
+requirement. A `python3` probe in `siv doctor` can detect a versioned
+executable that differs from your shell's `python3 --version`. Pin the
 interpreter in `command` when needed, and exercise a fixture that uses
 the newest syntax you rely on. Report parse failures as extraction errors.
 
@@ -365,7 +367,10 @@ siv certify siv/extractors/sample
    to update them. Use `siv emit-rules --check` in CI to detect drift.
 
 Measure cold, unchanged and one-file runs, including indexing time. After
-an edit, rename, deletion and helper change, compare fact IDs, attributes,
-relations, findings and coverage with a clean index and `siv run --no-cache`.
+an edit, rename, deletion and helper change, compare findings and coverage
+with a clean index and `siv run --no-cache`. The latter leaves the stored
+facts unchanged. `siv facts --stats` shows stored counts only. Compare
+producer output with the exact expected facts in fixtures for IDs,
+attributes and relations.
 Tell the user which work was reused, what forced a rebuild and what remains
 unmeasured.

@@ -109,6 +109,9 @@ TYPES = set(LANG) | IMAGES | {".md", ".txt", ".lock", ".ts"}
 SOURCES = (
     "README.md", "Cargo.toml", "rust-toolchain.toml", ".github/workflows/ci.yml", "crates/siv-cli/tests/cli_tests.rs",
     "docs/", "examples/", "sdk/python/",
+    "skills/discover-rules/SKILL.md", "skills/discover-rules/references/controller-imports.md",
+    "skills/apply-rule/SKILL.md", "skills/create-rule/SKILL.md", "skills/create-extractor/SKILL.md",
+    "siv/README.md",
     "stdlib/examples/", "stdlib/presets/", "stdlib/rulesets/", "stdlib/k8s/", "stdlib/scip/", "stdlib/sql/",
 )
 PAGES = ("_shell.html", "index.html", "examples.html", "docs.html")
