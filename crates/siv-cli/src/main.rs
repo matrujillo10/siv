@@ -119,6 +119,9 @@ enum Command {
         /// Run the static regime (the only regime in v1 and the default; accepted for explicit CI/script use)
         #[arg(long)]
         r#static: bool,
+        /// Temporal run target (merge base), or exact protected revision with --govern.
+        #[arg(long)]
+        against: Option<String>,
         #[command(flatten)]
         evaluation: govern::RunArgs,
         /// Evaluate governance and block on outstanding approvals as well as validation failures.
@@ -275,6 +278,7 @@ fn dispatch(cli: Cli) -> ExitCode {
         } => cmd_check(&cli.project, format, strict, scope, can_exist.as_deref()),
         Command::Run {
             r#static: _,
+            against,
             evaluation,
             govern,
             staged,
@@ -294,6 +298,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                     &cli.project,
                     cli.format,
                     evaluation,
+                    against,
                     allow_stale,
                     explain,
                 );
@@ -313,7 +318,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                     project_root: cli.project,
                     no_cache: evaluation.no_cache,
                     staged,
-                    against: evaluation.against,
+                    against,
                     invalidate_cache,
                     jobs,
                     allow_stale,

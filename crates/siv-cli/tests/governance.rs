@@ -1556,3 +1556,35 @@ fn migrated_legacy_witness_still_protects_the_original_failing_rule() {
     assert_eq!(v["requests"].as_array().unwrap().len(), 1, "{v}");
     assert_eq!(v["requests"][0]["rule"], "app.first", "{v}");
 }
+
+#[test]
+fn comparison_help_distinguishes_temporal_targets_from_protected_revisions() {
+    let help = |cmd: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_siv"))
+            .args(cmd)
+            .arg("--help")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    for path in [&["govern"][..], &["govern", "evaluate"][..]] {
+        let text = help(path);
+        assert!(text.contains("Exact protected revision"), "{text}");
+        assert!(
+            text.contains("merge base with the default branch"),
+            "{text}"
+        );
+        assert!(!text.contains("Temporal run target"), "{text}");
+    }
+    let run = help(&["run"]);
+    assert!(run.contains("Temporal run target (merge base)"), "{run}");
+    assert!(
+        run.contains("exact protected revision with --govern"),
+        "{run}"
+    );
+}

@@ -18,9 +18,6 @@ use std::{
 
 #[derive(Debug, Args, Default)]
 pub struct RunArgs {
-    /// Temporal run target (merge base), or exact protected revision with governance.
-    #[arg(long)]
-    pub against: Option<String>,
     /// Persist the portable JSON evaluation report.
     #[arg(long)]
     report: Option<PathBuf>,
@@ -37,6 +34,9 @@ pub struct RunArgs {
 
 #[derive(Debug, Args, Default)]
 struct EvaluateArgs {
+    /// Exact protected revision. Locally defaults to the merge base with the default branch.
+    #[arg(long)]
+    against: Option<String>,
     #[command(flatten)]
     run: RunArgs,
     /// Accepted for existing protected workflows. Candidate consistency is always required.
@@ -179,10 +179,15 @@ pub fn combined(
     project: &Path,
     fmt: CliFormat,
     run: RunArgs,
+    against: Option<String>,
     allow_stale: bool,
     explain: bool,
 ) -> ExitCode {
-    let args = EvaluateArgs { run, l1: true };
+    let args = EvaluateArgs {
+        run,
+        against,
+        l1: true,
+    };
     match local(
         project,
         fmt,
@@ -226,7 +231,7 @@ fn local(
     );
     let result = evaluate(&Options {
         project: project.into(),
-        against: args.run.against,
+        against: args.against,
         pull_request: pr_event()?,
         reference_path: args.run.reference_path,
         proposed_path: args.run.proposed_path,
