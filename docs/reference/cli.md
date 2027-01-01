@@ -351,6 +351,8 @@ against = "origin/main"
 
 The CLI overrides the configured revision. Both forms require a unique merge base. Use a local branch, remote-tracking ref or commit ID available in the checkout. In CI fetch both histories and check out the candidate head. Comparing the target branch with itself cannot detect a regression in a PR. A missing revision, absent common ancestor or ambiguous merge base stops verification. Use `--against` with a temporal producer. Verifier governance has a separate contract and uses an exact protected revision.
 
+For ordinary rules in a project with a temporal extractor, `siv baseline freeze --against origin/main` and `siv baseline prune --against origin/main` select inputs exactly as `siv run --against origin/main` does. Both use the project default if omitted. Temporal rules remain ineligible for baselines. The separate `siv baseline check --against origin/main` compares baseline files to the exact revision without extracting facts.
+
 A pre-commit hook can use `siv run --staged` even for ordinary projects. This reads the entire staged project, including rules, exceptions, baselines and runtime settings. Stage all local dependencies. For a repository-local solver wrapper, set `binary` in `[solver]` to an explicit relative path such as `./tools/solver`. A staged run uses that file from the index. A bare `z3` uses PATH. The index and the reference use Git's stored bytes. Working-tree comparisons preserve local bytes and apply Git's built-in text and ident checkout conversions to the base. For a selected input with a custom filter or `working-tree-encoding`, use a staged comparison. SIV never launches a checkout filter to build the base.
 
 The JSON report includes `snapshots.base_commit` for paired runs, `snapshots.staged_tree` for index runs, and `snapshots.previous_targets` with previous file counts per temporal producer. Current counts are in `extractors`.
@@ -488,9 +490,9 @@ siv run [OPTIONS]
   --static --against <AGAINST> --report <REPORT> --reference-path <REFERENCE_PATH> --proposed-path <PROPOSED_PATH> --no-cache --govern --staged --invalidate-cache --jobs <JOBS> --allow-stale --include-baselined --explain --profile
 siv baseline [OPTIONS] <COMMAND>
 siv baseline freeze [OPTIONS]
-  --rule <RULE> --allow-grow --jobs <JOBS>
+  --against <AGAINST> --rule <RULE> --allow-grow --jobs <JOBS>
 siv baseline prune [OPTIONS]
-  --rule <RULE> --jobs <JOBS>
+  --against <AGAINST> --rule <RULE> --jobs <JOBS>
 siv baseline migrate [OPTIONS]
   --rule <RULE>
 siv baseline check [OPTIONS] --against <AGAINST>

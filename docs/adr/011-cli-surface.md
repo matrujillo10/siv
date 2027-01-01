@@ -33,8 +33,8 @@ siv check --can-exist <scenario.siv> # Checks derived obligations (Question #5)
 siv binder --resolved                 # Prints flattened effective Binder for debugging
 
 # Baselines for gradual adoption (ADR-013)
-siv baseline freeze [--rule <name>] [--allow-grow] [--jobs N]   # Record current violations / drop stale entries
-siv baseline prune [--rule <name>] [--jobs N]                   # Remove stale entries only
+siv baseline freeze [--rule <name>] [--allow-grow] [--jobs N] [--against <rev>]   # Record current violations / drop stale entries
+siv baseline prune [--rule <name>] [--jobs N] [--against <rev>]                   # Remove stale entries only
 siv baseline migrate [--rule <name>]                 # Pure v1 -> v2 format conversion (no evaluation, idempotent)
 siv baseline check --against <git-ref>               # Fail if any baseline gained entries vs. <git-ref>
 
@@ -114,7 +114,7 @@ siv certify [package]                    # Certifies rulesets (L0 + scenarios + 
 
 ## Amendment — Revision selection for temporal source comparisons
 
-[Temporal extraction](012-formal-extractor-contract.md) measures the net source change on a branch. Use the unique merge base of HEAD and the requested revision, regardless of whether that revision comes from the project default or an explicit temporal `siv run --against`. The complete working tree or index is the candidate. A missing or ambiguous base blocks comparison.
+[Temporal extraction](012-formal-extractor-contract.md) measures the net source change on a branch. Use the unique merge base of HEAD and the requested revision, regardless of whether that revision comes from the project default or an explicit temporal `siv run --against`. The complete working tree or index is the candidate. A missing or ambiguous base blocks comparison. Baseline freeze and prune evaluate the project and follow this same selection for temporal inputs.
 
 Suppose `main` advanced from A to B while the topic branch advanced from A to C. Running on C against `main` compares the local candidate with A. Running against HEAD compares with C. Using B for a topic-branch measurement would attribute unrelated upstream changes to the author.
 
