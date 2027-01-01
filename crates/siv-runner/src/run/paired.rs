@@ -78,13 +78,17 @@ impl Plan<'_> {
         };
         (stats.entities_written, stats.relations_written) = save(current, false)?;
         save(&mut prior.store, true)?;
-        for scope in batches {
-            for (id, pair) in scope.pairs {
-                if prior.pairs.insert(id.clone(), pair).is_some() {
-                    return Err(StoreError::FactSchema(format!(
-                        "ambiguous temporal correspondence for '{id}' across producers"
-                    )));
-                }
+        // The paired process host checked that shared nodes have the same
+        // correspondence in every target. Collapse those repeats once.
+        let pairs = batches
+            .into_iter()
+            .flat_map(|scope| scope.pairs)
+            .collect::<BTreeMap<_, _>>();
+        for (id, pair) in pairs {
+            if prior.pairs.insert(id.clone(), pair).is_some() {
+                return Err(StoreError::FactSchema(format!(
+                    "ambiguous temporal correspondence for '{id}' across producers"
+                )));
             }
         }
         Ok(stats)

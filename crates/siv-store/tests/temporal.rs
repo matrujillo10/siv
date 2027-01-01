@@ -669,6 +669,7 @@ fn temporal_targets_check_the_union_and_never_join_independent_scopes() {
     let r = Repo::new("union");
     r.file("module/extractor/emit.py", EXTRACT);
     r.file("module/old/a.fn", "deleted 1");
+    r.file("module/empty/.keep", "");
     r.commit();
     r.git(&["rm", "-qr", "module/old"]);
     r.file("module/added/b.fn", "created 2");
@@ -679,8 +680,8 @@ fn temporal_targets_check_the_union_and_never_join_independent_scopes() {
     let mut cfg = runtime();
     cfg.targets = vec![
         "old".into(),
-        "added".into(),
-        ExtractorTarget::optional("never"),
+        "empty/../added".into(),
+        ExtractorTarget::optional("empty"),
     ];
     let mut m = extractor();
     let scopes = run(&m, &cfg).unwrap();
@@ -688,7 +689,14 @@ fn temporal_targets_check_the_union_and_never_join_independent_scopes() {
     assert_eq!(scopes[0].scope_key, "added");
     assert_eq!((scopes[0].previous.len(), scopes[0].current.len()), (0, 1));
     assert_eq!((scopes[1].previous.len(), scopes[1].current.len()), (1, 0));
-    cfg.targets.push("missing".into());
+    for missing in [ExtractorTarget::optional("missing"), "missing".into()] {
+        cfg.targets = vec![missing];
+        assert!(matches!(
+            run(&m, &cfg),
+            Err(siv_store::StoreError::TargetInaccessible { .. })
+        ));
+    }
+    cfg.targets = vec!["empty".into()];
     assert!(matches!(
         run(&m, &cfg),
         Err(siv_store::StoreError::EmptyTarget { .. })
@@ -799,4 +807,51 @@ fn only_selected_local_temporal_files_need_supported_checkout_transforms() {
     r.commit();
     r.file("module/src/.gitattributes", "");
     assert!(run(false).unwrap_err().to_string().contains("filter"));
+}
+
+#[test]
+fn shared_temporal_nodes_require_identical_facts_and_correspondence_across_targets() {
+    let r = Repo::new("shared");
+    let one = r#"
+import json,sys
+target,=json.load(sys.stdin)["targets"]
+right=target["scope_key"]=="b"
+for tag in ["previous","current"]:
+    row={"snapshot":tag,"fact":{"kind":"entity","id":"shared","type":"raw.Module","attrs":{"complexity":1}}}
+    if tag=="current":
+        row["pair"]={"previous_id":"shared","modified":False}
+    # variant
+    print(json.dumps(row))
+"#;
+    r.file("module/extractor/emit.py", one);
+    r.file("module/a/a.fn", "x");
+    r.file("module/b/b.fn", "y");
+    r.commit();
+    let snapshot = TemporalSnapshot::prepare(&r.project(), "HEAD", false).unwrap();
+    let mut cfg = runtime();
+    cfg.targets = vec!["a".into(), "b".into()];
+    let run = || {
+        snapshot.extract(
+            &snapshot.candidate().join("extractor"),
+            &extractor(),
+            &cfg,
+            &schema(),
+        )
+    };
+    let scopes = run().unwrap();
+    assert_eq!(scopes.len(), 2);
+    assert_eq!(scopes[0].pairs, scopes[1].pairs);
+    for variant in [
+        r#"if right: row["fact"]["attrs"]["complexity"]=2"#,
+        r#"if right and tag=="current": row["pair"]["modified"]=True"#,
+        r#"if right and tag=="current": del row["pair"]"#,
+        r#"if right and tag=="current": row["fact"]["id"]="new""#,
+    ] {
+        r.file(
+            "module/extractor/emit.py",
+            &one.replace("# variant", variant),
+        );
+        let err = run().unwrap_err();
+        assert!(err.to_string().contains("across targets"), "{err}");
+    }
 }
