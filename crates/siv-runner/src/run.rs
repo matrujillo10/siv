@@ -231,6 +231,7 @@ fn run_project_inner(
     let (mut report, baseline, _, _) = run_loaded_project(
         &project,
         &evaluation,
+        &opts.project_root,
         input,
         opts.no_cache || opts.staged,
         opts.invalidate_cache,
@@ -258,6 +259,7 @@ pub(crate) enum Input<'a> {
 pub(crate) fn run_loaded_project(
     project: &LoadedProject,
     opts: &EvaluationOptions,
+    certification_root: &Path,
     input: Input<'_>,
     no_cache: bool,
     invalidate_cache: bool,
@@ -468,6 +470,7 @@ pub(crate) fn run_loaded_project(
                 .entry(lb.manifest.rule.clone())
                 .or_default()
                 .push(ConfiguredBackend {
+                    certification_root,
                     backend: lb,
                     evidence: evidence.clone(),
                 });
@@ -1115,6 +1118,9 @@ fn record_unavailable_backends(
 }
 
 struct ConfiguredBackend<'a> {
+    // Only the artifact lookup uses local state. Recompute its key from the
+    // verifier snapshot, including the indexed backend and suite when staged.
+    certification_root: &'a Path,
     backend: &'a LoadedBackend,
     evidence: Result<CertificationEvidence, String>,
 }
@@ -1148,7 +1154,7 @@ fn run_custom_backends(
         let resolution = match &configured.evidence {
             Ok(evidence) => resolve_backend_tier_in(
                 evidence,
-                &opts.verification_root,
+                configured.certification_root,
                 &lb.dir,
                 &lb.manifest,
                 subject,
@@ -1312,6 +1318,7 @@ mod tests {
             None,
             &store,
             &[ConfiguredBackend {
+                certification_root: &tmp,
                 backend: &lb,
                 evidence: Err("unavailable".into()),
             }],

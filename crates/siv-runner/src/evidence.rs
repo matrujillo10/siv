@@ -78,6 +78,7 @@ pub fn evaluate_project(
     let (report, baseline_state, model, evidence) = run_loaded_project(
         project,
         &options,
+        &options.verification_root,
         crate::run::Input::Governance(&scratch.0),
         true,
         false,
