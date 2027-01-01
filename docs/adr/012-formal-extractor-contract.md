@@ -173,7 +173,7 @@ To make *"apply this rule to my repo"* autonomous without asking users compiler-
 
 15. **Independent extractor failures.** Within each phase the runner collects failures by configured alias, in lexical order. Preflight must succeed for every active extractor before opening the store. A failed extractor process or invalid output leaves independent producers free to run and commit atomically. A shared store error can stop execution early. On any failure the runner aborts before projection, rule evaluation and exception accounting (exit 3). Cached results from a failed producer cannot substitute for fresh evidence. Both human and JSON diagnostics identify the runtime alias. A timeout includes the exact key to check in `siv/runtime.toml`.
 
-### Temporal input amendment (planned)
+### Temporal input amendment
 
 A temporal extractor compares a candidate and the unique merge base of HEAD and a requested revision. Both a project default and an explicit comparison target use the same selection. Missing history or an ambiguous merge base blocks comparison. Governance still uses its own protected revision selection under ADR-014.
 
