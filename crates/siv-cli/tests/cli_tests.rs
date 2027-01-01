@@ -861,7 +861,7 @@ timeout_ms = 5000
 }
 
 #[test]
-fn cli_unattributed_data_quality_prints_full_report_and_exits_3() {
+fn cli_invalid_source_contract_aborts_even_for_inactive_target_model() {
     let sql_path = path_with(&siv_extract_sql_dir());
     let tmp = std::env::temp_dir().join(format!("siv_unattr_dq_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
@@ -924,18 +924,13 @@ fn cli_unattributed_data_quality_prints_full_report_and_exits_3() {
         String::from_utf8_lossy(&out.stderr)
     );
     let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(parsed["passed"], 3, "other 3 rules must still report PASS");
-    assert_eq!(
-        parsed["errors"], 1,
-        "unattributed DQ groups must be reflected in report.errors"
-    );
+    // The source contract applies even when no active rule reads this type.
+    assert_eq!(parsed["status"], "ERROR", "{parsed}");
     assert_eq!(parsed["exit_code"], 3);
-    let unattr = parsed["data_quality_unattributed"]
-        .as_array()
-        .expect("GuaranteeReport JSON must contain data_quality_unattributed");
-    assert_eq!(unattr.len(), 1);
-    assert_eq!(unattr[0]["canonical_type"], "ServiceBoundary.Gateway");
-    assert_eq!(unattr[0]["field"], "timeout_ms");
+    assert!(parsed.get("verdicts").is_none());
+    for part in ["timeout_ms", "Int", "gateway.json"] {
+        assert!(parsed.to_string().contains(part), "{parsed}");
+    }
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

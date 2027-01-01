@@ -310,7 +310,7 @@ pub fn graph(
             edges.insert(format!("fixture:{alias}:{id}"), hash(&entries));
         }
         let schema = siv_store::ExtractorSchema::new(e.schema.clone());
-        let types = schema.names().map(str::to_owned).collect();
+        let types: BTreeSet<String> = schema.names().map(str::to_owned).collect();
         extractor_inputs.insert(alias, (types, edges));
     }
     let mut suites = BTreeMap::new();
