@@ -40,6 +40,8 @@ pub struct RuleProfile {
     pub rule: String,
     pub elapsed_ms: f64,
     pub subjects: Option<usize>,
+    #[serde(default)]
+    pub coverage_kind: crate::verdict::CoverageKind,
     pub findings: usize,
     /// Breakdown within the declarative backend. Omitted if it did not run.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

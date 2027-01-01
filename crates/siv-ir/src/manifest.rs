@@ -101,9 +101,12 @@ pub struct ExtractorManifest {
 pub struct ExtractorConfig {
     /// Helper files, directories and lockfiles relative to the extractor package.
     pub dependencies: Vec<String>,
-    /// Optional `.siv` metamodel file declaring emitted Fact IR entities, attributes, and relations (ADR-012).
+    /// Path override for the required schema.siv producer contract (ADR-012).
     #[serde(default)]
     pub schema: Option<String>,
+    /// Canonical entity types used for relation endpoints supplied by other producers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_types: Vec<String>,
     pub cache_scope: CacheScope,
     /// Optional glob patterns (e.g. `["**/*.sql"]`) scoping discovery and cache hashing (ADR-012).
     #[serde(default)]
@@ -173,6 +176,9 @@ pub struct DepSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeManifest {
+    /// Select a producer for unqualified raw selectors in imported binders and presets.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub binding_sources: BTreeMap<String, String>,
     #[serde(default)]
     pub solver: SolverRuntimeConfig,
     #[serde(default)]

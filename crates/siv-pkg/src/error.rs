@@ -8,6 +8,8 @@ pub type Result<T> = std::result::Result<T, PkgError>;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum PkgError {
+    #[error("{0}")]
+    ProducerBinding(String),
     #[error("invalid producer schema '{}': {detail}", path.display())]
     FactSchema { path: PathBuf, detail: String },
 
@@ -76,6 +78,11 @@ pub enum PkgError {
         aliases: Vec<String>,
         config_file: &'static str,
     },
+
+    #[error(
+        "extractor '{name}' is declared under [extractors] in siv/deps.toml but has no {table} entry in siv/runtime.toml. Configure targets there or remove the dependency"
+    )]
+    MissingExtractorActivation { name: String, table: String },
 
     #[error(
         "extractor key '{key}' is defined both under [extractors] in siv/deps.toml and as a project-local extractor at '{local_path}'; \

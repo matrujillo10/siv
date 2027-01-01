@@ -201,6 +201,16 @@ binder app {
 }
 ```
 
+For a preset or imported binder that uses a canonical source such as `raw.Node`, the consuming project can select the producer without editing package files. Put the following in `siv/runtime.toml`.
+
+```toml
+[binding_sources]
+"raw.Node" = "api"
+"raw.Node.calls" = "api"
+```
+
+Each entry applies to all occurrences of the exact unqualified raw selector, including its unclassified policy. A qualified selector keeps its explicit producer. Unknown, unused or conflicting selections are errors. Pin entity and relation sources independently.
+
 An unqualified source matching a declared model relation still means an implication between model relations. To select a raw relation with the same name, write the producer prefix. When an exception refers to a binding with a quoted producer, use the binding label, for example `for resources`.
 
 ### L2 Test Scenario (`scenario` — stack-agnostic, human-auditable)

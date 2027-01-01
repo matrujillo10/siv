@@ -467,3 +467,69 @@ fn an_aggregate_requires_its_own_subset_and_accepts_empty_declared_ingest() {
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn a_reference_type_cannot_supply_or_emit_the_other_producers_entities() {
+    let root = cross_file_project("reference_only");
+    let manifest = root.join("ex/siv.extractor.toml");
+    let original = fs::read_to_string(&manifest).unwrap();
+    let configure = |name: &str| {
+        fs::write(
+            &manifest,
+            format!("{original}\nreference_types = ['{name}']\n"),
+        )
+        .unwrap()
+    };
+    configure("toy.Missing");
+    assert!(
+        json(&strict_run(&root))["message"]
+            .as_str()
+            .unwrap()
+            .contains("toy.Missing")
+    );
+    configure("toy.C");
+    let missing = strict_run(&root);
+    assert_eq!(missing.status.code(), Some(3));
+    assert!(
+        json(&missing)["message"]
+            .as_str()
+            .unwrap()
+            .contains("toy.C")
+    );
+
+    // The exact same canonical name from a second producer is now unambiguous.
+    fs::create_dir_all(root.join("siv/ingest")).unwrap();
+    fs::write(
+        root.join("siv/ingest/manual.siv"),
+        "metamodel toy { entity C { name: String } }",
+    )
+    .unwrap();
+    let illegal = strict_run(&root);
+    assert_eq!(illegal.status.code(), Some(3));
+    assert_eq!(json(&illegal)["phase"], "extraction");
+    assert!(
+        json(&illegal)["message"]
+            .as_str()
+            .unwrap()
+            .contains("toy.C")
+    );
+    let path = root.join("data/b.txt");
+    let ingest = Command::new(siv_bin())
+        .arg("--project")
+        .arg(&root)
+        .arg("ingest")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(ingest.status.success(), "{ingest:?}");
+    fs::remove_file(path).unwrap();
+    for _ in 0..2 {
+        let out = strict_run(&root);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(
+            json(&out)["verdicts"][0]["findings"][0]["tuple"],
+            serde_json::json!(["w1", "c1"])
+        );
+    }
+    let _ = fs::remove_dir_all(root);
+}

@@ -10,13 +10,15 @@ Every extractor requires a schema. The default path is `schema.siv` within the p
 
 The host validates emitted types, required fields, scalar types, enum variants and relation names before writing the batch. Only optional fields accept null. Use canonical relation names such as `network.Service.calls`. A short name such as `Service.calls` must be unique in that producer’s schema. Within a batch, a relation may precede its endpoints. References across scopes are resolved after assembly. A change to the schema can trigger re-extraction. Stored rows are checked before projection, including rows that would fail a binder filter.
 
+When a relation refers to a type supplied by another producer, declare its endpoint signature in the schema and set `reference_types = ["network.Service"]` under `[extractor]`. Use the full canonical name. This producer can emit edges to that type but cannot emit its entities or supply a binding for them. Bind those entities from their actual producer. A different file within the same extractor is a separate scope of the same producer and needs no such declaration.
+
 For builds with verifier governance, declare `dependencies` under `[extractor]`. Use `dependencies = []` for a self-contained extractor. List external helpers and lockfiles relative to the package, for example `dependencies = ["../shared", "../requirements.lock"]`. Keep these paths inside the repository. Their contents affect cache invalidation and governance. The packaged 0.1.1 CLI uses the earlier manifest format without this field.
 
 The host provides the project root, cache scope, matched files and configured options. Process only the inputs for the current scope. Directory scope supports relationships across files in a target. Per-file scope is suitable for independent inputs.
 
 ## 2. Distribution and trust
 
-Configure each standalone extractor declared in `siv/deps.toml` under the same alias in `siv/runtime.toml`. A missing runtime table blocks `siv run`. Locally discovered and bundled packages remain inactive until their runtime table is present.
+Configure each standalone extractor declared in `siv/deps.toml` under the same alias in `siv/runtime.toml`. A missing runtime table blocks `siv verify` and `siv run` before binding. Locally discovered and bundled packages remain inactive until their runtime table is present.
 
 | Source | Runtime table example |
 | --- | --- |

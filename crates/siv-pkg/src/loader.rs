@@ -369,7 +369,6 @@ pub fn load_project_with_cache(
     let binding_sources = crate::BindingSources::resolve(
         &resolved_binder,
         &type_env,
-        &deps,
         &runtime,
         &extractors,
         &ingest_schemas,
@@ -496,7 +495,7 @@ pub fn load_ruleset_package(dir: &Path) -> Result<LoadedRuleset> {
     })
 }
 
-fn read_fact_schema(path: &Path) -> Result<std::sync::Arc<TypeEnv>> {
+fn read_fact_schema(path: &Path, references: &[String]) -> Result<std::sync::Arc<TypeEnv>> {
     if !path.is_file() {
         return Err(PkgError::FactSchema {
             path: path.to_owned(),
@@ -515,7 +514,21 @@ fn read_fact_schema(path: &Path) -> Result<std::sync::Arc<TypeEnv>> {
             detail: "expected one or more metamodel declarations only".into(),
         });
     }
-    Ok(std::sync::Arc::new(typecheck_files(&[file])?))
+    let mut schema = typecheck_files(&[file])?;
+    // Resolve the entire vocabulary first. The producer's output field map is
+    // the allow-list shared by run, certification, binding and attribution.
+    // Preserve declarations and ancestry for relation signatures.
+    for name in references {
+        if schema.entity_fields.remove(name).is_none() {
+            return Err(PkgError::FactSchema {
+                path: path.to_owned(),
+                detail: format!(
+                    "unknown or repeated reference_types entry '{name}', use a declared canonical entity name"
+                ),
+            });
+        }
+    }
+    Ok(std::sync::Arc::new(schema))
 }
 
 /// Manual inputs are declared independently of the presence of an ingest database.
@@ -549,7 +562,7 @@ pub fn load_ingest_schemas(root: &Path) -> Result<BTreeMap<String, std::sync::Ar
                 detail: "producer ID must be UTF-8".into(),
             })?;
         let file = contain_within_dir(root, &format!("siv/ingest/{id}.siv"))?;
-        schemas.insert(id.to_owned(), read_fact_schema(&file)?);
+        schemas.insert(id.to_owned(), read_fact_schema(&file, &[])?);
     }
     Ok(schemas)
 }
@@ -566,7 +579,10 @@ pub fn load_extractor_package(dir: &Path) -> Result<LoadedExtractor> {
     let manifest: ExtractorManifest =
         read_toml_checked(&manifest_path, reject_unsupported_extractor_keys)?;
     let rel = manifest.extractor.schema.as_deref().unwrap_or("schema.siv");
-    let schema = read_fact_schema(&contain_within_dir(dir, rel)?)?;
+    let schema = read_fact_schema(
+        &contain_within_dir(dir, rel)?,
+        &manifest.extractor.reference_types,
+    )?;
     Ok(LoadedExtractor {
         root: dir.to_path_buf(),
         origin: PackageOrigin::InRepo,
@@ -931,6 +947,7 @@ impl LoadedProject {
     ///   extractor `[package].name` (otherwise one alias would prune the other's cached scopes).
     /// - Two `[extractors]` entries in `siv/deps.toml` cannot resolve to the same `[package].name`.
     ///
+    /// Standalone dependencies must all be configured under their declared aliases.
     /// Bundled ruleset extractors and unconfigured `siv/extractors/*` packages are opt-in and only
     /// participate when configured in `siv/runtime.toml`.
     pub fn check_extractor_identities(&self) -> Result<()> {
@@ -948,14 +965,7 @@ impl LoadedProject {
             if let PackageOrigin::External { description } = &ext.origin
                 && !cfg.trusted
             {
-                let table = if name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-                {
-                    format!("[extractors.{name}]")
-                } else {
-                    format!("[extractors.\"{name}\"]")
-                };
+                let table = extractor_table(name);
                 return Err(PkgError::UntrustedExtractor {
                     name: name.clone(),
                     origin: description.clone(),
@@ -1358,6 +1368,18 @@ fn reject_unsupported_extractor_keys(path: &Path, table: &toml::Table) -> Result
     Ok(())
 }
 
+fn extractor_table(name: &str) -> String {
+    if !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        format!("[extractors.{name}]")
+    } else {
+        format!("[extractors.{name:?}]")
+    }
+}
+
 fn validate_extractor_identities(
     deps: &DepsManifest,
     runtime: &RuntimeManifest,
@@ -1401,5 +1423,15 @@ fn validate_extractor_identities(
         }
     }
 
+    // Require activation before resolving any binder selector. An unconfigured
+    // dependency can neither supply an input nor make another producer ambiguous.
+    for name in deps.extractors.keys() {
+        if !runtime.extractors.contains_key(name) {
+            return Err(PkgError::MissingExtractorActivation {
+                name: name.clone(),
+                table: extractor_table(name),
+            });
+        }
+    }
     Ok(())
 }

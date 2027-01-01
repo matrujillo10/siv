@@ -175,13 +175,6 @@ pub(crate) fn run_loaded_project(
     };
 
     // Fail closed on misconfigured extractors between siv/deps.toml and siv/runtime.toml (ADR-009 / ADR-012)
-    for dep_ext in project.deps.extractors.keys() {
-        if !project.runtime.extractors.contains_key(dep_ext) {
-            return Err(RunProjectError::loading_error(format!(
-                "extractor '{dep_ext}' is declared under [extractors] in siv/deps.toml but has no [extractors.{dep_ext}] entry in siv/runtime.toml"
-            )));
-        }
-    }
     for rt_ext in project.runtime.extractors.keys() {
         if !project.extractors.contains_key(rt_ext) {
             return Err(RunProjectError::loading_error(format!(

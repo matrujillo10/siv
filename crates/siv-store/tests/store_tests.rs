@@ -306,6 +306,7 @@ fn extractor_code_change_busts_cache_and_timeout_and_per_file_attribution_enforc
         extractor: ExtractorConfig {
             dependencies: vec![],
             schema: None,
+            reference_types: vec![],
             cache_scope: CacheScope::PerFile,
             file_patterns: vec!["**/*.sql".into()],
             command: vec!["python3".into(), "src/extract.py".into()],
@@ -583,6 +584,7 @@ for t in req["targets"]:
         extractor: ExtractorConfig {
             dependencies: vec![],
             schema: None,
+            reference_types: vec![],
             cache_scope: CacheScope::PerFile,
             file_patterns: vec!["**/*.sql".into()],
             command: vec!["python3".into(), "extract.py".into()],
@@ -644,6 +646,7 @@ fn host_manifest(tag: &str) -> siv_ir::manifest::ExtractorManifest {
         extractor: ExtractorConfig {
             dependencies: vec![],
             schema: None,
+            reference_types: vec![],
             cache_scope: CacheScope::PerFile,
             file_patterns: vec!["**/*.sql".into()],
             command: vec!["python3".into(), "extract.py".into()],
@@ -4574,4 +4577,21 @@ fn per_file_counts_are_per_target_before_scope_deduplication() {
     assert_eq!(stats.targets.len(), 2);
     assert!(stats.targets.iter().all(|t| t.matched_files == 1));
     std::fs::remove_dir_all(ext.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn malformed_relation_reports_the_target_json_column() {
+    let mut store = FactStore::open_in_memory().unwrap();
+    let edge = r#"{"kind":"relation","name":"T.A.edge","from":"a","to":["b"]}"#;
+    ingest_jsonl(&mut store, Cursor::new(edge), "x", "scope").unwrap();
+    store
+        .connection()
+        .execute("UPDATE raw_relations SET to_json='{'", [])
+        .unwrap();
+    assert!(matches!(
+        store.load_all_relations(),
+        Err(StoreError::Sqlite(
+            rusqlite::Error::FromSqlConversionFailure(4, _, _)
+        ))
+    ));
 }

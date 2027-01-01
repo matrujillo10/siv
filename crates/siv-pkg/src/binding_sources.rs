@@ -5,7 +5,7 @@ use crate::{LoadedExtractor, PkgError, Result};
 use siv_ir::Span;
 use siv_ir::ast::{CmpOp, Expr, ExprKind, Literal, PrimType};
 use siv_ir::ir::ResolvedBinder;
-use siv_ir::manifest::{DepsManifest, RuntimeManifest};
+use siv_ir::manifest::RuntimeManifest;
 use siv_lang::{LangError, TypeEnv};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -45,16 +45,13 @@ impl BindingSources {
     pub(crate) fn resolve(
         binder: &ResolvedBinder,
         model: &TypeEnv,
-        deps: &DepsManifest,
         runtime: &RuntimeManifest,
         extractors: &BTreeMap<String, LoadedExtractor>,
         manual: &BTreeMap<String, Arc<TypeEnv>>,
     ) -> Result<Self> {
         let producers: Vec<_> = extractors
             .iter()
-            .filter(|(alias, _)| {
-                deps.extractors.contains_key(*alias) || runtime.extractors.contains_key(*alias)
-            })
+            .filter(|(alias, _)| runtime.extractors.contains_key(*alias))
             .map(|(alias, ext)| Producer {
                 alias,
                 id: &ext.manifest.package.name,
@@ -68,13 +65,34 @@ impl BindingSources {
                 schema,
             }))
             .collect();
+        // Keep imported presets portable. Project pins use the exact raw selector
+        // as written and never redirect an explicitly qualified binding.
+        let mut used = std::collections::BTreeSet::new();
+        let mut select = |selector: &str, span: &Span, relation: bool| {
+            let pin = runtime.binding_sources.get(selector);
+            if let Some(alias) = pin {
+                if selector.split('.').count() != if relation { 3 } else { 2 } || alias.is_empty() {
+                    return Err(PkgError::ProducerBinding(format!(
+                        "siv/runtime.toml [binding_sources] requires a canonical unqualified name and producer alias for '{selector}'"
+                    )));
+                }
+                used.insert(selector.to_owned());
+            }
+            resolve(
+                &producers,
+                selector,
+                span,
+                relation,
+                pin.map(String::as_str),
+            )
+            .map_err(|e| PkgError::ProducerBinding(e.to_string()))
+        };
         let mut sources = Self::default();
         // Flattening checks selectors as written. Qualification and short names
         // introduce alternate spellings of the same producer and canonical type.
         let mut selectors = BTreeMap::new();
         for binding in &binder.bindings {
-            let (source, schema) =
-                resolve(&producers, &binding.source_type, &binding.defined_in, false)?;
+            let (source, schema) = select(&binding.source_type, &binding.defined_in, false)?;
             let key = (
                 source.clone(),
                 binding.filter.as_ref().map(Expr::structural_key),
@@ -100,7 +118,7 @@ impl BindingSources {
         }
         let mut policies = BTreeMap::new();
         for policy in &binder.unclassified_policies {
-            let (source, _) = resolve(&producers, &policy.source_type, &policy.defined_in, false)?;
+            let (source, _) = select(&policy.source_type, &policy.defined_in, false)?;
             if let Some(first) = policies.insert(source.clone(), policy) {
                 return Err(PkgError::BinderConflict {
                     message: format!(
@@ -127,8 +145,13 @@ impl BindingSources {
                 }
                 continue;
             }
-            let (source, _) = resolve(&producers, name, &binding.defined_in, true)?;
+            let (source, _) = select(name, &binding.defined_in, true)?;
             sources.relations.insert(name.clone(), source);
+        }
+        if let Some(key) = runtime.binding_sources.keys().find(|k| !used.contains(*k)) {
+            return Err(PkgError::ProducerBinding(format!(
+                "siv/runtime.toml [binding_sources] '{key}' does not match an unqualified raw selector"
+            )));
         }
         Ok(sources)
     }
@@ -141,6 +164,7 @@ fn resolve<'a>(
     selector: &str,
     span: &Span,
     relation: bool,
+    pin: Option<&str>,
 ) -> Result<(BoundSource, &'a TypeEnv)> {
     let kind = if relation { "relation" } else { "entity" };
     let split = selector
@@ -149,6 +173,7 @@ fn resolve<'a>(
     let (alias, raw) = split.map_or((None, selector), |(i, _)| {
         (Some(&selector[..i]), &selector[i + 1..])
     });
+    let alias = alias.or(pin);
     let mut matches = Vec::new();
     let mut examples = Vec::new();
     for producer in producers {
@@ -200,7 +225,15 @@ fn resolve<'a>(
             } else {
                 format!("declared sources include {}", examples.join(", "))
             };
-            Err(invalid(span, format!("unknown {kind} source '{selector}': {hint}")).into())
+            Err(invalid(
+                span,
+                format!(
+                    "unknown {kind} source '{selector}'{}: {hint}",
+                    pin.map(|p| format!(" pinned to '{p}' by siv/runtime.toml"))
+                        .unwrap_or_default()
+                ),
+            )
+            .into())
         }
         _ => {
             let options = matches
@@ -216,7 +249,7 @@ fn resolve<'a>(
                 "rename one of the overlapping extractor and ingest aliases".to_owned()
             } else {
                 format!(
-                    "qualify the producer and canonical name: {}",
+                    "qualify the producer and canonical name: {}. For an imported canonical selector, pin it in siv/runtime.toml [binding_sources]",
                     options.join(", ")
                 )
             };
@@ -325,7 +358,9 @@ fn check_fields(
             }
         }
         _ => {
-            return Err(invalid(&expr.span, "unsupported producer filter expression".into()).into());
+            return Err(
+                invalid(&expr.span, "unsupported producer filter expression".into()).into(),
+            );
         }
     };
     Ok(ty)

@@ -2119,6 +2119,10 @@ fn aggregator_reports_minimum_tier_over_non_skipped_backends() {
 fn opaque_rule_without_backend_is_blocking_no_evidence_exit_2() {
     let metas = vec![meta("r.opaque", true), meta("r.plain", false)];
     let out = aggregate_verdicts(&metas, &[]);
+    for verdict in &out {
+        assert_eq!(verdict.entities_evaluated, None);
+        assert_eq!(verdict.coverage_kind, CoverageKind::Unknown);
+    }
 
     assert_eq!(out[0].status, VerdictStatus::NoEvidence);
     assert!(

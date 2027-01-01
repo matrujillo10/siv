@@ -79,20 +79,10 @@ Every producer requires a schema. A missing required field fails the run even wh
 Before writing extraction code, define the extractor's output contract in `schema.siv` using standard `.siv` `metamodel` syntax:
 
 ```siv
-metamodel py_sqlalchemy {
-  entity Function {
-    name: String
-    module: String
-    dir: String
-  }
-
-  entity TxBlock {
-    enclosing_fn: String
-    module: String
-  }
-
-  relation Function.calls(Function)
-  relation TxBlock.calls(Function)
+metamodel py {
+  entity Module { path: String }
+  entity Function { name: String }
+  relation Module.defines(Function)
 }
 ```
 
@@ -131,9 +121,9 @@ Write `siv.extractor.toml` (note `[package]` and `[extractor]` sections):
 
 ```toml
 [package]
-name = "<extractor-name>"
+name = "module-functions"
 version = "0.1.0"
-description = "<one-line summary of what artifacts and facts this extractor covers>"
+description = "Module-level Python functions"
 license = "Apache-2.0"
 
 [extractor]
@@ -143,8 +133,7 @@ cache_scope = "per_file"             # or "directory" for cumulative/cross-file 
 file_patterns = ["**/*.py"]          # globs scoping both discovery and cache hashing
 command = ["python3", "src/extract.py"]
 blind_spots = [
-    "<explicit limitation 1>",
-    "<explicit limitation 2>",
+    "Only direct module-level definitions are included. Methods and nested functions are omitted.",
 ]
 ```
 
@@ -201,37 +190,41 @@ Omit `dependencies` on 0.1.1.
   - Never print debug logs to `stdout` (write diagnostics to `stderr` only).
 
 ### Python Mini-SDK (`sdk/python/siv_extractor.py`)
-When writing in Python, reuse (or vendor) `sdk/python/siv_extractor.py`:
+For the schema and manifest above, copy `sdk/python/siv_extractor.py` next to `src/extract.py`. Save this runnable example as `src/extract.py`. It parses each file independently and emits both endpoints before connecting them.
 
 ```python
+import ast
 import sys
+import tokenize
 
 from siv_extractor import ExtractionError, ExtractorContext, run_extractor
 
+
 def extract_target(ctx: ExtractorContext, abs_path: str, rel_path: str) -> None:
-    # Called once per file in the payload's `files`; `ctx.options` holds the validated options.
-    # Parse with a real parser (ast, ast-grep, sqlglot, PyYAML, SCIP, etc.); on input you
-    # cannot handle: raise ExtractionError("unsupported syntax", file=rel_path, line=n)
-    ctx.entity(
-        id=f"...",
-        type="MyTech.MyEntity",
-        attrs={"name": "..."},
-        source_file=rel_path,
-        line=1,
-    )
-    ctx.relation(
-        name="MyTech.MyEntity.rel",
-        from_id="...",
-        to_id="...",
-        source_file=rel_path,
-        line=1,
-    )
+    try:
+        with tokenize.open(abs_path) as stream:
+            tree = ast.parse(stream.read(), filename=rel_path)
+    except (SyntaxError, UnicodeError) as exc:
+        raise ExtractionError(str(exc), file=rel_path, line=getattr(exc, "lineno", 1)) from exc
+    module = f"py:module:{rel_path}"
+    ctx.entity(id=module, type="py.Module", attrs={"path": rel_path},
+               source_file=rel_path, line=1)
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            fn = f"py:function:{rel_path}:{node.name}:{node.lineno}"
+            ctx.entity(id=fn, type="py.Function", attrs={"name": node.name},
+                       source_file=rel_path, line=node.lineno)
+            ctx.relation(name="py.Module.defines", from_id=module, to_id=fn,
+                         source_file=rel_path, line=node.lineno)
+
 
 if __name__ == "__main__":
-    sys.exit(run_extractor(extract_target))  # returns the exit code: never drop it
+    sys.exit(run_extractor(extract_target))
 ```
 
-`run_extractor` validates the payload strictly (`PayloadError`), validates every fact like the host does, sorts the output deterministically and implements the failure contract above. For whole-program analyses (call graphs across files) use `read_payload()` / `Payload.files()` and `ExtractorContext.from_payload()` directly, analyse after reading every file, then `ctx.flush()`. See `sdk/python/README.md`.
+The line component distinguishes repeated definitions. Moving a definition changes this example's ID. For projects with long-lived baselines, choose a stable domain-specific identity where possible.
+
+`run_extractor` validates the payload strictly (`PayloadError`), checks the wire format before the host checks the producer schema, sorts the output deterministically and implements the failure contract above. For whole-program analyses (call graphs across files) use `read_payload()` / `Payload.files()` and `ExtractorContext.from_payload()` directly, analyse after reading every file, then `ctx.flush()`. See `sdk/python/README.md`.
 
 **Prefer established parsers.** Use the language's own parser or a well-known library (Python `ast`, sqlglot, PyYAML, tree-sitter via ast-grep, SCIP indexers) instead of regexes or hand-written parsers. Pin third-party Python dependencies in a `requirements.txt` next to `siv.extractor.toml`, document the `pip install -r` step in the README, and exit non-zero with that command when the import fails. The SDK files themselves stay zero-dependency so they can be vendored.
 
@@ -298,7 +291,8 @@ siv test-l2 <path/to/extractor-dir>
    ```
    Check `extractors[].targets[].matched_files` in the JSON report for every target, including on cache hits. A path must select at least one file. For an existing directory that may legitimately have no matching files, use `{ path = "src", optional = true }` in the array. Patterns with a slash are anchored at the project root for `per_file` and at the target for `directory`.
    Options must be representable as JSON: TOML datetimes, `nan` and `inf` are rejected when the project loads.
-3. Map its technology types and relations in `siv/binder.siv` (or a reusable Preset), then run:
+3. Bind both endpoint types explicitly. A relationship never adds membership. A missing, excluded or incompatible endpoint stops the run after assembly. If another producer supplies an endpoint type, declare its canonical name in the extractor manifest's `reference_types` list. When several producers emit the same name, qualify the source with the producer alias.
+4. Map its technology types and relations in `siv/binder.siv` (or a reusable Preset), then run:
    ```bash
    siv verify --strict && siv run --static --strict-coverage
    siv facts --stats   # raw counts only

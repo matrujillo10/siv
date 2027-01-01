@@ -13,6 +13,6 @@ command = ["python3", "-B", "src/extract.py"]
 blind_spots = [
     "Only JSON objects with kind Deployment, Service, or Ingress are mapped (single object or top-level array of objects); other kinds are ignored",
     "Only name (or metadata.name), tier, timeout_ms, fronts (on Service), and exposes (on Ingress) are read (top level or under spec)",
-    "Cross-file references in fronts/exposes are not validated against declared entities; missing targets remain dangling relation endpoints",
-    "Non-integer timeout_ms scalars are passed through with their JSON type so the host's data-quality check reports them against schema Int",
+    "The extractor emits cross-file fronts and exposes references. After assembly a missing target aborts the run with exit 3",
+    "Non-integer timeout_ms values retain their JSON type and fail the producer schema check before binding",
 ]

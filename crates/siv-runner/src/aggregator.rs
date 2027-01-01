@@ -48,7 +48,7 @@ pub fn aggregate_verdicts(
                 errors: Vec::new(),
                 blind_spots: Vec::new(),
                 disagreements: Vec::new(),
-                entities_evaluated: Some(0),
+                entities_evaluated: None,
                 coverage_kind: CoverageKind::Unknown,
                 opaque: meta.opaque,
                 backends: Vec::new(),

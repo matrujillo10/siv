@@ -843,12 +843,13 @@ fn external_extractors_require_trusted_but_in_repo_ones_do_not() {
     .unwrap();
 
     let origins = |rt: &str| {
-        std::fs::write(project.join("siv/runtime.toml"), rt).unwrap();
+        let configured = format!("[extractors.inrepo-ext]\ntargets = ['src']\n{rt}");
+        std::fs::write(project.join("siv/runtime.toml"), configured).unwrap();
         load_project(&project).expect("project loads")
     };
 
     // Classification
-    let p = origins("");
+    let p = origins("[extractors.outside-ext]\ntargets = ['src']\n");
     assert_eq!(p.extractors["local-ext"].origin, PackageOrigin::InRepo);
     assert_eq!(p.extractors["inrepo-ext"].origin, PackageOrigin::InRepo);
     assert!(p.extractors["outside-ext"].origin.is_external());
@@ -859,7 +860,7 @@ fn external_extractors_require_trusted_but_in_repo_ones_do_not() {
 
     // In-repo extractors run without `trusted`.
     let p = origins(
-        "[extractors.local-ext]\ntargets = [\"src\"]\n\n[extractors.inrepo-ext]\ntargets = [\"src\"]\n",
+        "[extractors.local-ext]\ntargets = ['src']\n[extractors.outside-ext]\ntargets = ['src']\ntrusted = true\n",
     );
     p.check_extractor_trust()
         .expect("in-repo extractors need no trusted flag");
@@ -882,7 +883,9 @@ fn external_extractors_require_trusted_but_in_repo_ones_do_not() {
     assert!(p.check_extractor_trust().is_err());
 
     // Bundled-in-external-ruleset extractor: key needs quoting in the suggested table.
-    let p = origins("[extractors.\"rs/bundled-ext\"]\ntargets = [\"src\"]\n");
+    let p = origins(
+        "[extractors.outside-ext]\ntargets = ['src']\ntrusted = true\n[extractors.\"rs/bundled-ext\"]\ntargets = [\"src\"]\n",
+    );
     let msg = p.check_extractor_trust().unwrap_err().to_string();
     assert!(msg.contains("[extractors.\"rs/bundled-ext\"]"), "{msg}");
 
@@ -893,9 +896,16 @@ fn external_extractors_require_trusted_but_in_repo_ones_do_not() {
     p.check_extractor_trust()
         .expect("trusted external extractors are allowed");
 
-    // Authorization only considers active entries. The runner separately requires
-    // a runtime entry for each explicitly declared standalone extractor.
-    origins("").check_extractor_trust().unwrap();
+    // Standalone packages require configuration before binding, even with
+    // an empty binder. Local and bundled packages remain opt-in.
+    std::fs::write(
+        project.join("siv/runtime.toml"),
+        "[extractors.inrepo-ext]\ntargets = ['src']\n",
+    )
+    .unwrap();
+    assert!(
+        matches!(load_project(&project), Err(PkgError::MissingExtractorActivation { name, .. }) if name == "outside-ext")
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
