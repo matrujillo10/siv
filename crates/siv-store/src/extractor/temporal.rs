@@ -117,6 +117,8 @@ impl TemporalSnapshot {
             }
             let new = Input::from_scope(self.candidate(), &key, current.remove(&key))?;
             let old = Input::from_scope(self.previous(), &key, previous.remove(&key))?;
+            self.validate_inputs(&new.files, &old.files)
+                .map_err(invalid)?;
             let report = |matched_files| TargetReport {
                 path: target.path().to_owned(),
                 optional: target.is_optional(),

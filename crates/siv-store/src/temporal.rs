@@ -4,7 +4,7 @@
 use crate::git::git;
 use std::{
     fs,
-    io::{self, Error, ErrorKind},
+    io::{self, Error, ErrorKind, Seek, Write},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -45,7 +45,7 @@ impl SnapshotCandidate {
         let scratch = Scratch::create(&repo)?;
         let index_tree = if staged {
             let scratch_repo = scratch.0.join("candidate");
-            initialize(&repo, &scratch_repo)?;
+            initialize(&repo, &scratch_repo, true)?;
             copy_index(&repo, &scratch_repo.join(".git"))?;
             // Reject unmerged entries and exclude intent-to-add placeholders. Read
             // the pinned tree back so skip-worktree bits cannot hide staged files.
@@ -94,7 +94,7 @@ impl SnapshotCandidate {
         }
 
         let root = self.scratch.0.join("previous");
-        initialize(repo, &root)?;
+        initialize(repo, &root, self.index_tree.is_some())?;
         materialize(&root, &base, &self.relative)?;
         let previous = project_path(&root, &self.relative)?;
         Ok(TemporalSnapshot {
@@ -105,7 +105,7 @@ impl SnapshotCandidate {
     }
 }
 
-fn initialize(repo: &Path, root: &Path) -> io::Result<()> {
+fn initialize(repo: &Path, root: &Path, staged: bool) -> io::Result<()> {
     // A shared clone may silently fall back to copying only reachable objects
     // for a shallow source, losing the index's uncommitted blobs. Instead,
     // write trees to a private object database that reads the original objects.
@@ -140,17 +140,23 @@ fn initialize(repo: &Path, root: &Path) -> io::Result<()> {
         [objects, b"\n"].concat(),
     )?;
     fs::create_dir_all(git_dir.join("info"))?;
-    // Override checkout byte rewriting and export-only filters.
-    fs::write(
-        git_dir.join("info/attributes"),
-        b"* -text -crlf -eol -ident -filter -working-tree-encoding\n",
-    )?;
-    Ok(())
+    configure_checkout(repo, root, staged)
 }
 
 impl TemporalSnapshot {
     pub fn prepare(project: &Path, against: &str, staged: bool) -> io::Result<Self> {
         SnapshotCandidate::pin(project, staged)?.compare(against)
+    }
+
+    /// Check only paths selected for temporal extraction. Filters elsewhere
+    /// are still disabled during checkout, but do not block unrelated inputs.
+    pub fn validate_inputs(&self, current: &[PathBuf], previous: &[PathBuf]) -> io::Result<()> {
+        if self.candidate_tree().is_some() {
+            return Ok(());
+        }
+        check_attributes(self.candidate(), self.candidate(), current, None)?;
+        let index = self.pinned.scratch.0.join("previous/.git/index");
+        check_attributes(self.candidate(), &self.previous, previous, Some(&index))
     }
 
     pub fn base_commit(&self) -> &str {
@@ -170,6 +176,105 @@ impl TemporalSnapshot {
     pub fn previous(&self) -> &Path {
         &self.previous
     }
+}
+
+fn configure_checkout(repo: &Path, root: &Path, staged: bool) -> io::Result<()> {
+    let attributes = root.join(".git/info/attributes");
+    if staged {
+        return fs::write(
+            attributes,
+            b"* -text -crlf -eol -ident -filter -working-tree-encoding\n",
+        );
+    }
+    // Recreate only Git's own text/ident transformations, never a producer's
+    // filter process. Repository attributes come from the previous tree.
+    for name in ["core.autocrlf", "core.eol", "core.attributesFile"] {
+        let mut get = command(repo);
+        get.arg("config");
+        if name == "core.attributesFile" {
+            get.arg("--path");
+        }
+        let result = get.args(["--get", name]).output()?;
+        if result.status.code() == Some(1) {
+            continue;
+        }
+        if !result.status.success() {
+            return Err(Error::other(format!("cannot read {name}")));
+        }
+        let mut value = git_path(result.stdout)?;
+        if name == "core.attributesFile" {
+            value = repo.join(value);
+        }
+        checked(command(root).args(["config", "--local", name]).arg(value))?;
+    }
+    let path = git_path(checked(command(repo).args([
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "info/attributes",
+    ]))?)?;
+    let mut attrs = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    attrs.extend_from_slice(b"\n* -filter -working-tree-encoding\n");
+    fs::write(attributes, attrs)
+}
+
+fn check_attributes(
+    project: &Path,
+    root: &Path,
+    files: &[PathBuf],
+    index: Option<&Path>,
+) -> io::Result<()> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    // Read the previous attributes through the pinned index with the original
+    // repository's info/attributes, before the private checkout's overrides.
+    // A single NUL-delimited request preserves native path bytes and avoids
+    // argv limits even for large targets. The input lives in private scratch.
+    let scratch = Scratch::create(project)?;
+    let mut request = fs::File::options()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(scratch.0.join("paths"))?;
+    {
+        let mut writer = io::BufWriter::new(&mut request);
+        for file in files {
+            let path = file.strip_prefix(root).map_err(Error::other)?;
+            writer.write_all(path.as_os_str().as_encoded_bytes())?;
+            writer.write_all(&[0])?;
+        }
+        writer.flush()?;
+    }
+    request.rewind()?;
+    let mut cmd = command(project);
+    cmd.arg("check-attr");
+    if let Some(index) = index {
+        cmd.env("GIT_INDEX_FILE", index).arg("--cached");
+    }
+    let output = checked(
+        cmd.args(["-z", "--stdin", "filter", "working-tree-encoding"])
+            .stdin(request),
+    )?;
+    let mut records = output.split(|b| *b == 0);
+    for _ in 0..files.len() * 2 {
+        let (Some(path), Some(key), Some(value)) = (records.next(), records.next(), records.next())
+        else {
+            return Err(Error::other("incomplete Git attribute response"));
+        };
+        if !matches!(value, b"unspecified" | b"unset") {
+            return Err(Error::other(format!(
+                "unsupported Git {} conversion on '{}'. Compare stored bytes with --staged instead",
+                String::from_utf8_lossy(key),
+                String::from_utf8_lossy(path)
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn project_path(root: &Path, relative: &Path) -> io::Result<PathBuf> {
@@ -201,8 +306,6 @@ fn command(root: &Path) -> Command {
             "core.hooksPath=/dev/null",
             "-c",
             "core.fsmonitor=false",
-            "-c",
-            "core.autocrlf=false",
             "-c",
             "core.symlinks=true",
         ]);
