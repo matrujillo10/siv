@@ -395,6 +395,18 @@ fn write_expr_key(expr: &Expr, out: &mut String) {
             write_expr_key(expr, out);
             out.push(')');
         }
+        ExprKind::ParamScale { param, expr } => {
+            out.push_str("ParamScale(");
+            out.push_str(param);
+            out.push(',');
+            write_expr_key(expr, out);
+            out.push(')');
+        }
+        ExprKind::ExistsType(qi) => {
+            out.push_str("ExistsType(");
+            out.push_str(&qi.as_dotted());
+            out.push(')');
+        }
         ExprKind::Acyclic(qi) => {
             out.push_str("Acyclic(");
             out.push_str(&qi.as_dotted());
@@ -523,6 +535,13 @@ pub enum ExprKind {
         coeff: i64,
         expr: Box<Expr>,
     },
+    /// A rule's Int parameter is a constant once instantiated.
+    ParamScale {
+        param: String,
+        expr: Box<Expr>,
+    },
+    /// `exists(T)` has no user-visible bound variable.
+    ExistsType(QualIdent),
     Acyclic(QualIdent),
     Has {
         target: String,

@@ -27,7 +27,9 @@ pub(super) fn check_predicate_cycles(
                 collect_calls(a, out);
                 collect_calls(b, out);
             }
-            ExprKind::Not(a) | ExprKind::Scale { expr: a, .. } => collect_calls(a, out),
+            ExprKind::Not(a)
+            | ExprKind::Scale { expr: a, .. }
+            | ExprKind::ParamScale { expr: a, .. } => collect_calls(a, out),
             ExprKind::Quant { body, .. } => collect_calls(body, out),
             ExprKind::CmpChain { first, rest } => {
                 collect_calls(first, out);
@@ -413,7 +415,9 @@ fn check_filter_enum_refs(
             check_filter_enum_refs(env, a, src_canon, target_canons, errors);
             check_filter_enum_refs(env, b, src_canon, target_canons, errors);
         }
-        ExprKind::Not(a) | ExprKind::Scale { expr: a, .. } => {
+        ExprKind::Not(a)
+        | ExprKind::Scale { expr: a, .. }
+        | ExprKind::ParamScale { expr: a, .. } => {
             check_filter_enum_refs(env, a, src_canon, target_canons, errors);
         }
         ExprKind::Arith { left, right, .. } => {

@@ -124,10 +124,10 @@ fn precedence(kind: &ExprKind) -> u8 {
         ExprKind::Implies(..) => PREC_IMPLIES,
         ExprKind::Or(..) => PREC_OR,
         ExprKind::And(..) => PREC_AND,
-        ExprKind::Not(_) | ExprKind::Quant { .. } => PREC_NOT,
+        ExprKind::Not(_) | ExprKind::Quant { .. } | ExprKind::ExistsType(_) => PREC_NOT,
         ExprKind::CmpChain { .. } => PREC_CMP,
         ExprKind::Arith { .. } => PREC_ARITH,
-        ExprKind::Scale { .. } => PREC_SCALE,
+        ExprKind::Scale { .. } | ExprKind::ParamScale { .. } => PREC_SCALE,
         ExprKind::Acyclic(_)
         | ExprKind::Has { .. }
         | ExprKind::Count { .. }
@@ -208,6 +208,11 @@ fn write_expr_inner(f: &mut fmt::Formatter<'_>, e: &Expr, tail: bool) -> fmt::Re
             write!(f, "{coeff} * ")?;
             write_expr(f, expr, PREC_PRIMARY, false)
         }
+        ExprKind::ParamScale { param, expr } => {
+            write!(f, "{param} * ")?;
+            write_expr(f, expr, PREC_PRIMARY, false)
+        }
+        ExprKind::ExistsType(ty) => write!(f, "exists({ty})"),
         ExprKind::Acyclic(qi) => write!(f, "acyclic({})", qi.as_dotted()),
         ExprKind::Has { target, field } => write!(f, "has({target}.{field})"),
         ExprKind::Count { var, filter } => {
