@@ -1,0 +1,12 @@
+# The project still has one ignore. Albums cannot spend the allowance from prints.
+[previous_files]
+"features/prints/api.py" = "def caption(photo): return photo.title  # type: ignore"
+"features/albums/api.py" = "def label(album): return album.title"
+
+[files]
+"features/prints/api.py" = "def caption(photo): return str(photo)"
+"features/albums/api.py" = "def label(album): return album.title  # type: ignore"
+
+[expect]
+"changes.guide" = "pass"
+"changes.ignores" = { fail = [["albums/api.py"]] }

@@ -1,0 +1,4 @@
+metamodel Changes {
+  entity Api { feature: String signatures: String ignores: Int }
+  entity Guide { feature: String nonblank: Bool }
+}

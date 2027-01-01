@@ -1,0 +1,13 @@
+binder gallery {
+  bind limits: config.Pool as Release.Pool
+  bind jobs: py.Job as Release.Job
+  bind steps: py.Step as Release.Step
+  bind relation py.Step.calls as Release.Step.calls
+
+  bind components: ui.File where role == "component" as Release.Component
+  bind tests: ui.File where role == "test" as Release.Test
+  bind stories: ui.File where role == "story" as Release.Story
+  bind columns: sql.Column as Release.Column
+  bind foreign_keys: sql.ForeignKey as Release.Link
+  bind relation sql.ForeignKey.columns as Release.Link.covers
+}

@@ -1,0 +1,2 @@
+{"snapshot":"previous","fact":{"kind":"entity","type":"Files.Module","id":"orders/api.py","attrs":{"feature":"orders","signatures":"def quote()","ignores":0},"source_file":"orders/api.py","line":1}}
+{"snapshot":"current","fact":{"kind":"entity","type":"Files.Module","id":"prints/api.py","attrs":{"feature":"prints","signatures":"def quote()","ignores":0},"source_file":"prints/api.py","line":1}}

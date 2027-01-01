@@ -1,0 +1,18 @@
+[package]
+name = "feature-files"
+version = "0.1.0"
+description = "Compare Python API declarations, inline type ignores and Markdown guides"
+license = "Apache-2.0"
+
+[extractor]
+dependencies = []
+schema = "schema.siv"
+temporal = true
+cache_scope = "per_target"
+file_patterns = ["**/api.py", "**/guide.md"]
+command = ["python3", "-I", "-B", "extract.py"]
+blind_spots = [
+  "Only direct public function declarations in api.py. No methods, decorators, re-exports or runtime signatures.",
+  "Only inline type ignores recognized by Python. Equal counts can hide replacements.",
+  "Guide comparison collapses whitespace. A changed guide may still be inaccurate. Renames are additions and deletions."
+]

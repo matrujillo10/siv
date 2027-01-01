@@ -1,0 +1,9 @@
+[package]
+name = "release-contracts"
+version = "0.1.0"
+description = "Job deadlines, batched reads and component companions"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = ["rules/deadlines.siv", "rules/reads.siv", "rules/companions.siv", "rules/albums.siv"]

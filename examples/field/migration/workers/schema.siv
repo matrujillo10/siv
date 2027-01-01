@@ -1,0 +1,9 @@
+metamodel config {
+  entity Pool { name: String limit_s: Int request_s: Int }
+}
+
+metamodel py {
+  entity Job { pool: String timeout_s: Int lease_s: Int }
+  entity Step { kind: String }
+  relation Step.calls(Step)
+}

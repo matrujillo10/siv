@@ -1,0 +1,26 @@
+rule release.pool on Release {
+  summary "Leave time for the worker to respond before its request times out"
+  docs "./docs/deadlines.md"
+  invariant {
+    for p: Pool
+    assert p.limit_s > 0 and p.limit_s < p.request_s
+  }
+}
+
+rule release.timeout on Release {
+  summary "Run each job within the limit of its own worker pool"
+  docs "./docs/deadlines.md"
+  invariant {
+    for j: Job
+    assert j.timeout_s > 0 and (exists p: Pool where (p.name == j.pool and j.timeout_s < p.limit_s))
+  }
+}
+
+rule release.lease on Release {
+  summary "A lease must outlast its job so a second worker cannot claim it early"
+  docs "./docs/deadlines.md"
+  invariant {
+    for j: Job
+    assert j.timeout_s < j.lease_s
+  }
+}

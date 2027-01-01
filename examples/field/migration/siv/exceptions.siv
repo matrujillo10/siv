@@ -1,0 +1,5 @@
+exceptions gallery {
+  except internal_view on release.story for components
+    when key == "app/widgets/PrintLayout"
+    because "This internal print layout has no standalone preview."
+}

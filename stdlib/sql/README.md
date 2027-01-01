@@ -9,10 +9,17 @@ The starter rules over these facts live in [`stdlib/rulesets/data`](../rulesets/
 ## Install and use
 
 ```bash
-cargo install --path stdlib/sql        # puts `siv-extract-sql` on PATH (~/.cargo/bin)
+cargo build --locked --target-dir target -p siv-cli -p siv-extract-sql
+export PATH="$PWD/target/debug:$PATH"
 ```
 
-`command = ["siv-extract-sql"]` is resolved on `PATH` by the host. In the consumer's `siv/deps.toml` add the package (`[extractors] sql = { path = "<path to stdlib/sql>" }`) and in `siv/runtime.toml`:
+SIV resolves `command = ["siv-extract-sql"]` beside the physical `siv`
+binary. Keep both executables together. The companion must be a regular
+file. A symlink or another copy elsewhere on PATH will not work.
+
+Add `sql = { path = "<path to stdlib/sql>" }` under `[extractors]` in
+`siv/deps.toml`. Review the external package before authorizing it in
+`siv/runtime.toml` as shown here.
 
 ```toml
 [extractors.sql]

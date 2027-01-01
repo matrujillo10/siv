@@ -1,0 +1,4 @@
+{"kind": "header", "schema_version": 1}
+{"kind": "entity", "type": "ui.File", "id": "Photo.stories.tsx", "attrs": {"key": "Photo", "role": "story"}, "source_file": "Photo.stories.tsx", "line": 1}
+{"kind": "entity", "type": "ui.File", "id": "Photo.test.tsx", "attrs": {"key": "Photo", "role": "test"}, "source_file": "Photo.test.tsx", "line": 1}
+{"kind": "entity", "type": "ui.File", "id": "Photo.tsx", "attrs": {"key": "Photo", "role": "component"}, "source_file": "Photo.tsx", "line": 1}

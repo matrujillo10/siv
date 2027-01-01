@@ -1,0 +1,7 @@
+[rulesets]
+release-contracts = { path = "../policy" }
+
+[extractors]
+worker-inputs = { path = "../workers" }
+component-files = { path = "../ui" }
+sql = { path = "../../../../stdlib/sql" }

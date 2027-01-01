@@ -1,0 +1,4 @@
+metamodel Files {
+  entity Module { feature: String signatures: String ignores: Int }
+  entity Markdown { feature: String nonblank: Bool }
+}

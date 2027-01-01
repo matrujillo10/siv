@@ -1,0 +1,9 @@
+rule release.batch_reads on Release {
+  summary "Fetch records before the loop, including reads hidden behind helpers"
+  docs "./docs/reads.md"
+  invariant {
+    for body: Step, query: Step
+    when body.kind == "loop" and query.kind == "read"
+    forbid body.reaches(query, via: calls)
+  }
+}

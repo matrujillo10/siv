@@ -1,0 +1,18 @@
+metamodel Release {
+  // All durations are integer seconds. One configured limit per named pool.
+  entity Pool { name: String limit_s: Int request_s: Int }
+  entity Job { pool: String timeout_s: Int lease_s: Int }
+
+  // A function, a loop body or a call to the store.
+  entity Step { kind: String }
+  relation Step.calls(Step)
+
+  // Component key includes its full directory.
+  entity Component { key: String }
+  entity Test { key: String }
+  entity Story { key: String }
+
+  entity Column { name: String nullable: Bool }
+  entity Link { ref_schema: String ref_table: String ref_columns: String }
+  relation Link.covers(Column)
+}

@@ -1,0 +1,9 @@
+[previous_files]
+
+[files]
+"features/prints/api.py" = "def caption(photo): return photo.title"
+"features/prints/guide.md" = "Use `caption(photo)` for the title."
+
+[expect]
+"changes.guide" = "pass"
+"changes.ignores" = "pass"

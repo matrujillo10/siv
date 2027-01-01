@@ -1,0 +1,141 @@
+# Moving 45 checks into SIV
+
+A team already had 45 checks in a Python and TypeScript monorepo. Why
+move them? A passing build could hide quite different decisions. Was an
+optional association allowed to lose its foreign key? Could a test in a
+subdirectory stand in for a sibling test? Would yesterday's approved debt
+also excuse a new component?
+
+The team ran SIV alongside the existing gate. **Both agreed on 523 comparison
+cases after input repairs. They disagreed on 13 of 82 additional probes.**
+The second result is a reason to try the migration. It is also a reason
+to keep the old gate in charge while owners decide what each rule should mean.
+
+| The private pilot | What it cost or established |
+|---|---|
+| 11,549 tracked files | The pilot selected 4,669 distinct current files plus a comparison snapshot. |
+| 45 checks → 210 active rules | 21 extractors supplied 186,539 entities and 261,778 relations. |
+| 52,389 added lines | 34,039 were tests and fixtures. The largest single check became 23 rules. |
+| 145.20 s with the SIV cache invalidated | A repeat on the same input took 6.12 s. A changed file can invalidate a whole target. |
+| 209 passing rules, one baselined | Five known findings remained. Separately, 103 exceptions covered 107 findings. |
+
+The figures above come from one private, frozen pilot. The two timings
+are individual wall-clock observations of the full launcher. See the
+[measurements, repeated trials and limitations](measurements.md) and the
+[ledger of all 45 checks](controls.md).
+
+## Run a small version
+
+This independent photo gallery example ports seven obligations from the
+pilot's patterns. It uses new, public fixtures. Its small timings and
+test outcomes are separate from the monorepo measurements.
+
+Use Git, Python 3.12, Z3 and the Rust toolchain pinned by the SIV checkout.
+Review the [worker extractor](workers/extract.py), the
+[component classifier](ui/extract.py) and the [SQL companion](../../../stdlib/sql/README.md).
+The runtime explicitly trusts that companion from the same repository.
+From the SIV repository root, build both binaries in the same directory.
+
+```bash
+cargo build --locked --target-dir target -p siv-cli -p siv-extract-sql
+export PATH="$PWD/target/debug:$PATH"
+siv --version
+git rev-parse HEAD
+siv --project examples/field/migration doctor --format json
+python3 examples/field/migration/run.py
+```
+
+Check that the two revisions match. SIV looks for a regular executable
+named `siv-extract-sql` beside the physical CLI. Adding another directory
+to PATH cannot supply the missing companion.
+
+[The driver](run.py) uses a temporary Git index. It certifies all three
+extractors and the ruleset, runs integration cases and checks the exact
+finding identities. It needs no application dependencies or database.
+Driver exit 0 means every expected acceptance, rejection and input error
+occurred. Running `siv --project examples/field/migration run` directly on the
+unmodified example instead exits 1 for the missing test.
+
+## A configuration edit breaks unchanged code
+
+The [export job](app/jobs/export.py) can run for 20 seconds. The
+[images pool](app/pools.toml) allows 30 seconds. Change just that limit to
+20. The pool still fits within its own request timeout of 40, but the job
+no longer fits within its pool. A different pool's 90-second allowance
+cannot satisfy the rule.
+
+```siv
+rule release.timeout on Release {
+  summary "Run each job within the limit of its own worker pool"
+  docs "./docs/deadlines.md"
+  invariant {
+    for j: Job
+    assert j.timeout_s > 0 and (exists p: Pool where (p.name == j.pool and j.timeout_s < p.limit_s))
+  }
+}
+```
+
+Only the configuration file is re-extracted. The
+[binder](siv/binder.siv) maps the worker and pool facts into the same model.
+The [deadline rule](policy/rules/deadlines.siv) joins them by name. SIV
+reports the unchanged job at `app/jobs/export.py:2`. This is where a single
+file check would miss the interaction.
+
+## Follow the rest of the run
+
+| Change made by the driver | Expected result | Why |
+|---|---|---|
+| Start with a missing test for Tile | Exit 1 | One existing violation has no approval yet. |
+| Freeze just that finding | Exit 0, one `BASELINED` | The ruleset allows a baseline on the test rule. An independent print-layout exception covers one missing story. |
+| Shorten the pool deadline | Exit 1 | `release.timeout` catches the cross-file regression described above. |
+| Replace a lookup in a local map with a helper that queries the store | Exit 1, also without cache | [Reachability](policy/rules/reads.siv) links the loop on line 12 to the read on line 7. |
+| Stage the regression and repair only the working tree | Local exit 0, staged exit 1 | CI would receive the broken version if the staged files were committed. |
+| Supply the timeout as text | Exit 3 | The extractor rejects the input before evaluation. No rules get a verdict. |
+| Drop the foreign key from nullable `album_id` | Exit 1 | [The reference](policy/rules/albums.siv) is required whenever an ID is present. |
+| Add Drawer without companions | Exit 1, two new findings | Neither Tile's baseline nor the print-layout exception covers Drawer. |
+| Give Tile a test | Exit 1, stale entry | The old approval is now unnecessary. Pruning it restores exit 0. |
+
+The [passing integration case](siv/integration/healthy.toml) reads a
+batch before entering a loop. The [failing case](siv/integration/misrouted.toml)
+checks every rule against the wrong pool, a hidden database read, an
+unrelated foreign key and misleadingly similar file names. The expected
+tuples ensure the right subject failed.
+
+## Check a pull request
+
+The [companion example](changes/README.md) ports two more patterns from the
+same study. It compares revisions to check whether a changed public API
+has an updated guide and whether inline type suppressions grew. It uses
+a separate temporary Git history so the static walkthrough needs no base.
+
+```bash
+python3 examples/field/migration/changes/run.py
+```
+
+## Where the pilot paid off
+
+- **Name the exception precisely.** The old policy allowed a missing
+  value in a relationship. In a controlled edit it also accepted removal
+  of the foreign key. A separate obligation preserves referential integrity
+  while still allowing nulls. The owner must approve the policy change.
+- **Make identity reviewable.** Eight rendering sites represented five
+  properties. Counting sites inflated the debt. The pilot counted the
+  five properties and retained the eight locations as evidence.
+- **Test the checker with plausible mistakes.** A component and a nested
+  component can share a stem. In four probes the old mapping missed two
+  violations and aborted twice. Matching the exact sibling path made all
+  four reject the intended change.
+- **Keep a boundary around static evidence.** A reachable call can be dead
+  code. A test file can be empty. The gallery checks structure. Runtime tests
+  still own actual query counts, rendering and behavior.
+
+## How to start smaller
+
+Pick a decision that depends on two files. Identify the facts on each side
+and the smallest edit that breaks the contract. Start with a check on a
+temporary copy. Compare its findings with a maintainer's expectations on
+real changes. Only then settle exemptions and enforcement. Where an existing
+tool already gives the needed answer cheaply, keep that tool.
+
+Try the [open-source survey](../survey/README.md) for public snapshots, or
+[discover a rule](../../../skills/discover-rules/SKILL.md) in your own project.

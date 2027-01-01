@@ -1,0 +1,31 @@
+[files]
+"app/schema/gallery.sql" = """
+CREATE TABLE albums (id BIGINT PRIMARY KEY);
+CREATE TABLE photos (id BIGINT PRIMARY KEY, album_id BIGINT REFERENCES albums(id));
+"""
+"app/pools.toml" = """
+[pools.small]
+limit_s = 30
+request_s = 45
+"""
+"app/jobs/sync.py" = """
+POOL = "small"
+TIMEOUT_S = 20
+LEASE_S = 21
+
+def run(db, keys):
+    for row in db.fetch_many(keys):
+        yield row
+"""
+"app/widgets/Tile.tsx" = "export function Tile() { return <aside /> }"
+"app/widgets/Tile.test.tsx" = "import { Tile } from './Tile'"
+"app/widgets/Tile.stories.tsx" = "export { Tile } from './Tile'"
+
+[expect]
+"release.pool" = "pass"
+"release.timeout" = "pass"
+"release.lease" = "pass"
+"release.batch_reads" = "pass"
+"release.test" = "pass"
+"release.story" = "pass"
+"release.album_reference" = "pass"
