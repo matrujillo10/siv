@@ -1,84 +1,111 @@
-# AGENTS.md
+# Working on SIV
 
-Shared instructions for all coding agents (Antigravity, Claude Code, Codex, and other local or cloud agents) working on `matrujillo10/siv`.
+These instructions apply to coding agents working on `matrujillo10/siv`. Use the source checkout for examples and tests. Older releases have different commands and language features.
 
-## Repository layout
+## Find the right starting point
 
-- `crates/` — Rust workspace (`siv-cli`, `siv-lang`, `siv-ir`, `siv-pkg`, `siv-runner`, `siv-solver`, `siv-store`, `siv-process`, `siv-l2`, `siv-governance`, `siv-governance-eval`, `siv-github`).
-- `stdlib/` — bundled Rust extractors (`sdk`, `k8s`, `sql`, `scip`) and standard rulesets (`stdlib/rulesets/`).
-- `sdk/python/` — zero-dependency Python extractor SDK (Python 3.10+). Vendored copies in `examples/` are checked for byte-identity by `sdk/python/test_sdk_parity.py`.
-- `examples/` — runnable examples (`python-layers`, `golden-set`, `no-io-in-tx`, `governance`).
-- `site/` — static landing page and docs generator (`build.py`, `test_build.py`, `test_search.cjs`, `test_landing.cjs`).
-- `docs/` — language spec, architecture, tutorial, references, and ADRs.
-- `skills/` — reusable SIV authoring skills (`apply-rule`, `create-extractor`, `create-rule`, `discover-rules`).
+- [Architecture](docs/architecture.md) and [ADRs](docs/adr/) describe the pipeline. Start in [crates/](crates/) for the Rust workspace and [docs/spec/](docs/spec/) for language contracts.
+- [siv/](siv/README.md) contains this repository's own workspace policy, extractor and regression checks.
+- [stdlib/](stdlib/) contains the Rust extractor SDK, SQL, Kubernetes and SCIP extractors, and reusable rulesets. [sdk/python/](sdk/python/README.md) provides a dependency-free SDK for Python 3.10+. Keep vendored copies byte-identical.
+- [examples/](examples/) includes the Python layers, golden set, transaction and governance examples. [Field examples](examples/field/README.md) use local fixtures by default and document checks on pinned upstream trees.
+- To adopt SIV, begin with [discover-rules](skills/discover-rules/SKILL.md). Follow [create-extractor](skills/create-extractor/SKILL.md), [create-rule](skills/create-rule/SKILL.md) and [apply-rule](skills/apply-rule/SKILL.md) as needed. The [tutorial](docs/tutorial.md), [reference](docs/reference/) and [site/](site/) supply published examples and docs.
 
-## Environment & prerequisites
+## Set up the environment
 
-- **Rust**: pinned in `rust-toolchain.toml` (`1.95.0`, components `rustfmt` and `clippy`) plus the `wasm32-wasip1` target for the optional WASM checker tests.
-- **Z3**: `z3` binary on `PATH` (required for `siv verify`, solver tests, and `siv test-l2`).
-- **Python**: Python 3.10+ (CI uses 3.12) for the Python SDK, example tests, WASM harness, and site builder.
-- **Node.js**: Node 20+ for `site/test_search.cjs` and `site/test_landing.cjs`.
-- **Automated bootstrap**: `.agents/environment.json` defines the idempotent `install` command for cloud environments (installs `z3`, activates the toolchain from `rust-toolchain.toml`, adds `wasm32-wasip1`, and runs `cargo fetch --locked`).
+Use Bash from the repository root. Install Git and rustup. The [toolchain file](rust-toolchain.toml) pins Rust 1.95.0 with rustfmt and Clippy. Install Python 3.12 for the complete checks, Node.js 22 and npm for the site and JavaScript walkthrough, and Go 1.20+ for both Go walkthroughs.
 
-## Verification commands
-
-Run the checks relevant to your change (and the full suite before opening or updating a PR):
-
-### Rust workspace
+Cloud environments can run the Bash `install` command in [environment.json](.agents/environment.json). It installs Z3 if missing via apt or Homebrew, activates the pinned Rust toolchain, adds the WASI target and fetches locked dependencies. It needs network access on a fresh machine and may require package manager privileges. If you provide your own Z3, put it on PATH first. To run the same bootstrap manually, use
 
 ```bash
+bash -c "$(python3 -c 'import json; print(json.load(open(".agents/environment.json"))["install"])')"
+z3 --version
+```
+
+## Verify changes
+
+Run the checks relevant to your change, then the full suite before opening or updating a PR. Use the same Bash session for these blocks. Review local extractors and backends before running them. They execute project code.
+
+### Build and select the source CLI
+
+```bash
+set -euo pipefail
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
-```
-
-### CLI smoke, WASM checker, and L2 certification
-
-Always run `siv test-l2` against temporary copies so generated artifacts never dirty the working tree. Never commit generated `checker.wasm` or `backend.toml` under `examples/golden-set/packages/timeout-chain/backends/wasm-timeout-checker/`.
-
-```bash
 cargo build --locked -p siv-cli -p siv-extract-sql -p siv-extract-k8s -p siv-extract-scip
-export PATH="$PWD/target/debug:$PATH"
-
-siv --project examples/golden-set/project verify --strict --scope 4
-siv --project examples/golden-set/project run --static --no-cache
-python3 .github/scripts/check_timeout_wasm.py
-python3 examples/python-layers/test_example.py
-
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
-for pkg in stdlib/sql stdlib/k8s stdlib/scip stdlib/rulesets/*; do
-  [ -d "$pkg" ] || continue
-  name="$(echo "$pkg" | tr / _)"
-  cp -R "$pkg" "$work/$name"
-  siv test-l2 "$work/$name"
-done
-for pkg in examples/no-io-in-tx examples/no-io-in-tx/extractors/python-transactions; do
-  name="$(echo "$pkg" | tr / _)"
-  cp -R "$pkg" "$work/$name"
-  siv test-l2 --project "$work/$name" "$work/$name"
-done
+bin="$(cd "${CARGO_TARGET_DIR:-target}/debug" && pwd)"
+export PATH="$bin:$PATH"
+siv --version
+git rev-parse HEAD
 ```
 
-### Python SDK & reference extractors
+Use a separate target directory per checkout. Check that the reported revision matches HEAD. The absolute PATH entry lets tests find this build from temporary directories. Use `siv reference` for the commands supported by this binary.
+
+### Check the model, run verification and exercise certification
+
+`siv check` analyzes the model with Z3. `siv run` verifies extracted facts. `siv test` provides feedback on individual rules or a package, and `siv test --integration` exercises a configured project. Only `siv certify` issues package certificates.
 
 ```bash
+siv --project examples/golden-set/project check --strict --scope 4
+siv --project examples/golden-set/project run --static --no-cache
+python3 crates/siv-cli/benches/worktree.py --binary "$bin/siv" --files 5 --runs 1 --staged
+siv test examples/python-layers/policy --rule arch.queries_in_db
+siv test examples/python-layers/policy
+siv --project examples/python-layers test --integration
+siv certify examples/python-layers/policy
+python3 examples/python-layers/test_example.py
+python3 .github/scripts/check_timeout_wasm.py
+```
+
+The WASM harness builds an independent opaque variant in a temporary copy. Keep generated `checker.wasm` and `backend.toml` out of the golden set. Certify the standard library and transaction packages on disposable copies.
+
+```bash
+(
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
+  for pkg in stdlib/sql stdlib/k8s stdlib/scip stdlib/rulesets/*; do
+    [ -d "$pkg" ] || continue
+    dest="$work/${pkg//\//_}"
+    cp -R "$pkg" "$dest"
+    siv certify "$dest"
+  done
+  for pkg in examples/no-io-in-tx examples/no-io-in-tx/extractors/python-transactions; do
+    dest="$work/${pkg//\//_}"
+    cp -R "$pkg" "$dest"
+    siv --project "$dest" certify "$dest"
+  done
+)
+```
+
+### Check SIV's own policy and the examples
+
+```bash
+siv certify siv/cargo
+siv certify siv/architecture
+siv check --strict
+siv run
+python3 siv/check.py "$bin/siv"
+for example in go go-api javascript python python-api python-complexity; do
+  python3 "examples/field/$example/run.py"
+done
 python3 -m unittest discover -s sdk/python -p 'test_*.py' -v
+python3 -m unittest discover -s .github/review -v
 python3 -m unittest discover -s examples/golden-set/extractors/topology-json-extractor/src -v
 python3 -m unittest discover -s examples/no-io-in-tx/extractors/python-transactions/tests -v
 ```
 
-### Site & docs
-
-Run whenever changing `site/`, `docs/`, `README.md`, or tracked examples referenced by the site:
+### Validate the reference, tutorial, skills and site
 
 ```bash
+python3 .github/scripts/cli_reference.py --check "$bin/siv"
+python3 .github/scripts/check_examples.py "$bin/siv"
 python3 site/test_build.py
 python3 site/build.py --check
 node site/test_search.cjs
+node site/test_landing.cjs
 ```
 
-Note: CI also runs `macos-case-insensitive` (`cargo test --locked -p siv-store --test store_tests case_variant_`) on macOS. Any change touching path normalization or cache keys in `siv-store` must preserve case-insensitive filesystem behavior.
+[CI](.github/workflows/ci.yml) also runs six case-variant tests on a case-insensitive macOS volume with `REQUIRE_CASE_INSENSITIVE_FS=1`. Linux workspace tests alone cannot establish that behavior. See [Site CI](.github/workflows/site-ci.yml) for the published site checks.
 
 ## Cooperating across cloud agents and providers
 
@@ -94,7 +121,7 @@ Agents running on different providers (Antigravity, Claude Code, Codex, etc.) ca
    gh issue list --state open
    ```
 2. Branch from `origin/main` using a descriptive branch name (`feat/<topic>`, `fix/<topic>`, `docs/<topic>`, `chore/<topic>`). Never push directly to `main`.
-3. If an open PR already touches the same crate or workflow, coordinate in a PR comment or stack/rebase cleanly on that branch (and note the dependency in your PR description) rather than making parallel conflicting edits.
+3. If an open PR already touches the same crate or workflow, coordinate with the maintainer or stack cleanly on that branch. Note the dependency when preparing the PR description.
 
 ### Shared hot files
 
@@ -108,13 +135,13 @@ If your branch touches one of these files alongside another active PR, keep the 
 
 ### Handoffs between agents
 
-Whenever pausing, requesting review, or handing off a branch for another agent (or human) to continue, include a short structured update in the PR description or comment:
+For a handoff, prepare a short update. Post it to the PR when authorized.
 - **State**: head commit SHA, what is complete, and what remains.
 - **Verification**: exact commands run and pass/fail status (note any skipped checks and why).
 - **Open items**: decisions needed, assumptions made, or review feedback still pending.
 
 When picking up an existing branch created by another agent:
-- Fetch the branch and read the full PR description, comments, and review threads (`gh pr view <N> --comments`) before editing.
+- When authorized to sync, fetch the branch. Read the full PR description, comments, and review threads (`gh pr view <N> --comments`) before editing.
 - Preserve prior commits' intent and do not force-push over another agent's commits unless rebasing cleanly (and state the rebase in a PR comment).
 
 ### Commits, PRs, and safety
