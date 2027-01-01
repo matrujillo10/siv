@@ -60,8 +60,19 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
         if let Some(ms) = profile.stages.get(stage) {
             let _ = writeln!(out, "  {stage:<18} {:>12}", duration(*ms));
             if stage == "binding" {
-                for (part, elapsed) in &profile.binding_ms {
-                    let _ = writeln!(out, "    {part:<26} {:>12}", duration(*elapsed));
+                for part in [
+                    "read_entities",
+                    "read_relations",
+                    "schema_and_indexes",
+                    "entities",
+                    "resolve_relations",
+                    "write_relations",
+                    "attributes_and_validation",
+                    "commit",
+                ] {
+                    if let Some(elapsed) = profile.binding_ms.get(part) {
+                        let _ = writeln!(out, "    {part:<26} {:>12}", duration(*elapsed));
+                    }
                 }
             }
         }
@@ -118,8 +129,17 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
         }
         if !rule.sql_ms.is_empty() {
             let _ = writeln!(out, "    Declarative SQL breakdown");
-            for (part, elapsed) in &rule.sql_ms {
-                let _ = writeln!(out, "      {part:<18} {:>12}", duration(*elapsed));
+            for part in [
+                "lower",
+                "prepare_graph",
+                "violations",
+                "coverage",
+                "exception_domain",
+                "witnesses",
+            ] {
+                if let Some(elapsed) = rule.sql_ms.get(part) {
+                    let _ = writeln!(out, "      {part:<18} {:>12}", duration(*elapsed));
+                }
             }
         }
     }

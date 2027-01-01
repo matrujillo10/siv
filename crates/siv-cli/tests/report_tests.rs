@@ -1350,8 +1350,12 @@ fn profile_is_opt_in_and_preserves_the_failing_report() {
     let human = run(&proj, None, &["--profile"]);
     let text = String::from_utf8(human.stdout).unwrap();
     assert!(text.contains("Execution profile"));
-    assert!(text.contains("schema_and_indexes"));
-    assert!(text.contains("Declarative SQL breakdown"));
+    let (_, profile) = text.split_once("Execution profile").unwrap();
+    let (binding, sql) = profile.split_once("Declarative SQL breakdown").unwrap();
+    assert!(binding.find("read_entities").unwrap() < binding.find("schema_and_indexes").unwrap());
+    assert!(binding.find("attributes_and_validation").unwrap() < binding.find("commit").unwrap());
+    assert!(sql.find("lower").unwrap() < sql.find("prepare_graph").unwrap());
+    assert!(sql.find("violations").unwrap() < sql.find("coverage").unwrap());
     assert!(!text.contains("Slowest solver queries"));
     assert_eq!(
         run(&proj, Some("sarif"), &["--profile"]).status.code(),
