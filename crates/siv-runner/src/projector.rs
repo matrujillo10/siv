@@ -528,7 +528,7 @@ pub(crate) fn project_binder(
                 } else {
                     &info.params[0]
                 };
-                if !types.is_some_and(|ts| ts.binary_search(&expected.as_str()).is_ok()) {
+                if types.is_none_or(|ts| ts.binary_search(&expected.as_str()).is_err()) {
                     mismatches.push((expected.as_str(), info.canonical.as_str()));
                 }
             }
