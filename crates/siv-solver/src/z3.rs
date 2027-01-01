@@ -25,10 +25,7 @@ impl SolverConfig {
         root: &std::path::Path,
         solver: &siv_ir::manifest::SolverRuntimeConfig,
     ) -> Result<Self> {
-        let path = std::path::Path::new(&solver.binary);
-        let binary = if path.is_relative()
-            && path.parent().is_some_and(|p| !p.as_os_str().is_empty())
-        {
+        let binary = if let Some(path) = solver.project_relative_binary() {
             root.join(path)
                 .into_os_string()
                 .into_string()

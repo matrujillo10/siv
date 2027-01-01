@@ -186,7 +186,7 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
             Value::Null,
         );
     }
-    let gates = impact::gate_changes(base, candidate);
+    let gates = evidence!(impact::gate_changes(base, candidate));
     if gates.as_object().is_some_and(|m| !m.is_empty()) {
         request(
             report,

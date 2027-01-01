@@ -1836,3 +1836,59 @@ fn a_protected_exception_link_must_stay_inside_its_own_snapshot() {
         "{report}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn solver_wrapper_edits_require_review_even_with_unchanged_configuration() {
+    use std::os::unix::fs::PermissionsExt;
+    for level in ["behavioral", "strict"] {
+        let r = Repo::new(&format!("solver-{level}"));
+        r.package();
+        r.file(
+            "siv/governance.siv",
+            &format!("governance p {{ default {{ protection {level} }} }}"),
+        );
+        r.file("siv/runtime.toml", "[solver]\nbinary='./tools/solver'\n");
+        let file = "tools/solver";
+        r.file(file, "#!/bin/sh\nexec z3 \"$@\"\n");
+        fs::set_permissions(r.0.join(file), fs::Permissions::from_mode(0o755)).unwrap();
+        r.commit();
+        assert_eq!(r.evaluate()["status"], "PASSED");
+
+        r.file(file, "#!/bin/sh\nexec z3 -T:15 \"$@\"\n");
+        let report = r.cli(&["run", "--govern", "--against", "HEAD"], 1);
+        assert_eq!(report["status"], "PENDING_APPROVAL", "{report}");
+        assert_eq!(report["validation_exit_code"], 0);
+        let request = &report["requests"][0];
+        assert_eq!(request["operation"], "project_settings");
+        let hashes = &request["change"]["solver_executable"];
+        assert!(hashes[0].is_string() && hashes[1].is_string());
+        assert_ne!(hashes[0], hashes[1]);
+        assert_eq!(request["id"], r.evaluate()["requests"][0]["id"]);
+        r.file(file, "#!/bin/sh\nexec z3 -T:20 \"$@\"\n");
+        assert_ne!(request["id"], r.evaluate()["requests"][0]["id"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unavailable_project_solver_identifies_the_affected_checkout() {
+    let r = Repo::new("missing-solver");
+    r.package();
+    r.file("siv/runtime.toml", "[solver]\nbinary='./tools/solver'\n");
+    r.commit();
+    for side in ["base", "candidate"] {
+        let report = r.evaluate();
+        assert_eq!(report["status"], "INCONCLUSIVE", "{report}");
+        let message = report["diagnostics"][0].as_str().unwrap();
+        assert!(
+            message.contains(side) && message.contains("./tools/solver"),
+            "{message}"
+        );
+        if side == "base" {
+            r.file("tools/solver", "#!/bin/sh\nexec z3 \"$@\"\n");
+            r.commit();
+            fs::remove_file(r.0.join("tools/solver")).unwrap();
+        }
+    }
+}

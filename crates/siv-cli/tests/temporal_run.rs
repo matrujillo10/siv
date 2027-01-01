@@ -1261,3 +1261,33 @@ fn staged_commands_cover_sibling_scripts_and_project_fallback_files() {
         fs::remove_file(r.0.join(name)).unwrap();
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn staged_relative_solver_symlink_must_resolve_in_the_indexed_repository() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let r = Repo::new("staged-solver-link");
+    r.write(
+        "siv/runtime.toml",
+        &format!("{RUNTIME}\n[solver]\nbinary='./tools/solver'\n"),
+    );
+    r.write("tools/entry", "#!/bin/sh\nexec z3 \"$@\"\n");
+    let entry = r.0.join("tools/entry");
+    let link = r.0.join("tools/solver");
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink("entry", &link).unwrap();
+    r.git(&["add", "siv/runtime.toml", "tools"]);
+    r.write("tools/entry", "#!/bin/sh\nexit 11\n");
+    assert_eq!(r.run(&["--staged"], 0)["l1"]["status"], "pass");
+
+    fs::remove_file(&link).unwrap();
+    symlink(&entry, &link).unwrap();
+    r.git(&["add", "tools/solver"]);
+    let err = r.run(&["--staged"], 3);
+    assert_eq!(err["phase"], "snapshot", "{err}");
+    assert!(
+        err["message"].as_str().unwrap().contains("./tools/solver"),
+        "{err}"
+    );
+    assert!(err.get("verdicts").is_none());
+}
