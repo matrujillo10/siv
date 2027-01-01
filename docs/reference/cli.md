@@ -29,7 +29,7 @@ The analysis report counts statically checked declarations in `exceptions_checke
 **Migration.** The solver no longer reports `dead_exception` for impossible guards. Inspect `stale_exceptions` after evaluating relevant subjects and use `undetermined_exception_rules` to identify incomplete evaluations. A permanent policy boundary belongs in the rule or binding. See the [Golden Set example](../tutorial.md#explore-the-golden-set).
 
 
-The Golden Set binds invoice objects with `where prefix == "invoices/"`. In an exception, use the binding label or repeat the source and its exact `where` filter. That filter identifies the bound class. Add `when status == Lifecycle.ExpiredRetention` to restrict the exception to members meeting that condition at evaluation time. Changing the binding filter in the exception alone can make it unresolvable.
+In the Golden Set, the permanent retention policy belongs in the `PurgeEligible` binding. It selects expired invoices. For a temporary deviation, see `legacy_archive` in the language specification. That exception names the `invoice_pdfs` binding and uses `when path == "invoices/legacy.pdf"` to excuse one missing purge during a migration. Use the binding label or repeat the exact source and `where` filter. The `when` condition narrows the exception within that binding.
 
 For a single known finding, use a named exception with the full fingerprint from the report. The illustrative form is `except name on rule.id fingerprint "sha256:…" because "reason"`. Copy all 64 hex digits. This matches a finding's identity, so a change to a measurement outside that identity can leave the exception in effect.
 
