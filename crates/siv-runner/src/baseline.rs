@@ -508,6 +508,14 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), BaselineError> {
 // `siv run`: matching findings against baselines
 // ---------------------------------------------------------------------------------------------
 
+/// The stable storage key follows tuple order. The source spelling is
+/// retained for diagnostics and checking the reading that produced a finding.
+#[derive(Debug, Clone)]
+pub struct Measurement {
+    key: String,
+    path: String,
+}
+
 /// Baseline facts of one run that are not part of the JSON report.
 #[derive(Debug, Clone, Default)]
 pub struct BaselineState {
@@ -518,7 +526,7 @@ pub struct BaselineState {
     /// Rule declarations with explicit author permission, independent of project selection.
     pub eligible_rules: BTreeSet<String>,
     /// Field paths that must be present on every newly frozen violation.
-    pub required_measurements: BTreeMap<String, String>,
+    pub required_measurements: BTreeMap<String, Measurement>,
     /// Legacy files excluded from the protected reference's accepted debt.
     pub ignored_reference_rules: BTreeSet<String>,
     /// Params hash of every active rule instance.
@@ -540,6 +548,7 @@ impl BaselineState {
         }
         Some(RuleBaseline {
             file,
+            measurement: self.required_measurements.get(rule),
             by_id: file
                 .entries
                 .iter()
@@ -559,6 +568,7 @@ impl BaselineState {
         // raw findings still constrain the candidate. Exclude unpermitted debt
         // *before* collecting comparison evidence, so re-enabling a waiver in
         // the candidate is subject to the normal baseline growth policy.
+        self.required_measurements.clear();
         for (name, rule) in &env.rules {
             if !rule.allow_baseline && self.files.contains_key(name) {
                 if reference {
@@ -573,13 +583,31 @@ impl BaselineState {
                     ),
                 });
             }
+            if let Some(limit) = &rule.baseline_limit {
+                let position = env
+                    .resolved_rules
+                    .get(name)
+                    .and_then(|r| r.vars.iter().position(|v| v.var.name == limit.variable))
+                    .ok_or_else(|| BaselineError::Invalid {
+                        path: format!("{BASELINE_DIR}/{name}.json"),
+                        message: format!("unknown subject for '{}' on '{name}'", limit.path()),
+                    })?;
+                self.required_measurements.insert(
+                    name.clone(),
+                    Measurement {
+                        key: format!("{position}.{}", limit.field),
+                        path: limit.path(),
+                    },
+                );
+            }
             if let Some(file) = self.files.get(name) {
-                let path = rule.baseline_limit.as_ref().map(|limit| limit.path());
+                let measurement = self.required_measurements.get(name);
                 for item in &file.entries {
-                    if path.as_deref() != frozen_field(item) {
-                        let need = path
-                            .as_ref()
-                            .map(|field| format!("one frozen integer for '{field}'"))
+                    if measurement.map(|m| m.key.as_str()) != frozen_field(item) {
+                        let need = measurement
+                            .map(|m| {
+                                format!("one frozen integer for '{}' (key '{}')", m.path, m.key)
+                            })
                             .unwrap_or_else(|| "no frozen values".into());
                         return Err(BaselineError::Invalid {
                             path: format!("{BASELINE_DIR}/{name}.json"),
@@ -592,15 +620,6 @@ impl BaselineState {
                 }
             }
         }
-        self.required_measurements = env
-            .rules
-            .iter()
-            .filter_map(|(name, rule)| {
-                rule.baseline_limit
-                    .as_ref()
-                    .map(|limit| (name.clone(), limit.path()))
-            })
-            .collect();
         self.eligible_rules = env
             .rules
             .values()
@@ -687,20 +706,25 @@ fn exempted_fingerprints(exemptions: &[ExemptedFinding]) -> HashSet<&str> {
 
 pub(crate) struct RuleBaseline<'a> {
     file: &'a BaselineFile,
+    measurement: Option<&'a Measurement>,
     by_id: BTreeMap<String, &'a BaselineEntry>,
 }
 
 impl RuleBaseline<'_> {
+    fn ceiling(&self, id: &str) -> Option<i64> {
+        let key = &self.measurement?.key;
+        self.by_id.get(id)?.extra.get("frozen")?.get(key)?.as_i64()
+    }
+
     /// A recorded identity alone may still block when the measured value rose.
     pub(crate) fn accepts(&self, id: &str, f: &Finding) -> bool {
         let Some(item) = self.by_id.get(id) else {
             return false;
         };
-        match (&f.evidence.baseline, item.extra.get("frozen")) {
-            (None, None) => true,
-            (Some(current), Some(frozen)) => frozen
-                .get(&current.field)
-                .and_then(serde_json::Value::as_i64)
+        match (&f.evidence.baseline, self.measurement) {
+            (None, None) => !item.extra.contains_key("frozen"),
+            (Some(current), Some(m)) if current.field == m.path => self
+                .ceiling(id)
                 .is_some_and(|limit| current.current <= limit),
             _ => false,
         }
@@ -750,12 +774,7 @@ pub fn apply_baselines(
         };
         for finding in &mut v.findings {
             if let Some(reading) = &mut finding.evidence.baseline {
-                reading.frozen = recorded
-                    .by_id
-                    .get(&finding.fingerprint)
-                    .and_then(|item| item.extra.get("frozen"))
-                    .and_then(|values| values.get(&reading.field))
-                    .and_then(serde_json::Value::as_i64);
+                reading.frozen = recorded.ceiling(&finding.fingerprint);
                 if let Some(limit) = reading.frozen {
                     finding.message.push_str(&format!(
                         " ({} = {}, frozen limit = {})",
@@ -904,12 +923,12 @@ pub fn describe_entry(e: &BaselineEntry) -> String {
     }
 }
 
-fn new_entry(f: &Finding) -> BaselineEntry {
+fn new_entry(f: &Finding, measurement: Option<&Measurement>) -> BaselineEntry {
     let mut extra = BTreeMap::new();
-    if let Some(reading) = &f.evidence.baseline {
+    if let (Some(reading), Some(m)) = (&f.evidence.baseline, measurement) {
         extra.insert(
             "frozen".into(),
-            serde_json::json!({(reading.field.as_str()):reading.current}),
+            serde_json::json!({(m.key.as_str()):reading.current}),
         );
     }
     BaselineEntry {
@@ -1033,9 +1052,11 @@ pub fn plan_baseline(
             let mut seen: HashSet<_> = kept.iter().map(|e| e.fingerprint.as_str()).collect();
             for f in &verdict.findings {
                 if seen.insert(f.fingerprint.as_str()) {
-                    if let Some(field) = state.required_measurements.get(&rule)
-                        && f.evidence.baseline.as_ref().map(|b| &b.field) != Some(field)
+                    let measurement = state.required_measurements.get(&rule);
+                    if let Some(m) = measurement
+                        && f.evidence.baseline.as_ref().map(|b| &b.field) != Some(&m.path)
                     {
+                        let field = &m.path;
                         refused.push((
                             rule.clone(),
                             format!(
@@ -1045,7 +1066,7 @@ pub fn plan_baseline(
                         ));
                         break;
                     }
-                    added.push(new_entry(f));
+                    added.push(new_entry(f, measurement));
                 }
             }
             added.sort_by(|a, b| a.fingerprint.cmp(&b.fingerprint));
@@ -2064,7 +2085,13 @@ mod tests {
         )];
         let mut verdicts = vec![consolidate("r", &backends)];
         let mut state = state_with("r", &[]);
-        state.required_measurements.insert("r".into(), "i.v".into());
+        state.required_measurements.insert(
+            "r".into(),
+            Measurement {
+                key: "0.v".into(),
+                path: "i.v".into(),
+            },
+        );
         apply_baselines(&mut verdicts, &backends, &mut state, true, &[]);
         let report =
             crate::aggregator::build_guarantee_report("p".into(), verdicts, vec![], vec![]).0;
@@ -2124,11 +2151,11 @@ mod tests {
     fn new_entry_omits_line_zero_from_source_hint() {
         let mut f = finding("a", &["a"]);
         f.line = 0;
-        assert_eq!(new_entry(&f).source_hint.as_deref(), Some("f.sql"));
+        assert_eq!(new_entry(&f, None).source_hint.as_deref(), Some("f.sql"));
         f.line = 7;
-        assert_eq!(new_entry(&f).source_hint.as_deref(), Some("f.sql:7"));
+        assert_eq!(new_entry(&f, None).source_hint.as_deref(), Some("f.sql:7"));
         f.source_file.clear();
-        assert_eq!(new_entry(&f).source_hint, None);
+        assert_eq!(new_entry(&f, None).source_hint, None);
     }
 
     #[test]
