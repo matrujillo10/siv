@@ -124,6 +124,9 @@ pub enum PkgError {
         table: String,
     },
 
+    #[error("invalid backend '{}': rule '{rule}' declares `allow baseline when`, but custom backends cannot supply its measured field. Remove this backend manifest", path.display())]
+    MeasuredBackend { path: PathBuf, rule: String },
+
     #[error(
         "formal back-end '{backend_id}' in ruleset '{ruleset}' comes from an external package ({origin}) and runs arbitrary code; \
          refusing to run it without explicit trust. Review the back-end's code, then add `trusted = true` \

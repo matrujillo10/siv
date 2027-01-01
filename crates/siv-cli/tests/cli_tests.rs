@@ -2972,6 +2972,49 @@ fn frozen_ceiling_requires_a_single_declared_integer_read() {
 }
 
 #[test]
+fn frozen_ceiling_rejects_custom_backends_before_freezing() {
+    let fx = ceiling_fixture("ceiling-custom");
+    fx.ingest(&[("a", 15, 0, "src/a", 10)]);
+    let dir = fx.tmp.join("pkg/backends/alternate");
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = dir.join("backend.toml");
+    for execution in [
+        "kind = \"formal\"\ncommand = [\"unused-checker\"]",
+        "kind = \"programmatic\"\nentry = \"unused.wasm\"",
+    ] {
+        std::fs::write(
+            &manifest,
+            format!(
+                r#"id = "alternate"
+rule = "base.min"
+regime = "exact_static"
+{execution}
+"#
+            ),
+        )
+        .unwrap();
+        for args in [&["run"][..], &["baseline", "freeze", "--allow-grow"]] {
+            let (code, out, err) = fx.cmd(args);
+            assert_eq!(code, Some(3), "{out} {err}");
+            assert!(
+                err.contains("base.min")
+                    && err.contains("backend.toml")
+                    && err.contains("Remove this backend manifest"),
+                "{err}"
+            );
+            assert!(!fx.baseline_path("base.min").exists());
+        }
+    }
+    std::fs::remove_file(manifest).unwrap();
+    let (code, out, err) = fx.cmd(&["baseline", "freeze"]);
+    assert_eq!(code, Some(0), "{out} {err}");
+    assert_eq!(
+        fx.baseline("base.min")["entries"][0]["frozen"],
+        serde_json::json!({"i.v": 15})
+    );
+}
+
+#[test]
 fn frozen_ceiling_tracks_the_specified_tuple_member_and_respects_exceptions() {
     let fx = BaselineFx::new("tuple-ceiling", "use base.pair");
     let path = fx.tmp.join("pkg/rules/pair.siv");

@@ -328,6 +328,23 @@ pub fn load_project_with_cache(
 
     let type_env = typecheck_files(&all_siv_files)?;
 
+    // The runner groups custom backends by rule name across packages. Only
+    // declarative findings carry the subject reading for a measured baseline.
+    for backend in rulesets.values().flat_map(|package| &package.backends) {
+        let manifest = &backend.manifest;
+        if !matches!(manifest.execution, BackendExecution::Declarative)
+            && type_env
+                .rules
+                .get(&manifest.rule)
+                .is_some_and(|rule| rule.baseline_limit.is_some())
+        {
+            return Err(PkgError::MeasuredBackend {
+                path: backend.dir.join("backend.toml"),
+                rule: manifest.rule.clone(),
+            });
+        }
+    }
+
     // Validate `override ... exclude where` filters against each target binding's source and metamodel types
     let all_mms: Vec<String> = Vec::new();
     for binding in &resolved_binder.bindings {
