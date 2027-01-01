@@ -3329,6 +3329,53 @@ fn frozen_ceiling_survives_subject_renames_with_readable_diagnostics() {
 }
 
 #[test]
+fn baseline_check_distinguishes_reconfiguration_from_growth() {
+    let fx = ceiling_fixture("ceiling-reconfigure");
+    fx.ingest(&[("a", 15, 0, "src/a", 1)]);
+    assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
+    let old = fx.baseline("base.min");
+    git(&fx.proj, &["init", "-q", "-b", "main"]);
+    git(&fx.proj, &["add", "siv/baselines"]);
+    git(&fx.proj, &["commit", "-q", "-m", "record"]);
+    let check = ["baseline", "check", "--against", "HEAD"];
+    let path = fx.baseline_path("base.min");
+    for field in [None, Some("0.g")] {
+        let mut updated = old.clone();
+        match field {
+            None => {
+                updated.as_object_mut().unwrap().remove("frozen");
+            }
+            Some(field) => updated["frozen"]["field"] = field.into(),
+        }
+        std::fs::write(&path, updated.to_string()).unwrap();
+        let (code, out, err) = fx.cmd(&check);
+        assert_eq!(code, Some(1), "{out} {err}");
+        assert!(out.contains("measurement changed"), "{out}");
+        assert!(!out.contains("baselines grew"), "{out}");
+        let (code, out, err) = fx.cmd(&[&["--format", "json"][..], &check].concat());
+        assert_eq!(code, Some(1), "{out} {err}");
+        let data: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(data["grown"][0]["reconfigured"], old["entries"]);
+        assert_eq!(data["grown"][0]["added"], serde_json::json!([]));
+    }
+    // A new baseline with no entries still requires review. Name the file's
+    // rule in human output even when there is no finding to print.
+    std::fs::write(&path, old.to_string()).unwrap();
+    let mut empty = old;
+    empty.as_object_mut().unwrap().remove("frozen");
+    empty["entries"] = serde_json::json!([]);
+    empty["rule"] = "base.pair".into();
+    std::fs::write(fx.baseline_path("base.pair"), empty.to_string()).unwrap();
+    let (code, out, err) = fx.cmd(&check);
+    assert_eq!(code, Some(1), "{out} {err}");
+    assert!(out.contains("base.pair (new empty baseline file)"), "{out}");
+
+    let (_, help, _) = fx.cmd(&["baseline", "check", "--help"]);
+    assert!(help.contains("measurement"), "{help}");
+    assert!(help.contains("frozen"), "{help}");
+}
+
+#[test]
 fn frozen_ceiling_validates_input_and_rejects_edits_against_a_revision() {
     let fx = ceiling_fixture("ceiling-integrity");
     fx.ingest(&[("a", 15, 0, "src/a", 1)]);
@@ -3343,7 +3390,7 @@ fn frozen_ceiling_validates_input_and_rejects_edits_against_a_revision() {
     let path = fx.baseline_path("base.min");
     std::fs::write(&path, edited.to_string()).unwrap();
     let (code, out, err) = fx.cmd(&["baseline", "check", "--against", "HEAD"]);
-    assert_ne!(code, Some(0));
+    assert_eq!(code, Some(3));
     assert!(
         format!("{out} {err}").contains("frozen evidence changed"),
         "{out} {err}"

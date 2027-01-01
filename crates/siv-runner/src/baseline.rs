@@ -1394,11 +1394,11 @@ pub fn apply_plan(project_root: &Path, plan: &BaselinePlan) -> Result<(), Baseli
     Ok(())
 }
 
-/// Violations a baseline gained relative to a git ref.
+/// Additions and measurement changes requiring review relative to a Git ref.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BaselineGrowth {
     pub rule: String,
-    /// `true` when the whole file is new at the ref.
+    /// `true` when the working-tree file did not exist at the ref.
     pub new_file: bool,
     pub added: Vec<BaselineEntry>,
     pub reconfigured: Vec<BaselineEntry>,
@@ -1421,8 +1421,9 @@ fn run_git(
         .map_err(|e| BaselineError::Git(format!("cannot run git: {e}")))
 }
 
-/// Compares the working-tree baselines with `git_ref` (read with `git show <ref>:<path>`): a file
-/// that gained fingerprints, or a new file, is growth. Removal is never growth.
+/// Compare working-tree baselines with the exact commit at `git_ref`. Report new
+/// files, new fingerprints and retained grants whose measurement field changed.
+/// Editing a retained value under the same field is invalid. Removals pass.
 pub fn check_against(
     project_root: &Path,
     git_ref: &str,

@@ -261,7 +261,7 @@ This explains quantifiers in the logical condition of a failed declarative rule.
 
 SIV checks each exception against raw violations. Suppose a predicate covers A and B, and a fingerprint also covers A. The predicate matches two violations, the fingerprint matches one and the total is two. A second backend reporting the same fingerprint leaves the counts unchanged.
 
-- `exception_usage[]` identifies each declaration by `rule`, `name`, `kind`, `source_file` and `line`. Read `matched_violations` as a partial count when `conclusive` is false. An unmatched exception on an inconclusive rule cannot establish staleness.
+- `exception_usage[]` identifies each declaration by `rule`, `name`, `kind`, `source_file` and `line`. A disabled rule has `inactive: true`. Read `matched_violations` as a partial count when `conclusive` is false. An unmatched exception on an inconclusive rule cannot establish staleness.
 - `exempted_violations` counts distinct fingerprints. `exempted_findings[]` preserves individual backend findings and lists every matching exception.
 - `stale_exceptions[]` blocks the run. A predicate needs a nonempty raw domain for SIV to call it stale. For example, a rule over delete operations may finish conclusively with zero operations. A retention predicate then shows `conclusive: true` and `matched_violations: 0` without appearing in `stale_exceptions`. A fingerprint can be checked even on an empty domain.
 
@@ -281,6 +281,8 @@ SIV checks global satisfiability across all active declarative rules. Baseline e
 An inconclusive redundancy check warns by default. In `check --strict` it is a technical error (exit 3). A proven redundancy alone blocks strict verification with exit 1. An inconclusive consistency check always returns 3.
 
 When combining validation and governance, technical errors take precedence over violations, then missing evidence, then success. The combined `exit_code` can differ from the individual `validation.exit_code`. Closing a report pipe early preserves the computed exit code.
+
+`siv baseline check --against <ref>` compares the working-tree baselines with the exact revision. It returns `1` for a new file, a new entry or a retained entry whose measurement field changed. Editing a frozen value under the same field returns `3`. See the [baseline comparison examples](baselines.md).
 
 ## Extraction failures
 
