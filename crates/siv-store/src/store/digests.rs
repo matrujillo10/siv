@@ -69,18 +69,30 @@ fn groups(conn: &Connection, sql: &str) -> Result<ByName> {
     let mut groups: BTreeMap<String, BTreeMap<String, Sha256>> = BTreeMap::new();
     let mut stmt = conn.prepare(sql)?;
     let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let hash = groups
-            .entry(row.get(0)?)
-            .or_default()
-            .entry(row.get(2)?)
-            .or_default();
-        // Group names are part of the key. The remaining tuple is encoded
-        // with fixed field order and a signed 64-bit line number.
-        for ix in [1, 3, 4, 5] {
-            field(hash, text(row, ix)?);
+    let mut current = rows.next()?;
+    while let Some(first) = current {
+        // The queries put each producer's rows together. Borrow each name
+        // for lookup and resume its hasher even if other names intervene.
+        let producer: String = first.get(0)?;
+        let names = groups.entry(producer.clone()).or_default();
+        while let Some(row) = current {
+            if text(row, 0)? != producer.as_bytes() {
+                break;
+            }
+            let name = std::str::from_utf8(text(row, 2)?)
+                .map_err(|error| rusqlite::Error::Utf8Error(2, error))?;
+            let hash = match names.get_mut(name) {
+                Some(hash) => hash,
+                None => names.entry(name.to_owned()).or_default(),
+            };
+            // Group names are part of the key. The remaining tuple is encoded
+            // with fixed field order and a signed 64-bit line number.
+            for ix in [1, 3, 4, 5] {
+                field(hash, text(row, ix)?);
+            }
+            hash.update(row.get::<_, i64>(6)?.to_le_bytes());
+            current = rows.next()?;
         }
-        hash.update(row.get::<_, i64>(6)?.to_le_bytes());
     }
     Ok(groups
         .into_iter()
@@ -94,4 +106,59 @@ fn groups(conn: &Connection, sql: &str) -> Result<ByName> {
             )
         })
         .collect())
+}
+
+#[test]
+fn interleaved_groups_resume_their_hash_in_canonical_row_order() {
+    let store = FactStore::open_in_memory().unwrap();
+    let conn = store.connection();
+    conn.execute_batch(
+        "INSERT INTO raw_entities VALUES
+           ('p','2','d','A','{}','source',4),
+           ('p','1','a','A','{}','source',1),
+           ('p','1','b','B','{}','source',2),
+           ('p','1','c','A','{}','source',3),
+           ('q','1','a','A','{}','source',5);
+         INSERT INTO raw_relations VALUES
+           ('p','1','R','a','[]','source',6),
+           ('p','1','R','a','[]','source',6);",
+    )
+    .unwrap();
+
+    let expected = |rows: &[(&str, &str, &str, i64)]| {
+        let mut hash = Sha256::new();
+        for &(scope, id, payload, line) in rows {
+            for value in [scope, id, payload, "source"] {
+                field(&mut hash, value.as_bytes());
+            }
+            hash.update(line.to_le_bytes());
+        }
+        hex_encode(&hash.finalize())
+    };
+    let facts = store.fact_digests().unwrap();
+    assert_eq!(
+        facts.entities["p"]["A"],
+        expected(&[
+            ("1", "a", "{}", 1),
+            ("1", "c", "{}", 3),
+            ("2", "d", "{}", 4)
+        ])
+    );
+    assert_eq!(facts.entities["p"]["B"], expected(&[("1", "b", "{}", 2)]));
+    assert_eq!(facts.entities["q"]["A"], expected(&[("1", "a", "{}", 5)]));
+    assert_eq!(
+        facts.relations["p"]["R"],
+        expected(&[("1", "a", "[]", 6); 2])
+    );
+
+    // Borrowing the key must not mask corrupt names in a later row.
+    conn.execute(
+        "UPDATE raw_entities SET fact_type=CAST(x'ff' AS TEXT) WHERE id='d'",
+        [],
+    )
+    .unwrap();
+    assert!(matches!(
+        store.fact_digests(),
+        Err(rusqlite::Error::Utf8Error(2, _))
+    ));
 }
