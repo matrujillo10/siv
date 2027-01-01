@@ -1550,3 +1550,141 @@ metamodel M {
         "expected deepest subset M.BChild, got {facts:#?}"
     );
 }
+
+#[test]
+fn tier1_expected_failure_cannot_hide_overflow_in_any_rule_order() {
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_l2_order_{}", std::process::id()));
+    write_two_rule_package(&tmp, POSITIVE_V_PY);
+    std::fs::remove_dir_all(tmp.join("backends")).unwrap();
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    let predicates = ["i.v > 0", "i.w > 0", "i.w + 1 > 0"];
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut rules = String::new();
+        for (index, predicate) in order.iter().enumerate() {
+            rules.push_str(&format!(
+                r#"rule m.r{index} on M {{ summary "check" docs "d.md" invariant {{ for i: Item assert {} }} }}
+"#, predicates[*predicate]));
+        }
+        std::fs::write(tmp.join("rules/v.siv"), rules).unwrap();
+        std::fs::write(tmp.join("rules/w.siv"), "").unwrap();
+        let path = tmp.join("l2/negative/only_v_bad.siv");
+        let write_case = |w: i64| {
+            std::fs::write(
+                &path,
+                format!("scenario boundary on M expect fail {{ Item x {{ v: -1, w: {w} }} }}"),
+            )
+            .unwrap()
+        };
+        write_case(i64::MAX);
+        let result = certify_ruleset_package(&tmp, &cfg, 0);
+        assert!(
+            matches!(
+                result,
+                Err(siv_l2::L2Error::Runner(
+                    siv_runner::RunnerError::IntegerOverflow(_)
+                ))
+            ),
+            "{order:?}: {result:?}"
+        );
+        // Same violation, representable addition.
+        write_case(i64::MAX - 1);
+        let report = certify_ruleset_package(&tmp, &cfg, 0).unwrap();
+        assert!(
+            report.scenarios.iter().all(|s| s.passed),
+            "{order:?}: {report:?}"
+        );
+    }
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn tier1_declarative_failure_does_not_mask_an_opaque_crash_or_grant_credit() {
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_l2_mixed_{}", std::process::id()));
+    write_multi_opaque_package(
+        &tmp,
+        "raise RuntimeError('broken')",
+        ALWAYS_PASS_PY,
+        &[(
+            "negative",
+            "bad",
+            "scenario bad on M expect fail { Item x { a: -1, b: 1 } }",
+        )],
+    );
+    std::fs::remove_dir_all(tmp.join("backends/op_b")).unwrap();
+    std::fs::write(
+        tmp.join("rules/b.siv"),
+        r#"rule m.b on M { summary "b" docs "d.md" invariant { for i: Item assert i.a > 0 } }"#,
+    )
+    .unwrap();
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    let report = certify_ruleset_package(&tmp, &cfg, 0).unwrap();
+    assert!(!report.certified);
+    assert_eq!(report.scenarios[0].actual, VerdictStatus::Error);
+    let backend = report
+        .backends
+        .iter()
+        .find(|b| b.backend_id == "checker-a")
+        .unwrap();
+    assert_eq!(backend.technical_errors, 1);
+    std::fs::write(
+        tmp.join("backends/op_a/check.py"),
+        opaque_field_checker_py("a"),
+    )
+    .unwrap();
+    let report = certify_ruleset_package(&tmp, &cfg, 0).unwrap();
+    let backend = report
+        .backends
+        .iter()
+        .find(|b| b.backend_id == "checker-a")
+        .unwrap();
+    assert_eq!(backend.scenarios_skipped, 1);
+    assert!(!backend.certified);
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn executable_backend_without_comparisons_is_uncertified() {
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_l2_empty_{}", std::process::id()));
+    write_two_rule_package(&tmp, ALWAYS_PASS_PY);
+    std::fs::remove_dir_all(tmp.join("l2")).unwrap();
+    let report = certify_ruleset_package(
+        &tmp,
+        &SolverConfig {
+            scope: 2,
+            ..Default::default()
+        },
+        0,
+    )
+    .unwrap();
+    let backend = report
+        .backends
+        .iter()
+        .find(|b| b.backend_id == "v-checker")
+        .unwrap();
+    assert_eq!(backend.tier, L2Tier::Uncertified);
+    assert!(!backend.certified && !report.certified);
+    assert!(backend.artifact_key.is_none());
+    std::fs::remove_dir_all(tmp).unwrap();
+}

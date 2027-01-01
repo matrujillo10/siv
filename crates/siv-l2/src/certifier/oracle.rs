@@ -31,15 +31,25 @@ pub(super) fn eval_all_declarative_on_facts(
         );
     }
 
+    // A violation settles the logical expectation, but a later evaluation error
+    // invalidates the evidence for the whole scenario.
+    let mut status = VerdictStatus::Pass;
+    let mut first_error = None;
     for rule in &merged.rules {
         let sum = summaries.get(&rule.name).map(String::as_str).unwrap_or("");
-        let bv = eval_declarative_rule(store.connection(), merged, rule, sum)?;
-        reject_undecided_oracle(&bv)?;
-        if bv.status == VerdictStatus::Fail {
-            return Ok(VerdictStatus::Fail);
+        match eval_declarative_rule(store.connection(), merged, rule, sum) {
+            Ok(bv) if bv.status == VerdictStatus::Fail => status = VerdictStatus::Fail,
+            Ok(bv) => {
+                if let Err(error) = reject_undecided_oracle(&bv) {
+                    first_error.get_or_insert(error);
+                }
+            }
+            Err(error) => {
+                first_error.get_or_insert_with(|| error.into());
+            }
         }
     }
-    Ok(VerdictStatus::Pass)
+    first_error.map_or(Ok(status), Err)
 }
 
 /// A declarative `ERROR` verdict (e.g. `i64` overflow, crash, data quality) is neither PASS nor
