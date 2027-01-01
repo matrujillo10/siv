@@ -1084,6 +1084,36 @@ metamodel M {
 }
 
 #[test]
+fn membership_index_distinguishes_absent_unbound_and_overlapping_endpoints() {
+    let file = siv_lang::parse_file(
+        "m.siv",
+        "metamodel M { entity Root {} subset Z of Root subset A of Root subset B of Root relation Root.calls(B) }",
+    )
+    .unwrap();
+    let env = siv_lang::typecheck_files(&[file]).unwrap();
+    let mut facts = vec![
+        entity_line("from", "M.Root", serde_json::json!({})),
+        entity_line("other", "raw.Other", serde_json::json!({})),
+        entity_line("both", "raw.Both", serde_json::json!({})),
+        r#"{"kind":"relation","name":"M.Root.calls","from":"from","to":["both","other","gone"]}"#
+            .to_owned(),
+    ];
+    let config = "binder b { bind both: raw.Both as M.Z, M.A }";
+    let err = projection_error(&env, config, &facts);
+    for part in [
+        "M.Root.calls: 1 missing",
+        "M.Root.calls: 2 wrong type",
+        "to 'other' expected M.B for M.Root.calls, found no membership",
+        "to 'both' expected M.B for M.Root.calls, found M.A, M.Root, M.Z",
+    ] {
+        assert!(err.contains(part), "{err}");
+    }
+    facts.reverse();
+    let reversed = config.replace("M.Z, M.A", "M.A, M.Z");
+    assert_eq!(err, projection_error(&env, &reversed, &facts));
+}
+
+#[test]
 fn empty_and_missing_endpoints_are_grouped_with_bounded_examples() {
     let file =
         siv_lang::parse_file("m.siv", "metamodel M { entity T {} relation T.calls(T) }").unwrap();
