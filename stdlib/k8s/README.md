@@ -156,9 +156,9 @@ merge their namespaced and cluster-scoped forms the same way (`cluster_scoped`, 
 
 ### Relations (named `k8s.<Receiver>.<name>`)
 
-Relation names in the facts are the qualified `metamodel.Receiver.name` that a binder's `bind
-relation` source spells (`bind relation k8s.Workload.has_container as ...`); a bare
-`Workload.has_container` would never bind.
+The extractor emits canonical names such as `k8s.Workload.has_container`.
+Use that name as the source of `bind relation`. A short source name such as
+`Workload.has_container` works when it resolves unambiguously.
 
 | Relation | Meaning |
 |---|---|
