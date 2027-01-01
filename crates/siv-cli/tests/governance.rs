@@ -542,6 +542,30 @@ fn ci_authorization_enforces_the_compared_run_even_when_a_later_run_passes() {
 }
 
 #[test]
+fn a_qualified_binding_keeps_its_producer_in_the_governance_graph() {
+    let r = extracted_project("qualified-input");
+    r.file(
+        "siv/binder.siv",
+        "binder p { bind things: facts.raw.Thing as M.T }",
+    );
+    r.file(
+        "siv/governance.siv",
+        "governance p { default { protection strict } }",
+    );
+    r.commit();
+    // No facts change. Strict protection must still see the producer edit.
+    r.file("helper.py", "def emit(fact): return True  # edited\n");
+    let v = r.evaluate();
+    assert_eq!(v["status"], "PENDING_APPROVAL", "{v}");
+    assert!(
+        v["requests"].as_array().unwrap().iter().any(|q| {
+            q["rule"] == "app.first" && q["change"]["extractor:facts"]["before"].is_string()
+        }),
+        "{v}"
+    );
+}
+
+#[test]
 fn helper_change_invalidates_cache_and_cannot_hide_an_application_violation() {
     let r = extracted_project("helper");
     r.commit();

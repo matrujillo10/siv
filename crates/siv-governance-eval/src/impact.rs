@@ -310,7 +310,20 @@ pub fn graph(
             edges.insert(format!("fixture:{alias}:{id}"), hash(&entries));
         }
         let schema = siv_store::ExtractorSchema::new(e.schema.clone());
-        let types: BTreeSet<String> = schema.names().map(str::to_owned).collect();
+        let mut types: BTreeSet<String> = schema.names().map(str::to_owned).collect();
+        // The dependency graph below retains each selector as written (including
+        // any producer prefix). Link those spellings to the selected producer
+        // even when it emitted no facts in this snapshot.
+        for (selector, source) in p
+            .binding_sources
+            .entities
+            .iter()
+            .chain(&p.binding_sources.relations)
+        {
+            if !source.manual && source.alias == *alias {
+                types.insert(selector.clone());
+            }
+        }
         extractor_inputs.insert(alias, (types, edges));
     }
     let mut suites = BTreeMap::new();
