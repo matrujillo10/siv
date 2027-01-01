@@ -1758,6 +1758,7 @@ mod tests {
             rule: rule.into(),
             summary: String::new(),
             docs: String::new(),
+            docs_package: None,
             opaque: false,
         };
         crate::aggregator::aggregate_verdicts(&[meta], backends).remove(0)

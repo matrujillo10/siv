@@ -30,8 +30,23 @@ pub fn render(report: &GuaranteeReport) -> String {
             }
         }
     }
+    // Declarative subject counts exclude predicate scopes, even if a scoped
+    // subject is compliant. Fingerprints filter findings only.
+    let predicate_rules: std::collections::HashSet<_> = report
+        .exception_usage
+        .iter()
+        .filter(|u| !u.inactive && u.kind == siv_ir::verdict::ExceptionKind::Predicate)
+        .map(|u| u.rule.as_str())
+        .collect();
     for v in &report.verdicts {
-        rule_block(&mut out, report, v);
+        let scoped = !v.opaque
+            && matches!(
+                v.coverage_kind,
+                CoverageKind::Entities | CoverageKind::Tuples
+            )
+            && v.entities_evaluated.is_some()
+            && predicate_rules.contains(v.rule.as_str());
+        rule_block(&mut out, report, v, scoped);
     }
     blind_spots_section(&mut out, report);
     unclassified_section(&mut out, report);
@@ -392,9 +407,9 @@ fn coverage_label(kind: CoverageKind, count: Option<usize>) -> String {
     format!("{n} {unit}")
 }
 
-fn status_label(v: &InvariantVerdict) -> String {
+fn status_label(v: &InvariantVerdict, scoped: bool) -> String {
     match (v.status, v.entities_evaluated) {
-        (VerdictStatus::Pass, Some(0)) => format!(
+        (VerdictStatus::Pass, Some(0)) if !scoped => format!(
             "PASS ({} evaluated)",
             coverage_label(v.coverage_kind, Some(0))
         ),
@@ -406,12 +421,15 @@ fn status_label(v: &InvariantVerdict) -> String {
     }
 }
 
-fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict) {
+fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict, scoped: bool) {
     let tier = v
         .l2_tier
         .map(|t| t.to_string())
         .unwrap_or_else(|| "none".to_string());
-    let coverage = coverage_label(v.coverage_kind, v.entities_evaluated);
+    let mut coverage = coverage_label(v.coverage_kind, v.entities_evaluated);
+    if scoped {
+        coverage.push_str(" after predicate exceptions");
+    }
     let cached = if !show_backends(v) && v.backends.iter().any(|b| b.cache_hit) {
         " (cached)"
     } else {
@@ -421,7 +439,7 @@ fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict) 
     let _ = writeln!(
         out,
         "  [{}] {} (L2: {tier}, {coverage}){opaque}{cached}",
-        status_label(v),
+        status_label(v, scoped),
         v.rule
     );
     if v.opaque && v.backends.is_empty() {
@@ -454,10 +472,14 @@ fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict) 
             v.extractors.join(", ")
         );
     }
+    let docs_label = match &v.docs_package {
+        Some(package) if !v.findings.is_empty() => format!("docs relative to ruleset {package}"),
+        _ => "docs".into(),
+    };
     for f in &v.findings {
         let _ = writeln!(
             out,
-            "    - {}: {} (docs: {})",
+            "    - {}: {} ({docs_label}: {})",
             finding_location(f),
             super::finding_message(f),
             v.docs
@@ -694,6 +716,7 @@ mod tests {
             rule: rule.into(),
             summary: String::new(),
             docs: "d.md".into(),
+            docs_package: None,
             status,
             blocking_no_evidence: false,
             regimes_run: Vec::new(),
@@ -745,6 +768,41 @@ mod tests {
             data_quality_unattributed: Vec::new(),
             verdicts,
             exit_code: ExitCode::Pass,
+        }
+    }
+
+    #[test]
+    fn findings_identify_package_relative_repair_guides() {
+        for (guide, package, label) in [
+            (
+                "./docs/fix.md",
+                Some("billing"),
+                "docs relative to ruleset billing",
+            ),
+            (
+                "docs/fix.md",
+                Some("access"),
+                "docs relative to ruleset access",
+            ),
+            ("docs/fix.md", None, "docs"), // Older reports may have no package.
+            ("https://example.org/fix", None, "docs"),
+        ] {
+            let mut v = verdict("a", VerdictStatus::Fail, Some(1));
+            v.docs = guide.into();
+            v.docs_package = package.map(str::to_owned);
+            v.findings.push(Finding {
+                rule: v.rule.clone(),
+                entity_id: "a".into(),
+                tuple: vec![],
+                tuple_snapshots: vec![],
+                fingerprint: String::new(),
+                evidence: Default::default(),
+                message: "incorrect".into(),
+                source_file: "sample.js".into(),
+                line: 2,
+            });
+            let text = render(&report(vec![v]));
+            assert!(text.contains(&format!("({label}: {guide})")), "{text}");
         }
     }
 

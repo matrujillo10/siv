@@ -115,6 +115,11 @@ phase, correct the underlying issues and rerun before claiming success.
 After extractor changes, compare cached and
 `--no-cache` results, including a helper-only edit.
 
+For each finding, locate the repair guide in its rule package. For example,
+if `siv/deps.toml` points to `../policy` and the rule reports
+`./docs/fix.md`, open `policy/docs/fix.md` from the project root. Keep
+absolute URLs intact. Flag missing guides in the handoff.
+
 Report `blind_spots` and the original verdict separately from your conclusion.
 Check the L1 status and scope. This source build requires Z3 for `siv run`.
 Read `l1_cache_hit`, the extractor counts, `projection_skipped` and each rule's

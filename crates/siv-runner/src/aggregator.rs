@@ -11,6 +11,7 @@ pub struct InvariantMeta {
     pub rule: String,
     pub summary: String,
     pub docs: String,
+    pub docs_package: Option<String>,
     /// `true` for `opaque` rules: with zero configured Back-ends they report **blocking**
     /// `NO_EVIDENCE` (exit `2`) instead of a silent pass (ADR-010 amendment 2).
     pub opaque: bool,
@@ -37,6 +38,7 @@ pub fn aggregate_verdicts(
                 rule: meta.rule.clone(),
                 summary: meta.summary.clone(),
                 docs: meta.docs.clone(),
+                docs_package: meta.docs_package.clone(),
                 status: VerdictStatus::NoEvidence,
                 blocking_no_evidence: meta.opaque,
                 regimes_run: Vec::new(),
@@ -180,6 +182,7 @@ pub fn aggregate_verdicts(
             rule: meta.rule.clone(),
             summary: meta.summary.clone(),
             docs: meta.docs.clone(),
+            docs_package: meta.docs_package.clone(),
             status,
             blocking_no_evidence,
             regimes_run,

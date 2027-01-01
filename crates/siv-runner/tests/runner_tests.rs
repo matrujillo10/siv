@@ -31,6 +31,7 @@ fn run_golden_on_jsonl(jsonl: &str) -> (siv_ir::verdict::GuaranteeReport, ExitCo
                                 rule: name,
                                 summary: r.summary.clone(),
                                 docs: r.docs.clone(),
+                                docs_package: None,
                                 opaque: false,
                             },
                         );
@@ -226,12 +227,14 @@ fn aggregator_detects_static_blind_spot_and_blocking_no_evidence() {
             rule: "r.n_plus_one".into(),
             summary: "No N+1".into(),
             docs: "d.md".into(),
+            docs_package: None,
             opaque: false,
         },
         InvariantMeta {
             rule: "r.tx_atomic".into(),
             summary: "Atomic tx".into(),
             docs: "d2.md".into(),
+            docs_package: None,
             opaque: false,
         },
     ];
@@ -300,12 +303,14 @@ fn aggregator_records_per_backend_tiers_and_the_opaque_flag() {
             rule: "r.formal".into(),
             summary: "s".into(),
             docs: "d.md".into(),
+            docs_package: None,
             opaque: false,
         },
         InvariantMeta {
             rule: "r.opaque_idle".into(),
             summary: "s".into(),
             docs: "d.md".into(),
+            docs_package: None,
             opaque: true,
         },
     ];
@@ -500,24 +505,28 @@ rule sys.has_active on Sys {
             rule: merged.rules[0].name.clone(),
             summary: "s".into(),
             docs: "d".into(),
+            docs_package: None,
             opaque: false,
         },
         InvariantMeta {
             rule: merged.rules[1].name.clone(),
             summary: "s".into(),
             docs: "d".into(),
+            docs_package: None,
             opaque: false,
         },
         InvariantMeta {
             rule: merged.rules[2].name.clone(),
             summary: "s".into(),
             docs: "d".into(),
+            docs_package: None,
             opaque: false,
         },
         InvariantMeta {
             rule: merged.rules[3].name.clone(),
             summary: "s".into(),
             docs: "d".into(),
+            docs_package: None,
             opaque: false,
         },
     ];
@@ -1743,6 +1752,7 @@ rule net.worker_pos on Net {
         rule: merged.rules[0].name.clone(),
         summary: "s".into(),
         docs: "d1.md".into(),
+        docs_package: None,
         opaque: false,
     }];
     let consolidated = aggregate_verdicts(&metas, &[dq_verdict]);
@@ -2129,6 +2139,7 @@ fn meta(rule: &str, opaque: bool) -> InvariantMeta {
         rule: rule.into(),
         summary: "s".into(),
         docs: "d.md".into(),
+        docs_package: None,
         opaque,
     }
 }

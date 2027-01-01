@@ -68,8 +68,8 @@ Guarantee Report (checkout) — total=1 pass=0 fail=1 error=0 no_evidence=0 skip
       target app (required): 2 matched files
   [FAIL] reliability.no_io_in_tx (L2: declarative_exact, 2 tuples)
     extractors: python-transactions (8 declared blind spot(s), see Blind spots)
-    - app/checkout.py:6: Code running inside a database transaction must not reach external I/O without crossing a post-commit or async boundary (violating entity: app.checkout.place#tx@6; tuple: app.checkout.place#tx@6, io:app:boto3.client) (docs: ./docs/no_io_in_tx.md)
-    - app/checkout.py:6: Code running inside a database transaction must not reach external I/O without crossing a post-commit or async boundary (violating entity: app.checkout.place#tx@6; tuple: app.checkout.place#tx@6, io:app:boto3.client.put_object) (docs: ./docs/no_io_in_tx.md)
+    - app/checkout.py:6: Code running inside a database transaction must not reach external I/O without crossing a post-commit or async boundary (violating entity: app.checkout.place#tx@6; tuple: app.checkout.place#tx@6, io:app:boto3.client) (docs relative to ruleset no-io-in-tx: ./docs/no_io_in_tx.md)
+    - app/checkout.py:6: Code running inside a database transaction must not reach external I/O without crossing a post-commit or async boundary (violating entity: app.checkout.place#tx@6; tuple: app.checkout.place#tx@6, io:app:boto3.client.put_object) (docs relative to ruleset no-io-in-tx: ./docs/no_io_in_tx.md)
   Blind spots (what a passing verdict does not cover):
     extractor python-transactions (affects: reliability.no_io_in_tx)
       - Each target is analysed on its own ...
@@ -83,7 +83,8 @@ The report still fails because the application violates that rule.
 
 The report uses two different starting directories. The location `app/checkout.py:6`
 is relative to your practice project and marks the **start of the transaction**.
-The `docs` path is relative to the rule package, so `./docs/no_io_in_tx.md`
+The `docs` path is relative to the `no-io-in-tx` package listed under `[rulesets]`
+in `siv/deps.toml`. Here `./docs/no_io_in_tx.md`
 points to [the rule guide](../examples/no-io-in-tx/docs/no_io_in_tx.md)
 inside `examples/no-io-in-tx/`.
 

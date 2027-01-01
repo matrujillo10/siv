@@ -1,6 +1,8 @@
 pub mod binder;
 mod binding_sources;
 pub use binding_sources::{BindingSources, BoundSource};
+mod docs;
+pub use docs::package_doc_path;
 pub mod error;
 pub mod loader;
 mod snapshot;

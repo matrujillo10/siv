@@ -431,6 +431,11 @@ fn sarif_covers_line_zero_error_rule_and_opaque_no_evidence() {
     );
     let positive = &run0["tool"]["driver"]["rules"][2];
     assert_eq!(positive["helpUri"], "https://example.com/docs/positive");
+    assert!(positive["properties"].get("docsPackage").is_none());
+    assert_eq!(
+        positive["help"]["text"],
+        "Documentation: https://example.com/docs/positive"
+    );
     let heuristic = &run0["tool"]["driver"]["rules"][0];
     assert!(
         heuristic.get("helpUri").is_none(),

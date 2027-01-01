@@ -127,6 +127,23 @@ An opaque-only ruleset needs author examples and an executable backend.
 It skips the declarative solver. Extractor packages run fixture, schema,
 coverage and determinism checks with either command.
 
+In a certification report, `positive_worlds_coverage_kind` describes what
+the SQL oracle counted. The field appears when at least one positive Z3
+world was confirmed. `positive_worlds_exercising_guard` counts worlds with
+at least one applicable subject or witness. For a `global` aggregate there
+is no subject count and this field stays zero.
+
+A finding's `docs` value is the author's reference. Resolve relative paths
+from the rule package directory containing `siv.ruleset.toml`. For example,
+a rule in `policy/` with `docs "./docs/fix.md"` points to `policy/docs/fix.md`.
+The JSON report preserves the reference as written. For relative files, the
+human report names the ruleset and JSON adds `docs_package`. Look up that
+key under `[rulesets]` in `siv/deps.toml` to find the package. The key stays
+valid when a dependency comes from the cache or a staged checkout. SARIF
+includes the same key in the rule's `properties.docsPackage` and help text.
+Only HTTP(S) links with a host qualify for `helpUri`. The certifier and runner
+both exclude URIs, absolute paths and network paths from package lookup.
+
 **Upgrading a custom backend.** Run `siv certify` on the ruleset again
 after upgrading to the new command fingerprints. All formal backends
 and programmatic backends with an explicit `.pyc` entry change keys.
@@ -295,6 +312,8 @@ Rules evaluate the resulting model. In JSON, each verdict and each entry in its 
 | `witnesses` or `witness_tuples` | Matches of a leading existential quantifier or sequence of existential quantifiers. |
 | `global` | The expression has no enumerable outer domain. A subject count is inapplicable (`null`). |
 | `unknown` | No measurement is available. |
+
+For a declarative `for` rule, the entity or tuple count covers subjects that pass `when` and remain outside predicate exception scopes. The CLI labels this count `after predicate exceptions` when such a scope is configured. A count of zero can coexist with exempted violations. For example, if a single record violates a rule and a predicate exempts that record, the report shows `0 entities after predicate exceptions` and lists the exempted finding. A fingerprint exception for the same finding leaves the count at one. Check `exception_usage` and `exempted_findings` alongside the count. Their totals cannot reconstruct the original population because scopes can overlap and include compliant subjects.
 
 Files can match even if a rule has no applicable subjects. The rule's formula determines its ordinary verdict. For example, a prohibition can pass on an empty domain, while a requirement that at least one subject exist will fail. Counts do not override the result. A global formula can have no applicable count. Missing evidence still blocks an active opaque rule without a backend.
 

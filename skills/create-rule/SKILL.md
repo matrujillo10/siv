@@ -102,7 +102,8 @@ parameters, relations, subsets and graph predicates.
 - **Manifest** — Register the metamodel and rule files in `siv.ruleset.toml`.
   Supply representative `[l2.params."<rule-id>"]` values for parameters.
 - **Repair guide** — In `docs/<name>.md`, show a violation, a fix, required
-  evidence and limitations. A reader should know what change would pass.
+  evidence and limitations. Resolve a relative `docs` path from the directory
+  containing `siv.ruleset.toml`. Check the guide exists in the published package.
 
 ## 3. Prove the rule catches the intended case
 
@@ -140,6 +141,11 @@ The positional path selects the package. The project supplies solver settings
 and stores backend certificates in `.siv/cache/l2/`. Without a consumer, use
 `siv --project "$(mktemp -d)" certify "$pkg"` for a standalone check and
 repeat `siv certify "$pkg"` in each consumer that needs the certificate.
+
+When reading Z3 results, check `positive_worlds_coverage_kind`. A `global`
+aggregate can have positive worlds with no subject count. For a prohibition,
+an empty matching set is required in a passing world. Check per-rule scenario
+expectations separately.
 
 Report the files, L0 outcome, scenario results, certification tier and
 unresolved assumptions. Package tests alone cannot establish coverage in

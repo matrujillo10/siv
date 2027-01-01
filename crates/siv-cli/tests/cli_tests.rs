@@ -1298,6 +1298,106 @@ fn artifact_files(proj: &std::path::Path) -> Vec<PathBuf> {
 }
 
 #[test]
+fn findings_distinguish_identical_guide_names_in_different_packages() {
+    let tmp = std::env::temp_dir().join(format!("siv_guides_{}", std::process::id()));
+    let proj = tmp.join("project");
+    write_project(
+        &proj,
+        &tmp.join("left"),
+        "billing",
+        "use fees.floor\n  use api.limit",
+    );
+    for (package, mm, rule) in [("left", "M", "fees.floor"), ("right", "N", "api.limit")] {
+        let pkg = tmp.join(package);
+        std::fs::create_dir_all(pkg.join("docs")).unwrap();
+        std::fs::write(pkg.join("docs/fix.md"), rule).unwrap();
+        std::fs::write(
+            pkg.join("siv.ruleset.toml"),
+            format!(
+                r#"[package]
+name = "{package}"
+version = "0.1.0"
+[ruleset]
+metamodel = "model.siv"
+rules = ["policy.siv"]
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            pkg.join("model.siv"),
+            format!("metamodel {mm} {{ entity Item {{ v: Int }} }}"),
+        )
+        .unwrap();
+        std::fs::write(
+            pkg.join("policy.siv"),
+            format!(
+                r#"rule {rule} on {mm} {{
+          summary "Item below floor" docs "docs/fix.md#minimum"
+          invariant {{ for i: Item assert i.v >= 10 }}
+        }}"#
+            ),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        proj.join("siv/deps.toml"),
+        r#"[rulesets]
+billing = { path = "../../left" }
+access = { path = "../../right" }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("siv/binder.siv"),
+        "binder consumer { bind items: raw.Item as M.Item, N.Item }",
+    )
+    .unwrap();
+    ingest_item(&proj, &tmp, 1);
+    let (exit, json, _) = run_json(&proj);
+    assert_eq!(exit, Some(1), "{json}");
+    let human = Command::new(siv_bin())
+        .arg("--project")
+        .arg(&proj)
+        .args(["run", "--static"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&human.stdout);
+    assert_eq!(human.status.code(), Some(1), "{text}");
+    let sarif = Command::new(siv_bin())
+        .arg("--project")
+        .arg(&proj)
+        .args(["--format", "sarif", "run", "--static"])
+        .output()
+        .unwrap();
+    assert_eq!(sarif.status.code(), Some(1));
+    let log: serde_json::Value = serde_json::from_slice(&sarif.stdout).unwrap();
+    let descriptors = log["runs"][0]["tool"]["driver"]["rules"]
+        .as_array()
+        .unwrap();
+    for (rule, key) in [("fees.floor", "billing"), ("api.limit", "access")] {
+        let v = verdict_of(&json, rule);
+        assert_eq!(v["docs"], "docs/fix.md#minimum");
+        assert_eq!(v["docs_package"], key);
+        let d = descriptors.iter().find(|d| d["id"] == rule).unwrap();
+        assert_eq!(d["properties"]["docs"], v["docs"]);
+        assert_eq!(d["properties"]["docsPackage"], key);
+        assert_eq!(
+            d["help"]["text"],
+            format!("Documentation (ruleset {key}): docs/fix.md#minimum")
+        );
+        assert!(d.get("helpUri").is_none());
+        assert!(
+            text.contains(&format!(
+                "(docs relative to ruleset {key}: docs/fix.md#minimum)"
+            )),
+            "{text}"
+        );
+    }
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
 fn typed_exception_preserves_other_findings_with_shared_first_entity() {
     let tmp = std::env::temp_dir().join(format!("siv_waiver_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
@@ -4455,6 +4555,65 @@ fn inactive_exceptions_warn_statically_and_are_not_stale_until_evaluated() {
 }
 
 #[test]
+fn coverage_after_predicate_exceptions_is_distinct_from_empty_input() {
+    let fx = BaselineFx::new("remaining", "use base.min\n  use base.pair");
+    let path = fx.proj.join("siv/exceptions.siv");
+    std::fs::write(
+        &path,
+        r#"exceptions consumer {
+  except old on base.min for items when g == 0 because "Existing item"
+}"#,
+    )
+    .unwrap();
+    fx.ingest(&[("a", 1, 0, "a.sql", 1)]);
+    for args in [&["run", "--no-cache"][..], &["run"][..], &["run"][..]] {
+        let (code, human, _) = fx.cmd(args);
+        assert_eq!(code, Some(0), "{human}");
+        assert!(
+            human.contains(
+                "[PASS] base.min (L2: declarative_exact, 0 entities after predicate exceptions)"
+            ),
+            "{human}"
+        );
+        assert!(human.contains("[EXEMPTED] base.min"), "{human}");
+        assert!(
+            human.contains("[PASS] base.pair (L2: declarative_exact, 1 tuple)"),
+            "{human}"
+        );
+        assert!(!human.contains("0 entities evaluated"), "{human}");
+    }
+    let (code, json, _) = fx.run(&[]);
+    assert_eq!(code, Some(0));
+    assert_eq!(verdict_of(&json, "base.min")["entities_evaluated"], 0);
+    assert_eq!(json["exempted_violations"], 1);
+    fx.ingest(&[("a", 1, 0, "a.sql", 1), ("b", 12, 1, "b.sql", 2)]);
+    let (code, human, _) = fx.cmd(&["run"]);
+    assert_eq!(code, Some(0), "{human}");
+    assert!(
+        human.contains("1 entity after predicate exceptions"),
+        "{human}"
+    );
+    let fp = siv_runner::fingerprint("base.min", &["a"]);
+    std::fs::write(
+        &path,
+        format!(
+            r#"exceptions consumer {{
+  except one on base.min fingerprint "{fp}" because "Individual item"
+}}"#
+        ),
+    )
+    .unwrap();
+    let (code, human, _) = fx.cmd(&["run"]);
+    assert_eq!(code, Some(0), "{human}");
+    assert!(
+        human.contains("[PASS] base.min (L2: declarative_exact, 2 entities)"),
+        "{human}"
+    );
+    assert!(human.contains("[EXEMPTED] base.min"), "{human}");
+    assert!(!human.contains("after predicate exceptions"), "{human}");
+}
+
+#[test]
 fn overlapping_exceptions_report_coverage_by_identity_and_origin() {
     let fx = BaselineFx::new("usage", "use base.min(floor: 10)");
     let fp = siv_runner::fingerprint("base.min", &["a"]);
@@ -4494,6 +4653,10 @@ fn overlapping_exceptions_report_coverage_by_identity_and_origin() {
     let (code, human, _) = fx.cmd(&["run"]);
     assert_eq!(code, Some(0));
     assert!(human.contains("2 distinct exempted violations"), "{human}");
+    assert!(
+        human.contains("0 entities after predicate exceptions"),
+        "{human}"
+    );
     assert!(
         human.contains("by_group on base.min (predicate, siv/exceptions.siv:3): 2 matched"),
         "{human}"
@@ -5612,6 +5775,72 @@ fn contradictory_policies_do_not_authorize_freezing_or_pruning() {
     .unwrap();
     assert_eq!(fx.cmd(&["baseline", "prune"]).0, Some(3));
     assert_eq!(fx.baseline("base.min"), original);
+}
+
+#[test]
+fn certify_explains_global_subject_and_witness_counts() {
+    use std::fs;
+    if !require_z3() {
+        return;
+    }
+    let pkg = std::env::temp_dir().join(format!("siv_world_kinds_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&pkg);
+    write_opaque_pkg(&pkg);
+    let cases = pkg.join("l2/scenarios");
+    fs::create_dir_all(&cases).unwrap();
+    fs::write(
+        pkg.join("rules/min_val.siv"),
+        r#"rule m.total on M { summary "at most two" docs "fix.md"
+                invariant { assert count(i: Item) <= 2 } }
+           rule m.required on M { summary "at least one" docs "fix.md"
+                invariant { assert exists(Item) } }
+           rule m.minimum on M { summary "min" docs "fix.md"
+                invariant { for i: Item assert i.v > 0 } }"#,
+    )
+    .unwrap();
+    fs::write(
+        cases.join("counts.siv"),
+        r#"scenario ok on M expect pass { Item a { v: 1 } }
+           scenario empty on M expect { m.required: fail } {}
+           scenario excess on M expect { m.total: fail, m.minimum: fail } {
+             Item a { v: 0 } Item b { v: 1 } Item c { v: 2 }
+           }"#,
+    )
+    .unwrap();
+    let certify = |format| {
+        let out = Command::new(siv_bin())
+            .current_dir(&pkg)
+            .args(["--format", format, "certify"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let text = certify("human");
+    for label in [
+        "positive (global, no subject count)",
+        "with witnesses)",
+        "with applicable subjects)",
+    ] {
+        assert_eq!(text.matches(label).count(), 1, "{text}");
+    }
+    let report = serde_json::from_str::<serde_json::Value>(&certify("json")).unwrap();
+    let backends = report["backends"].as_array().unwrap();
+    for (name, kind) in [
+        ("m.total", "global"),
+        ("m.required", "witnesses"),
+        ("m.minimum", "entities"),
+    ] {
+        let summary = backends.iter().find(|b| b["rule"] == name).unwrap();
+        assert_eq!(summary["positive_worlds_coverage_kind"], kind);
+        let total = summary["positive_worlds_tested"].as_u64().unwrap();
+        assert!(total > 0);
+        assert_eq!(
+            summary["positive_worlds_exercising_guard"],
+            if kind == "global" { 0 } else { total }
+        );
+    }
+    fs::remove_dir_all(pkg).unwrap();
 }
 
 #[test]

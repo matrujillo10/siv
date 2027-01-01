@@ -360,6 +360,7 @@ fn run_suite(
             scenarios_skipped: scenario_outcomes.len() - run,
             differential_worlds_tested: 0,
             positive_worlds_tested: cross.positive_tested,
+            positive_worlds_coverage_kind: cross.positive_coverage_kind,
             positive_worlds_exercising_guard: cross.positive_exercising_guard,
             negative_worlds_tested: cross.negative_tested,
             false_positives: 0,
@@ -474,15 +475,8 @@ fn uncovered_rules(
     missing
 }
 
-/// Check only package paths. Exclude URLs, network paths and link fragments
-/// before touching the filesystem. Certification never fetches documentation.
 fn missing_local_docs(root: &Path, docs: &str) -> bool {
-    let path = docs.split(['#', '?']).next().unwrap_or_default();
-    !path.is_empty()
-        && !path.starts_with("//")
-        && !path.starts_with(r"\")
-        && !path.contains("://")
-        && !root.join(path).is_file()
+    siv_pkg::package_doc_path(docs).is_some_and(|path| !root.join(path).is_file())
 }
 
 /// One lowered author scenario, evaluated once against the whole package.
@@ -570,6 +564,7 @@ pub(super) fn certify_single_backend(
         scenarios_skipped: tally.scenarios_skipped,
         differential_worlds_tested: 0,
         positive_worlds_tested: tally.positive_tested,
+        positive_worlds_coverage_kind: tally.positive_coverage_kind,
         positive_worlds_exercising_guard: tally.positive_exercising_guard,
         negative_worlds_tested: tally.negative_tested,
         false_positives: tally.fps,
