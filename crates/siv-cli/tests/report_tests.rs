@@ -180,9 +180,18 @@ fn sarif_reports_finding_location_rule_metadata_and_extractor_blind_spots() {
     );
     assert_eq!(siv["l1"]["status"], "pass");
 
-    // Deterministic: a second run prints byte-identical SARIF.
+    // Replaying consistency changes only its provenance. Equally warm
+    // runs still produce byte-identical reports.
+    assert_eq!(siv["l1"]["cacheHit"], false);
+    let warm = run(&proj, Some("sarif"), &[]);
+    assert_eq!(warm.status.code(), Some(1), "{warm:?}");
+    let mut replay = stdout_json(&warm);
+    let hit = &mut replay["runs"][0]["properties"]["siv"]["l1"]["cacheHit"];
+    assert_eq!(*hit, true);
+    *hit = false.into();
+    assert_eq!(doc, replay);
     let again = run(&proj, Some("sarif"), &[]);
-    assert_eq!(out.stdout, again.stdout);
+    assert_eq!(warm.stdout, again.stdout);
     let _ = std::fs::remove_dir_all(tmp);
 }
 
