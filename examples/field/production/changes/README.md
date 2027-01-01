@@ -16,8 +16,8 @@ Git and Z3. Review the [extractor](extractor/extract.py) before running it.
 From the SIV repository root, run either command.
 
 ```sh
-python3 examples/field/migration/changes/run.py
-siv --project examples/field/migration/changes test --integration
+python3 examples/field/production/changes/run.py
+siv --project examples/field/production/changes test --integration
 ```
 
 The [driver](run.py) certifies both packages and runs the integration cases

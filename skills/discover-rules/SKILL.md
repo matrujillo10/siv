@@ -34,8 +34,14 @@ of how to test a convention. For instance, one workspace intentionally
 exempts its samples from a lint policy. Compare the selected subjects
 with the owner's actual scope before proposing a rule. If a past fix
 motivates a check, [replay both revisions](../../examples/field/survey/history.md)
-with the same policy. Confirm which subjects changed. For migrations,
-compare both decisions and locations as in the [migration study](../../examples/field/migration/README.md).
+with the same policy. Confirm which subjects changed.
+
+For a [production setup](../../examples/field/production/README.md), trace
+one control from its inputs to a review decision. Identify the required
+subjects, the comparison revision and which command actually blocks.
+Try the same bad change staged and in a clean checkout, leaving a repair
+unstaged. Compare finding locations, exceptions and known debt. Measure
+a repeat and a representative edit separately before recommending a hook.
 
 ## 3. Coordinate the three skills
 

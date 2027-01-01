@@ -1,4 +1,4 @@
-"""Apply two migration rules to a second UI without importing any of its code."""
+"""Apply the gallery's companion rules to a second UI without importing any of its code."""
 import argparse
 import os
 from pathlib import Path
@@ -8,7 +8,7 @@ import tempfile
 import run
 
 
-GALLERY = run.ROOT.parent / "migration"
+GALLERY = run.ROOT.parent / "production"
 REV = "62940d8feac0aba6421bb48dbc29290d3e675038"
 PREFIX = "packages/eui/src/components/"
 TREE = "4bc77d566bed0ddd5d1c2651ec091aeadf05730233cd4f405e60e99b823c0a9c"

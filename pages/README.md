@@ -11,7 +11,7 @@ replacement. Review the rollback plan and the `github-pages` environment approva
 The build checks the 44 files from `site/build.py --docs-only --check` against
 [inventory.tsv](inventory.tsv), including paths, sizes, modes and hashes.
 [stage.py](stage.py) checks the 107 destinations in the checked-out commit and
-pins the 146 reviewed `blob/main` and `tree/main` links to its full SHA.
+pins the 147 reviewed `blob/main` and `tree/main` links to its full SHA.
 It creates a fresh `pages-docs-output` directory. The `verify` step compares
 each file with the expected bytes. Inspect the result on a stable checkout
 with one writer and keep it unchanged until upload.

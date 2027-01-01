@@ -193,7 +193,9 @@ async function check() {
   }
   await checkFocus();
   const glossary = "../docs/glossary.html";
-  assert.ok((await search("monorepo")).includes("../examples/index.html#migration"));
+  for (const query of ["monorepo", "pre-commit", "production", "gallery"]) {
+    assert.ok((await search(query)).includes("../examples/index.html#production"), query);
+  }
   assert.ok((await search("tanstack")).includes("../examples/index.html#survey"));
   for (const query of ["NO_EVIDENCE", "no evidence", "  No   EVIDENCE "]) {
     assert.deepEqual(await search(query), [glossary, "../docs/cli-reference.html#verdicts-and-coverage"], query);

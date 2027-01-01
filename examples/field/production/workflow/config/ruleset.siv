@@ -1,0 +1,11 @@
+ruleset gallery {
+  use release.pool
+  use release.timeout
+  use release.lease
+  use release.batch_reads
+  use release.test
+  use release.story
+  use release.album_reference
+  use changes.guide
+  use changes.ignores
+}

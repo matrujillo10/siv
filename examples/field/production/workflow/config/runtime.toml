@@ -1,0 +1,17 @@
+[temporal]
+against = "origin/main"
+
+[extractors.worker-inputs]
+targets = ["app/jobs", "app/pools.toml"]
+
+[extractors.component-files]
+targets = ["app/widgets"]
+
+[extractors.sql]
+targets = ["app/schema"]
+
+[extractors.sql.options]
+dialect = "postgres"
+
+[extractors.feature-files]
+targets = ["features"]

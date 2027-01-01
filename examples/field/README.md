@@ -1,13 +1,15 @@
 # Verify a design choice on a real codebase
 
-The walkthroughs check design choices on pinned upstream snapshots. The policies
-are examples maintained here. They make no claim that upstream runs SIV.
+The production case study describes one team's setup. The open source
+walkthroughs use pinned snapshots with policies written here. They make
+no claim that upstream runs SIV.
 
 **Start with a question.**
 
-- [What does it cost to move an existing gate?](migration/README.md)
-  Follow 45 checks in an 11,549-file monorepo. Try nine related rules
-  on a public photo gallery with SQL, Python, configuration and UI files.
+- [How does a production team use SIV?](production/README.md)
+  Follow 210 rules from 14 packages in an 11,549-file monorepo. Try
+  nine of the patterns together on a public photo gallery. Watch a Git
+  hook and a clean CI checkout catch an edit hidden by an unstaged fix.
 - [Which check could I use this week?](survey/README.md)
   Choose from five rules tried on 49 open source projects. See the
   [measurements](survey/results.md) and run the same one-file edits.

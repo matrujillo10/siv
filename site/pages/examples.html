@@ -1,7 +1,7 @@
 <main id="main" class="listing" tabindex="-1">
 <header class="page-head"><h1>Examples</h1>
 <p>For prebuilt tools and bundled examples, see <a href="../index.html#quickstart">Install SIV</a>. Use a matching source checkout and review local extractors before running commands from its root. Some examples contain intentional violations. For commands using <code>target/debug</code>, put Z3 on your <code>PATH</code> and <a href="../docs/tutorial.html#1-build-the-cli">build the CLI</a> first.</p>
-<nav aria-label="Examples on this page" class="jump"><a href="#layers">Database boundaries</a><a href="#migration">Migration study</a><a href="#survey">49 repositories</a><a href="#field">API and architecture checks</a><a href="#governance">Governance</a><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
+<nav aria-label="Examples on this page" class="jump"><a href="#layers">Database boundaries</a><a href="#production">Production setup</a><a href="#survey">49 repositories</a><a href="#field">API and architecture checks</a><a href="#governance">Governance</a><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
 
 <h2 class="chapter">Application architecture</h2>
 <article class="ex" id="layers">
@@ -27,38 +27,49 @@ python3 examples/governance/compare.py ./target/debug/siv
 </article>
 
 <h2 class="chapter">Field studies</h2>
-<article class="ex" id="migration">
+<article class="ex" id="production">
+  <header class="case-intro">
+    <h3>Inside a production monorepo</h3>
+    <p>A team ran SIV on a private Python and TypeScript product with 11,549 tracked files. Its existing gate still decided which changes could merge. Here is how the team set up verification for one snapshot.</p>
+    <ul aria-label="Production setup">
+      <li><strong>4,669</strong>current files selected</li>
+      <li><strong>21</strong>extractors</li>
+      <li><strong>14</strong>rule packages</li>
+      <li><strong>210</strong>active rules</li>
+    </ul>
+  </header>
   <div class="ex-text">
-    <h3>What does it cost to move 45 checks?</h3>
-    <p>A team ran SIV alongside its existing gate in a private Python and TypeScript monorepo. The pilot covered 4,669 of 11,549 tracked files in the current tree, plus a comparison revision. Twenty-one extractors supplied 210 active rules.</p>
-    <p>The two gates agreed on 523 cases after input repairs, with 17 differences in how they reported the findings. On 82 further probes, they made 13 different decisions. For example, the old gate could read a setting inside a comment as live configuration.</p>
+    <h4>Can a job outlive its request?</h4>
+    <p>A worker sets a deadline in Python. A deployment file sets the request timeout. A queue supplies a lease. Seven rules check that the settings exist, can be read and leave enough time for the work.</p>
     <dl>
-      <dt>Effort</dt><dd>52,389 added lines, including 34,039 lines of tests and fixtures. Extractor packages accounted for 59% of implementation lines.</dd>
-      <dt>Coverage</dt><dd>The pilot exercised 187 rules in the comparison cases. Separate probes triggered the remaining 23.</dd>
-      <dt>Full checks</dt><dd>Over four paired rounds with two workers, the old gate took a median of 135.47 seconds. SIV took 144.32 seconds with its cache bypassed. Its median sampled peak was 1,038 MiB, compared with 2,797 MiB for the old gate.</dd>
+      <dt>Editor</dt><dd>Developers could run 13 UI rules on demand against working files.</dd>
+      <dt>Commit</dt><dd>An opt-in hook checked the formatted Git index against the branch base.</dd>
+      <dt>CI</dt><dd>The job compared the proposed merge with the target commit. A local replay including certification took about 13 minutes. Hosted CI skipped this job.</dd>
     </dl>
-    <p class="links"><a href="repo:examples/field/migration/measurements.md">Timings and limits</a><a href="repo:examples/field/migration/controls.md">All 45 checks</a></p>
+    <p>On the measured tree, 209 rules passed and one tracked five existing findings. Separately, 103 exceptions covered 107 findings.</p>
+    <p class="links"><a href="repo:examples/field/production/README.md">Read the production case study</a><a href="repo:examples/field/production/controls.md">Explore 45 controls</a></p>
   </div>
   <div class="ex-code">
-    <h3>Run nine rules on a photo gallery</h3>
-    <p>The original inputs are private. The gallery demonstrates nine checks with new code and fixtures. Its timings and results are separate from the pilot measurements.</p>
-    <p>Change the deadline in a pool’s configuration and the unchanged Python job fails. Stage a bad edit and see why an unstaged fix cannot clear it.</p>
-    <p>Use Git, Python 3.12, Z3 and a <a href="repo:examples/field/migration/README.md">source build with the SQL companion</a>. Both drivers check expected failures in disposable Git repositories.</p>
+    <h4>Try the workflow on a photo gallery</h4>
+    <p>The original inputs are private. This public example connects four extractors and nine rules in a temporary Git repository. Its hook blocks a bad commit so you can inspect the decision.</p>
+    <p>Shorten the pool timeout and change an API. Repair both in your editor. If you forget to stage the repairs, the hook catches both problems. A clean CI checkout finds the same two locations.</p>
+    <p>Use Git, Python 3.12, Z3 and a source build with the SQL companion. Review the local extractors before you run this from the checkout root.</p>
 {{code:bash}}
-python3 examples/field/migration/run.py
-python3 examples/field/migration/changes/run.py
+python3 examples/field/production/workflow/run.py
 {{/code}}
-    <p class="links"><a href="repo:examples/field/migration/policy/rules/deadlines.siv">Read the deadlines</a><a href="repo:examples/field/migration/changes/README.md">Compare snapshots</a></p>
+    <p>Stage the fixes and both checks pass. The existing baseline for a missing test and an exception for a print layout still apply.</p>
+    <p class="links"><a href="repo:examples/field/production/policy/rules/deadlines.siv">Read the deadlines</a><a href="repo:examples/field/production/workflow/run.py">Inspect the workflow</a></p>
   </div>
   <div>
-    <h3>What does another run cost?</h3>
-    <p>A repeat reused all 210 rule results. A one-line Python edit still reused 184, but the extractor rebuilt a graph spanning 1,248 files. Extraction alone took a median of 81 seconds.</p>
-    <p>Changing a rule reused all extracted facts. SIV checked the new logic, rebuilt the model and found one newly failing rule. For this project, the first performance question is which inputs really need to be read together.</p>
+    <h4>What does another run cost?</h4>
+    <p>An unchanged run reused all 210 rule results. One Python edit still reused 184, but an extractor rebuilt a graph spanning 1,248 files. Tightening a rule reused all extracted facts and exposed one new violation.</p>
+    <p>The production setup and comparison tools added 52,389 lines, including 34,039 lines of tests and fixtures. Extractor packages accounted for 59% of implementation lines.</p>
+    <p class="links"><a href="repo:examples/field/production/measurements.md">Inspect timings, memory and code size</a></p>
   </div>
   <figure class="pilot-times">
-    <figcaption>Median wall time in seconds</figcaption>
+    <figcaption>Production workload · median wall time</figcaption>
     <ul>{{pilot_times}}</ul>
-    <p>Three runs per condition on a shared Linux host, including snapshot preparation. Each file edit added a newline. The pilot used two workers and a custom launcher that retained the cache. The built-in <code>--staged</code> mode starts with a fresh store.</p>
+    <p>Three runs per condition on a shared Linux host, including snapshot preparation. Each file edit added a newline. A custom launcher retained the cache across runs with two workers. The built-in <code>--staged</code> mode starts with a fresh store.</p>
   </figure>
 </article>
 <article class="ex" id="survey">

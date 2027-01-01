@@ -160,8 +160,8 @@ project, use the exit code from `siv run` itself for enforcement.
   the edit. In the other direction, omitting one pnpm provider created
   two false positives. Check both selected files and subjects.
 - **Separate portable requirements from project decisions.** A
-  [second consumer](../migration/README.md#can-the-ui-rules-travel)
-  applies two of the migration rules to a different UI library. One
+  [second consumer](../production/README.md#can-the-ui-rules-travel)
+  applies two gallery rules to a different UI library. One
   file failed the naming check even though a test already imported it.
 - **Trace the effect across files.** Start with the
   [workspace dependency rule](typescript/policy/rules/workspace_links.siv)
@@ -213,4 +213,4 @@ and the shared drivers. Using another adapter for the same cycle rule
 cost 160 lines of extraction even with no change to the rule.
 
 For the cost of scaling that process beyond one check, see the
-[45-check migration](../migration/README.md).
+[production setup with 210 rules](../production/README.md).

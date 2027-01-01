@@ -181,11 +181,12 @@ class Evidence(unittest.TestCase):
                 self.assertEqual([line for line in section.splitlines() if line.startswith("| [")],
                                  expected)
 
-    def test_pilot_summary_matches_the_recorded_controls(self):
-        pilot = run.ROOT.parent / "migration"
-        with (pilot / "timings.csv").open(newline="", encoding="utf-8") as stream:
+    def test_production_summary_matches_the_recorded_controls(self):
+        production = run.ROOT.parent / "production"
+        with (production / "timings.csv").open(newline="", encoding="utf-8") as stream:
             observations = list(csv.DictReader(stream))
-        report = (pilot / "measurements.md").read_text(encoding="utf-8")
+        report = (production / "measurements.md").read_text(encoding="utf-8")
+        overview = (production / "README.md").read_text(encoding="utf-8")
         controls = {r["condition"]: r for r in observations if r["round"] == "bypass"}
         edits = set(controls) - {"Original input"}
         main = edits | {"Invalidate cache", "No change"}
@@ -205,6 +206,7 @@ class Evidence(unittest.TestCase):
             times = [float(r["wall_s"]) for r in runs]
             scopes, = {int(r["extracted_scopes"]) for r in runs}
             hits, = {int(r["cached_rules"]) for r in runs}
+            self.assertIn(f"| {name} | {statistics.median(times):.2f} s | {hits} |", overview)
             tree, engine = (max(int(r[k]) for r in runs if r["round"] != "1") / 1024
                             for k in ("sampled_tree_peak_KiB", "sampled_siv_peak_KiB"))
             self.assertIn(f"| {name} | {statistics.median(times):.2f} | {min(times):.2f}–{max(times):.2f} | "

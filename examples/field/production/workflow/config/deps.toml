@@ -1,0 +1,9 @@
+[rulesets]
+release-contracts = { path = "../packages/release" }
+gallery-changes = { path = "../packages/changes" }
+
+[extractors]
+worker-inputs = { path = "../packages/workers" }
+component-files = { path = "../packages/ui" }
+sql = { path = "../packages/sql" }
+feature-files = { path = "../packages/features" }

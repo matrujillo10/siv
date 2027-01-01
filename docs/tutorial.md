@@ -383,6 +383,7 @@ The [CI workflow](../.github/workflows/ci.yml) shows the full setup order.
 
 ## Where to go next
 
+- [Follow 210 rules in a production monorepo](../examples/field/production/README.md) and try the working tree, Git hook and CI example.
 - [Bring the rule to your own Python project](../examples/no-io-in-tx/README.md#applying-it-to-your-project).
 - [Run the rule scenarios and extractor fixtures](../examples/no-io-in-tx/README.md#tests).
 - [Read the language guide](spec/siv-language.md) or [write an extractor](../sdk/python/README.md).
