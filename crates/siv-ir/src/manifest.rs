@@ -233,6 +233,16 @@ pub struct SolverRuntimeConfig {
     pub timeout_ms: u64,
 }
 
+impl SolverRuntimeConfig {
+    /// Explicit relative paths select files in the verifier checkout. Bare
+    /// names use PATH and absolute paths belong to the provisioned toolchain.
+    pub fn project_relative_binary(&self) -> Option<&std::path::Path> {
+        let path = std::path::Path::new(&self.binary);
+        (path.is_relative() && path.parent().is_some_and(|p| !p.as_os_str().is_empty()))
+            .then_some(path)
+    }
+}
+
 impl Default for SolverRuntimeConfig {
     fn default() -> Self {
         Self {

@@ -158,15 +158,15 @@ Tag execution, certification and tolerance edges separately. Policy resolution s
 
 Compare declarative constructs by resolved structure, ignoring formatting, comments and source spans. Compare executable files by contents and include dependency changes. Detect added, modified and removed nodes **and edges**. Walk old dependencies in the base and new dependencies in the candidate, then union the affected rule/backend pairs. Walk both sides of a modification. Keep the contributing paths for explanations. Merging the graphs before traversal could invent a path that existed in neither revision.
 
-Follow relation bindings in the resolved binder, including raw extractor sources and transitive implications. A bound relation can populate its receiver and parameter types and their ancestors. Include it for rules that read any of those types, even when they never query the relation. L1 omits raw sources because they are outside the rule metamodel. Record the receiver and ordered parameter types of each reachable relation so a change to an endpoint remains visible even when both types were already in scope.
+Follow relation bindings in the resolved binder, including raw extractor sources and transitive implications. Trace each relation back from its consumers. Entity bindings establish membership. The relation checks its endpoints against that membership. A rule that reads only the entity type does not acquire a dependency on every incident relation. L1 omits raw sources because they are outside the rule metamodel. Record the receiver and ordered parameter types of each reachable relation so a change to an endpoint remains visible even when both types were already in scope.
 
-Use exact impact when guaranteed, a conservative superset when bounded, and all potentially affected active rules when unknown. For example, a missing extractor schema is allowed. Disclose the expanded scope and why it was needed. Observing the facts emitted today cannot establish the full possible output scope. An uncertain dependency widens review. A failed execution that prevents comparison makes evidence inconclusive.
+Use exact impact when guaranteed, a conservative superset when bounded, and all potentially affected active rules when unknown. A missing extractor schema invalidates the producer contract. If the protected contract cannot be loaded, report the comparison as incomplete. Disclose any expansion of the review scope and its cause. Observing the facts emitted today cannot establish the full possible output scope. An uncertain dependency widens review. A failed execution that prevents comparison makes evidence inconclusive.
 
 #### Extractor contracts
 
 Extend [ADR-012](012-formal-extractor-contract.md) without changing Fact IR.
 
-- A declared schema bounds which entity types and relation names the extractor may emit. Validate these names before committing facts in ordinary and comparable runs. Refresh older cache entries when adding the check. Derive graph edges from the same set of names. Full attribute checks remain in L2.
+- Require a schema for every extractor. Check entity types, attributes and relation names against that producer’s schema before binder filters can discard evidence. Validate endpoints after assembling the model. Derive graph edges from the same set of names.
 - Resolve each executable using the same working directory and search path as its verifier. Compare executable and local file contents even if their paths are unchanged or their directories are excluded from package hashing. Custom tools may come from the provisioned `PATH`. The standard `siv-extract-sql`, `siv-extract-k8s` and `siv-extract-scip` commands always use the companions installed next to the SIV executable, even with separate search paths. Local binder imports and explicitly referenced command files must resolve within the corresponding Git checkout. A command such as `["sh", "check.sh"]` uses the provisioned shell and a versioned script.
 
 - Require `dependencies` in `[extractor]`, including an explicit `[]` when empty. Declare helper files and directories outside the package separately from application targets. Track declaration and content changes, including removed dependencies, in impact analysis and cache invalidation.
@@ -200,9 +200,11 @@ For each comparable scope, model a covered identity with its violation state. Co
 | `behavioral` (default) | All observational triggers, plus loss of protected L2 behavior, changes to protected tests or missing original scenarios for a changed rule. |
 | `strict` | Any relevant structural change, even when every observed result is unchanged. |
 
-Apply at least `strict` to external programmatic and formal backends and opaque checks. Apply strict to the entire hybrid rule, global rules with no outer for and other checks without enumerable domains. Distinguish opacity from a failed execution. Detect removal of checks, weaker gates, parameter edits and changes to solver configuration structurally, even if no candidate finding remains to point back to the rule.
+Apply at least `strict` to opaque rules with programmatic or formal backends, global rules with no outer `for` and other checks without enumerable domains. Distinguish opacity from a failed execution. Detect removal of checks, weaker gates, parameter edits and changes to solver configuration structurally, even if no candidate finding remains to point back to the rule.
 
-Require review at every level for removing or disabling a rule, relaxing or removing an unclassified gate, enabling trust or changing the solver. Apply project defaults to global settings. At behavioral and strict, also review effective binder changes and changes to parameters, targets, options and pass_env affecting a rule. An observational policy checks evidence losses for those changes. Formatting and annotations do not change effective bindings.
+Require review at every level for removing or disabling a rule, relaxing or removing an unclassified gate, enabling trust or changing the solver. Apply project defaults to global settings. For a project-relative solver such as `./tools/solver`, resolve the executable inside each verifier’s own repository. A missing file or a link outside that snapshot makes the comparison inconclusive. Compare file digests even when the configured path is unchanged. Include the two digests in the `project_settings` change as `solver_executable`. Bare names and absolute paths use the operator’s toolchain. Review changes to those binaries and any wrapper dependencies separately.
+
+At behavioral and strict, also review effective binder changes and changes to parameters, targets, options and pass_env affecting a rule. An observational policy checks evidence losses for those changes. Formatting and annotations do not change effective bindings.
 
 Strict review tracks changes to a rule’s `allow baseline` declaration and its measured field even before any debt is frozen. Creating or expanding an actual grant is governed independently by the `baselines` policy.
 
@@ -232,7 +234,7 @@ Under behavioral or strict protection, changes to or deletion of existing fixtur
 
 **Consumer integration cases.** `siv test --integration` deliberately omits project waivers, baselines and manual facts so an exemption cannot hide a broken binding. These are project assertions, separate from protected package L2 evidence. Neither behavioral nor strict governance replays the consumer suite. Run the command in CI and review changes to `siv/integration/` as project tests. Deleting a consumer case alone does not require a governance authorization.
 
-In `siv test` and `siv certify`, for both `per_target` and `per_file` extractors, select the fixture with the most input files and check identity across clean roots, reversed file creation order and cached/uncached executions with fixed dependencies and options. IDs, types and relation endpoints must agree.
+In `siv test` and `siv certify`, for ordinary `per_target` and `per_file` extractors, select the fixture with the most input files and check identity across clean roots, reversed file creation order and cached/uncached executions with fixed dependencies and options. IDs, types and relation endpoints must agree. Paired fixture replay always runs uncached and compares correspondence on both snapshots.
 
 ### 6. Exceptions and accepted debt
 
