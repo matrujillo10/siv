@@ -102,7 +102,7 @@ pub enum StoreError {
     },
 
     #[error(
-        "entity ID collision in extractor '{extractor}': entity '{id}' emitted by both scope '{scope_a}' and scope '{scope_b}' with different payloads ({detail})"
+        "entity ID collision in extractor '{extractor}': entity '{id}' emitted by both scope '{scope_a}' and scope '{scope_b}' ({detail})"
     )]
     EntityIdCollision {
         extractor: String,
