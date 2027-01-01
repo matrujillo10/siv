@@ -895,3 +895,34 @@ fn a_temporal_prohibition_cannot_depend_on_a_modified_unpaired_entity() {
         }
     }
 }
+
+#[test]
+fn baseline_permission_preserves_global_and_shared_class_conflicts() {
+    if !require_z3() {
+        return;
+    }
+    let src = shared_level_src("Int").replacen("invariant {", "allow baseline invariant {", 1);
+    let model = l1_model(&src, &[("both", "src.Thing", &["M1.A", "M2.B"])]);
+    let rep = analyze_model(&model, VerificationLevel::L1, &cfg(2)).unwrap();
+    assert!(
+        rep.findings
+            .iter()
+            .any(|f| f.kind == FindingKind::DeadBoundClass && f.subject == "app.both"),
+        "{rep:#?}"
+    );
+
+    let global = l0_model(
+        r#"
+metamodel M { entity A { n: Int } }
+rule m.empty on M { summary "empty" docs "d" allow baseline invariant { assert count(a: A) == 0 } }
+rule m.required on M { summary "required" docs "d" invariant { assert count(a: A) > 0 } }
+"#,
+    );
+    let rep = analyze_model(&global, VerificationLevel::L0, &cfg(2)).unwrap();
+    assert!(
+        rep.findings
+            .iter()
+            .any(|f| f.kind == FindingKind::GlobalUnsat),
+        "{rep:#?}"
+    );
+}
