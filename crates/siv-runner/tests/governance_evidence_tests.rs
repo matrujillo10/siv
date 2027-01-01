@@ -651,3 +651,33 @@ fn decisive_overflowing_guards_stay_comparable_in_governance() {
         assert_eq!(coverage.gained.count, usize::from(counts == (0, 1)));
     }
 }
+
+#[test]
+fn governance_solver_uses_the_verifier_root_or_its_search_path() {
+    use siv_ir::verdict::L1State;
+    let pair = ProjectPair::new("solver-resolution");
+    pair.facts(&[("a", "valid")]);
+    rule(&pair.base, r#"for a: T assert a.name != "invalid""#);
+    let wrapper = |root: &Path, name: &str, text: &str| {
+        write(root, name, text);
+        fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let check = |binary: &str| {
+        write(
+            &pair.base,
+            "siv/runtime.toml",
+            &format!("[solver]\nbinary='{binary}'\n[extractors.sample]\ntargets=['data']\n"),
+        );
+        let run = pair.evaluate_with_l1(&pair.base, true);
+        assert_eq!(run.report.l1.status, L1State::Pass, "{:?}", run.report.l1);
+    };
+    let valid = "#!/bin/sh\nexec z3 \"$@\"\n";
+    let invalid = "#!/bin/sh\nexit 9\n";
+    wrapper(&pair.candidate, "solver", invalid);
+    wrapper(&pair.base, "solver", valid);
+    check("./solver");
+    // A same-name file in the verifier must not shadow the configured PATH.
+    wrapper(&pair.base, "solver", invalid);
+    wrapper(&pair.base, "tools/solver", valid);
+    check("solver");
+}

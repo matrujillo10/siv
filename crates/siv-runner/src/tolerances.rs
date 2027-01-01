@@ -1,11 +1,12 @@
-use crate::baseline::{fingerprint, violation_ids};
+use crate::baseline::{fingerprint, violation_id_slice};
 use crate::declarative::DeclarativeEvaluation;
 use crate::error::Result;
 use crate::evidence::{EvidenceBackend, RunEvidence};
 use rusqlite::Connection;
 use siv_ir::ast::ExceptionsDecl;
 use siv_ir::verdict::{
-    BackendVerdict, ExceptionKind, ExceptionUsage, ExemptedFinding, StaleException, VerdictStatus,
+    BackendVerdict, ExceptionKind, ExceptionUsage, ExemptedFinding, Finding, StaleException,
+    VerdictStatus,
 };
 use siv_solver::MergedModel;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -95,10 +96,22 @@ impl Exceptions {
         tracker
     }
 
-    pub(crate) fn matches_fingerprint(&self, rule: &str, id: &str) -> bool {
-        self.by_fingerprint
+    pub(crate) fn has_fingerprints(&self, rule: &str) -> bool {
+        self.by_fingerprint.contains_key(rule)
+    }
+
+    /// Use the same violation identity before and after stamping raw findings.
+    pub(crate) fn fingerprint_matches(
+        &self,
+        rule: &str,
+        finding: &Finding,
+    ) -> (String, Option<&ExceptionNames>) {
+        let id = fingerprint(rule, violation_id_slice(finding));
+        let matches = self
+            .by_fingerprint
             .get(rule)
-            .is_some_and(|entries| entries.contains_key(id))
+            .and_then(|entries| entries.get(&id));
+        (id, matches)
     }
 
     pub(crate) fn declarative(
@@ -147,13 +160,11 @@ impl Exceptions {
         backend: EvidenceBackend,
         mut matched: Vec<ExceptionNames>,
     ) -> Result<BackendVerdict> {
-        let fingerprint_exceptions = self.by_fingerprint.get(&verdict.rule);
         for (finding, names) in verdict.findings.iter_mut().zip(&mut matched) {
-            finding.fingerprint = fingerprint(&verdict.rule, &violation_ids(finding));
-            if let Some(fingerprint_matches) =
-                fingerprint_exceptions.and_then(|entries| entries.get(&finding.fingerprint))
-            {
-                names.extend(fingerprint_matches.iter().cloned());
+            let (id, matches) = self.fingerprint_matches(&verdict.rule, finding);
+            finding.fingerprint = id;
+            if let Some(matches) = matches {
+                names.extend(matches.iter().cloned());
             }
         }
         if let Some(evidence) = evidence {
