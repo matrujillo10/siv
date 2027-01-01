@@ -97,6 +97,14 @@ jobs:
             echo "::endgroup::"
           done
 
+      - name: Check SIV's own workspace boundaries
+        run: |
+          target/debug/siv test-l2 siv/cargo
+          target/debug/siv test-l2 siv/architecture
+          target/debug/siv verify --strict
+          target/debug/siv run
+          python3 siv/check.py target/debug/siv
+
       - name: Run Python SDK unit & parity tests
         run: python3 -m unittest discover -s sdk/python -p 'test_*.py' -v
 

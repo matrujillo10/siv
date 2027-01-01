@@ -1,0 +1,3 @@
+exceptions siv_core {
+  // except <rule> for <source> because "..."
+}

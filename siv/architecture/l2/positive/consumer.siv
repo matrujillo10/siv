@@ -1,0 +1,5 @@
+scenario downstream on Workspace expect pass {
+  Crate ir { name: "siv-ir" }
+  Crate cli { name: "siv-cli" }
+  cli.depends(ir)
+}

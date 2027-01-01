@@ -1,0 +1,8 @@
+[package]
+name = "siv-architecture"
+version = "0.1.0"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = ["contracts.siv"]

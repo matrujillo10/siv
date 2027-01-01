@@ -1,0 +1,5 @@
+scenario reversed on Workspace expect fail {
+  Crate ir { name: "siv-ir" }
+  Crate cli { name: "siv-cli" }
+  ir.depends(cli)
+}

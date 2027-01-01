@@ -1,0 +1,15 @@
+rule core.ir_present on Workspace {
+  summary "The workspace must include the shared siv-ir contract crate"
+  docs "README.md"
+  invariant { assert exists c: Crate where c.name == "siv-ir" }
+}
+
+rule core.ir_is_a_leaf on Workspace {
+  summary "Keep siv-ir independent of other workspace crates"
+  docs "README.md"
+  invariant {
+    for c: Crate
+    when c.name == "siv-ir"
+    forbid exists other: Crate where c.depends(other)
+  }
+}

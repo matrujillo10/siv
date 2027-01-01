@@ -1,0 +1,13 @@
+governance siv_core {
+  approvals {
+    mode explicit
+    allow_self_approval true
+    require 1 from repository.writers
+  }
+  governance_changes require approval
+  default {
+    protection behavioral
+    exceptions require approval
+    baselines require approval
+  }
+}

@@ -1,0 +1,6 @@
+[package]
+name = "siv-ir"
+version = "1.0.0"
+
+[dev-dependencies]
+driver = { path = "../driver" }
