@@ -1416,7 +1416,7 @@ mod tests {
         };
         let mms = vec!["M".to_string()];
         let verdicts = run_custom_backends(
-            None,
+            FormalEnvironment::project(&tmp),
             &store,
             &[ConfiguredBackend {
                 certification_root: &tmp,
