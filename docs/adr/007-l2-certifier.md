@@ -34,9 +34,15 @@
 
 ### 2. Extractor Certification (Mitigating the TCB)
 
-- Extractors require **multi-size real-world fixtures** in `l2/fixtures/`: `small/` (<20 lines, quick human audit), `medium/` (realistic edge cases), and `large/` (scale & latency budget), verified against `expected.facts.jsonl`.
+- Every immediate directory under `l2/fixtures/` is a fixture with its own `expected.facts.jsonl`. Choose descriptive names. We recommend `small/` for quick human audit, `medium/` for realistic edge cases and `large/` for scale testing.
+- At least one selected input file across the suite is required. Individual fixtures may select zero files. Across matching fixtures, demonstrate each declared output entity type and each relation at least once. Types listed in `reference_types` belong to other producers and must never be emitted here.
+- Compare entities by ID and relations as a multiset, preserving endpoint order. Reject duplicate entity IDs within a fixture, including identical records and IDs shared across file scopes. Compare source paths and lines exactly. Resolve unambiguous relation abbreviations in the producer's schema. The first difference is deterministic regardless of record order.
 - Extractors declaring `cache_scope = "per_file"` must also pass an automatic **incremental determinism test**: on a scratch copy of the fixture, a real input file is modified, re-extracted incrementally, and the result must match a full clean extraction; unmodified files must yield byte-identical records (Amendment 2).
 - *(`v2`)* System Templates (not part of `v1`) will additionally run end-to-end integration fixtures exercising real Extractors + Binder + Rules together.
+
+### Local documentation
+
+Rule certification warns when a local `docs` file is absent relative to the package root. It ignores link fragments, makes no network requests and awards certification independently of these warnings.
 
 ### Guarantee Report L2 Tiers
 `uncertified` · `empirical` (author scenarios) · `differential` · `formal_verified` · `declarative_exact` (intrinsic; see Amendment 1 for the order and for how tiers are earned).

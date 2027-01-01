@@ -525,6 +525,25 @@ pub fn execute_prepared_extractor(
     store: &mut FactStore,
     no_cache: bool,
 ) -> Result<ExtractorRunStats> {
+    execute(prepared, store, no_cache, false)
+}
+
+/// Certification needs the wire-level identity guarantee before SQLite
+/// coalesces equal same-scope rows. Normal extraction keeps its existing policy.
+pub fn execute_fixture_extractor(
+    prepared: PreparedExtractor,
+    store: &mut FactStore,
+    no_cache: bool,
+) -> Result<ExtractorRunStats> {
+    execute(prepared, store, no_cache, true)
+}
+
+fn execute(
+    prepared: PreparedExtractor,
+    store: &mut FactStore,
+    no_cache: bool,
+    fixture: bool,
+) -> Result<ExtractorRunStats> {
     let PreparedExtractor {
         program,
         extractor_dir,
@@ -674,6 +693,21 @@ pub fn execute_prepared_extractor(
 
     let (records, _) = parse_jsonl(Cursor::new(&stdout_bytes))?;
 
+    if fixture {
+        let mut seen = HashSet::new();
+        if let Some(id) = records
+            .iter()
+            .filter_map(|r| match r {
+                FactRecord::Entity { id, .. } if !seen.insert(id) => Some(id),
+                _ => None,
+            })
+            .min()
+        {
+            return Err(StoreError::FactSchema(format!(
+                "extractor '{extractor_id}': duplicate entity ID '{id}' in actual fixture facts"
+            )));
+        }
+    }
     // Partition emitted records back into their owning dirty scopes using normalized path boundaries
     let mut by_scope: BTreeMap<String, Vec<FactRecord>> = BTreeMap::new();
     for (k, _, _, _) in &dirty {

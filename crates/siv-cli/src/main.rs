@@ -1281,6 +1281,9 @@ fn print_l2_ruleset_report(report: &L2Report, format: OutputFormat) {
             for msg in &report.l0_messages {
                 println!("  [L0] {msg}");
             }
+            for warning in &report.warnings {
+                println!("  [WARN] {warning}");
+            }
             for name in &report.opaque_without_backend {
                 println!("  [NO_EVIDENCE] opaque rule '{name}' has no executable backend");
             }
@@ -1358,6 +1361,13 @@ fn print_l2_extractor_report(report: &ExtractorL2Report, format: OutputFormat) {
                 "FAILED"
             };
             println!("[L2 {status}] extractor='{}'", report.package);
+            println!(
+                "  [fixture coverage] {} input file(s) selected",
+                report.selected_files
+            );
+            for gap in &report.coverage_gaps {
+                println!("  [NO_EVIDENCE] {gap}");
+            }
             if report.schema_checked {
                 if report.schema_violations.is_empty() {
                     println!("  [schema conformance] PASS");

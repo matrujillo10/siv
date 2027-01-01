@@ -213,4 +213,4 @@ PATH=target/debug:$PATH siv test-l2 <copy of stdlib/k8s>
 Fixtures: `l2/fixtures/small` (Deployment + Service), `medium` (a full application with RBAC,
 Ingress, NetworkPolicy, HPA, PDB, Secret), `large` (multi-namespace, `List`, CRDs and CRs with
 cluster scope, anchors and merge keys, kustomize / Chart / CI YAML skipped, an excluded Helm
-template, `options.json`).
+template, `options.json`) and `labels` (metadata label edges for the remaining resource kinds).

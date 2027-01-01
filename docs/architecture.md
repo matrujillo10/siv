@@ -71,7 +71,7 @@ The shared intermediate representation spoken by every component:
 - **Package Resolver & Loader**: resolves versioned kind-encoded packages (`siv.{ruleset,extractor,preset}.toml`) with OSS provenance from `siv/deps.toml`, strictly separated from project-local runtime config (`siv/runtime.toml`).
 - **L2 Certifier**: certifies fidelity across two targets:
   - *Rules (Back-end vs. Front-end):* tiered certification (`declarative_exact`, `empirical` via `.siv` `scenario` blocks, `differential` via oracle-guided Z3 synthesis + mutations, and optional `formal_verified` machine-checked proofs, `v2`).
-  - *Extractors:* author-supplied multi-size fixtures (`small/`, `medium/`, `large/`) and incremental determinism tests.
+  - *Extractors:* named fixtures covering every output type and relation, plus determinism tests.
 
 ### Layer 2 — Core Engines
 - **Composer & L1 Engine**:
@@ -112,11 +112,11 @@ In the Python profile example, the users service imports the sites service and i
 |---|---|---|
 | **L0 — Intrinsic consistency** | Rules within one package, before binding. | `siv --project policy verify --strict` checks the two rules. They can coexist because the users service may import its own database helper. |
 | **L1 — Composed consistency** | The project's active rules after binding and composition. | `siv verify --strict` includes the mappings from `py.Query` and `py.Dependency` to the Layers model. The configured rules remain consistent. |
-| **L2 — Fidelity** | Evidence for each rule implementation or extractor. | `siv test-l2 policy` reports both rules as `declarative_exact`. The separate `siv test-l2 extractor` check fails on the original example because it has no L2 fixtures. |
+| **L2 — Fidelity** | Evidence for each rule implementation or extractor. | `siv test-l2 policy` reports both rules as `declarative_exact`. The separate `siv test-l2 extractor` check certifies the import and query fixture. |
 
 **Reading the results.** With SIV 0.1.1 and Z3 5.5.0, L0 and L1 passed at scope 6. This bounds the solver's model. The original application had 14 extracted entities. Running `siv run --l1` reported L1 passing and `arch.queries_in_db` failing at `app/users/service.py:5`. After the service delegated to `find_user()`, both rules passed with the same L1 result.
 
-**Extractor evidence.** In a separate copy, a small fixture for the original service matched one import and one query. Changing only the expected query layer from `"service"` to `"db"` caused a mismatch even though the entity counts agreed. This exercise covers the two facts in that file. The original extractor package has no such fixture.
+**Extractor evidence.** The `import-query` fixture checks one dependency and one query. In a scratch copy, change the expected query layer from `"db"` to `"service"` and run `siv test-l2 extractor`. The diagnostic names the affected entity and its `layer` attribute even though the entity counts agree.
 
 ### Verification Regimes
 | Regime | Guarantee Offered | Typical Domain |
@@ -154,7 +154,7 @@ Legend: **`[x]` Built** · **`[~]` Partial** · **`[ ]` Pending**
 - [x] Model Merger + L0/L1 Analyzer (all 5 Z3 queries incl. `--can-exist`, `crates/siv-solver`)
 - [x] SQLite Incremental Fact Store (`per_file` | `per_target`, `file_patterns` filtering) + `siv ingest` / CLI Extractor Host (`crates/siv-store`)
 - [x] Back-end Runner (declarative SQLite with seeded recursive-CTE `reaches`, Tarjan-SCC `acyclic`, and `mm_rels`-driven `exists` + sandboxed WASM/WASI via `wasmtime` + formal subprocess, `crates/siv-runner`; the whole `siv run` pipeline — load, extract, project, evaluate, aggregate — is the library entry point `siv_runner::run_project(&RunOptions) -> Result<GuaranteeReport, RunProjectError>`, and `siv-cli` is a thin printer around it)
-- [x] L2 Certifier (`.siv` scenarios + Z3 differential + extractor `schema.siv` conformance, multi-size fixtures & incremental determinism, `crates/siv-l2`; `certifier/` is split into `report`, `ruleset`, `worlds`, `tally`, `oracle`, `extractor` and `incremental`)
+- [x] L2 Certifier (`.siv` scenarios + Z3 differential + extractor `schema.siv` conformance, suite coverage & incremental determinism, `crates/siv-l2`; `certifier/` is split into `report`, `ruleset`, `worlds`, `tally`, `oracle`, `extractor` and `incremental`)
 - [x] Basic fail-closed Verdict Aggregator (5 statuses + 4 semantic exit codes)
 - [x] CLI (`init`, `doctor`, `binder --resolved`, `verify`, `run --static`, `emit-rules`, `ingest`, `test-l2`, `--format human|json`)
 - [x] `rules.siv.md` Projector (`siv emit-rules [--check]`)

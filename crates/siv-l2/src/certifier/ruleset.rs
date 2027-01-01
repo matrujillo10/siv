@@ -110,28 +110,33 @@ pub(super) fn certify_ruleset_package_inner(
     let l0_passed = !l0.has_failures(false);
     let l0_messages: Vec<String> = l0.findings.iter().map(|f| f.message.clone()).collect();
 
-    // Index rule summaries
-    let mut summaries: BTreeMap<String, String> = BTreeMap::new();
-    for f in &pkg.files {
-        for d in &f.declarations {
-            if let Declaration::Rule(r) = d {
-                summaries.insert(r.name.as_dotted(), r.summary.clone());
-            }
-        }
-    }
-
-    // Opaque rules declared by the package (their Back-ends certify against name + metamodels)
+    let mut summaries = BTreeMap::new();
     let mut opaque_metamodels: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for f in &pkg.files {
-        for d in &f.declarations {
-            if let Declaration::OpaqueRule(o) = d {
+    let mut warnings = Vec::new();
+    for d in pkg.files.iter().flat_map(|f| &f.declarations) {
+        let (name, docs) = match d {
+            Declaration::Rule(r) => {
+                let name = r.name.as_dotted();
+                summaries.insert(name.clone(), r.summary.clone());
+                (name, &r.docs)
+            }
+            Declaration::OpaqueRule(o) => {
+                let name = o.name.as_dotted();
                 opaque_metamodels.insert(
-                    o.name.as_dotted(),
+                    name.clone(),
                     o.metamodels.iter().map(|m| m.as_dotted()).collect(),
                 );
+                (name, &o.docs)
             }
+            _ => continue,
+        };
+        if missing_local_docs(&pkg.root, docs) {
+            warnings.push(format!(
+                "rule '{name}': local documentation '{docs}' not found relative to package root"
+            ));
         }
     }
+    warnings.sort();
 
     // Keep the declarative oracle separate from the package outcome. Opaque
     // verdicts complete the latter, but must never influence a backend's expectation.
@@ -253,11 +258,23 @@ pub(super) fn certify_ruleset_package_inner(
         package: pkg.manifest.package.name,
         l0_passed,
         l0_messages,
+        warnings,
         opaque_without_backend,
         scenarios: scenario_outcomes,
         backends: backend_summaries,
         certified,
     })
+}
+
+/// Check only package paths. Exclude URLs, network paths and link fragments
+/// before touching the filesystem. Certification never fetches documentation.
+fn missing_local_docs(root: &Path, docs: &str) -> bool {
+    let path = docs.split(['#', '?']).next().unwrap_or_default();
+    !path.is_empty()
+        && !path.starts_with("//")
+        && !path.starts_with(r"\")
+        && !path.contains("://")
+        && !root.join(path).is_file()
 }
 
 /// One lowered author scenario, evaluated once against the whole package.

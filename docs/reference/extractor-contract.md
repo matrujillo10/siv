@@ -49,7 +49,12 @@ Set the value in the environment launching SIV. An unset name stays unset in the
 
 ## 3. Testing and certification
 
-Include small, medium and large fixtures under `l2/fixtures/` with expected facts. Include at least one cross-file relationship if the extractor uses `per_target`. Run `siv test-l2` for the package and check coverage on a project with known violations.
+Run `siv test-l2 <extractor-package>`. SIV checks every immediate directory under `l2/fixtures/` in name order. Use descriptive names or the recommended `small`, `medium` and `large` convention. Each directory needs `expected.facts.jsonl`. Put source files under `input/` and fixture-specific options in a sibling `options.json` object. In a flat fixture, SIV excludes both metadata files before selection.
+
+- The suite must select at least one input file across all fixtures. An individual fixture can select none. A fixture expecting zero facts can use an empty `expected.facts.jsonl`.
+- Across matching fixtures, demonstrate each declared output type and relation. Declare types supplied by other producers in `reference_types`. Test cross-file references when your extractor resolves them.
+- Use unique entity IDs throughout a fixture, including across files. Match `source_file` and `line` exactly on entities and relations. A missing location defaults to an empty path and line 0. A short relation name such as `Widget.links` matches its canonical spelling only when unambiguous in this schema.
+- Inspect the first reported difference before updating expectations. JSON reports include `selected_files`, `coverage_gaps` and each fixture's `detail`. The `size` field contains the directory name. Check a consumer project with known violations separately.
 
 Regenerate derived inputs such as SCIP indexes whenever the source changes. Bump `package.version` when behavior changes because of an external dependency outside the cache key, such as a shared library. A local `siv run --invalidate-cache` refreshes only that project’s cache.
 

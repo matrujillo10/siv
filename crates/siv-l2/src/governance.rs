@@ -1,5 +1,6 @@
 //! Replays protected L2 inputs against a verifier revision for governance comparisons.
 
+use crate::certifier::extractor::{FixtureInput, compare_extractor_output, fixture_dirs};
 use crate::certifier::{
     empty_binder, eval_single_rule_on_facts, run_custom_backend_on_facts,
     run_custom_backend_on_facts_in,
@@ -511,39 +512,19 @@ pub fn replay_extractor_fixtures(
 ) -> Result<ExtractorFixtureReplay> {
     load_extractor_package(original_dir)?;
     let verifier = load_extractor_package(verifier_dir)?;
-    let fixtures_root = original_dir.join("l2/fixtures");
-    let mut fixture_dirs = Vec::new();
-    if fixtures_root.is_dir() {
-        for e in fs::read_dir(&fixtures_root).map_err(|source| L2Error::Io {
-            path: fixtures_root.clone(),
-            source,
-        })? {
-            let p = e
-                .map_err(|source| L2Error::Io {
-                    path: fixtures_root.clone(),
-                    source,
-                })?
-                .path();
-            if p.is_dir() && p.join("expected.facts.jsonl").is_file() {
-                fixture_dirs.push(p);
-            }
-        }
-    }
-    fixture_dirs.sort();
+    let schema = siv_store::ExtractorSchema::new(verifier.schema.clone());
     let mut fixtures = BTreeMap::new();
     let mut expected_matches = BTreeMap::new();
-    for dir in fixture_dirs {
+    for dir in fixture_dirs(original_dir)? {
+        if !dir.join("expected.facts.jsonl").is_file() {
+            continue;
+        }
         let name = dir
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let input = if dir.join("input").is_dir() {
-            dir.join("input")
-        } else {
-            dir.clone()
-        };
-        let options = load_options(&dir)?;
+        let input = FixtureInput::load(&dir)?;
         let expected_text =
             fs::read_to_string(dir.join("expected.facts.jsonl")).map_err(|source| L2Error::Io {
                 path: dir.join("expected.facts.jsonl"),
@@ -553,7 +534,7 @@ pub fn replay_extractor_fixtures(
         let rt = ExtractorRuntimeConfig {
             targets: vec![siv_ir::manifest::ExtractorTarget::optional(".")],
             trusted: true,
-            options,
+            options: input.options,
             ..Default::default()
         };
         let mut store = FactStore::open_in_memory()?;
@@ -561,14 +542,17 @@ pub fn replay_extractor_fixtures(
             &verifier.root,
             &verifier.manifest,
             &rt,
-            &input,
+            &input.dir,
             true,
             &verifier.root,
             path,
         )?;
-        siv_store::execute_prepared_extractor(prepared, &mut store, true)?;
-        let mut records = store
-            .load_all_entities()?
+        siv_store::extractor::execute_fixture_extractor(prepared, &mut store, true)?;
+        let entities = store.load_all_entities()?;
+        let relations = store.load_all_relations()?;
+        let (matches, _) = compare_extractor_output(&schema, &expected, &entities, &relations);
+        expected_matches.insert(name.clone(), matches);
+        let mut records = entities
             .into_iter()
             .map(|e| ExtractorFact {
                 owner_scope: e.scope_key,
@@ -581,34 +565,17 @@ pub fn replay_extractor_fixtures(
                 },
             })
             .collect::<Vec<_>>();
-        records.extend(
-            store
-                .load_all_relations()?
-                .into_iter()
-                .map(|r| ExtractorFact {
-                    owner_scope: r.scope_key,
-                    fact: FactRecord::Relation {
-                        name: r.name,
-                        from: r.from_id,
-                        to: r.to_ids,
-                        source_file: r.source_file,
-                        line: r.line,
-                    },
-                }),
-        );
+        records.extend(relations.into_iter().map(|r| ExtractorFact {
+            owner_scope: r.scope_key,
+            fact: FactRecord::Relation {
+                name: r.name,
+                from: r.from_id,
+                to: r.to_ids,
+                source_file: r.source_file,
+                line: r.line,
+            },
+        }));
         records.sort_by_key(extractor_fact_key);
-        let mut normalized_expected = expected
-            .into_iter()
-            .filter(|r| !matches!(r, FactRecord::Header { .. }))
-            .map(clear_fact_location)
-            .collect::<Vec<_>>();
-        normalized_expected.sort_by_key(fact_key);
-        let mut normalized_records = records
-            .iter()
-            .map(|record| clear_fact_location(record.fact.clone()))
-            .collect::<Vec<_>>();
-        normalized_records.sort_by_key(fact_key);
-        expected_matches.insert(name.clone(), normalized_records == normalized_expected);
         fixtures.insert(name, records);
     }
     Ok(ExtractorFixtureReplay {
@@ -633,27 +600,6 @@ fn clear_fact_location(mut r: FactRecord) -> FactRecord {
     r
 }
 
-fn load_options(dir: &Path) -> Result<serde_json::Map<String, serde_json::Value>> {
-    let p = dir.join("options.json");
-    if !p.exists() {
-        return Ok(serde_json::Map::new());
-    }
-    let text = fs::read_to_string(&p).map_err(|source| L2Error::Io {
-        path: p.clone(),
-        source,
-    })?;
-    match serde_json::from_str(&text) {
-        Ok(serde_json::Value::Object(o)) => Ok(o),
-        Ok(_) => Err(L2Error::InvalidFixtureOptions {
-            path: p,
-            detail: "expected a JSON object".into(),
-        }),
-        Err(e) => Err(L2Error::InvalidFixtureOptions {
-            path: p,
-            detail: e.to_string(),
-        }),
-    }
-}
 fn fact_key(r: &FactRecord) -> String {
     match r {
         FactRecord::Header { schema_version } => format!("0:{schema_version}"),

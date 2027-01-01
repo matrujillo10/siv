@@ -1157,16 +1157,15 @@ fn extractor_identity_determinism_is_root_order_and_cache_independent() {
 #[test]
 fn extractor_determinism_rejects_nondeterminism_invisible_to_ids_and_types() {
     let tmp = std::env::temp_dir().join(format!("siv_l2_toy_nondet_{}", std::process::id()));
-    // Fixtures only compare id/type/attributes, so a time-dependent `line` passes them; the
-    // previous determinism check compared only ids and types and could not see it either.
+    // A time-dependent line must fail both the fixture and the clean replay check.
     write_toy_extractor(
         &tmp,
         "{\"n\": len(name)}",
-        "time.time_ns() % 1000003",
+        "2 + time.time_ns() % 1000003",
         &expected_widgets(5, 5),
     );
     let report = certify_extractor_package(&tmp).unwrap();
-    assert!(report.fixtures.iter().all(|f| f.passed), "{report:#?}");
+    assert!(!report.fixtures[0].passed && report.fixtures[0].detail.contains("location:"));
     assert_eq!(
         report.incremental_determinism_passed,
         Some(false),
@@ -1713,5 +1712,166 @@ fn executable_backend_without_comparisons_is_uncertified() {
     assert_eq!(backend.tier, L2Tier::Uncertified);
     assert!(!backend.certified && !report.certified);
     assert!(backend.artifact_key.is_none());
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn extractor_certification_checks_suite_coverage_and_replay_locations() {
+    use std::fs;
+    let tmp = std::env::temp_dir().join(format!("siv_l2_suite_{}", std::process::id()));
+    write_toy_extractor(&tmp, OPTIONS_ATTRS, "1", &expected_widgets(7, 7));
+    let fixtures = tmp.join("l2/fixtures");
+    fs::rename(fixtures.join("small"), fixtures.join("widgets")).unwrap();
+    let empty = fixtures.join("empty");
+    fs::create_dir_all(empty.join("input")).unwrap();
+    fs::write(empty.join("input/ignored.py"), "").unwrap();
+    fs::write(empty.join("expected.facts.jsonl"), "").unwrap();
+
+    fs::write(tmp.join("schema.siv"), "metamodel Demo { entity Widget { n: Int } entity Link {} entity External {} relation Link.points_to(External) }").unwrap();
+    let manifest = tmp.join("siv.extractor.toml");
+    let contents = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        &manifest,
+        format!("{contents}\nreference_types = [\"Demo.External\"]\n"),
+    )
+    .unwrap();
+    let report = certify_extractor_package(&tmp).unwrap();
+    assert!(!report.certified && report.fixtures.iter().all(|f| f.passed));
+    assert_eq!(
+        report.coverage_gaps,
+        [
+            "no matching fixture demonstrates entity type 'Demo.Link'",
+            "no matching fixture demonstrates relation 'Demo.Link.points_to'",
+        ]
+    );
+
+    // An independent fixture supplies the missing evidence. The target entity
+    // belongs to another producer and its absence here must not block certification.
+    let links = fixtures.join("links");
+    fs::create_dir_all(links.join("input")).unwrap();
+    fs::write(links.join("input/link.txt"), "external").unwrap();
+    let facts = r#"{"kind":"entity","id":"l","type":"Demo.Link","source_file":"link.txt","line":1}
+{"kind":"relation","name":"Link.points_to","from":"l","to":"ext","source_file":"link.txt","line":2}"#;
+    let script = tmp.join("src/extract.py");
+    let contents = fs::read_to_string(&script).unwrap();
+    fs::write(&script, contents.replace("    size =", &format!("    if name == 'link.txt':\n        print('''{facts}''')\n        continue\n    size ="))).unwrap();
+    let canonical = facts.replace("Link.points_to", "Demo.Link.points_to");
+    let expected = links.join("expected.facts.jsonl");
+    fs::write(&expected, &canonical).unwrap();
+    let report = certify_extractor_package(&tmp).unwrap();
+    assert!(report.certified, "{report:#?}");
+    assert_eq!(report.selected_files, 3);
+    assert_eq!(
+        report
+            .fixtures
+            .iter()
+            .map(|f| f.size.as_str())
+            .collect::<Vec<_>>(),
+        ["empty", "links", "widgets"]
+    );
+    assert!(
+        siv_l2::replay_extractor_fixtures(&tmp, &tmp, None)
+            .unwrap()
+            .expected_matches["links"]
+    );
+
+    fs::write(&expected, canonical.replace("\"line\":2", "\"line\":99")).unwrap();
+    let report = certify_extractor_package(&tmp).unwrap();
+    assert!(!report.certified);
+    let detail = &report.fixtures[1].detail;
+    assert!(
+        detail.contains("Demo.Link.points_to")
+            && detail.contains("link.txt:99")
+            && detail.contains("link.txt:2"),
+        "{detail}"
+    );
+    assert!(
+        !siv_l2::replay_extractor_fixtures(&tmp, &tmp, None)
+            .unwrap()
+            .expected_matches["links"]
+    );
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn empty_flat_fixture_metadata_cannot_satisfy_selection() {
+    use std::fs;
+    let tmp = std::env::temp_dir().join(format!("siv_l2_empty_suite_{}", std::process::id()));
+    write_toy_extractor(&tmp, OPTIONS_ATTRS, "1", "");
+    let fixture = tmp.join("l2/fixtures/small");
+    fs::remove_dir_all(fixture.join("input")).unwrap();
+    fs::write(fixture.join("options.json"), "{}").unwrap();
+    fs::write(tmp.join("src/extract.py"), "print('')").unwrap();
+    let manifest = tmp.join("siv.extractor.toml");
+    let contents = fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("**/*.txt", "**/*");
+    for scope in ["per_target", "per_file"] {
+        fs::write(&manifest, contents.replace("per_file", scope)).unwrap();
+        let report = certify_extractor_package(&tmp).unwrap();
+        assert!(
+            !report.certified && report.fixtures[0].passed,
+            "{report:#?}"
+        );
+        assert_eq!(report.selected_files, 0);
+        assert!(report.coverage_gaps[0].contains("no input files matched"));
+        assert_eq!(report.incremental_determinism_passed, None);
+    }
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn repeated_entity_in_different_file_scopes_fails_even_when_identical() {
+    use std::fs;
+    let tmp = std::env::temp_dir().join(format!("siv_l2_dup_suite_{}", std::process::id()));
+    let fact = r#"{"kind":"entity","id":"same","type":"Demo.Widget","attrs":{"n":1}}"#;
+    write_toy_extractor(&tmp, OPTIONS_ATTRS, "1", fact);
+    for script in [
+        format!("print('{fact}')\nprint('{fact}')"),
+        format!(
+            "import json\nfor path in ['a.txt','b.txt']:\n    print(json.dumps(dict({fact}, source_file=path)))"
+        ),
+    ] {
+        fs::write(tmp.join("src/extract.py"), script).unwrap();
+        let err = certify_extractor_package(&tmp).unwrap_err().to_string();
+        assert!(err.contains("duplicate entity ID 'same'"), "{err}");
+    }
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn certification_warns_only_about_missing_local_rule_docs() {
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_l2_docs_{}", std::process::id()));
+    write_two_rule_package(&tmp, POSITIVE_V_PY);
+    for (name, docs) in [
+        ("v", "./docs/v.md#rule"),
+        ("w", "https://example.invalid/remote.md"),
+    ] {
+        let path = tmp.join(format!("rules/{name}.siv"));
+        std::fs::write(
+            &path,
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .replace("d.md", docs),
+        )
+        .unwrap();
+    }
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    let report = certify_ruleset_package(&tmp, &cfg, 0).unwrap();
+    assert!(report.certified, "{report:#?}");
+    assert_eq!(report.warnings.len(), 1);
+    assert!(
+        report.warnings[0].contains("m.v_positive") && report.warnings[0].contains("./docs/v.md")
+    );
+    std::fs::create_dir(tmp.join("docs")).unwrap();
+    std::fs::write(tmp.join("docs/v.md"), "# Rule").unwrap();
+    let report = certify_ruleset_package(&tmp, &cfg, 0).unwrap();
+    assert!(report.warnings.is_empty() && report.certified);
     std::fs::remove_dir_all(tmp).unwrap();
 }

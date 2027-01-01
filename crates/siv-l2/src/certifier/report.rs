@@ -107,6 +107,9 @@ pub struct L2Report {
     pub package: String,
     pub l0_passed: bool,
     pub l0_messages: Vec<String>,
+    /// Non-blocking diagnostics, separate from consistency and certification evidence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// Opaque rules with no executable backend cannot earn L2.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub opaque_without_backend: Vec<String>,
@@ -129,6 +132,10 @@ pub struct ExtractorFixtureSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtractorL2Report {
     pub package: String,
+    #[serde(default)]
+    pub selected_files: usize,
+    #[serde(default)]
+    pub coverage_gaps: Vec<String>,
     pub schema_checked: bool,
     pub schema_violations: Vec<String>,
     pub fixtures: Vec<ExtractorFixtureSummary>,
