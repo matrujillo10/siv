@@ -14,6 +14,15 @@ pub enum L2Error {
     #[error("unknown rule '{0}' in this package (use its full dotted name)")]
     UnknownRule(String),
 
+    /// Technical abort after identifying custom backend artifacts. The CLI must
+    /// revoke these exact keys even though no complete report can be returned.
+    #[error("{source}")]
+    CertificationAborted {
+        #[source]
+        source: Box<L2Error>,
+        artifact_keys: Vec<String>,
+    },
+
     #[error("L0 consistency analysis failed: {0}")]
     Consistency(String),
 

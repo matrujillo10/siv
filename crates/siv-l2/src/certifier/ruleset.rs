@@ -161,32 +161,6 @@ fn run_suite(
         }
     }
 
-    // Only declarative certificates need the full package L0 analysis, including redundancy.
-    let l0 = if certifying && !merged.rules.is_empty() {
-        let report = analyze_model(&merged, VerificationLevel::L0, solver_cfg)?;
-        if report.has_errors() {
-            return Err(crate::L2Error::Consistency(
-                report
-                    .findings
-                    .iter()
-                    .filter(|f| f.severity == siv_solver::FindingSeverity::Error)
-                    .map(|f| f.message.as_str())
-                    .collect::<Vec<_>>()
-                    .join("; "),
-            ));
-        }
-        Some(report)
-    } else {
-        None
-    };
-    let l0_passed = l0.as_ref().is_none_or(|l| !l.has_failures(false));
-    let l0_scope = l0.as_ref().map(|l| l.scope);
-    let l0_messages = l0
-        .into_iter()
-        .flat_map(|l| l.findings)
-        .map(|f| f.message)
-        .collect();
-
     let mut summaries = BTreeMap::new();
     let mut opaque_metamodels: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut warnings = Vec::new();
@@ -215,6 +189,79 @@ fn run_suite(
     }
     warnings.sort();
 
+    // Capture the exact keys before L0. Solver failures can abort before a report
+    // exists, and looking up inputs again after the failure could target another key.
+    let mut backends = Vec::new();
+    let mut artifact_keys = Vec::new();
+    for lb in &pkg.backends {
+        if !include(&lb.manifest.rule)
+            || matches!(lb.manifest.execution, BackendExecution::Declarative)
+        {
+            continue;
+        }
+        let subject = merged
+            .rules
+            .iter()
+            .find(|rule| rule.name == lb.manifest.rule)
+            .map(RuleSubject::Formal)
+            .or_else(|| {
+                opaque_metamodels
+                    .get(&lb.manifest.rule)
+                    .map(|metamodels| RuleSubject::Opaque {
+                        name: &lb.manifest.rule,
+                        metamodels,
+                    })
+            });
+        let certification = evidence
+            .as_ref()
+            .zip(subject)
+            .map(|(evidence, subject)| {
+                CertificationInputs::compute(evidence, &lb.dir, &lb.manifest, subject, &env)
+            })
+            .transpose()?;
+        if let Some(inputs) = &certification {
+            artifact_keys.push(inputs.key());
+        }
+        backends.push((lb, subject, certification));
+    }
+    let abort = |source| {
+        if artifact_keys.is_empty() {
+            source
+        } else {
+            crate::L2Error::CertificationAborted {
+                source: Box::new(source),
+                artifact_keys: artifact_keys.clone(),
+            }
+        }
+    };
+
+    // Only declarative certificates need the full package L0 analysis, including redundancy.
+    let l0 = if certifying && !merged.rules.is_empty() {
+        let report = analyze_model(&merged, VerificationLevel::L0, solver_cfg)
+            .map_err(|e| abort(e.into()))?;
+        if report.has_errors() {
+            return Err(abort(crate::L2Error::Consistency(
+                report
+                    .findings
+                    .iter()
+                    .filter(|f| f.severity == siv_solver::FindingSeverity::Error)
+                    .map(|f| f.message.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            )));
+        }
+        Some(report)
+    } else {
+        None
+    };
+    let l0_passed = l0.as_ref().is_none_or(|l| !l.has_failures(false));
+    let l0_scope = l0.as_ref().map(|l| l.scope);
+    let l0_messages = l0
+        .into_iter()
+        .flat_map(|l| l.findings)
+        .map(|f| f.message)
+        .collect();
+
     // Keep the declarative oracle separate from the package outcome. Opaque
     // verdicts complete the latter, but must never influence a backend's expectation.
     let mut scenario_outcomes = Vec::new();
@@ -236,10 +283,10 @@ fn run_suite(
                 _ => (),
             }
         }
-        let facts = scenario_to_facts(&env, sc)?;
+        let facts = scenario_to_facts(&env, sc).map_err(abort)?;
         let (expected_status, expected_rules) = expectations(sc, bucket, &env, selection.as_ref());
         let (actual, observations) =
-            eval_all_declarative_on_facts(&env, &merged, &summaries, &facts)?;
+            eval_all_declarative_on_facts(&env, &merged, &summaries, &facts).map_err(abort)?;
         scenario_outcomes.push(ScenarioOutcome {
             name: sc.name.clone(),
             bucket: bucket.clone(),
@@ -272,18 +319,11 @@ fn run_suite(
         oracle_tamper,
     };
 
-    for lb in &pkg.backends {
-        // As in run_project, a declarative entry is not an executable backend.
-        if !include(&lb.manifest.rule)
-            || matches!(lb.manifest.execution, BackendExecution::Declarative)
-        {
-            continue;
-        }
+    for (lb, subject, certification) in backends {
         rules_with_custom_backends.insert(lb.manifest.rule.clone());
-        let target_rule = merged.rules.iter().find(|r| r.name == lb.manifest.rule);
-        let opaque_mms = opaque_metamodels.get(&lb.manifest.rule).map(Vec::as_slice);
         let summary =
-            certify_single_backend(&ctx, target_rule, opaque_mms, lb, &mut scenario_outcomes)?;
+            certify_single_backend(&ctx, subject, certification, lb, &mut scenario_outcomes)
+                .map_err(abort)?;
         backend_summaries.push(summary);
     }
 
@@ -335,7 +375,7 @@ fn run_suite(
                 .get(rule.name.as_str())
                 .copied()
                 .unwrap_or_default();
-            let cross = cross_check_declarative_rule(&ctx, rule)?;
+            let cross = cross_check_declarative_rule(&ctx, rule).map_err(abort)?;
             backend_summaries.push(BackendL2Summary {
                 backend_id: format!("declarative:{}", rule.name),
                 rule: rule.name.clone(),
@@ -540,8 +580,8 @@ pub(super) fn tier1_expectation(
 
 pub(super) fn certify_single_backend(
     ctx: &CertifyCtx<'_>,
-    target_rule: Option<&MergedRule>,
-    opaque_metamodels: Option<&[String]>,
+    subject: Option<RuleSubject<'_>>,
+    certification: Option<CertificationInputs>,
     lb: &LoadedBackend,
     outcomes: &mut [ScenarioOutcome],
 ) -> Result<BackendL2Summary> {
@@ -549,49 +589,42 @@ pub(super) fn certify_single_backend(
     let mut tally = Tally::default();
 
     // Reject a Back-end whose `backend.toml` names a rule that does not exist in the package.
-    let subject = match (target_rule, opaque_metamodels) {
-        (Some(rule), _) => RuleSubject::Formal(rule),
-        (None, Some(metamodels)) => RuleSubject::Opaque {
-            name: &lb.manifest.rule,
-            metamodels,
-        },
-        (None, None) => {
-            return Ok(BackendL2Summary {
-                backend_id: lb.manifest.id.clone(),
-                rule: lb.manifest.rule.clone(),
-                regime: lb.manifest.regime,
-                tier: L2Tier::Uncertified,
-                scenarios_run: 0,
-                scenarios_failed: 0,
-                scenarios_skipped: 0,
-                differential_worlds_tested: 0,
-                positive_worlds_tested: 0,
-                positive_worlds_exercising_guard: 0,
-                negative_worlds_tested: 0,
-                false_positives: 0,
-                false_negatives: 0,
-                technical_errors: 1,
-                semantics_mismatches: 0,
-                discrepancies: vec![DiscrepancySample {
-                    source: format!("backend:{}", lb.manifest.id),
-                    kind: DiscrepancyKind::Error,
-                    frontend_status: VerdictStatus::Error,
-                    backend_status: VerdictStatus::Skipped,
-                    detail: format!(
-                        "Back-end '{}' references rule '{}', which does not exist in this package",
-                        lb.manifest.id, lb.manifest.rule
-                    ),
-                }],
-                certified: false,
-                artifact_key: None,
-                certification: None,
-            });
-        }
+    let Some(subject) = subject else {
+        return Ok(BackendL2Summary {
+            backend_id: lb.manifest.id.clone(),
+            rule: lb.manifest.rule.clone(),
+            regime: lb.manifest.regime,
+            tier: L2Tier::Uncertified,
+            scenarios_run: 0,
+            scenarios_failed: 0,
+            scenarios_skipped: 0,
+            differential_worlds_tested: 0,
+            positive_worlds_tested: 0,
+            positive_worlds_exercising_guard: 0,
+            negative_worlds_tested: 0,
+            false_positives: 0,
+            false_negatives: 0,
+            technical_errors: 1,
+            semantics_mismatches: 0,
+            discrepancies: vec![DiscrepancySample {
+                source: format!("backend:{}", lb.manifest.id),
+                kind: DiscrepancyKind::Error,
+                frontend_status: VerdictStatus::Error,
+                backend_status: VerdictStatus::Skipped,
+                detail: format!(
+                    "Back-end '{}' references rule '{}', which does not exist in this package",
+                    lb.manifest.id, lb.manifest.rule
+                ),
+            }],
+            certified: false,
+            artifact_key: None,
+            certification: None,
+        });
     };
-    let certification = ctx
-        .evidence
-        .map(|evidence| CertificationInputs::compute(evidence, &lb.dir, &lb.manifest, subject, env))
-        .transpose()?;
+    let target_rule = match subject {
+        RuleSubject::Formal(rule) => Some(rule),
+        RuleSubject::Opaque { .. } => None,
+    };
     let rule_params = target_rule.map(|r| r.params.clone()).unwrap_or_default();
 
     // Single-rule MergedModel for per-rule oracle evaluation and focused Z3 synthesis
@@ -604,20 +637,14 @@ pub(super) fn certify_single_backend(
         let expected = if explicit {
             outcome.expected_rules.get(&lb.manifest.rule).copied()
         } else {
-            tier1_expectation(
-                ctx,
-                tier1_model,
-                target_rule,
-                opaque_metamodels.is_some(),
-                sc,
-            )?
+            tier1_expectation(ctx, tier1_model, target_rule, target_rule.is_none(), sc)?
         };
         // Even an unattributed scenario can expose a technical failure. Run it
         // without granting credit for a failure already explained by the oracle.
         let bv = run_custom_backend_on_facts(env, lb, subject, &rule_params, &sc.facts)?;
         outcome.observations.push((&bv).into());
         // Merge opaque Back-end verdicts into the package scenario outcome (`Error > Fail > Pass`).
-        if opaque_metamodels.is_some() || (explicit && bv.status == VerdictStatus::Error) {
+        if target_rule.is_none() || (explicit && bv.status == VerdictStatus::Error) {
             outcome.actual = match (outcome.actual, bv.status) {
                 (VerdictStatus::Error, _) | (_, VerdictStatus::Error) => VerdictStatus::Error,
                 (VerdictStatus::Fail, _) | (_, VerdictStatus::Fail) => VerdictStatus::Fail,

@@ -53,7 +53,9 @@ For a single known finding, use a named exception with the full fingerprint from
 
 Use a source build from this checkout. Migrate scripts from `siv verify` to
 `siv check` and from `siv test-l2` to `siv certify`. Both old spellings are
-retired. From the repository root, run the following commands with Z3 installed.
+retired. `check` analyzes the rules themselves. Use `run` to evaluate a
+project’s facts and `test` for quick feedback without changing certificates.
+From the repository root, run the following commands with Z3 installed.
 
 ```bash
 siv test examples/python-layers/policy --rule arch.queries_in_db

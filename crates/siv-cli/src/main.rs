@@ -1287,7 +1287,15 @@ fn cmd_certify(pkg_dir: &Path, project_root: &Path, format: OutputFormat) -> Exi
                     }
                 }
                 Err(e) => {
-                    emit_cli_error(format, ExitCode::Error, &e.to_string());
+                    let mut message = e.to_string();
+                    if let siv_l2::L2Error::CertificationAborted { artifact_keys, .. } = &e {
+                        for key in artifact_keys {
+                            if let Err(err) = revoke_artifact(project_root, key) {
+                                message.push_str(&format!("\nfailed to revoke {key}: {err}"));
+                            }
+                        }
+                    }
+                    emit_cli_error(format, ExitCode::Error, &message);
                     ExitCode::Error
                 }
             }
