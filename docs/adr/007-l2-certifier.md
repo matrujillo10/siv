@@ -16,6 +16,7 @@
 *(Declarative SQLite Back-ends are L2-exact by construction — `declarative_exact` — while still running Tier 1 scenarios to verify human intent.)*
 
 1. **Tier 1 — Auditable Empirical Scenarios (Mandatory Floor):**
+   - For shared suites use [per-rule expectations](#shared-author-scenarios) in `l2/scenarios/`. The package-level convention below applies to legacy suites.
    - Authors write human-readable **`scenario` blocks in `.siv`** (never raw JSONL) inside `l2/positive/`, `l2/negative/`, and `l2/mutants/` (which permanently capture community-reported bypasses / reward-hacking regressions).
    - `siv` type-checks scenarios against the Metamodel and lowers them internally to `Fact IR` to feed the Back-end.
    - The scenario's `expect` is a **package-level** expectation (all rules together) and is checked against the declarative oracle for the whole package. Each Back-end, however, is compared with **its own rule's** verdict: the oracle evaluates that single rule on the scenario facts (Amendment 2). A scenario that only violates another rule therefore never makes a correct Back-end fail.
