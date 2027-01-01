@@ -463,3 +463,55 @@ fn temporal_rules_reject_executable_backends_before_certification() {
         }
     }
 }
+
+#[test]
+fn text_matches_in_previous_aggregate_filters_cross_check_the_sql_oracle() {
+    let suite = Suite::new(
+        "text",
+        r#"
+    scenario kept on Code expect pass {
+      previous { Active a { label: "old🚀" } }
+      current { Active b { label: "api.🚀" } }
+    }
+    scenario lost on Code expect { code.labels: fail } {
+      previous { Active a { label: "old🚀" } }
+      current { Active b { label: "private.🚀" } }
+    }
+    "#,
+    );
+    fs::write(
+        suite.0.join("metamodel.siv"),
+        "metamodel Code { entity Function { label: String } subset Active of Function entity Spare { label: String } }",
+    )
+    .unwrap();
+    fs::write(
+        suite.0.join("rules/history.siv"),
+        r#"
+    temporal rule code.labels on Code {
+      summary "Preserve API coverage" docs "d.md"
+      invariant {
+        assert count(f: Active where starts_with(f.label, "api.") and contains(f.label, "🚀"))
+            >= count(g: previous.Active where ends_with(previous.g.label, "🚀"))
+      }
+    }
+    "#,
+    )
+    .unwrap();
+    let report = test_ruleset_package(&suite.0, None).unwrap();
+    assert!(report.passed, "{report:#?}");
+    if std::env::var("SIV_SKIP_Z3").as_deref() == Ok("1") {
+        return;
+    }
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    let report = certify_ruleset_package(&suite.0, &cfg, 3).unwrap();
+    assert!(report.certified, "{report:#?}");
+    let [backend] = report.backends.as_slice() else {
+        panic!("expected one rule")
+    };
+    assert!(backend.positive_worlds_tested > 0);
+    assert!(backend.negative_worlds_tested > 0);
+    assert_eq!(backend.semantics_mismatches, 0);
+}

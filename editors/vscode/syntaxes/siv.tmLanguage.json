@@ -78,7 +78,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.siv",
-          "match": "\\b(acyclic|reaches|has|added|deleted|count|sum|min|max)\\b(?=\\s*\\()"
+          "match": "\\b(acyclic|reaches|has|starts_with|ends_with|contains|added|deleted|count|sum|min|max)\\b(?=\\s*\\()"
         }
       ]
     },

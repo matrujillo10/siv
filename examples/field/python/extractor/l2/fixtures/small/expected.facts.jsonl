@@ -1,5 +1,5 @@
 {"kind":"header","schema_version":1}
-{"kind":"entity","type":"py.Class","id":"example.py:Middleware","source_file":"example.py","line":1,"attrs":{"middleware_name":false,"async_call":false,"positional":"","required_keywords":0}}
-{"kind":"entity","type":"py.Class","id":"example.py:EchoMiddleware","source_file":"example.py","line":6,"attrs":{"middleware_name":true,"async_call":true,"positional":"self,scope,receive,send","required_keywords":0}}
-{"kind":"entity","type":"py.Class","id":"example.py:SyncMiddleware","source_file":"example.py","line":11,"attrs":{"middleware_name":true,"async_call":false,"positional":"self,scope,send,receive","required_keywords":1}}
-{"kind":"entity","type":"py.Class","id":"example.py:MissingMiddleware","source_file":"example.py","line":15,"attrs":{"middleware_name":true,"async_call":false,"positional":"","required_keywords":0}}
+{"kind":"entity","type":"py.Class","id":"example.py:Middleware","source_file":"example.py","line":1,"attrs":{"name":"Middleware","async_call":false,"positional":"","required_keywords":0}}
+{"kind":"entity","type":"py.Class","id":"example.py:EchoMiddleware","source_file":"example.py","line":6,"attrs":{"name":"EchoMiddleware","async_call":true,"positional":"self,scope,receive,send","required_keywords":0}}
+{"kind":"entity","type":"py.Class","id":"example.py:SyncMiddleware","source_file":"example.py","line":11,"attrs":{"name":"SyncMiddleware","async_call":false,"positional":"self,scope,send,receive","required_keywords":1}}
+{"kind":"entity","type":"py.Class","id":"example.py:MissingMiddleware","source_file":"example.py","line":15,"attrs":{"name":"MissingMiddleware","async_call":false,"positional":"","required_keywords":0}}

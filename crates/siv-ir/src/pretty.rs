@@ -362,6 +362,13 @@ fn write_formula(f: &mut fmt::Formatter<'_>, c: &CoreFormula, operand: bool) -> 
         },
         CoreFormula::HasPrevious { var, field } => write!(f, "has(previous.{var}.{field})"),
         CoreFormula::Has { var, field } => write!(f, "has({var}.{field})"),
+        CoreFormula::Cmp { op, left, right } if op.is_text() => {
+            write!(f, "{op}(")?;
+            write_term(f, left, false)?;
+            f.write_str(", ")?;
+            write_term(f, right, false)?;
+            f.write_char(')')
+        }
         CoreFormula::Cmp { op, left, right } => {
             f.write_char('(')?;
             write_term(f, left, false)?;

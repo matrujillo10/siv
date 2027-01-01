@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CLI = Path(sys.argv[1]).resolve()
 
 
-def run(root, expected, *args, total=3):
+def run(root, expected, *args, total=4):
     result = subprocess.run([CLI, "--format", "json", "run", *args], cwd=root,
                             text=True, capture_output=True, check=False)
     report = json.loads(result.stdout)
@@ -40,6 +40,7 @@ def compare_cargo():
     if set(names) != {p["name"] for p in packages} or edges != expected:
         raise AssertionError(("Cargo workspace mismatch", edges ^ expected))
     print(f"Cargo metadata agrees on {len(names)} packages and {len(edges)} edges")
+    return sum(p["name"].startswith("siv-extract-") for p in packages)
 
 
 def check_opaque_cache(root):
@@ -81,7 +82,7 @@ if not ok:
 print(json.dumps({"kind": "done", "status": "pass" if ok else "fail"}))
 ''')
     def verify(failed, hit, *flags):
-        report = run(root, {"core.ir_downstream"} if failed else set(), *flags, total=4)
+        report = run(root, {"core.ir_downstream"} if failed else set(), *flags, total=5)
         verdict = next(v for v in report["verdicts"] if v["rule"] == "core.ir_downstream")
         if report["projection_skipped"] != hit or verdict["backends"][0]["cache_hit"] != hit:
             raise AssertionError(report)
@@ -98,7 +99,7 @@ print(json.dumps({"kind": "done", "status": "pass" if ok else "fail"}))
         raise AssertionError("Different opaque findings")
 
 
-def check(root):
+def check(root, extractor_count):
     for glob in ("Cargo.toml", "crates/*/Cargo.toml", "stdlib/*/Cargo.toml"):
         for path in ROOT.glob(glob):
             target = root / path.relative_to(ROOT)
@@ -107,6 +108,16 @@ def check(root):
     shutil.copytree(ROOT / "siv", root / "siv")
     shutil.copytree(ROOT / "stdlib/rulesets/code", root / "stdlib/rulesets/code")
     run(root, set())
+    run(root, set())
+    sql = root / "stdlib/sql/Cargo.toml"
+    manifest = sql.read_text()
+    sql.write_text(manifest.replace("siv-extractor-sdk.workspace = true", ""))
+    missing = run(root, {"core.extractors_use_sdk"})
+    entry = next(v for v in missing["verdicts"] if v["rule"] == "core.extractors_use_sdk")
+    if (entry["entities_evaluated"] != extractor_count
+            or [f["entity_id"] for f in entry["findings"]] != ["siv-extract-sql"]):
+        raise AssertionError("The missing SDK edge should implicate exactly the SQL extractor")
+    sql.write_text(manifest)
     run(root, set())
     ir = root / "crates/siv-ir/Cargo.toml"
     original = ir.read_text()
@@ -120,7 +131,7 @@ def check(root):
     if quantifier["matches"] != [{"entity_id": "siv-process"}]:
         raise AssertionError(("wrong dependency witness", quantifier))
     for result, reused in [(single, {"core.ir_present"}),
-                           (explained, {"core.ir_present", "arch.no_import_cycles"})]:
+                           (explained, {"core.ir_present", "core.extractors_use_sdk", "arch.no_import_cycles"})]:
         for entry in result["verdicts"]:
             backend, = entry["backends"]
             if backend.pop("cache_hit") != (entry["rule"] in reused):
@@ -151,6 +162,5 @@ def check(root):
     check_opaque_cache(root)
 
 
-compare_cargo()
 with tempfile.TemporaryDirectory() as directory:
-    check(Path(directory))
+    check(Path(directory), compare_cargo())

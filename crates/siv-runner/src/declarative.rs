@@ -1354,6 +1354,24 @@ impl<'a> SqlCtx<'a> {
             CoreCmpOp::Le => "<=",
             CoreCmpOp::Gt => ">",
             CoreCmpOp::Ge => ">=",
+            CoreCmpOp::StartsWith | CoreCmpOp::EndsWith | CoreCmpOp::Contains => {
+                // Use bytes so embedded NUL survives SQLite text operations.
+                // A valid UTF-8 pattern starts and ends at scalar boundaries.
+                let hay = format!("CAST(({sl}) AS BLOB)");
+                let needle = format!("CAST(({sr}) AS BLOB)");
+                let predicate = match op {
+                    CoreCmpOp::StartsWith => format!("instr({hay}, {needle}) = 1"),
+                    CoreCmpOp::Contains => format!("instr({hay}, {needle}) > 0"),
+                    CoreCmpOp::EndsWith => {
+                        if matches!(right, CoreTerm::Literal(CoreLit::String(s)) if s.is_empty()) {
+                            return format!("(({sl}) IS NOT NULL)");
+                        }
+                        format!("substr({hay}, -length({needle})) = {needle}")
+                    }
+                    _ => unreachable!(),
+                };
+                return format!("COALESCE(({predicate}), 0)");
+            }
         };
         // An enum literal on either side of `==`/`!=` is compared with every spelling the
         // stored value may use (`"Variant"`, `"Enum.Variant"`, `"Metamodel.Enum.Variant"`).
@@ -1750,6 +1768,16 @@ fn enum_membership_sql(
 }
 
 fn sql_str(s: &str) -> String {
+    if s.contains('\0') {
+        // SQLite accepts NULs in bound text but not in a query string.
+        use std::fmt::Write;
+        let mut sql = String::from("CAST(X'");
+        for byte in s.as_bytes() {
+            write!(&mut sql, "{byte:02X}").unwrap();
+        }
+        sql.push_str("' AS TEXT)");
+        return sql;
+    }
     format!("'{}'", s.replace('\'', "''"))
 }
 

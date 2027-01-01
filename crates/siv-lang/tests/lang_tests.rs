@@ -1541,3 +1541,74 @@ fn project_exceptions_cannot_exempt_temporal_rules() {
         check(&src.replace("temporal rule", "rule")).unwrap();
     }
 }
+
+#[test]
+fn literal_text_predicates_resolve_after_inlining_and_require_optional_guards() {
+    let src = r#"
+metamodel M { entity T { tag?: String other: String n: Int } }
+predicate prefixed(value: String, needle: String) = starts_with(value, needle)
+rule filter(prefix: String = "test") on M {
+  summary "s" docs "d"
+  invariant { for t: T when has(t.tag) assert prefixed(t.tag,prefix) and ends_with(t.tag,"_fn") and not contains(t.tag,"_tmp") }
+}
+"#;
+    let file = parse_file("text.siv", src).unwrap();
+    let env = typecheck_files(std::slice::from_ref(&file)).unwrap();
+    let Declaration::Rule(rule) = file.declarations.last().unwrap() else {
+        panic!()
+    };
+    let lowered = lower_rule(
+        &env,
+        rule,
+        &HashMap::from([("prefix".into(), Literal::String("é".into()))]),
+    )
+    .unwrap()
+    .formula()
+    .to_string();
+    assert!(
+        lowered.contains("starts_with(") && lowered.contains("é") && !lowered.contains("prefixed"),
+        "{lowered}"
+    );
+    for (from, to, reason) in [
+        ("when has(t.tag) ", "", "has("),
+        (
+            "prefixed(t.tag,prefix)",
+            "prefixed(t.tag,t.other)",
+            "fixed rule parameter",
+        ),
+        (
+            "prefixed(t.tag,prefix)",
+            "starts_with(t.tag, t.tag)",
+            "fixed rule parameter",
+        ),
+        (
+            "prefixed(t.tag,prefix)",
+            "contains(t.n, prefix)",
+            "expects String",
+        ),
+        (
+            "prefixed(t.tag,prefix)",
+            "ends_with(t.tag, 1)",
+            "expects String",
+        ),
+        (
+            "prefixed(t.tag,prefix)",
+            "starts_with(t.tag)",
+            "two positional",
+        ),
+        (
+            "prefixed(t.tag,prefix)",
+            "contains(t.tag, needle: prefix)",
+            "two positional",
+        ),
+        (
+            "predicate prefixed",
+            "predicate contains(x: String) = true\npredicate prefixed",
+            "built-in text predicate",
+        ),
+    ] {
+        let file = parse_file("wrong.siv", &src.replace(from, to)).unwrap();
+        let err = typecheck_files(&[file]).unwrap_err().to_string();
+        assert!(err.contains(reason), "{to}: {err}");
+    }
+}

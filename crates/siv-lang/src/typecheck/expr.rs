@@ -1102,6 +1102,43 @@ impl<'e> Resolver<'e> {
     ) -> Result<Typed> {
         let env = self.env;
         let pname = callee.as_dotted();
+        if let Some(op) = CoreCmpOp::text_predicate(&pname) {
+            let [text, pattern] = args else {
+                return Err(LangError::Type {
+                    span: span.clone(),
+                    message: format!("{pname} expects two positional String arguments"),
+                });
+            };
+            if text.name.is_some() || pattern.name.is_some() {
+                return Err(LangError::Type {
+                    span: span.clone(),
+                    message: format!("{pname} expects two positional String arguments"),
+                });
+            }
+            let string = |arg: &Arg| {
+                let value = self.expr(scope, &arg.value)?;
+                if value.ty != Ty::Prim(PrimType::String) {
+                    return Err(LangError::Type {
+                        span: arg.span.clone(),
+                        message: format!("{pname} expects String, found {}", value.ty),
+                    });
+                }
+                into_term(&value, &arg.span)
+            };
+            let left = string(text)?;
+            let right = string(pattern)?;
+            // Preserve the finite string domain. Predicate expansion has
+            // already resolved the supplied argument in the caller's scope.
+            if !matches!(right, RTerm::Lit(CoreLit::String(_)) | RTerm::Param(_)) {
+                return Err(LangError::Type {
+                    span: pattern.span.clone(),
+                    message: format!(
+                        "{pname} pattern must be a String literal or a fixed rule parameter"
+                    ),
+                });
+            }
+            return Ok(Typed::formula(RFormula::Cmp { op, left, right }));
+        }
         let pred = env.predicates.get(&pname).ok_or_else(|| LangError::Type {
             span: callee.span.clone(),
             message: format!("unknown predicate '{pname}'"),
