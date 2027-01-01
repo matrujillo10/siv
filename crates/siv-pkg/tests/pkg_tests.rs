@@ -1747,6 +1747,14 @@ fn producer_validation_runs_before_any_fact_exists() {
         ),
         ("bind relation raw.Node.edg as M.Item.link", "raw.Node.edg"),
         ("unclassified raw.Missing => fail", "raw.Missing"),
+        (
+            "bind raw.Node as M.Item bind left.raw.Node as M.Item",
+            "as A, B",
+        ),
+        (
+            "unclassified raw.Node => fail unclassified left.raw.Node => allow",
+            "unclassified policy",
+        ),
     ] {
         let error = check(body).unwrap_err().to_string();
         assert!(
