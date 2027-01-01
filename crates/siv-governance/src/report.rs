@@ -58,6 +58,7 @@ impl EvaluationReport {
     /// A known application failure separately denies the merge.
     pub(crate) fn supports_votes(&self) -> bool {
         self.complete
+            && self.validation_options.l1
             && matches!(
                 self.validation_exit_code,
                 Some(ExitCode::Pass | ExitCode::Fail)

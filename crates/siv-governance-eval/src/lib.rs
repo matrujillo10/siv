@@ -89,7 +89,12 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
         validation: None,
     };
     let report = &mut output.report;
-    report.validation_options = opts.validation_options;
+    // Candidate validation is the same policy as siv run, including
+    // library callers whose options predate mandatory consistency.
+    report.validation_options = ValidationOptions {
+        l1: true,
+        allow_stale: opts.validation_options.allow_stale,
+    };
     macro_rules! evidence {
         ($expr:expr) => {
             match $expr {

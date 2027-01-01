@@ -463,7 +463,7 @@ esac
 
 #[cfg(unix)]
 #[test]
-fn ci_authorization_applies_opt_in_validation_to_the_compared_candidate() {
+fn ci_authorization_requires_consistency_even_on_an_empty_candidate_domain() {
     // Both rules pass on an empty domain. L1 still detects the contradiction.
     let (flag, code, status) = ("--l1", 1, "DENIED");
     let r = Repo::new(flag);
@@ -475,13 +475,10 @@ fn ci_authorization_applies_opt_in_validation_to_the_compared_candidate() {
         "allow_stale": false,
     });
     let plain = r.evaluate();
-    assert_eq!(plain["validation_exit_code"], 0, "{plain}");
-    assert_eq!(
-        plain["validation_options"],
-        json!({"l1":false,"allow_stale":false})
-    );
+    assert_eq!(plain["validation_exit_code"], code, "{plain}");
+    assert_eq!(plain["validation_options"], options);
     let evaluated = checked(
-        cmd.args([flag, "--format", "json", "--report", "evaluation.json"])
+        cmd.args(["--format", "json", "--report", "evaluation.json"])
             .output()
             .unwrap(),
         0,

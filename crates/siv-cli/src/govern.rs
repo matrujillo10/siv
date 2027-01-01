@@ -39,7 +39,7 @@ pub struct RunArgs {
 struct EvaluateArgs {
     #[command(flatten)]
     run: RunArgs,
-    /// Include the project's L1 consistency analysis (Z3) in the application verdict.
+    /// Accepted for existing protected workflows. Candidate consistency is always required.
     #[arg(long)]
     pub l1: bool,
 }
@@ -217,7 +217,7 @@ fn local(
         reference_path: args.run.reference_path,
         proposed_path: args.run.proposed_path,
         validation_options: ValidationOptions {
-            l1: args.l1,
+            l1: true,
             allow_stale: matches!(invocation, Invocation::Run { allow_stale: true }),
         },
     })?;

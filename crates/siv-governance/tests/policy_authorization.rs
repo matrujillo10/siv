@@ -218,6 +218,7 @@ fn scoped_request(context: &RevisionContext, rule: &str, policy: &EffectivePolic
 
 fn evaluation(policy: &EffectivePolicy) -> EvaluationReport {
     let mut report = EvaluationReport::new(context());
+    report.validation_options.l1 = true;
     report.validation_exit_code = Some(ExitCode::Pass);
     report
         .requests
@@ -320,6 +321,23 @@ fn history(report: Option<EvaluationReport>, completed_at: u64) -> HistoricalEva
         head_sha: "head".into(),
         reference: format!("artifact-{completed_at}"),
     }
+}
+
+#[test]
+fn legacy_pass_without_consistency_cannot_authorize_or_collect_votes() {
+    let mut report = evaluation(&EffectivePolicy::default());
+    report.validation_options.l1 = false;
+    let mut provider = FakeProvider::writer("writer");
+    provider.comments.push(comment(
+        "writer",
+        1,
+        format!("/siv approve {}", report.requests[0].id),
+    ));
+    let result = provider.decide(&report);
+    assert_eq!(result.status, Status::Inconclusive);
+    assert!(result.requests[0].approvals.is_empty());
+    report.requests.clear();
+    assert_eq!(provider.decide(&report).exit_code(), 2);
 }
 
 #[test]
