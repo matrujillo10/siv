@@ -1,6 +1,6 @@
 use crate::error::{Result, StoreError};
 use crate::fingerprint::{fingerprint_package_dir, hex_encode};
-use crate::git::{Blobs, Index};
+use crate::git::Index;
 use crate::ingest::parse_jsonl;
 use crate::store::{
     FactStore, compute_file_hash, hash_scope_files, scope_files_filtered_in_project,
@@ -45,6 +45,7 @@ pub const HOST_CACHE_SEMANTICS_GENERATION: &str = "host_cache_semantics/v3";
 pub struct ExtractorRunStats {
     pub extractor_id: String,
     pub files: usize,
+    /// Always zero. Retained for consumers of the original profile format.
     pub git_fingerprints: usize,
     pub scopes_removed: usize,
     pub cache_hits: usize,
@@ -136,7 +137,6 @@ pub struct PreparedExtractor {
     project_root: PathBuf,
     scopes: Vec<ScopeEntry>,
     files: usize,
-    git_fingerprints: usize,
     hashing: Duration,
     schema: Option<ExtractorSchema>,
     verification_root: PathBuf,
@@ -377,7 +377,6 @@ fn prepare(
 
     let mut hashing = fingerprint_start.elapsed();
     let mut files = 0;
-    let mut git_fingerprints = 0;
     // Discover target scopes according to declared cache granularity and `file_patterns` (ADR-012)
     let patterns = &manifest.extractor.file_patterns;
     let matcher = FilePatterns::new(patterns)?;
@@ -401,11 +400,8 @@ fn prepare(
                         .map_err(|e| attach_extractor_id(e, extractor_id))?;
                 // Also reject indirect overlap through in-project symlinks inside one target
                 // pointing into another configured `directory` target.
-                let blobs = index.directory_blobs(project_root_ref, &listed);
-                let mut keys = Vec::with_capacity(listed.len());
                 for (file_path, _) in &listed {
                     let resolved = file_path.canonicalize().ok();
-                    keys.push(blob_for(blobs, file_path, resolved.as_deref()));
                     let canon_file = resolved.unwrap_or_else(|| file_path.clone());
                     if let Some(prev_target) = dir_file_owners.get(&canon_file)
                         && prev_target != target
@@ -419,13 +415,7 @@ fn prepare(
                     dir_file_owners.insert(canon_file, target.clone());
                 }
                 let start = Instant::now();
-                let hits = keys.iter().flatten().count();
-                git_fingerprints += hits;
-                let raw_hash = if hits == 0 {
-                    hash_scope_files(&listed)?
-                } else {
-                    hash_mixed_directory(&listed, &keys)?
-                };
+                let raw_hash = hash_scope_files(&listed)?;
                 hashing += start.elapsed();
                 files += listed.len();
                 let norm_key = effective_scope_key(project_root_ref, &effective_abs, target);
@@ -453,10 +443,8 @@ fn prepare(
                         matched.push((file, rel));
                     }
                 }
-                // Charge any remaining Git probe wait to discovery.
-                let blobs = index.blobs();
                 let start = Instant::now();
-                let digests = fingerprint_files(&matched, blobs)?;
+                let digests = fingerprint_files(&matched)?;
                 hashing += start.elapsed();
                 seen_per_file_keys.reserve(matched.len());
                 per_file_canon_owners.reserve(matched.len());
@@ -488,7 +476,6 @@ fn prepare(
                     }
                     seen_per_file_keys.insert(rel.clone(), (canon_file.clone(), raw_hash.clone()));
                     per_file_canon_owners.insert(canon_file, (rel.clone(), target.clone()));
-                    git_fingerprints += usize::from(raw_hash.starts_with("git-blob:"));
                     files += 1;
                     let inputs = vec![f.clone()];
                     scopes.push((rel, f, combine_hashes(&code_hash, &raw_hash), inputs));
@@ -508,73 +495,40 @@ fn prepare(
         scopes,
         hashing,
         files,
-        git_fingerprints,
         schema: None,
     })
 }
 
-fn blob_for<'a>(blobs: &'a Blobs, path: &Path, resolved: Option<&Path>) -> Option<&'a str> {
-    // A logical symlink alias must always hash the physical file it resolves to.
-    if resolved != Some(path) {
-        return None;
-    }
-    blobs.get(path).map(String::as_str)
-}
-
-// Domain-separate mixed scopes from historical path + raw byte hashes.
-// Each path and fingerprint is NUL-delimited. Fingerprints contain only ASCII.
-fn hash_mixed_directory(files: &[(PathBuf, String)], keys: &[Option<&str>]) -> Result<String> {
-    let mut hash = Sha256::new();
-    for ((path, rel), key) in files.iter().zip(keys) {
-        hash.update(rel.as_bytes());
-        hash.update([0]);
-        match key {
-            Some(blob) => hash.update(blob.as_bytes()),
-            None => hash.update(compute_file_hash(path)?.as_bytes()),
-        }
-        hash.update([0]);
-    }
-    Ok(format!("git-directory-v1:{}", hex_encode(&hash.finalize())))
-}
-
 /// Bound filesystem concurrency on large per-file targets. Keep inventory order
 /// (including which read error wins), with no worker startup on small projects.
-fn fingerprint_files(
-    files: &[(DiscoveredFile, String)],
-    blobs: &Blobs,
-) -> Result<Vec<(PathBuf, String)>> {
-    fn batch(files: &[(DiscoveredFile, String)], blobs: &Blobs) -> Result<Vec<(PathBuf, String)>> {
+fn fingerprint_files(files: &[(DiscoveredFile, String)]) -> Result<Vec<(PathBuf, String)>> {
+    fn batch(files: &[(DiscoveredFile, String)]) -> Result<Vec<(PathBuf, String)>> {
         let mut checked_parent = None;
         files
             .iter()
             .map(|(file, _)| {
                 let path = &file.path;
                 let canonical = file.canonical_path(&mut checked_parent);
-                let hash = match blob_for(blobs, path, canonical.as_deref()) {
-                    Some(blob) => blob.to_owned(),
-                    None => compute_file_hash(path)?,
-                };
+                let hash = compute_file_hash(path)?;
                 Ok((canonical.unwrap_or_else(|| path.clone()), hash))
             })
             .collect()
     }
     const MIN_BATCH: usize = 128;
     if files.len() < MIN_BATCH * 2 {
-        return batch(files, blobs);
+        return batch(files);
     }
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(4)
         .min(files.len() / MIN_BATCH);
     if workers < 2 {
-        return batch(files, blobs);
+        return batch(files);
     }
     std::thread::scope(|scope| {
         let jobs = files
             .chunks(files.len().div_ceil(workers))
-            .map(|chunk| {
-                std::thread::Builder::new().spawn_scoped(scope, move || batch(chunk, blobs))
-            })
+            .map(|chunk| std::thread::Builder::new().spawn_scoped(scope, move || batch(chunk)))
             .collect::<std::io::Result<Vec<_>>>()
             .map_err(|source| StoreError::Io {
                 path: files[0].0.path.clone(),
@@ -608,7 +562,6 @@ pub fn execute_prepared_extractor(
         env_policy,
         scopes,
         files,
-        git_fingerprints,
         hashing: _,
         schema,
     } = prepared;
@@ -641,7 +594,6 @@ pub fn execute_prepared_extractor(
 
     let mut stats = ExtractorRunStats {
         files,
-        git_fingerprints,
         scopes_removed,
         extractor_id: extractor_id.clone(),
         ..Default::default()
@@ -1285,14 +1237,14 @@ fn combine_hashes(a: &str, b: &str) -> String {
 }
 
 /// Bind the cache to the explicit `pass_env` names and unconditionally forwarded environment
-/// inputs (`siv_process::BASE_ENV_PREFIXES` such as `SIV_*` / `LC_*`, plus names listed in
+/// inputs (locale and time zone, `siv_process::BASE_ENV_PREFIXES`, plus names listed in
 /// `SIV_SUBPROCESS_ENV_PASSTHROUGH`), without storing their values.
 /// Names are a set. Native bytes distinguish non-Unicode values and an empty value
 /// remains distinct from a variable missing from the parent environment.
 fn environment_fingerprint(names: &[String]) -> String {
     let mut hash = Sha256::new();
-    hash.update(b"pass_env/v2");
-    for name in names.iter().collect::<std::collections::BTreeSet<_>>() {
+    hash.update(b"pass_env/v3");
+    for name in names.iter().collect::<BTreeSet<_>>() {
         hash.update((name.len() as u64).to_le_bytes());
         hash.update(name.as_bytes());
         if let Some(value) = std::env::var_os(name) {
@@ -1317,13 +1269,16 @@ fn environment_fingerprint(names: &[String]) -> String {
     let mut forwarded: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     for (k, v) in std::env::vars_os() {
         let Some(name) = k.to_str() else { continue };
-        let matches_extra = extra_names.iter().any(|cand| {
-            if cfg!(windows) {
-                name.eq_ignore_ascii_case(cand)
-            } else {
-                name == *cand
-            }
-        });
+        let matches_extra = extra_names
+            .iter()
+            .chain(siv_process::LOCALE_ENV_NAMES)
+            .any(|cand| {
+                if cfg!(windows) {
+                    name.eq_ignore_ascii_case(cand)
+                } else {
+                    name == *cand
+                }
+            });
         let matches_prefix = siv_process::BASE_ENV_PREFIXES.iter().any(|pre| {
             if cfg!(windows) {
                 name.get(..pre.len())

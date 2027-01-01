@@ -81,9 +81,6 @@ const PIPE_DRAIN_GRACE: Duration = Duration::from_secs(2);
 const BASE_ENV_NAMES: &[&str] = &[
     "PATH",
     "HOME",
-    "LANG",
-    "LANGUAGE",
-    "TZ",
     "TMPDIR",
     "TEMP",
     "TMP",
@@ -94,6 +91,8 @@ const BASE_ENV_NAMES: &[&str] = &[
     "COMSPEC",
     "USERPROFILE",
 ];
+/// Forwarded even without pass_env and included in extractor cache keys.
+pub const LOCALE_ENV_NAMES: &[&str] = &["LANG", "LANGUAGE", "TZ"];
 pub const BASE_ENV_PREFIXES: &[&str] = &["LC_", "SIV_"];
 
 /// Which variables the child receives. The base whitelist (module docs) always applies.
@@ -440,7 +439,10 @@ fn collect_env_inner(
                 name.starts_with(pre)
             }
         };
-        let allowed = BASE_ENV_NAMES.iter().any(|n| matches(n))
+        let allowed = BASE_ENV_NAMES
+            .iter()
+            .chain(LOCALE_ENV_NAMES)
+            .any(|n| matches(n))
             || BASE_ENV_PREFIXES.iter().any(|p| starts(p))
             || policy.pass_names.iter().any(|n| matches(n))
             || extra_names.iter().any(|n| matches(n))
