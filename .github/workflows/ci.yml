@@ -100,6 +100,9 @@ jobs:
       - name: Run Python SDK unit & parity tests
         run: python3 -m unittest discover -s sdk/python -p 'test_*.py' -v
 
+      - name: Run pull request review script tests
+        run: python3 -m unittest discover -s .github/review -v
+
       - name: Run reference extractor unit tests
         run: |
           python3 -m unittest discover -s examples/golden-set/extractors/topology-json-extractor/src -v
