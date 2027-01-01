@@ -489,7 +489,7 @@ fn human_and_json_report_opaque_rule_evidence_state_and_real_tiers() {
         "{human}"
     );
     assert!(
-        human.contains("[NO_EVIDENCE] mix_pkg.heuristic (L2: none, 0 entities) [opaque]"),
+        human.contains("[NO_EVIDENCE] mix_pkg.heuristic (L2: none, coverage unknown) [opaque]"),
         "{human}"
     );
     assert!(
@@ -517,6 +517,8 @@ fn human_and_json_report_opaque_rule_evidence_state_and_real_tiers() {
         .unwrap();
     assert_eq!(heuristic["opaque"], true);
     assert_eq!(heuristic["status"], "NO_EVIDENCE");
+    assert!(heuristic["entities_evaluated"].is_null());
+    assert_eq!(heuristic["coverage_kind"], "unknown");
     assert_eq!(heuristic["blocking_no_evidence"], true);
     assert!(
         heuristic.get("backends").is_none(),
