@@ -36,7 +36,7 @@ Run JSON now uses schema version 3. Check `status` before reading the report. Bo
 - `completed` means SIV produced a report. Check `exit_code` and `verdicts` for violations, missing evidence and technical errors.
 - `aborted` means the pipeline stopped before producing a report. Read `phase` and `diagnostics[]`. Each entry includes a message and the extractor alias when available. The top-level `message` remains available. There are no verdicts.
 
-For `run --govern`, the outer `status` remains the governance decision. The candidate run is under `validation`. If governance fails before it can produce an evaluation, the outer status is `ERROR` and the run abort is under `validation`. A missing comparison revision produces `INCONCLUSIVE` and exit 2. A candidate extractor crash preserves the extractor alias, phase and exit 3. Saved governance evaluation files keep their own schema.
+For `run --govern`, the outer `status` remains the governance decision. The candidate run is under `validation`. If governance fails before it can produce an evaluation, the outer status is `ERROR` and the run abort is under `validation`. A missing comparison revision produces `INCONCLUSIVE` and exit 2. A candidate extractor crash preserves the extractor alias, phase and exit 3. An aborted candidate has no verdict, so the governance field `validation_exit_code` stays null. The live run reports the error under `validation.exit_code` and in its combined exit code. Saved governance evaluation files keep their own schema and authorization policy.
 
 ## 3. Semantic exit codes
 

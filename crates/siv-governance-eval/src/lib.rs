@@ -235,10 +235,9 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
             Value::Null,
         );
     }
-    report.validation_exit_code = Some(match &proposed_run {
-        Ok(run) => run.report.exit_code,
-        Err(error) => error.exit_code,
-    });
+    // Authorization consumes the saved verdict. Only a completed candidate
+    // produces one. The live CLI also needs the underlying execution error.
+    report.validation_exit_code = proposed_run.as_ref().ok().map(|run| run.report.exit_code);
     output.validation = Some(proposed_run.map(|run| run.report));
     for reason in &comparison.diagnostics {
         incomplete(report, reason);

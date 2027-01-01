@@ -1095,7 +1095,7 @@ fn governed_candidate_abort_preserves_the_real_extraction_error() {
     let plain = r.cli(&["run"], 3);
     let run = r.cli(&["run", "--govern", "--against", "HEAD"], 3);
     assert_eq!(run["schema_version"], 1);
-    assert_eq!(run["validation_exit_code"], 3);
+    assert_eq!(run["validation_exit_code"], Value::Null);
     assert_eq!(run["exit_code"], 3);
     let candidate = &run["validation"];
     assert_eq!(candidate["status"], "aborted");
@@ -1106,4 +1106,43 @@ fn governed_candidate_abort_preserves_the_real_extraction_error() {
     for key in ["exit_code", "phase", "status", "schema_version"] {
         assert_eq!(candidate[key], plain[key]);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn candidate_abort_keeps_saved_authorization_inconclusive() {
+    let r = extracted_project("saved-abort");
+    let (mut cmd, base, head, merge) = merge_evaluation(&r, |r| {
+        // Change only application input so no verifier change needs approval.
+        r.file("data/rows.jsonl", "invalid JSON\n");
+    });
+    let out = cmd.args(["--report", "evaluation.json"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let saved: Value =
+        serde_json::from_slice(&fs::read(r.0.join("evaluation.json")).unwrap()).unwrap();
+    assert_eq!(saved["complete"], false);
+    assert_eq!(saved.get("validation_exit_code"), Some(&Value::Null));
+    let authorize = mock_authorizer(&r, base, head, merge);
+    assert_eq!(authorize(2)["status"], "INCONCLUSIVE");
+    let audit = checked(
+        r.command()
+            .args([
+                "govern",
+                "authorize",
+                "evaluation.json",
+                "--repository",
+                "org/name",
+                "--pr",
+                "42",
+                "--mode",
+                "audit",
+                "--format",
+                "json",
+            ])
+            .env("PATH", &r.0)
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert_eq!(audit["status"], "INCONCLUSIVE");
 }

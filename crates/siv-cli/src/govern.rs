@@ -238,12 +238,12 @@ fn local(
     data["status"] = json!(status);
     save(args.report.as_deref(), &data)?;
     let mut exit = ExitCode::Pass;
+    let mut validation = result.report.validation_exit_code;
     if matches!(invocation, Invocation::Run { .. }) {
-        let validation = result
-            .report
-            .validation_exit_code
-            .unwrap_or(ExitCode::NoEvidence);
-        exit = combined_exit(validation, code);
+        if let Some(Err(err)) = &result.validation {
+            validation = Some(err.exit_code);
+        }
+        exit = combined_exit(validation.unwrap_or(ExitCode::NoEvidence), code);
         data["exit_code"] = json!(exit);
         if matches!(fmt, CliFormat::Json) {
             data["validation"] = match &result.validation {
@@ -255,7 +255,7 @@ fn local(
                     &err.message,
                 ),
                 None => super::report::json::aborted(
-                    validation,
+                    ExitCode::NoEvidence,
                     "governance",
                     None,
                     &result.report.diagnostics.join("\n"),
@@ -265,13 +265,7 @@ fn local(
             print!("{}", super::report::human::render(report));
         }
     }
-    render(
-        fmt,
-        &data,
-        "Evaluation",
-        status,
-        result.report.validation_exit_code,
-    );
+    render(fmt, &data, "Evaluation", status, validation);
     Ok(exit)
 }
 

@@ -32,8 +32,8 @@ pub struct EvaluationReport {
     pub evaluated_at: Option<String>,
     pub complete: bool,
     pub validation_options: ValidationOptions,
-    /// Application exit code, including candidate execution errors.
-    /// Absent when the candidate could not be run.
+    /// Application verdict from the candidate execution used for comparison.
+    /// Absent when that execution could not produce a verdict.
     pub validation_exit_code: Option<ExitCode>,
     pub affected: Vec<Value>,
     pub diagnostics: Vec<String>,
