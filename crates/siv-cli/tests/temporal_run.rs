@@ -232,6 +232,60 @@ fn missing_context_and_malformed_pair_abort_without_verdict() {
 }
 
 #[test]
+fn previous_only_rule_retains_its_producer_and_binding_in_the_impact_graph() {
+    let r = Repo::new("historical-impact");
+    r.write(
+        "siv/governance.siv",
+        "governance p { default { protection strict } }",
+    );
+    r.write("siv/ruleset.siv", "ruleset app { use code.preserve }");
+    r.write(
+        "checks/rules.siv",
+        &RULES.replace(
+            "assert not deleted(f)",
+            "assert previous.f.complexity <= 20",
+        ),
+    );
+    r.git(&["add", "."]);
+    r.git(&["commit", "-qm", "Protect historical reads"]);
+    r.write(
+        "audit/extract.py",
+        &format!("{EXTRACT}\n# changed producer\n"),
+    );
+    r.write(
+        "siv/binder.siv",
+        "binder app { bind raw.Function where complexity >= 0 as Code.Function }",
+    );
+    // The input graph is built independently of the application verdict.
+    let out = r.cmd(
+        env!("CARGO_BIN_EXE_siv"),
+        &[
+            "--format",
+            "json",
+            "govern",
+            "evaluate",
+            "--against",
+            "HEAD",
+        ],
+    );
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let request = report["requests"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{report}"))
+        .iter()
+        .find(|q| q["rule"] == "code.preserve")
+        .unwrap_or_else(|| panic!("{report}"));
+    let changes = request["change"].as_object().unwrap();
+    assert!(changes.contains_key("extractor:audit"), "{report}");
+    assert!(
+        changes
+            .keys()
+            .any(|k| k.starts_with("binding:raw.Function:")),
+        "{report}"
+    );
+}
+
+#[test]
 fn paired_raw_identity_can_change_subset_but_cannot_cross_projected_roots() {
     let r = Repo::new("root-identity");
     r.write("src/app.fn", "renamed 11 original\n");

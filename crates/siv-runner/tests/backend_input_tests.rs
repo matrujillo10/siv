@@ -41,6 +41,16 @@ rule m.counting on M {
   docs "d"
   invariant { assert count(u: U where u.x > 3) < 10 }
 }
+temporal rule m.history on M {
+  summary "History"
+  docs "d"
+  invariant {
+    for old: previous.T
+    assert previous.old.g >= 0 and (exists n: T where n.f > 0)
+      and count(u: previous.U where previous.u.x > 0) > 0
+      and sum(previous.s.f for s: previous.S) > 0
+  }
+}
 opaque rule m.opaque on M {
   summary "s"
   reason "r"
@@ -210,6 +220,31 @@ fn scope_of_a_rule_lists_exactly_its_types_attrs_and_relations() {
     let reach = InputScope::for_rule(fx.rule("m.reach"), &fx.env);
     assert_eq!(reach.types().iter().collect::<Vec<_>>(), ["M.S", "M.T"]);
     assert!(reach.attrs_of("M.T").is_none());
+}
+
+#[test]
+fn historical_reads_follow_the_same_schema_and_binding_dependencies() {
+    let fx = fixture();
+    let scope = InputScope::for_rule(fx.rule("m.history"), &fx.env);
+    assert_eq!(
+        scope.types().iter().collect::<Vec<_>>(),
+        ["M.S", "M.T", "M.U"]
+    );
+    for (ty, attrs) in [
+        ("M.T", &["f", "g"][..]),
+        ("M.S", &["f"][..]),
+        ("M.U", &["x"][..]),
+    ] {
+        assert_eq!(
+            scope
+                .attrs_of(ty)
+                .unwrap()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            attrs
+        );
+    }
 }
 
 #[test]

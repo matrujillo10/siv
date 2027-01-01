@@ -58,8 +58,7 @@ impl InputScope {
         let mut scope = Self::default();
         let mut vars: Vec<(String, String)> = Vec::new();
         for (var, ty) in &rule.for_vars {
-            scope.types.insert(ty.clone());
-            vars.push((var.clone(), ty.clone()));
+            scope.bind(&mut vars, var, ty);
         }
         scope.walk_formula(&rule.formula, &mut vars, env);
         if let Some(guard) = &rule.when_guard {
@@ -110,17 +109,25 @@ impl InputScope {
     }
 
     pub(crate) fn paired_types(&self) -> impl Iterator<Item = &str> {
-        self.paired.iter().map(String::as_str).chain(
-            self.types
-                .iter()
-                .filter_map(|ty| siv_ir::ir::previous_base(ty)),
-        )
+        self.paired.iter().map(String::as_str)
+    }
+
+    /// Both snapshots use the candidate metamodel and bindings. Keep the
+    /// need for paired inputs distinct from the canonical dependency name.
+    fn bind(&mut self, vars: &mut Vec<(String, String)>, var: &str, ty: &str) {
+        let canonical = if let Some(base) = siv_ir::ir::previous_base(ty) {
+            self.paired.insert(base.to_owned());
+            base
+        } else {
+            ty
+        };
+        self.types.insert(canonical.to_owned());
+        vars.push((var.to_owned(), canonical.to_owned()));
     }
 
     fn require_pair(&mut self, vars: &[(String, String)], var: &str) {
         if let Some((_, ty)) = vars.iter().rev().find(|(v, _)| v == var) {
-            self.paired
-                .insert(siv_ir::ir::previous_base(ty).unwrap_or(ty).to_owned());
+            self.paired.insert(ty.clone());
         }
     }
 
@@ -173,8 +180,7 @@ impl InputScope {
                 self.walk_formula(b, vars, env);
             }
             CoreFormula::Forall { var, ty, body } | CoreFormula::Exists { var, ty, body } => {
-                self.types.insert(ty.clone());
-                vars.push((var.clone(), ty.clone()));
+                self.bind(vars, var, ty);
                 self.walk_formula(body, vars, env);
                 vars.pop();
             }
@@ -212,8 +218,7 @@ impl InputScope {
             }
             CoreTerm::Scale { term, .. } => self.walk_term(term, vars, env),
             CoreTerm::Count { var, ty, filter } => {
-                self.types.insert(ty.clone());
-                vars.push((var.clone(), ty.clone()));
+                self.bind(vars, var, ty);
                 if let Some(f) = filter {
                     self.walk_formula(f, vars, env);
                 }
@@ -226,8 +231,7 @@ impl InputScope {
                 filter,
                 ..
             } => {
-                self.types.insert(ty.clone());
-                vars.push((var.clone(), ty.clone()));
+                self.bind(vars, var, ty);
                 self.walk_term(value, vars, env);
                 if let Some(f) = filter {
                     self.walk_formula(f, vars, env);
