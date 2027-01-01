@@ -58,6 +58,9 @@ jobs:
           siv --project examples/golden-set/project verify --strict --scope 4
           siv --project examples/golden-set/project run --static --no-cache
 
+      - name: Check the generated CLI reference
+        run: python3 .github/scripts/cli_reference.py --check target/debug/siv
+
       - name: Check timeout coverage and certify the optional WASM checker
         run: |
           export PATH="$PWD/target/debug:$PATH"

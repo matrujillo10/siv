@@ -2,6 +2,32 @@
 
 Run SIV at the project root or use `siv --project <path>` before a subcommand. Use `siv <command> --help` for its accepted flags.
 
+## Identify your build
+
+This page follows the source revision you are reading. Run `siv --version`, `siv --help` and `siv run --help` **on the executable your job calls**. Compare the options with the [generated command index](#generated-command-index). The published [0.1.1 package](https://github.com/matrujillo10/siv/releases/tag/v0.1.1) and development builds can share a version number.
+
+| Probe | Packaged v0.1.1 | This checkout |
+|---|---|---|
+| `siv --version` | `siv 0.1.1` | Includes build identity |
+| Project governance | Absent | `siv govern` |
+| Coverage flag | `--strict-coverage` | Required targets and graph integrity checked automatically |
+| Refresh and store | `siv run --no-cache` | `siv run --invalidate-cache` |
+
+Use the bundled examples with a packaged binary. For this guide, build from the same checkout with `cargo build --locked -p siv-cli` and invoke `./target/debug/siv`. Rebuild companions and update copied SDK files together. Maintainers can regenerate the index with `python3 .github/scripts/cli_reference.py target/debug/siv`.
+
+## From a package to an active rule
+
+1. The package's `siv.ruleset.toml` lists the metamodel and rule files. Declare the dependency in `siv/deps.toml`. Enable the individual rules with `use` in `siv/ruleset.siv`. Check the expected rule names in the run report. A package test can succeed before any consumer enables that rule.
+2. Each producer needs a [schema and runtime configuration](extractor-contract.md). Use `per_target` for analysis across files in one target and `per_file` only for independent files. Declare application environment inputs with `pass_env` in that extractor's `siv/runtime.toml` entry. Inspect `cache_env` with `siv --format json run --profile`. Keep executable lookup and host dependencies stable too.
+3. Inspect `siv --format json binder --resolved`. Qualify ambiguous raw selectors with their producer alias, e.g. `api.raw.Node`. For two classifications of the same selection, use one binding with multiple targets like `as DataModel.DataRecord, StorageAsset.StoredFile`. Use separate named bindings for distinct filters. A `bind relation` has no `where` clause. Bind its endpoints and scope the rule to a subset, or emit a distinct relation when the producer knows which edges qualify.
+4. Run `siv verify --strict` with Z3 to check the logical model. Run `siv run` to evaluate facts. Request both in one report with `siv run --l1`. An ordinary run does not invoke Z3 for consistency. Run `siv test-l2` against the package for fixture-based certification.
+
+### Choosing an exception selector
+
+The Golden Set binds invoice objects with `where prefix == "invoices/"`. In an exception, use the binding label or repeat the source and its exact `where` filter. That filter identifies the bound class. Add `when status == Lifecycle.ExpiredRetention` to restrict the exception to members meeting that condition at evaluation time. Changing the binding filter in the exception alone can make it unresolvable.
+
+For a single known finding, use a named exception with the full fingerprint from the report. The illustrative form is `except name on rule.id fingerprint "sha256:…" because "reason"`. Copy all 64 hex digits. This matches a finding's identity, so a change to a measurement outside that identity can leave the exception in effect.
+
 ## 1. Command surface
 
 | Command | Purpose |
@@ -217,3 +243,47 @@ Both commands support human, JSON and Markdown output. Use `--report` for a JSON
 Require code owner review for all workflows, CODEOWNERS and the native verifier paths. Changes to extractors, helpers, backends, dependencies or scripts run during setup can forge the unsigned evaluation report.
 
 Test the templates on a PR and require `siv/governance` from the expected GitHub App. Code owner review gates merging. It does not prevent a branch workflow from running. If untrusted writers can run workflows with status write access, selecting GitHub Actions as the source still trusts those workflows. Restrict their status permissions or publish pending and final statuses through a dedicated app accessible only to trusted authorization jobs and require that app as the source.
+
+## Generated command index
+
+Generated from `siv 0.1.1` help for this checkout. Global options appear once. Use `siv <command> --help` for defaults, accepted values and short forms.
+
+```text
+siv [OPTIONS] <COMMAND>
+  --project <PROJECT> --format <FORMAT> --help --version
+siv doctor [OPTIONS]
+siv init [OPTIONS]
+  --ci <CI>
+siv govern [OPTIONS]
+       siv govern <COMMAND>
+  --against <AGAINST> --report <REPORT> --reference-path <REFERENCE_PATH> --proposed-path <PROPOSED_PATH> --no-cache --l1
+siv govern evaluate [OPTIONS]
+  --against <AGAINST> --report <REPORT> --reference-path <REFERENCE_PATH> --proposed-path <PROPOSED_PATH> --no-cache --l1
+siv govern authorize [OPTIONS] <EVALUATION>
+  --provider <PROVIDER> --repository <REPOSITORY> --pr <PR> --mode <MODE> --report <REPORT>
+siv binder [OPTIONS]
+  --resolved
+siv verify [OPTIONS]
+  --strict --scope <SCOPE> --can-exist <CAN_EXIST>
+siv run [OPTIONS]
+  --static --against <AGAINST> --report <REPORT> --reference-path <REFERENCE_PATH> --proposed-path <PROPOSED_PATH> --no-cache --l1 --govern --invalidate-cache --allow-stale --include-baselined --profile
+siv baseline [OPTIONS] <COMMAND>
+siv baseline freeze [OPTIONS]
+  --rule <RULE> --allow-grow
+siv baseline prune [OPTIONS]
+  --rule <RULE>
+siv baseline migrate [OPTIONS]
+  --rule <RULE>
+siv baseline check [OPTIONS] --against <AGAINST>
+  --against <AGAINST>
+siv facts [OPTIONS]
+  --stats
+siv cache [OPTIONS] <COMMAND>
+siv cache clear [OPTIONS]
+  --extractor <EXTRACTOR>
+siv emit-rules [OPTIONS]
+  --check
+siv ingest [OPTIONS] <SOURCE>
+  --extractor <EXTRACTOR> --scope <SCOPE>
+siv test-l2 [OPTIONS] [PATH]
+```
