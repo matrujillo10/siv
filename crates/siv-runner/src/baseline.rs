@@ -185,12 +185,16 @@ pub fn fingerprint_v1_unparameterized<S: AsRef<str>>(rule_name: &str, ids: &[S])
 /// rule's finding, and `[entity_id]` for a finding that carries only an `entity_id` (a custom
 /// Back-end: its protocol reports no tuple and a tuple is never invented).
 pub fn violation_ids(f: &Finding) -> Vec<String> {
+    violation_id_slice(f).to_vec()
+}
+
+pub(crate) fn violation_id_slice(f: &Finding) -> &[String] {
     if !f.tuple.is_empty() {
-        f.tuple.clone()
+        &f.tuple
     } else if f.entity_id == GLOBAL_ENTITY_ID {
-        Vec::new()
+        &[]
     } else {
-        vec![f.entity_id.clone()]
+        std::slice::from_ref(&f.entity_id)
     }
 }
 
@@ -204,7 +208,7 @@ pub fn stamp_fingerprints(
 ) {
     for bv in backend_verdicts {
         for f in &mut bv.findings {
-            f.fingerprint = fingerprint(&bv.rule, &violation_ids(f));
+            f.fingerprint = fingerprint(&bv.rule, violation_id_slice(f));
         }
     }
 }
@@ -525,6 +529,23 @@ pub struct BaselineState {
 }
 
 impl BaselineState {
+    /// Raw evidence can be revisited under a different policy. Both witness
+    /// ordering and verdict partitioning must use the currently eligible file.
+    pub(crate) fn records(&self, rule: &str) -> Option<RuleBaseline<'_>> {
+        let file = self.files.get(rule)?;
+        if !self.eligible_rules.contains(rule) {
+            return None;
+        }
+        Some(RuleBaseline {
+            file,
+            by_id: file
+                .entries
+                .iter()
+                .map(|e| (file.canonical_fingerprint(e), e))
+                .collect(),
+        })
+    }
+
     /// Validate author permission before extraction. An unknown rule remains an orphan
     /// (reported by `warnings`), never a source of waivers for a different rule.
     pub(crate) fn check_permission(
@@ -662,16 +683,25 @@ fn exempted_fingerprints(exemptions: &[ExemptedFinding]) -> HashSet<&str> {
         .collect()
 }
 
-/// A recorded identity alone may still block when its value rose above
-/// the ceiling. Witness prioritization uses this same comparison.
-pub(crate) fn accepts(item: &BaselineEntry, f: &Finding) -> bool {
-    match (&f.evidence.baseline, item.extra.get("frozen")) {
-        (None, None) => true,
-        (Some(current), Some(frozen)) => frozen
-            .get(&current.field)
-            .and_then(serde_json::Value::as_i64)
-            .is_some_and(|limit| current.current <= limit),
-        _ => false,
+pub(crate) struct RuleBaseline<'a> {
+    file: &'a BaselineFile,
+    by_id: BTreeMap<String, &'a BaselineEntry>,
+}
+
+impl RuleBaseline<'_> {
+    /// A recorded identity alone may still block when the measured value rose.
+    pub(crate) fn accepts(&self, id: &str, f: &Finding) -> bool {
+        let Some(item) = self.by_id.get(id) else {
+            return false;
+        };
+        match (&f.evidence.baseline, item.extra.get("frozen")) {
+            (None, None) => true,
+            (Some(current), Some(frozen)) => frozen
+                .get(&current.field)
+                .and_then(serde_json::Value::as_i64)
+                .is_some_and(|limit| current.current <= limit),
+            _ => false,
+        }
     }
 }
 
@@ -713,22 +743,13 @@ pub fn apply_baselines(
             state.conclusive.insert(v.rule.clone());
         }
 
-        // The runner rejects revoked files at preflight. A manually assembled
-        // state must also never grant permission just by containing a file.
-        if !state.eligible_rules.contains(&v.rule) {
-            continue;
-        }
-        let Some(file) = state.files.get(&v.rule) else {
+        let Some(recorded) = state.records(&v.rule) else {
             continue;
         };
-        let recorded: BTreeMap<_, _> = file
-            .entries
-            .iter()
-            .map(|e| (file.canonical_fingerprint(e), e))
-            .collect();
         for finding in &mut v.findings {
             if let Some(reading) = &mut finding.evidence.baseline {
                 reading.frozen = recorded
+                    .by_id
                     .get(&finding.fingerprint)
                     .and_then(|item| item.extra.get("frozen"))
                     .and_then(|values| values.get(&reading.field))
@@ -741,12 +762,7 @@ pub fn apply_baselines(
                 }
             }
         }
-        let accepted = |f: &Finding| {
-            let Some(item) = recorded.get(&f.fingerprint) else {
-                return false;
-            };
-            accepts(item, f)
-        };
+        let accepted = |f: &Finding| recorded.accepts(&f.fingerprint, f);
         let (baselined, new): (Vec<Finding>, Vec<Finding>) = std::mem::take(&mut v.findings)
             .into_iter()
             .partition(|f| accepted(f));
@@ -780,6 +796,7 @@ pub fn apply_baselines(
                 .chain(&v.baselined_findings)
                 .map(|f| f.fingerprint.as_str())
                 .collect();
+            let file = recorded.file;
             v.stale_baseline_entries = file
                 .entries
                 .iter()
@@ -1731,7 +1748,9 @@ mod tests {
     #[test]
     fn baseline_matching_cannot_bypass_author_permission_in_a_manual_state() {
         let mut state = state_with("r", &["a"]);
+        assert!(state.records("r").is_some());
         state.eligible_rules.clear();
+        assert!(state.records("r").is_none());
         let backends = vec![backend(
             "decl",
             "r",
