@@ -6,6 +6,12 @@ use std::collections::BTreeMap;
 pub struct RunProfile {
     pub total_ms: f64,
     pub stages: BTreeMap<String, f64>,
+    /// Non-overlapping parts of the binding stage, in milliseconds.
+    #[serde(default)]
+    pub binding_ms: BTreeMap<String, f64>,
+    /// Incremental L1 probes in execution order, only when L1 was requested.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub solver_queries: Vec<SolverQueryProfile>,
     pub extractors: Vec<ExtractorProfile>,
     pub rules: Vec<RuleProfile>,
 }
@@ -35,7 +41,18 @@ pub struct RuleProfile {
     pub elapsed_ms: f64,
     pub subjects: Option<usize>,
     pub findings: usize,
+    /// Breakdown within the declarative backend. Omitted if it did not run.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sql_ms: BTreeMap<String, f64>,
     pub backends: Vec<BackendProfile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SolverQueryProfile {
+    pub kind: String,
+    pub subject: String,
+    pub result: String,
+    pub elapsed_ms: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

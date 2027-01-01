@@ -59,6 +59,22 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
     ] {
         if let Some(ms) = profile.stages.get(stage) {
             let _ = writeln!(out, "  {stage:<18} {:>12}", duration(*ms));
+            if stage == "binding" {
+                for part in [
+                    "read_entities",
+                    "read_relations",
+                    "schema_and_indexes",
+                    "entities",
+                    "resolve_relations",
+                    "write_relations",
+                    "attributes_and_validation",
+                    "commit",
+                ] {
+                    if let Some(elapsed) = profile.binding_ms.get(part) {
+                        let _ = writeln!(out, "    {part:<26} {:>12}", duration(*elapsed));
+                    }
+                }
+            }
         }
     }
     if !profile.extractors.is_empty() {
@@ -110,6 +126,41 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
         );
         for b in &rule.backends {
             let _ = writeln!(out, "    {}  {}", b.backend_id, duration(b.elapsed_ms));
+        }
+        if !rule.sql_ms.is_empty() {
+            let _ = writeln!(out, "    Declarative SQL breakdown");
+            for part in [
+                "lower",
+                "prepare_graph",
+                "violations",
+                "coverage",
+                "exception_domain",
+                "witnesses",
+            ] {
+                if let Some(elapsed) = rule.sql_ms.get(part) {
+                    let _ = writeln!(out, "      {part:<18} {:>12}", duration(*elapsed));
+                }
+            }
+        }
+    }
+    if !profile.solver_queries.is_empty() {
+        let mut queries: Vec<_> = profile.solver_queries.iter().collect();
+        queries.sort_by(|a, b| b.elapsed_ms.total_cmp(&a.elapsed_ms));
+        let _ = writeln!(
+            out,
+            "Slowest solver queries ({} of {})",
+            queries.len().min(10),
+            queries.len()
+        );
+        for q in queries.into_iter().take(10) {
+            let _ = writeln!(
+                out,
+                "  {}  {}  {}  {}",
+                q.kind,
+                q.subject,
+                q.result,
+                duration(q.elapsed_ms)
+            );
         }
     }
 }

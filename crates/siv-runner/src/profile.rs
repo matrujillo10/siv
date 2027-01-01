@@ -1,15 +1,42 @@
 //! Collect monotonic durations on the hot path. Only materialize report rows on request.
 use siv_ir::{
-    profile::{BackendProfile, ExtractorProfile, RuleProfile, RunProfile},
+    profile::{BackendProfile, ExtractorProfile, RuleProfile, RunProfile, SolverQueryProfile},
     verdict::GuaranteeReport,
 };
 use siv_store::ExtractorRunStats;
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
+
+/// Subdivide one stage without charging it to the top-level total twice.
+/// A disabled timer takes no clock readings and allocates no rows.
+#[derive(Default)]
+pub(crate) struct Breakdown {
+    last: Option<Instant>,
+    values: BTreeMap<String, f64>,
+}
+
+impl Breakdown {
+    pub fn start(&mut self, enabled: bool) {
+        self.last = enabled.then(Instant::now);
+    }
+
+    pub fn mark(&mut self, name: &'static str) {
+        if let Some(last) = &mut self.last {
+            let now = Instant::now();
+            self.values
+                .insert(name.to_owned(), (now - *last).as_secs_f64() * 1000.);
+            *last = now;
+        }
+    }
+}
 
 pub(crate) struct Timings {
     start: Instant,
     last: Instant,
     stages: Vec<(&'static str, Duration)>,
+    pub detailed: bool,
+    pub binding: Breakdown,
+    pub solver_queries: Vec<SolverQueryProfile>,
     pub extractors: Vec<(ExtractorRunStats, Duration)>,
     pub rules: Vec<RuleTiming>,
 }
@@ -17,6 +44,7 @@ pub(crate) struct Timings {
 pub(crate) struct RuleTiming {
     start: Instant,
     elapsed: Duration,
+    pub sql: Breakdown,
     pub backends: Vec<Duration>,
 }
 
@@ -25,6 +53,7 @@ impl RuleTiming {
         Self {
             start: Instant::now(),
             elapsed: Duration::ZERO,
+            sql: Breakdown::default(),
             backends: Vec::new(),
         }
     }
@@ -41,6 +70,9 @@ impl Timings {
             start,
             last: start,
             stages: Vec::with_capacity(10),
+            detailed: false,
+            binding: Breakdown::default(),
+            solver_queries: Vec::new(),
             extractors: Vec::new(),
             rules: Vec::new(),
         }
@@ -67,6 +99,8 @@ impl Timings {
         debug_assert_eq!(self.rules.len(), report.verdicts.len());
         RunProfile {
             total_ms,
+            binding_ms: self.binding.values,
+            solver_queries: self.solver_queries,
             stages: self
                 .stages
                 .into_iter()
@@ -101,6 +135,7 @@ impl Timings {
                 .zip(&report.verdicts)
                 .map(|(t, v)| RuleProfile {
                     rule: v.rule.clone(),
+                    sql_ms: t.sql.values,
                     elapsed_ms: ms(t.elapsed),
                     subjects: v.entities_evaluated,
                     findings: v.findings.len(),
