@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 
 mod deferred;
 mod explain;
-pub(crate) use explain::witness_formula;
+pub(crate) use explain::{Witnesses, witness_formula, witness_order};
 mod graph;
 #[cfg(test)]
 mod plan_probes;
@@ -196,7 +196,7 @@ pub fn eval_declarative_rule(
     summary: &str,
 ) -> Result<BackendVerdict> {
     let evaluation =
-        eval_declarative_evidence(conn, model, rule, summary, &mut Default::default(), false)?;
+        eval_declarative_evidence(conn, model, rule, summary, &mut Default::default(), None)?;
     Ok(apply_scope_exceptions(evaluation))
 }
 
@@ -234,6 +234,7 @@ fn apply_scope_exceptions(mut evaluation: DeclarativeEvaluation) -> BackendVerdi
 /// The unfiltered declarative findings, and the matching scope exceptions for each finding.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DeclarativeEvaluation {
+    pub witnesses: Witnesses,
     pub raw: BackendVerdict,
     pub matched: Vec<Vec<usize>>,
     pub raw_domain_nonempty: bool,
@@ -246,14 +247,19 @@ pub(crate) fn eval_declarative_evidence(
     rule: &MergedRule,
     summary: &str,
     timing: &mut crate::profile::Breakdown,
-    explain: bool,
+    explain: Option<(
+        &crate::tolerances::Exceptions,
+        &crate::baseline::BaselineState,
+    )>,
 ) -> Result<DeclarativeEvaluation> {
     register_checked_arithmetic(conn)?;
     let mut ctx = SqlCtx::new(model, "", "");
 
     let mut evaluation = decide(conn, &mut ctx, rule, summary, timing)?;
-    if explain && !evaluation.raw.findings.is_empty() {
-        explain::append(conn, &mut ctx, rule, &mut evaluation.raw.findings);
+    if let Some((exceptions, baselines)) = explain
+        && !evaluation.raw.findings.is_empty()
+    {
+        explain::append(conn, &mut ctx, rule, &mut evaluation, exceptions, baselines);
         timing.mark("explain");
     }
     Ok(evaluation)
@@ -280,6 +286,7 @@ fn decide(
     ctx.deferred = true;
     match query_rule(conn, ctx, rule, summary, timing, false) {
         Err(RunnerError::Sqlite(e)) if overflow_detail(&e).is_some() => Ok(DeclarativeEvaluation {
+            witnesses: Witnesses::Missing,
             raw: overflow_verdict(rule, &detail),
             matched: Vec::new(),
             raw_domain_nonempty: false,
@@ -355,6 +362,7 @@ fn query_rule(
     };
 
     Ok(DeclarativeEvaluation {
+        witnesses: Witnesses::Missing,
         raw: BackendVerdict {
             coverage_kind,
             backend_id: format!("declarative:{}", rule.name),

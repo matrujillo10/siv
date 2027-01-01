@@ -529,6 +529,7 @@ pub(crate) fn run_loaded_project(
     timings.stage("extraction");
     let merged = merged?;
     timings.binding.start(timings.detailed);
+    let mut exceptions = Exceptions::new(&merged, project_exceptions);
     let execution = subprocess_tmp.as_deref().map(|scratch| FormalEnvironment {
         verification_root: &opts.verification_root,
         system_root: &opts.system_root,
@@ -544,7 +545,13 @@ pub(crate) fn run_loaded_project(
         && opts.system_root == project.root
         && opts.path.is_none()
     {
-        crate::reuse::Reuse::prepare(&store, project, &merged, &meta_map, opts.explain)
+        crate::reuse::Reuse::prepare(
+            &store,
+            project,
+            &merged,
+            &meta_map,
+            opts.explain.then_some((&exceptions, &baseline_state)),
+        )
     } else {
         None
     };
@@ -603,7 +610,6 @@ pub(crate) fn run_loaded_project(
         projection
     };
     let mut evidence = RunEvidence::default();
-    let mut exceptions = Exceptions::new(&merged, project_exceptions);
     if comparable {
         RunEvidence::initialize(store.connection(), &baseline_state)
             .map_err(RunProjectError::error)?;
@@ -648,7 +654,7 @@ pub(crate) fn run_loaded_project(
                 rule,
                 &meta.summary,
                 &mut timer.sql,
-                opts.explain,
+                opts.explain.then_some((&exceptions, &baseline_state)),
             )
             .map_err(RunProjectError::error)?;
             if let Some(cache) = &mut reuse {
