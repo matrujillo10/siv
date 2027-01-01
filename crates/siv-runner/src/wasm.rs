@@ -813,6 +813,7 @@ pub(crate) fn parse_backend_findings(
                         msg.push_str(&format!(" [trace: {}]", fl.trace.join(" -> ")));
                     }
                     findings.push(Finding {
+                        evidence: Default::default(),
                         rule: manifest.rule.clone(),
                         entity_id: fl.entity_id,
                         // A Back-end reports only `entity_id` (ADR-005): never invent a tuple.

@@ -2837,6 +2837,71 @@ impl BaselineFx {
     }
 }
 
+#[test]
+fn global_evidence_reaches_json_human_and_sarif_without_becoming_identity() {
+    let fx = BaselineFx::new("global-evidence", "use base.min\n use base.pair");
+    let mm = "entity Item { v: Int g: Int } relation Item.calls(Item)";
+    std::fs::write(
+        fx.tmp.join("pkg/metamodel.siv"),
+        format!("metamodel M {{ {mm} }}"),
+    )
+    .unwrap();
+    std::fs::write(
+        fx.proj.join("siv/ingest/manual.siv"),
+        format!("metamodel raw {{ {mm} }}"),
+    )
+    .unwrap();
+    std::fs::write(fx.proj.join("siv/binder.siv"), "binder consumer {\n bind items: raw.Item as M.Item\n bind relation raw.Item.calls as M.Item.calls\n}").unwrap();
+    for (name, expr) in [
+        ("min", "sum(i.v for i: Item) <= 40"),
+        ("pair", "acyclic(calls)"),
+    ] {
+        std::fs::write(
+            fx.tmp.join(format!("pkg/rules/{name}.siv")),
+            format!("rule base.{name} on M {{\n summary \"check {name}\"\n docs \"d.md\"\n invariant {{ assert {expr} }}\n}}")
+        ).unwrap();
+    }
+    let facts = fx.tmp.join("facts.jsonl");
+    let mut fingerprints = Vec::new();
+    for v in [42, 43] {
+        std::fs::write(&facts, r#"{"kind":"entity","id":"a","type":"raw.Item","attrs":{"v":VALUE,"g":0},"source_file":"src/a.sql","line":12}
+{"kind":"relation","name":"raw.Item.calls","from":"a","to":"a","source_file":"src/a.sql","line":15}
+"#.replace("VALUE", &v.to_string())).unwrap();
+        let (code, _, err) = fx.cmd(&["ingest", facts.to_str().unwrap()]);
+        assert_eq!(code, Some(0), "{err}");
+        let (code, report, err) = fx.run(&["--static"]);
+        assert_eq!(code, Some(1), "{err} {report}");
+        let cmp = &verdict_of(&report, "base.min")["findings"][0];
+        assert_eq!(cmp["evidence"]["comparison"]["left"], v);
+        fingerprints.push(cmp["fingerprint"].clone());
+        let cycle = &verdict_of(&report, "base.pair")["findings"][0];
+        assert_eq!(
+            cycle["evidence"]["cycles"][0]["nodes"],
+            serde_json::json!(["a", "a"])
+        );
+        assert_eq!(cycle["line"], 12);
+        assert_eq!(cycle["entity_id"], "__system__");
+        assert!(cycle.get("tuple").is_none());
+    }
+    assert!(fingerprints[0].as_str().unwrap().starts_with("sha256:"));
+    assert_eq!(fingerprints[0], fingerprints[1]);
+    let (code, text, err) = fx.cmd(&["run", "--static"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(text.contains("observed 43 <= 40, expected true"), "{text}");
+    let (code, out, err) = fx.cmd(&["--format", "sarif", "run", "--static"]);
+    assert_eq!(code, Some(1), "{err}");
+    let log: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let cycle = log["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["ruleId"] == "base.pair")
+        .unwrap();
+    let loc = &cycle["locations"][0]["physicalLocation"];
+    assert_eq!(loc["artifactLocation"]["uri"], "src/a.sql");
+    assert_eq!(loc["region"]["startLine"], 12);
+}
+
 impl Drop for BaselineFx {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.tmp);

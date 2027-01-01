@@ -347,6 +347,38 @@ fn query_rule(
     })
 }
 
+// Only computed integer terms can carry a deferred overflow marker.
+fn can_overflow(term: &CoreTerm) -> bool {
+    match term {
+        CoreTerm::Arith { .. }
+        | CoreTerm::Scale { .. }
+        | CoreTerm::Count { .. }
+        | CoreTerm::Aggregate { .. } => true,
+        CoreTerm::Literal(_) | CoreTerm::Attr { .. } | CoreTerm::Var(_) => false,
+    }
+}
+
+/// A comparison can explain the verdict by itself only when it is the
+/// entire assertion (possibly negated). Do not evaluate additional branches
+/// of a compound formula just to collect values for display.
+fn global_comparison(rule: &MergedRule) -> Option<(CoreCmpOp, &CoreTerm, &CoreTerm, bool)> {
+    if !rule.for_vars.is_empty() {
+        return None;
+    }
+    let mut inner = &rule.formula;
+    let mut expected = true;
+    while let CoreFormula::Not(arg) = inner {
+        inner = arg;
+        expected = !expected;
+    }
+    if let CoreFormula::Cmp { op, left, right } = inner
+        && (can_overflow(left) || can_overflow(right))
+    {
+        return Some((*op, left, right, expected));
+    }
+    None
+}
+
 type ViolationRows = (Vec<Finding>, Vec<Vec<usize>>);
 
 /// Each matching condition is selected independently for each raw violation.
@@ -358,6 +390,7 @@ fn run_violation_query(
 ) -> rusqlite::Result<ViolationRows> {
     let mut stmt = conn.prepare(sql)?;
     let arity = rule.for_vars.len().max(1);
+    let measurement = global_comparison(rule);
     let rows = stmt.query_map([], |row| {
         let ids = (0..arity)
             .map(|i| row.get::<_, String>(i))
@@ -368,20 +401,40 @@ fn run_violation_query(
                 matched.push(index);
             }
         }
+        let mut evidence = siv_ir::verdict::FindingEvidence::default();
+        if let Some((op, _, _, expected)) = measurement {
+            let idx = arity + 2 + rule.exception_indices.len();
+            // Do not turn a missing value or a deferred marker into an integer.
+            use rusqlite::types::ValueRef::Integer;
+            if let (Integer(left), Integer(right)) = (row.get_ref(idx)?, row.get_ref(idx + 1)?) {
+                evidence.comparison = Some(siv_ir::verdict::ObservedComparison {
+                    left,
+                    operator: op.to_string(),
+                    right,
+                    expected,
+                });
+            }
+        }
         Ok((
             ids,
             row.get::<_, String>(arity)?,
             row.get::<_, i64>(arity + 1)?.max(0) as usize,
             matched,
+            evidence,
         ))
     })?;
 
     let mut findings = Vec::new();
     let mut exceptions = Vec::new();
     for row in rows {
-        let (ids, source_file, line, matched) = row?;
+        let (ids, source_file, line, matched, evidence) = row?;
         let entity_id = ids[0].clone();
-        let message = if ids.len() <= 1 {
+        let message = if let Some(cmp) = &evidence.comparison {
+            format!(
+                "{summary} (observed {} {} {}, expected {})",
+                cmp.left, cmp.operator, cmp.right, cmp.expected
+            )
+        } else if ids.len() <= 1 {
             format!("{summary} (violating entity: {entity_id})")
         } else {
             format!(
@@ -390,6 +443,7 @@ fn run_violation_query(
             )
         };
         findings.push(Finding {
+            evidence,
             rule: rule.name.clone(),
             entity_id,
             tuple: if rule.for_vars.is_empty() {
@@ -536,6 +590,14 @@ fn append_cycle_witnesses(
     rule: &MergedRule,
     findings: &mut [Finding],
 ) -> Result<()> {
+    // A per-entity `for x: T forbid reaches(x, x, ...)` can lower to the
+    // same formula. A witness from one component would mislabel another.
+    if !rule.for_vars.is_empty() {
+        return Ok(());
+    }
+    let [finding] = findings else {
+        return Ok(());
+    };
     let mut acyclic = Vec::new();
     top_level_acyclic(&rule.formula, &mut acyclic);
     acyclic.sort();
@@ -554,14 +616,33 @@ fn append_cycle_witnesses(
             let cycle = g.cycle_through(i as u32);
             let names: Vec<&str> = cycle.iter().map(|&v| g.name(v)).collect();
             witnesses.push(format!("cycle in '{rel}': {}", format_cycle(&names)));
+            if finding.source_file.is_empty() {
+                let mut source = conn.prepare_cached(
+                    "SELECT source_file, line FROM mm_entities
+                     WHERE id = ?1 AND length(trim(source_file)) > 0 AND line > 0",
+                )?;
+                // Search in witness order, skipping the repeated closing node.
+                // Keep the global identity even if none has a location.
+                for id in &names[..names.len() - 1] {
+                    let mut rows = source.query([id])?;
+                    if let Some(row) = rows.next()? {
+                        finding.source_file = row.get(0)?;
+                        finding.line = row.get::<_, u32>(1)? as usize;
+                        break;
+                    }
+                }
+            }
+            finding.evidence.cycles.push(siv_ir::verdict::CycleWitness {
+                relation: rel.clone(),
+                nodes: names.into_iter().map(str::to_owned).collect(),
+            });
             break;
         }
     }
     if !witnesses.is_empty() {
-        let suffix = format!(" [{}]", witnesses.join("; "));
-        for f in findings {
-            f.message.push_str(&suffix);
-        }
+        finding
+            .message
+            .push_str(&format!(" [{}]", witnesses.join("; ")));
     }
     Ok(())
 }
@@ -816,7 +897,25 @@ impl<'a> SqlCtx<'a> {
             inner = body.as_ref();
         }
         let (mut domain, cols, types) = self.domains_of(&vars);
-        let inner_sql = self.lower_formula(inner, &cols, &types)?;
+        // Materialize one row so the projection and filter use exactly
+        // the same values. In particular, a SUM or COUNT occurs only once.
+        let measured = global_comparison(rule);
+        let mut prefix = String::new();
+        let inner_sql = if let Some((op, left, right, expected)) = measured {
+            let sl = self.lower_term(left, &cols, &types)?;
+            let sr = self.lower_term(right, &cols, &types)?;
+            prefix =
+                format!("WITH siv_measured(lhs, rhs) AS MATERIALIZED (SELECT ({sl}), ({sr})) ");
+            domain.tables.push("siv_measured".into());
+            let test = self.comparison_sql(op, (left, "lhs"), (right, "rhs"));
+            if expected {
+                test
+            } else {
+                format!("(NOT ({test}))")
+            }
+        } else {
+            self.lower_formula(inner, &cols, &types)?
+        };
         let exceptions = self.exception_conditions(rule, &cols, &types)?;
         let mut selected = domain.ids.clone();
         if let Some(first) = domain.ids.first() {
@@ -836,8 +935,11 @@ impl<'a> SqlCtx<'a> {
                 .into_iter()
                 .map(|condition| format!("({condition})")),
         );
+        if measured.is_some() {
+            selected.extend(["lhs".to_owned(), "rhs".to_owned()]);
+        }
         let filter = format!("{} = 0", self.decision(&inner_sql));
-        let mut sql = domain.select(&selected.join(", "), Some(filter));
+        let mut sql = prefix + &domain.select(&selected.join(", "), Some(filter));
         if !domain.ids.is_empty() {
             let ordinals: Vec<_> = (1..=domain.ids.len()).map(|i| i.to_string()).collect();
             sql.push_str(&format!(" ORDER BY {}", ordinals.join(", ")));
@@ -1034,51 +1136,51 @@ impl<'a> SqlCtx<'a> {
             CoreFormula::Cmp { op, left, right } => {
                 let sl = self.lower_term(left, var_cols, var_types)?;
                 let sr = self.lower_term(right, var_cols, var_types)?;
-                let sql_op = match op {
-                    CoreCmpOp::Eq => "=",
-                    CoreCmpOp::Ne => "!=",
-                    CoreCmpOp::Lt => "<",
-                    CoreCmpOp::Le => "<=",
-                    CoreCmpOp::Gt => ">",
-                    CoreCmpOp::Ge => ">=",
-                };
-                // An enum literal on either side of `==`/`!=` is compared with every spelling the
-                // stored value may use (`"Variant"`, `"Enum.Variant"`, `"Metamodel.Enum.Variant"`).
-                let enum_side = |t: &CoreTerm| match t {
-                    CoreTerm::Literal(CoreLit::Enum {
-                        enum_canonical,
-                        variant,
-                    }) => Some((enum_canonical.clone(), variant.clone())),
-                    _ => None,
-                };
-                let raw_cmp = match (op, enum_side(left), enum_side(right)) {
-                    (CoreCmpOp::Eq | CoreCmpOp::Ne, _, Some((canon, variant))) => {
-                        enum_membership_sql(*op, &sl, &canon, &variant)
-                    }
-                    (CoreCmpOp::Eq | CoreCmpOp::Ne, Some((canon, variant)), None) => {
-                        enum_membership_sql(*op, &sr, &canon, &variant)
-                    }
-                    _ => format!("(({sl}) {sql_op} ({sr}))"),
-                };
-                // Strict bivalued semantics: any comparison touching an absent optional field (NULL)
-                // evaluates to false (0) rather than propagating SQL NULL into NOT/FORALL.
-                // Adding a term must explicitly decide whether it can carry
-                // the overflow marker into a deferred comparison.
-                let fallible = |term: &CoreTerm| match term {
-                    CoreTerm::Arith { .. }
-                    | CoreTerm::Scale { .. }
-                    | CoreTerm::Count { .. }
-                    | CoreTerm::Aggregate { .. } => true,
-                    CoreTerm::Literal(_) | CoreTerm::Attr { .. } | CoreTerm::Var(_) => false,
-                };
-                if self.deferred && (fallible(left) || fallible(right)) {
-                    // Only integer terms can produce the marker. Each operand
-                    // occurs once, even for filters inside nested aggregates.
-                    Ok(format!("siv_try_cmp('{sql_op}', ({sl}), ({sr}))"))
-                } else {
-                    Ok(format!("(COALESCE(({raw_cmp}), 0) != 0)"))
-                }
+                Ok(self.comparison_sql(*op, (left, &sl), (right, &sr)))
             }
+        }
+    }
+
+    fn comparison_sql(
+        &self,
+        op: CoreCmpOp,
+        (left, sl): (&CoreTerm, &str),
+        (right, sr): (&CoreTerm, &str),
+    ) -> String {
+        let sql_op = match op {
+            CoreCmpOp::Eq => "=",
+            CoreCmpOp::Ne => "!=",
+            CoreCmpOp::Lt => "<",
+            CoreCmpOp::Le => "<=",
+            CoreCmpOp::Gt => ">",
+            CoreCmpOp::Ge => ">=",
+        };
+        // An enum literal on either side of `==`/`!=` is compared with every spelling the
+        // stored value may use (`"Variant"`, `"Enum.Variant"`, `"Metamodel.Enum.Variant"`).
+        let enum_side = |t: &CoreTerm| match t {
+            CoreTerm::Literal(CoreLit::Enum {
+                enum_canonical,
+                variant,
+            }) => Some((enum_canonical.clone(), variant.clone())),
+            _ => None,
+        };
+        let raw_cmp = match (op, enum_side(left), enum_side(right)) {
+            (CoreCmpOp::Eq | CoreCmpOp::Ne, _, Some((canon, variant))) => {
+                enum_membership_sql(op, sl, &canon, &variant)
+            }
+            (CoreCmpOp::Eq | CoreCmpOp::Ne, Some((canon, variant)), None) => {
+                enum_membership_sql(op, sr, &canon, &variant)
+            }
+            _ => format!("(({sl}) {sql_op} ({sr}))"),
+        };
+        // Strict bivalued semantics: any comparison touching an absent optional field (NULL)
+        // evaluates to false (0) rather than propagating SQL NULL into NOT/FORALL.
+        if self.deferred && (can_overflow(left) || can_overflow(right)) {
+            // Only integer terms can produce the marker. Each operand
+            // occurs once, even for filters inside nested aggregates.
+            format!("siv_try_cmp('{sql_op}', ({sl}), ({sr}))")
+        } else {
+            format!("(COALESCE(({raw_cmp}), 0) != 0)")
         }
     }
 
@@ -1412,6 +1514,17 @@ mod tests {
     /// The violation SQL the declarative back-end generates for `invariant` over a small metamodel.
     fn violation_sql(invariant: &str) -> String {
         violation_sql_mode(invariant, false)
+    }
+
+    #[test]
+    fn collecting_global_operands_does_not_duplicate_subqueries() {
+        for deferred in [false, true] {
+            let sql = violation_sql_mode("assert count(n: N) < sum(n.w for n: N)", deferred);
+            assert_eq!(sql.matches("mm_members").count(), 2, "{sql}");
+            assert_eq!(sql.matches("mm_attrs").count(), 1, "{sql}");
+            assert!(sql.contains("AS MATERIALIZED"), "{sql}");
+        }
+        assert!(!violation_sql("for n: N assert n.w > 2").contains("siv_measured"));
     }
 
     fn violation_sql_mode(invariant: &str, deferred: bool) -> String {

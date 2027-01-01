@@ -952,6 +952,7 @@ mod tests {
     #[test]
     fn findings_are_ordered_by_rule_location_and_entity_not_by_discovery_order() {
         let finding = |file: &str, line: usize, id: &str| Finding {
+            evidence: Default::default(),
             rule: "r".into(),
             entity_id: id.into(),
             tuple: Vec::new(),
@@ -1000,6 +1001,7 @@ mod tests {
         let mut v = verdict("r");
         v.status = VerdictStatus::Fail;
         v.findings = vec![Finding {
+            evidence: Default::default(),
             rule: "r".into(),
             entity_id: "ent".into(),
             tuple: Vec::new(),
@@ -1029,6 +1031,7 @@ mod tests {
             .push(siv_ir::verdict::ExemptedFinding {
                 backend_id: "native".into(),
                 finding: Finding {
+                    evidence: Default::default(),
                     rule: "a.b".into(),
                     entity_id: "item".into(),
                     tuple: Vec::new(),
@@ -1071,6 +1074,7 @@ mod tests {
     #[test]
     fn fingerprints_baselined_results_and_stale_entries_are_reported() {
         let finding = |id: &str, fp: &str| Finding {
+            evidence: Default::default(),
             rule: "r".into(),
             entity_id: id.into(),
             tuple: vec![id.into()],
