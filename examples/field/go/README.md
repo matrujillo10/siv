@@ -15,7 +15,7 @@ checks imports outside `middleware` and rejects either profiling package.
 
 From the SIV repository root, put `siv`, `z3`, `python3` and the Go toolchain
 (`go` 1.20 or newer) on PATH. The script builds the extractor in a temporary
-project, runs `siv verify --strict` and `siv test-l2` for both packages, and
+project, runs `siv check --strict` and `siv certify` for both packages, and
 checks the JSON verdict from `siv run --profile`.
 
 ```sh

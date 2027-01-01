@@ -90,6 +90,23 @@ python3 examples/python-layers/test_example.py
 
 **Exit 0** means all expected outcomes matched. The extractor recognizes method names, so it can [miss custom wrappers](examples/python-layers/README.md#scope).
 
+## Test a rule from source
+
+With the CLI built from this checkout, try a focused test before running the
+whole policy. The first two commands run without Z3. Install Z3 for the last two.
+
+```sh
+./target/debug/siv test examples/python-layers/policy --rule arch.queries_in_db
+./target/debug/siv test examples/python-layers/policy
+./target/debug/siv --project examples/python-layers/policy check --strict
+./target/debug/siv certify examples/python-layers/policy
+```
+
+The focused test checks two authored examples. It passes when the rule
+accepts SQL in the database layer and rejects SQL in the service layer.
+Only a whole-package certification can grant custom backend tiers.
+See the [CLI migration guide](docs/reference/cli.md#test-a-rule-and-certify-its-package).
+
 ## Check SIV itself
 
 The [workspace policy](siv/README.md) checks that `siv-ir` stays independent

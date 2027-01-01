@@ -1,6 +1,6 @@
 //! Real L2 certification artifacts (ADR-007 / ADR-010).
 //!
-//! `siv test-l2` persists one artifact per certified programmatic/formal Back-end under
+//! `siv certify` persists one artifact per certified programmatic/formal Back-end under
 //! `<project>/.siv/cache/l2/<key>.json`, where `<key>` is the SHA-256 of every input the
 //! certification depends on ([`CertificationInputs`]). `siv run` recomputes the key from the
 //! Back-end package and rule *as they are now*, loads the file with that name, and checks its
@@ -81,7 +81,7 @@ pub enum RuleKind {
     Opaque,
 }
 
-/// The rule a Back-end is attached to, as seen by the caller (`siv test-l2` or `siv run`).
+/// The rule a Back-end is attached to, as seen by the caller (`siv certify` or `siv run`).
 #[derive(Debug, Clone, Copy)]
 pub enum RuleSubject<'a> {
     /// Formal rule: bound to its lowered formula, quantifier variables, `when` guard and resolved params.
@@ -381,7 +381,7 @@ pub struct CertificationArtifact {
     pub inputs: CertificationInputs,
 }
 
-/// Tiers that a custom Back-end can earn through `siv test-l2`.
+/// Tiers that a custom Back-end can earn through `siv certify`.
 pub fn is_certifiable_tier(tier: L2Tier) -> bool {
     matches!(
         tier,
@@ -389,7 +389,7 @@ pub fn is_certifiable_tier(tier: L2Tier) -> bool {
     )
 }
 
-/// Tiers that a custom Back-end can earn through `siv test-l2` for a given [`RuleKind`].
+/// Tiers that a custom Back-end can earn through `siv certify` for a given [`RuleKind`].
 /// Opaque rules have no formal oracle, so they may only earn [`L2Tier::Empirical`].
 fn is_tier_valid_for_rule_kind(tier: L2Tier, rule_kind: RuleKind) -> bool {
     match rule_kind {
@@ -549,7 +549,7 @@ pub(crate) fn resolve_backend_tier_in(
     };
     let invalid = |why: &str| {
         TierResolution::uncertified(Some(format!(
-            "ignoring invalid L2 certification artifact '{}' for Back-end '{}': {why} (re-run `siv test-l2`)",
+            "ignoring invalid L2 certification artifact '{}' for Back-end '{}': {why} (re-run `siv certify`)",
             path.display(),
             manifest.id
         )))

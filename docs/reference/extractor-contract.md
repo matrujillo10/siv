@@ -18,7 +18,7 @@ The host provides the project root, cache scope, matched files and configured op
 
 ## 2. Distribution and trust
 
-Configure each standalone extractor declared in `siv/deps.toml` under the same alias in `siv/runtime.toml`. A missing runtime table blocks `siv verify` and `siv run` before binding. Locally discovered and bundled packages remain inactive until their runtime table is present.
+Configure each standalone extractor declared in `siv/deps.toml` under the same alias in `siv/runtime.toml`. A missing runtime table blocks `siv check` and `siv run` before binding. Locally discovered and bundled packages remain inactive until their runtime table is present.
 
 | Source | Runtime table example |
 | --- | --- |
@@ -26,7 +26,7 @@ Configure each standalone extractor declared in `siv/deps.toml` under the same a
 | Directory `siv/extractors/search` | `[extractors.search]` |
 | Extractor `sql` bundled in ruleset `checks` | `[extractors."checks/sql"]` |
 
-Review the command and its dependencies before setting `trusted = true` in that table. This setting is required for Git packages, packages whose directory or manifest resolves outside the project or into `.siv/git-cache`, and extractors bundled in external rulesets. Linking an external package under `siv/extractors/` keeps it external. You can use `siv verify` to analyze the rules without launching extractors.
+Review the command and its dependencies before setting `trusted = true` in that table. This setting is required for Git packages, packages whose directory or manifest resolves outside the project or into `.siv/git-cache`, and extractors bundled in external rulesets. Linking an external package under `siv/extractors/` keeps it external. You can use `siv check` to analyze the rules without launching extractors.
 
 When upgrading, review previously active symlinks. If a linked package resolves externally, explicitly authorize its alias or vendor the reviewed package inside the project. The setting `trusted = true` authorizes local code execution. The process can access files with the invoking user's permissions. Limit inherited environment variables and configure time and memory limits.
 
@@ -49,7 +49,7 @@ Set the value in the environment launching SIV. An unset name stays unset in the
 
 ## 3. Testing and certification
 
-Run `siv test-l2 <extractor-package>`. SIV checks every immediate directory under `l2/fixtures/` in name order. Use descriptive names or the recommended `small`, `medium` and `large` convention. Each directory needs `expected.facts.jsonl`. Put source files under `input/` and fixture-specific options in a sibling `options.json` object. In a flat fixture, SIV excludes both metadata files before selection.
+Run `siv certify <extractor-package>`. SIV checks every immediate directory under `l2/fixtures/` in name order. Use descriptive names or the recommended `small`, `medium` and `large` convention. Each directory needs `expected.facts.jsonl`. Put source files under `input/` and fixture-specific options in a sibling `options.json` object. In a flat fixture, SIV excludes both metadata files before selection.
 
 - The suite must select at least one input file across all fixtures. An individual fixture can select none. A fixture expecting zero facts can use an empty `expected.facts.jsonl`.
 - Across matching fixtures, demonstrate each declared output type and relation. Declare types supplied by other producers in `reference_types`. Test cross-file references when your extractor resolves them.

@@ -1494,7 +1494,7 @@ fn scenario_cli_identifies_unlisted_failures_even_when_the_package_verdict_match
         T b { name: "forbidden" }
     }"#,
     );
-    let json = r.cli(&["test-l2", "pkg"], 1);
+    let json = r.cli(&["certify", "pkg"], 1);
     assert_eq!(json["certified"], false);
     let sc = json["scenarios"]
         .as_array()
@@ -1505,7 +1505,7 @@ fn scenario_cli_identifies_unlisted_failures_even_when_the_package_verdict_match
     assert_eq!(sc["expected_rules"], json!({"app.first":"FAIL"}));
     assert_eq!(sc["expected"], sc["actual"]);
     assert_eq!(sc["passed"], false);
-    let output = r.command().args(["test-l2", "pkg"]).output().unwrap();
+    let output = r.command().args(["certify", "pkg"]).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(

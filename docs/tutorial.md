@@ -201,27 +201,36 @@ before accepting that result.
 
 ## 5. Check the rule with Z3
 
+First, run the package examples from the repository root. The focused test checks
+both permitted and forbidden transaction scenarios without invoking Z3 or
+changing a certificate. A passing test means the rule returned the expected
+answer on each example, including the one that should fail.
+
+```bash
+./target/debug/siv test examples/no-io-in-tx --rule reliability.no_io_in_tx
+```
+
 With [Z3](https://github.com/Z3Prover/z3/releases) on your `PATH`, try both commands against the
 **original, uncorrected** example.
 
 ```bash
-./target/debug/siv --project examples/no-io-in-tx/quickstart verify --strict
+./target/debug/siv --project examples/no-io-in-tx/quickstart check --strict
 ./target/debug/siv --project examples/no-io-in-tx/quickstart run
 ```
 
 The first command exits 0.
 
 ```text
-[L1 (Composed) PASS] scope=6 rules=1 bound_classes=2 exceptions=0 opaque=0
+[L1 (Composed) PASS] scope=6 rules=1 bound_classes=2 exceptions_checked=0 opaque=0
 ```
 
 The second still reports `FAIL` at `app/checkout.py:6` and exits 1.
 
-- `verify --strict` checks the composed rule model with Z3. It treats warnings as
+- `check --strict` checks the composed rule model with Z3. It treats warnings as
   failures. The result applies within the reported scope, here 6.
 - `run` checks consistency and evaluates the application's extracted facts. Review the count to see how many pairs were evaluated.
 
-A consistent rule can catch a bug. If `verify` cannot launch `z3`, it exits 3.
+A consistent rule can catch a bug. If `check` cannot launch `z3`, it exits 3.
 You can still run the Python check.
 
 ## Move an external HTTP read out of a database transaction
@@ -355,7 +364,7 @@ policies. With Z3, inspect the resolved bindings and check the composed rules.
 
 ```bash
 ./target/debug/siv --project examples/golden-set/project binder --resolved
-./target/debug/siv --project examples/golden-set/project verify --strict --scope 4
+./target/debug/siv --project examples/golden-set/project check --strict --scope 4
 ./target/debug/siv --project examples/golden-set/project emit-rules --check
 ```
 

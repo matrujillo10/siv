@@ -240,8 +240,8 @@ class BuildTest(unittest.TestCase):
             self.assertIn(f"docs/architecture.html#{level}", targets)
         visible = html.unescape(re.sub(r"</?span[^>]*>", "", architecture))
         for term in ("app/users/service.py:5", "arch.queries_in_db", "arch.module_imports",
-                     "siv --project policy verify --strict", "siv verify --strict",
-                     "siv run --profile", "siv test-l2 policy", "siv test-l2 extractor",
+                     "siv --project policy check --strict", "siv check --strict",
+                     "siv run --profile", "siv test policy --rule arch.queries_in_db", "siv certify policy", "siv certify extractor",
                      "L2 CERTIFIED · policy", "L2 CERTIFIED · extractor", "L2 FAILED · extractor"):
             self.assertIn(term, visible)
         fixture = visible.split('data-lang="jsonl"', 1)[1].split("<code>", 1)[1].split("</code>", 1)[0]

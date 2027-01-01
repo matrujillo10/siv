@@ -204,7 +204,7 @@ fn the_infra_ruleset_is_l2_certified() {
     // Certification writes scratch data: run it on a copy, never inside the repository.
     let fx = Fx::new("l2");
     let pkg = fx.root.join("stdlib/rulesets/infra");
-    let (code, stdout, stderr) = siv_in(&fx.root, &["test-l2", pkg.to_str().unwrap()]);
+    let (code, stdout, stderr) = siv_in(&fx.root, &["certify", pkg.to_str().unwrap()]);
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
     assert!(stdout.contains("L2 CERTIFIED"), "{stdout}");
     assert_eq!(stdout.matches("[scenario PASS]").count(), 18, "{stdout}");
@@ -267,7 +267,7 @@ fn every_negative_scenario_violates_exactly_the_rule_it_was_written_for() {
             format!("{}rules = [\"rules/{rule}.siv\"]\n", &text[..start]),
         )
         .unwrap();
-        let (_, stdout, stderr) = siv_in(&fx.root, &["test-l2", pkg.to_str().unwrap()]);
+        let (_, stdout, stderr) = siv_in(&fx.root, &["certify", pkg.to_str().unwrap()]);
         let failed: BTreeSet<String> = stdout
             .lines()
             .filter_map(|l| l.trim().strip_prefix("[scenario FAIL] negative/"))
@@ -292,8 +292,8 @@ fn every_negative_scenario_violates_exactly_the_rule_it_was_written_for() {
 
 #[test]
 fn the_example_verifies_strictly_and_its_rules_file_is_current() {
-    let fx = Fx::new("verify");
-    let (code, stdout, stderr) = fx.siv(&["verify", "--strict"]);
+    let fx = Fx::new("check");
+    let (code, stdout, stderr) = fx.siv(&["check", "--strict"]);
     assert_eq!(code, Some(0), "{stdout}\n{stderr}");
     assert!(stdout.contains("rules=6"), "{stdout}");
     let (code, stdout, stderr) = fx.siv(&["emit-rules", "--check"]);

@@ -87,11 +87,11 @@ exceptions myapp {
 
 A container name matches in every workload of the target, so name privileged or special containers
 distinctively. Exceptions on a rule the project's `ruleset.siv` does not use are rejected by
-`siv verify --strict` as dead.
+`siv check --strict` as dead.
 
 ## Certification
 
-`siv test-l2 stdlib/rulesets/infra` certifies the package (run it on a copy, it writes scratch
+`siv certify stdlib/rulesets/infra` certifies the package (run it on a copy, it writes scratch
 data): 7 positive and 11 negative scenarios (`l2/`), each negative violating exactly one rule
 (`crates/siv-cli/tests/stdlib_infra_rules.rs` checks that attribution), plus Z3 worlds per rule
 against the SQL oracle. L2 certifies the rules with their **default** parameters; the example and

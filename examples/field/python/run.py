@@ -82,7 +82,7 @@ if __name__ == "__main__":
         for name in ["siv", "policy", "extractor"]:
             shutil.copytree(ROOT / name, project / name, ignore=shutil.ignore_patterns(".siv", "__pycache__"))
         siv = ["siv", "--project", project]
-        subprocess.run([*siv, "verify", "--strict"], check=True)
+        subprocess.run([*siv, "check", "--strict"], check=True)
         for package in ("extractor", "policy"):
-            subprocess.run([*siv, "test-l2", project / package], check=True)
+            subprocess.run([*siv, "certify", project / package], check=True)
         exercise(project, args.starlette)

@@ -31,8 +31,15 @@ siv binder --resolved
 </dl>
 <p>Exit 2 can also indicate an unclassified entity under a blocking policy or an invalid command line. Read the diagnostic alongside the status. See <a href="cli-reference.html#2-output-formats---format">output formats and flags</a> for automation.</p>
 <details><summary>Consistency checks with Z3</summary>
-<p>Install Z3 before running this source build. <code>siv run</code> requires consistency within the reported scope. It can reuse a successful check after changes to application facts. <code>siv verify --strict</code> additionally checks for redundancy and treats warnings as blocking.</p>
+<p>Install Z3 before running this source build. <code>siv run</code> requires consistency within the reported scope. It can reuse a successful check after changes to application facts. <code>siv check --strict</code> additionally checks for redundancy and treats warnings as blocking.</p>
 </details>
+<h2 id="author-tests">Try the rule on examples</h2>
+<p>From <code>examples/python-layers</code>, use a <a href="../index.html#from-source">source build</a>. These tests run without Z3. The focused test expects a query in the database layer to pass and an inline service query to fail. The package test adds the import checks.</p>
+{{code:bash}}
+siv test policy --rule arch.queries_in_db
+siv test policy
+{{/code}}
+<p>With Z3 installed, run <code>siv certify policy</code> to check the full package. Only certification can update custom backend certificates. See the <a href="cli-reference.html#test-a-rule-and-certify-its-package">command migration guide</a>.</p>
 <h2 id="verifier-governance">Governance and approvals</h2>
 <p>The SQL finding disappeared. Did the service start calling <code>find_user()</code>, or did someone change the rule to allow SQL in services? SIV evaluates the protected and proposed verifiers against the same proposed application. A fix makes both verifiers pass. A weaker rule can make only the proposed verifier pass.</p>
 <p>Use a <a href="../index.html#from-source">source build</a> with <code>siv govern</code>. The 0.1.1 release predates governance. From the repository root, <a href="../examples/index.html#governance">run the example</a> to compare these outcomes in a temporary Git repository.</p>
