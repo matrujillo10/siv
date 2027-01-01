@@ -1,0 +1,5 @@
+opaque rule timeout_chain.ordered on ServiceBoundary {
+  summary "External timeout ordering"
+  reason "WASI protocol example"
+  docs "./docs/ordered.md"
+}

@@ -2,7 +2,7 @@
 
 > **Status note:** Everything documented here is implemented by the current parser/typechecker; items tagged `v1` were added after `v0`. A not-yet-implemented amendment would be marked **`[Planned: …]`**; none is outstanding at the moment.
 
-`.siv` is a small, strongly typed, declarative language for defining **Metamodels**, **Rule Front-ends**, and **project composition (`ruleset`, `binder`, `exceptions`)**. It is restricted by construction to a decidable logical fragment so **L0/L1** consistency analysis and **L2** differential synthesis always terminate deterministically.
+`.siv` is a small, strongly typed, declarative language for defining **Metamodels**, **Rule Front-ends**, and **project composition (`ruleset`, `binder`, `exceptions`)**. SIV checks declarative consistency within an explicit solver scope and compares the built-in SQL and SMT results on generated worlds during certification. A timeout or an unknown solver result can leave a check inconclusive. Opaque rules use authored scenarios.
 
 > **Note:** Dependency lists (`siv/deps.toml`), local runtime settings (`siv/runtime.toml`), and package manifests (`siv.<kind>.toml`) use **TOML**. Verification `regime` and `blind_spots` are declared per **Back-end**, not on the `.siv` Front-end.
 

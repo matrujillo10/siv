@@ -41,7 +41,7 @@
 Rule certification warns when a local `docs` file is absent relative to the package root. It ignores link fragments, makes no network requests and awards certification independently of these warnings.
 
 ### Guarantee Report L2 Tiers
-`uncertified` · `empirical` (author scenarios) · `differential` · `formal_verified` · `declarative_exact` (intrinsic; see Amendment 1 for the order and for how tiers are earned).
+Current reports use `uncertified`, `empirical` (author scenarios) and `declarative_exact` (intrinsic). See Amendment 1 for the ordering and historical tiers.
 
 ## Consequences
 
@@ -57,7 +57,7 @@ Rule certification warns when a local `docs` file is absent relative to the pack
 
 1. **Real Certification Tiers, Total Order, and Artifacts:**
    - **Tier order (explicit, never derived from declaration order):** `uncertified (0) < empirical (1) < differential (2) < formal_verified (3) < declarative_exact (4)`. `uncertified` is the floor: a programmatic or formal Back-end for which no valid certification exists. `declarative_exact` is *intrinsic*: the declarative compiler **is** the semantics of the rule, so declarative Back-ends need no artifact and are always `declarative_exact`. It sits at the top of the order only so that it is the neutral element of the minimum taken by the Verdict Aggregator (ADR-010): `min(declarative_exact, X) = X` for every custom Back-end tier `X`.
-   - **Current tiers.** Every executable backend implements an opaque rule. It must match the passing and failing scenarios attributed to that rule to earn `empirical`. Without a valid artifact it remains `uncertified`. The rank preserves historical tier names. Current packages never issue `differential` or `formal_verified` certificates.
+   - **Current tiers.** Every executable backend implements an opaque rule. It must match the passing and failing scenarios attributed to that rule to earn `empirical`. Without a valid artifact it remains `uncertified`. The rank preserves historical tier names. SIV can decode historical artifacts for declarative extensions. Creation, persistence and lookup each require an opaque rule and the `empirical` tier. A `formal` command implements an opaque rule and earns this same tier. This API change preserves existing opaque certificate keys.
    - **Artifact:** when the whole package certifies (exit `0`) and a custom Back-end certifies on both scenario outcomes, `siv certify` writes `<project>/.siv/cache/l2/<key>.json`, where `<project>` is the `--project` root (default: current directory) — the same project whose `siv run` reports the tier. The write is atomic (temp file + rename). When certification fails, any artifact stored under the Back-end's current key is revoked (deleted), so a regression cannot keep a stale tier. Capture the keys before running Z3. A technical abort during analysis or evaluation, including an inconclusive consistency check, revokes these same keys before exit 3. Testing a package with `siv test` never changes its certificates.
    - **Key.** SIV hashes the canonical JSON of these inputs with SHA-256 and uses the lowercase hex digest as the key.
      - `format_version`, `siv_version` and `lock_digest` identify the artifact contract, SIV release and compiled workspace dependency lock.
@@ -104,7 +104,7 @@ Packages migrate as a unit by placing [scenarios with named expectations](../spe
 
 `scenarios[].expected_rules` records the author assertions, including the expansion of `expect pass` to all rules. The package verdict can agree while individual observations disagree. Check `scenarios[].passed` for the combined result. `missing_expectations` identifies rules without sufficient witnesses. Move all existing cases together. Retired directories and bare `expect fail` are errors in package suites.
 
-The declarative oracle checks the same expectations as the attached backend. For a mixed example, the backend's mutation seeds come from examples expecting PASS for its own rule. Governance protects the shared files and replays the original assertions along with the original facts.
+In a mixed scenario each executable backend is judged against the expectations for its own opaque rule. Generated worlds cross-check declarative rules only. Governance protects the shared files and replays the original assertions along with the original facts.
 
 ## Formal commands across checkouts
 

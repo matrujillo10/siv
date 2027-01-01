@@ -22,6 +22,15 @@ declarative targets before dispatch. A second static implementation of a
 declarative rule adds no new source of evidence. SIV already checks agreement
 between its SQL and SMT implementations during certification.
 
+The Rust APIs for projection, package certification and project runs enforce this boundary. Use `RuleSubject::opaque(&env, name)`
+with the type-checked environment, then pass the subject to
+`build_least_privilege_input(connection, subject)`. The subject borrows the
+declared metamodels and their schema. The certification and runtime paths
+check that the executable targets this rule. `InputScope::for_rule` still
+tracks declarative dependencies for attribution and governance. Low-level
+`run_formal_backend` and `run_wasm_backend` execute caller-supplied input
+and tier. They have no type environment and cannot certify a rule.
+
 To migrate, remove the extra manifest. If a separate check serves a distinct
 purpose, give it an opaque rule with its own qualified name and scenario
 expectations. Remove `error_direction` from existing manifests. This key belonged
@@ -40,7 +49,7 @@ The **Back-end Runner** enforces least-privilege fact projection (passing only B
 2. **Programmatic (`programmatic` — `WASM / WASI` via `wasmtime` from `v0`):**
    - Used for `opaque` checks over projected facts.
    - Authors compile pure fact-in / finding-out logic (typically written in Rust, Go, or other WASM-friendly languages) into a single portable `.wasm` module.
-   - `siv` runs it inside `wasmtime` with **zero network access, zero filesystem access, and strict wall-clock and memory budgets from `v0`** (Amendment 2), passing projected facts + params over stdin JSON and reading findings as JSONL from stdout.
+   - `siv` runs it inside `wasmtime` with **zero network access, zero filesystem access, and strict wall-clock and memory budgets from `v0`** (Amendment 2), passing projected facts and `"params": {}` over stdin JSON and reading findings as JSONL from stdout.
 3. **Formal / Model Checking (`formal` — controlled subprocess):**
    - Wraps native verification tools (Lean, Quint, Apalache, Z3) evaluating extracted state machines or structural models from the project.
    - Uses the same JSON/JSONL contract over stdin/stdout with enforced time/memory limits, returning `PASS` or findings with an exact counterexample `trace`.
@@ -55,7 +64,7 @@ ambient dependency or file metadata invalidates that promise. Leave the field
 absent or set it to `false` in those cases.
 
 The runner rechecks authorization first. The key covers the facts (including
-locations), schema, bindings, rule scope, wire version, resolved parameters,
+locations), schema, bindings, rule scope, wire version,
 manifest, trust settings, backend tree (excluding `.git` and `.siv` metadata),
 certification inputs and current tier. A WASM backend also binds the module.
 A formal backend binds the working directory, resolved executable, argument
@@ -134,7 +143,7 @@ Back-end authors in Rust should print the `done` line as the last statement of `
      - floating-point NaN payloads are canonicalised in generated code.
      Consequently two runs on the same `BackendInput` produce the same stdout and verdict (except for `timeout`, which depends on host speed by nature).
    - **Compiled-module cache.** Compiling is the dominant cost of a short Back-end run, so the runner caches `Module::serialize` output, keyed by `SHA-256(module bytes || cache-key version || engine compile-compatibility hash)` (`<key>.cwasm`). Every entry starts with `SIV-CWASM-v1 sha256=<hex of payload>` and the payload digest is verified **before** the bytes are handed to `Module::deserialize` (which itself rejects another wasmtime version or engine configuration). A missing, truncated, bit-flipped, foreign or version-mismatched entry is ignored, the module is recompiled and the entry rewritten (write to a temp name + rename, so concurrent runs never observe a partial file); cache I/O errors never fail a run. The cache directory is **not** `.siv/cache` of the project: a cached module is native code loaded with `unsafe` `Module::deserialize`, and a repository (or a pull request) must never be able to ship one, so the default is the per-user cache (`$XDG_CACHE_HOME/siv/wasm`, `~/.cache/siv/wasm`, `%LOCALAPPDATA%\siv\wasm`). `SIV_WASM_CACHE_DIR` overrides it (empty = no cache); pointing it at `<project>/.siv/cache/wasm` is a conscious trust decision for a project you control. The cache is content-addressed: deleting the directory at any time is always safe.
-3. **Opaque input projection.** Runtime, author scenarios and governance replay use the same `build_least_privilege_input` path in `crates/siv-runner/src/backend_input.rs`. An executable verifier receives the entities, subsets, declared fields and relationships of the opaque rule’s declared metamodels. An empty list grants access to nothing. The input contains the dotted rule name, schema version 1, source locations and an empty parameter map. Findings identify a projected entity by ID. The host uses that ID for the finding fingerprint. A typed guard on a separate declarative rule cannot waive the opaque finding.
+3. **Opaque input projection.** Runtime, author scenarios and governance replay use the same `build_least_privilege_input` path in `crates/siv-runner/src/backend_input.rs`. An executable verifier receives the entities, subsets, declared fields and relationships of the opaque rule’s declared metamodels. The projection includes a relation tuple only if both endpoints are projected. An opaque declaration names at least one metamodel. The input contains the dotted rule name, schema version 1, source locations and an empty parameter map. Findings identify a projected entity by ID. The host uses that ID for the finding fingerprint. A typed guard on a separate declarative rule cannot waive the opaque finding.
 4. **Unified Subprocess Runner (`siv-process`, `run_subprocess`):** Formal Back-ends, CLI Extractors, `git` (package resolution) and tool version probes (`siv doctor`) share a single subprocess helper living in the leaf crate `siv-process` (no `siv-*` dependencies, so `siv-pkg`, `siv-store`, `siv-runner` and `siv-cli` can all use it without cycles). It guarantees:
    - **No pipe deadlocks:** `stdout` and `stderr` are drained by dedicated threads while `stdin` is written by another.
    - **Reliable wall-clock timeout:** the child leads a new process group (Unix); on timeout, on output overflow and *after the leader exits* the whole group is `SIGKILL`ed, so grandchildren never outlive the call. A descendant that escaped the group (`setsid`) and keeps a pipe open cannot block the host: draining is abandoned after a 2 s grace period. (Windows has no process-group kill in this version: only the child itself is killed.)
