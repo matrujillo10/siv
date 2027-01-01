@@ -903,32 +903,75 @@ id="limit"
 rule="code.limit"
 kind="formal"
 regime="exact_static"
-command=["python3","tools/report.py"]
+command=["python3","tools/report.py","models"]
 timeout_ms=10000
 "#,
     );
     let helper = "tools/report.py";
+    r.write("models/input.txt", "indexed");
     r.write(
         helper,
         r#"import json, pathlib, sys
 assert pathlib.Path("tools/report.py").resolve() == pathlib.Path(__file__).resolve()
+assert sys.argv[1] == "models"
+assert (pathlib.Path(sys.argv[1]) / "input.txt").read_text() == "indexed"
 assert json.load(sys.stdin)["entities"]
 print(json.dumps({"kind":"done","status":"pass"}))
 "#,
     );
     r.git(&["add", "."]);
     r.write(helper, "raise ValueError('working tree only')");
+    r.write("models/input.txt", "local");
     let out = r.outside(&["run", "--format", "json", "--staged"]);
     assert!(out.status.success(), "{out:?}");
 
     #[cfg(unix)]
     {
+        fs::rename(r.0.join("models"), r.0.join("local-models")).unwrap();
+        std::os::unix::fs::symlink(r.0.join("local-models"), r.0.join("models")).unwrap();
+        r.git(&["add", "models"]);
+        let err = r.run(&["--staged"], 3);
+        assert_eq!(err["phase"], "snapshot", "{err}");
+        assert!(err["message"].as_str().unwrap().contains("models"), "{err}");
+        r.git(&["restore", "--staged", "models"]);
+        fs::remove_file(r.0.join("models")).unwrap();
+        fs::rename(r.0.join("local-models"), r.0.join("models")).unwrap();
+        r.write("models/input.txt", "indexed");
+        r.git(&["add", "models"]);
         fs::remove_file(r.0.join(helper)).unwrap();
         std::os::unix::fs::symlink(r.0.join("audit/extract.py"), r.0.join(helper)).unwrap();
         r.git(&["add", helper]);
         let err = r.run(&["--staged"], 3);
         assert_eq!(err["phase"], "snapshot", "{err}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn staged_extractor_directory_arguments_follow_the_verifier_working_directory() {
+    use std::os::unix::fs::symlink;
+    let r = Repo::new("extractor-directory");
+    let manifest = fs::read_to_string(r.0.join("audit/siv.extractor.toml")).unwrap();
+    r.write(
+        "audit/siv.extractor.toml",
+        &manifest.replace("'extract.py']", "'extract.py','models']"),
+    );
+    r.write(
+        "audit/extract.py",
+        &format!("{EXTRACT}\nassert sys.argv[1] == 'models'\nassert pathlib.Path('models/input.txt').read_text() == 'indexed'\n"),
+    );
+    r.write("audit/models/input.txt", "package");
+    r.write("shared/input.txt", "indexed");
+    symlink("shared", r.0.join("models")).unwrap();
+    r.git(&["add", "."]);
+    r.write("shared/input.txt", "local");
+    assert_eq!(r.run(&["--staged"], 0)["status"], "completed");
+    fs::remove_file(r.0.join("models")).unwrap();
+    symlink(r.0.join("shared"), r.0.join("models")).unwrap();
+    r.git(&["add", "models"]);
+    let err = r.run(&["--staged"], 3);
+    assert_eq!(err["phase"], "snapshot", "{err}");
+    assert!(err["message"].as_str().unwrap().contains("models"), "{err}");
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! File inputs of indexed and protected verifiers.
 use crate::{LoadedProject, PkgError, Result};
 use siv_ir::manifest::{BackendExecution, DepsManifest};
+use siv_process::VerifierPart;
 use std::{
     collections::BTreeSet,
     fs,
@@ -44,31 +45,20 @@ pub(crate) fn check_dependencies(deps: &DepsManifest, dir: &Path, repo: &Path) -
     Ok(())
 }
 
-/// Follow the same package and working-directory order as command execution.
-/// Bare programs come from PATH. Other local inputs must belong to the verifier.
-fn command_files(command: &[String], package: &Path, project: &Path, formal: bool) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    for (i, value) in command.iter().enumerate() {
-        let arg = Path::new(value);
-        if i == 0 && arg.components().count() == 1 {
-            continue;
-        }
-        if (i != 0 || formal) && package.join(arg).is_file() {
-            files.push(package.join(arg));
-            continue;
-        }
-        let file = project.join(arg);
-        if (i == 0 && arg.components().count() > 1)
-            || ((i != 0 || formal) && file.is_file())
-            || arg.is_absolute()
-            || arg
-                .components()
-                .any(|part| part == std::path::Component::ParentDir)
-        {
-            files.push(file);
-        }
-    }
-    files
+fn command_files(
+    command: &[String],
+    project: &Path,
+    program: VerifierPart<'_>,
+    argument: VerifierPart<'_>,
+) -> Vec<PathBuf> {
+    command
+        .iter()
+        .enumerate()
+        .filter_map(|(i, value)| {
+            let part = if i == 0 { program } else { argument };
+            part.resolve(project, value).input
+        })
+        .collect()
 }
 
 /// A pinned Git dependency has its own checkout. It can share files across
@@ -97,7 +87,12 @@ pub(crate) fn check_files(project: &LoadedProject, repo: &Path, cache: &Path) ->
         let mut files = Vec::new();
         for backend in &pkg.backends {
             if let BackendExecution::Formal { command } = &backend.manifest.execution {
-                files.extend(command_files(command, &backend.dir, &project.root, true));
+                files.extend(command_files(
+                    command,
+                    &project.root,
+                    VerifierPart::FormalProgram(&backend.dir),
+                    VerifierPart::FormalArg(&backend.dir),
+                ));
             }
         }
         check(&pkg.root, files)?;
@@ -107,7 +102,12 @@ pub(crate) fn check_files(project: &LoadedProject, repo: &Path, cache: &Path) ->
     }
     for pkg in project.extractors.values() {
         let config = &pkg.manifest.extractor;
-        let mut files = command_files(&config.command, &pkg.root, &project.root, false);
+        let mut files = command_files(
+            &config.command,
+            &project.root,
+            VerifierPart::ExtractorProgram,
+            VerifierPart::ExtractorArg(&pkg.root),
+        );
         files.extend(config.dependencies.iter().map(|dep| pkg.root.join(dep)));
         check(&pkg.root, files)?;
     }
