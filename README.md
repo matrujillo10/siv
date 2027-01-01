@@ -111,13 +111,15 @@ See the [CLI migration guide](docs/reference/cli.md#test-a-rule-and-certify-its-
 
 The [workspace policy](siv/README.md) checks that `siv-ir` stays independent
 of the engines, first-party extractors depend on the SDK, and Cargo dependencies stay acyclic.
-Run `./target/debug/siv run` from a source build with Python 3.11+.
+Run `./target/debug/siv run` from a source build with Python 3.11+ and Z3.
 
 ## Keep improvements after adopting a rule
 
 A function with a frozen complexity ceiling of 15 improves to 12. Can a later change raise it to 13? The [Python complexity example](examples/field/python-complexity/README.md) combines an ordinary limit with a temporal rule. The first rule accepts the old debt. The second catches the regression against the pull request base, including in a staged checkout.
 
 ## Use SIV in your project
+
+Start with [Discover rules](skills/discover-rules/SKILL.md) to find one to three decisions your team already enforces. The guide links the [extractor](skills/create-extractor/SKILL.md), [rule](skills/create-rule/SKILL.md) and [adoption](skills/apply-rule/SKILL.md) workflows. Test a small change that should fail before adding the rule to CI.
 
 Run `siv doctor` to identify starter rules and extractors. Once configured, use `siv run` while you code or ask your agent to run it after each change.
 

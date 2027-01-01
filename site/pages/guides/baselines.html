@@ -5,7 +5,7 @@
 {{code:bash}}
 siv run
 {{/code}}
-<p><strong class="fail-text">Exit 1.</strong> Confirm that the only violation is <code>app/users/service.py:5</code> under <code>arch.queries_in_db</code>. If you see other findings, review them before recording anything. The freeze command captures every current violation of the selected rule.</p>
+<p><strong class="fail-text">Exit 1.</strong> Confirm that the only violation is <code>app/users/service.py:5</code> under <code>arch.queries_in_db</code>. If you see other findings, review them before recording anything. Freeze records eligible findings of this rule. An active exception keeps a new finding out of the baseline.</p>
 <h2 id="freeze">2. Record the known violation</h2>
 <p>The example rule declares <code>allow baseline</code>. Only the rule author can enable this. A bulk freeze skips rules without permission. Naming one explicitly fails with exit 3. If the author revokes permission, review and remove that rule’s baseline file before running again.</p>
 {{code:bash}}
@@ -36,6 +36,10 @@ siv run
 <details><summary>How SIV matches a finding</summary>
 <p>SIV matches the rule name and the ordered identifiers of the entities involved. The original query’s ID is <code>app/users/service.py:Query:execute:1</code>. The line number is a location hint. Adding a blank line preserves the match, but a different file or a change in call order can change the ID.</p>
 <p>Active exceptions apply before matching. Adding violations to an existing baseline requires <code>--allow-grow</code>. Review any change to the baseline alongside the source diff. <a href="cli.html#verifier-governance">Governance</a> can require approval for creating or growing a baseline.</p>
+</details>
+<details><summary>What if the same finding gets worse?</summary>
+<p>Suppose a function scores 15 against a complexity limit of 10. The author can opt into a measured ceiling with <code>allow baseline when f.complexity &lt;= baseline.f.complexity</code>. At 16 the original entry stops covering the finding. At 12 the entry still records 15.</p>
+<p>To prevent an increase from 12 to 13, compare the candidate with its pull request base in a separate temporal rule. The <a href="repo:examples/field/python-complexity/README.md">Starlette walkthrough</a> tests both decisions, including a stale ceiling after the function met the limit.</p>
 </details>
 <h2 id="prune">4. Fix the service and retire the entry</h2>
 <p>Restore the original controller so it delegates directly to the users service.</p>

@@ -365,7 +365,7 @@ The JSON report includes `snapshots.base_commit` for paired runs, `snapshots.sta
 
 - Staged runs use a fresh store and reject manual ingestion configuration and `--invalidate-cache`. Local temporal runs follow the [extraction cache controls](#extraction-cache-controls) and retain local manual inputs for ordinary domains.
 - Temporal rules cannot take exceptions or baselines. Ordinary rules in the same project keep their usual behavior.
-- The current governance evaluator cannot replay temporal extraction. Keep `--govern` separate from staged or temporal runs.
+- The governance evaluator can replay paired producer fixtures, including changes to entity correspondence. Full project comparisons with temporal producers remain inconclusive. Keep `--govern` separate from staged or temporal runs.
 
 ## Worktree fingerprints
 

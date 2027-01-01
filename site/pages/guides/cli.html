@@ -30,6 +30,9 @@ siv binder --resolved
 <dt>3 · Technical error</dt><dd>A syntax error in <code>get_user()</code> stops the Python extractor. Fix the Python source and run the check again.</dd>
 </dl>
 <p>Exit 2 can also indicate an unclassified entity under a blocking policy or an invalid command line. Read the diagnostic alongside the status. See <a href="cli-reference.html#2-output-formats---format">output formats and flags</a> for automation.</p>
+<details><summary>What did a warm run check?</summary>
+<p>Use <code>siv run --profile --format json</code>. Inspect extraction counts, <code>profile.l1_cache_hit</code>, <code>projection_skipped</code> and each rule’s <code>cache_hit</code>. If a changed file produces the same facts, SIV can reuse the rule result. It applies the current exceptions and baselines again. Use <code>--no-cache</code> for a fresh comparison without replacing saved results.</p>
+</details>
 <details><summary>Consistency checks with Z3</summary>
 <p>Install Z3 before running this source build. <code>siv run</code> requires consistency within the reported scope. It can reuse a successful check after changes to application facts. <code>siv check --strict</code> additionally checks for redundancy and treats warnings as blocking.</p>
 </details>
@@ -52,7 +55,7 @@ siv test --integration
 <dt>Freeze a baseline</dt><dd>The team accepts this specific finding. A new query can still fail the check.</dd>
 </dl>
 <h2 id="governance-review">Review a change in your project</h2>
-<p>Run this in a Git checkout with the protected branch available as <code>origin/main</code>. Add <code>--l1</code> if CI requires consistency checks with Z3.</p>
+<p>Run this in a Git checkout with the protected branch available as <code>origin/main</code>. This source build always checks consistency with Z3. Governance uses the exact protected revision, even when a temporal application check would use its merge base.</p>
 {{code:bash}}
 siv govern evaluate --against origin/main --format json
 {{/code}}

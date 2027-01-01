@@ -1,6 +1,14 @@
 # `siv` Roadmap (`v1` → `v1.x` → `v2`)
 
-This roadmap tracks planned technical milestones for `siv`. The sections below distinguish available features from future work.
+This roadmap describes the source tree. Published binaries have their own versioned guides. The [CLI migration table](reference/cli.md) lists command changes since 0.1.1.
+
+## Using this checkout
+
+- **Confidence in a verdict.** Every producer declares a schema. SIV validates facts before filtering, checks required targets and resolves typed endpoints after combining producers. Entity bindings determine membership. Relationship bindings check it. A valid model may have zero subjects for a rule.
+- **Evidence.** Use `siv test` for a package or selected rule, `siv test --integration` for the consumer’s bindings and `siv certify` for the complete package. A package cannot earn credit from an unattributed failure. [Authoring guides](../skills/) include executable examples.
+- **Review.** Exceptions and [baselines](reference/baselines.md) apply after evaluation. A recorded measurement and a temporal comparison answer different questions. [Try the 15 → 12 → 13 case](../examples/field/python-complexity/README.md).
+- **Repeated runs.** SIV can reuse successful consistency analysis and raw findings. It checks dependencies through the affected metamodels, including fact locations. Read [the profile](reference/cli.md#profiling-an-ordinary-run) before changing the job limit. A persistent incremental projection and delta evaluation remain deferred.
+- **Working examples.** [Run the six walkthroughs](../examples/field/README.md) on pinned projects or [run SIV on its own dependency graph](../siv/README.md).
 
 ---
 
@@ -71,6 +79,8 @@ The consuming project owns the policy in `siv/governance.siv`. Use the [governan
 
 ## Language changes after the initial v1 milestones
 
+- **Text predicates.** [Prefix, suffix and substring tests](spec/siv-language.md#text-predicates) take a fixed pattern. The binder, evaluator and bounded solver use case-sensitive Unicode comparisons.
+
 - **Optional reads (breaking).** The proposed advisory `has()` lint for v1.x became a type error. Authors must say whether a missing attribute excludes a subject or violates its rule. The [language reference](spec/siv-language.md#typed-predicate-parameters) describes both guard forms and the upgrade.
 - **Typed predicate arguments.** A predicate can check a value shared across unrelated entity types. For example, one HTTP method policy can apply to both an outgoing request and a retry record. Optional arguments follow the same presence checks as direct reads.
 
@@ -78,7 +88,7 @@ The consuming project owns the policy in `siv/governance.siv`. Use the [governan
 
 ## `v1.x` — Incremental Extensions
 
-### Temporal extraction and rules
+### Temporal extraction and rules in the source tree
 
 A [temporal extractor](reference/extractor-contract.md#temporal-inputs) compares two file sets per target, identifies corresponding entities and reports which ones changed. A [temporal rule](spec/siv-language.md#temporal-rules) can then check a function’s complexity against its previous value even after a rename.
 
@@ -86,7 +96,9 @@ For a PR-level comparison, the reference side is the unique merge base of HEAD a
 
 Governance answers a separate question about changes to the verifier. Its explicit `siv govern --against` still selects the exact protected revision. Governance compares two verifiers against one candidate. Temporal extraction needs two source trees for one producer, including a possible uncommitted index. The two paths keep distinct revision selection and checkout requirements.
 
-### Other extensions
+The governance evaluator can replay paired fixtures. Project-wide comparison of two temporal verifiers is still unsupported. A temporal application run does not establish approval of changes to its verifier.
+
+### Other extensions under consideration
 
 - **`siv-stdlib` `Api` surface:** Framework extractors (FastAPI/Flask, Express/NestJS, Gin/`net/http`).
 - **`siv-stdlib` Terraform / HCL extractor:** `hcl-rs` companion binary for `Infra`.
