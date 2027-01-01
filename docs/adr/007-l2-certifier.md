@@ -48,7 +48,7 @@ Rule certification warns when a local `docs` file is absent relative to the pack
 ### Positive
 - Human reviewers audit crisp `.siv` `scenario` blocks instead of raw JSONL or hundreds of lines of Back-end code.
 - Rules remain 100% stack-agnostic while TCB risk is mitigated directly on Extractors.
-- Solver blocking clauses + oracle-verified mutations eliminate blind trust in author-written tests.
+- Generated declarative worlds supplement the authored examples and test SMT/SQL agreement.
 
 ### Negative / Trade-offs
 - Requires implementing scenario parsing/lowering in `.siv` and blocking-clause model enumeration in the Z3 adapter.

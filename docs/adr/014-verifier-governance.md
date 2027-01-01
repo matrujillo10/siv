@@ -462,6 +462,8 @@ Install the [evaluation](../../crates/siv-cli/templates/siv-governance-evaluate.
 
 ## Deferred work
 
+When an executable manifest targets a declarative rule, migrate the verifier with the previous SIV version first. Review removal of the extra backend or its replacement with a distinct opaque rule under the existing governance policy. After the migration reaches the protected base, upgrade SIV. The new loader rejects retired executable targets in either snapshot. Reading legacy scenario data for replay grants no permission to run a retired verifier.
+
 Before enabling governance on an existing project, migrate both revisions to manifests with explicit extractor dependencies. Retain legacy unnamed predicates for compatibility. New fingerprint exceptions require names. Cross-session caches, automatic runtime provisioning, installed-package inventories, historical comment recovery, hostile native code isolation, exceptional termination cleanup and signed provenance remain outside v1. Measure multi-variable domains before adding specialized fast paths. Revisit changes to the violation fingerprint only as a versioned migration.
 
 Future extensions include semantic diff via Z3, sandboxed extractor access, cross-session cache reuse, an official reusable GitHub Action and stronger artifact provenance. See the [roadmap](../roadmap.md).

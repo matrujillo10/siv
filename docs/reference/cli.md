@@ -274,6 +274,8 @@ The last two commands preserve the manual inventory. Re-ingesting the same extra
 
 Use a source build that includes `siv govern`. The packaged 0.1.1 CLI predates governance. Before comparing revisions, update the [extractor manifests](extractor-contract.md) on both sides.
 
+**Upgrade order for governed projects.** If an executable `backend.toml` targets a declarative rule, remove the extra manifest or move the distinct check to its own opaque rule first. Review and merge that migration under the previous SIV version, including any required approvals. Upgrade the binary once the protected base also meets the new contract. The new loader rejects a retired target on either side of the comparison. Re-certify any opaque replacements with passing and failing scenarios.
+
 `siv init` creates the project policy in `siv/governance.siv`. In a Git checkout, run `siv govern --against origin/main` to see which changes require approval. Both verifiers inspect the same candidate code. Use `siv run --govern` to include this check in local validation. Ordinary `siv run` skips governance.
 
 For CI, `siv init --ci github` installs two optional workflow templates. Keep approval credentials in the authorization workflow. Add any required validation flags directly to the protected evaluation command. The following example requires L1 consistency. Install Z3 in the evaluation job first.
