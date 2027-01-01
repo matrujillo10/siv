@@ -66,6 +66,8 @@ Use a source build from this checkout. Migrate scripts from `siv verify` to
 `siv check` and from `siv test-l2` to `siv certify`. Both old spellings are
 retired. `check` analyzes the rules themselves. Use `run` to evaluate a
 project’s facts and `test` for quick feedback without changing certificates.
+The human summary of `check` now labels the exception count `exceptions_checked=`.
+Use `--format json` for automation.
 From the repository root, run the following commands with Z3 installed.
 
 ```bash
@@ -77,21 +79,31 @@ siv certify examples/python-layers/policy
 The first command checks two scenarios. One allows SQL in the database
 layer and one rejects SQL in a service. The second also checks the import
 rule, including a third scenario for a cross-module import. The last command
-runs the full suite, package consistency, redundancy and differential checks.
+runs the full suite, package consistency, redundancy and internal SMT/SQL checks.
 An opaque-only ruleset needs author examples and an executable backend.
 It skips the declarative solver. Extractor packages run fixture, schema,
 coverage and determinism checks with either command.
 
 - `test` does not run Z3 or issue, revoke or refresh certificates. Its JSON
   uses `passed`. A ruleset test with no applicable scenarios fails.
+  Inspect `missing_expectations`, `opaque_without_backend` and `backends`
+  for failure details. Each backend reports scenario counts, technical
+  errors, structured discrepancies and its own `passed` flag. Extractor
+  tests report `fixtures`, `selected_files`, schema and coverage results.
+  Test results never claim a certification tier or an artifact key.
 - `--rule` typechecks the whole package, executes only the selected rule
-  and runs shared cases that name it or say `expect pass`. A legacy
-  package-wide `expect fail` in a multi-rule package cannot identify a
-  failing rule. A focused run skips those cases with a warning.
+  and runs shared cases that name it or say `expect pass`.
+- Write ruleset cases in `l2/scenarios/*.siv`. Name every expected failure,
+  e.g. `expect { arch.controller_imports: fail }`. Move all cases out of
+  `l2/positive/`, `l2/negative/` and `l2/mutants/`. Keep each regression,
+  including mutants. Replace bare `expect fail` with the named failures and
+  remove the retired directories before testing or
+  certifying. See the [scenario syntax](../spec/siv-language.md).
 - `certify` accepts no rule selector. Its JSON uses `certified`.
   The consumer selected by `--project` supplies solver scope and per-query
-  timeout, and stores custom backend artifacts under `.siv/cache/l2/`.
-  Changing an expectation invalidates the previous tier. Re-run certification
+  timeout, and stores opaque backend artifacts under `.siv/cache/l2/`.
+  Previous certificate formats are invalid. Changing an expectation
+  invalidates the previous tier. Re-run certification
   in each consumer that needs it.
 - The positional path selects the package. If omitted, both commands use
   the project root. Neither command evaluates the consumer's source files.
@@ -250,12 +262,14 @@ The default output stays unchanged. With `--profile`, the human report lists all
 | `rules[].sql_ms` | SQL generation, graph preparation, fetching violations (including decoding findings), coverage, and any exception-domain or witness work. Missing phases did not run. |
 | `l1_overlap_ms` | Wall time counted in both extraction and L1 when concurrent. Subtract it once from their sum to get the combined time. |
 | `projection_skipped` | All required evidence was reusable, so the runner skipped reconstruction of the model. |
-| `rules[].cache_hit` | The runner reused the raw query result and applied current project policy. A cached query has no SQL timings. |
+| `rules[].cache_hit` | The runner reused raw results for every backend of this rule and applied current project policy. A cached query has no SQL timings. |
 | `binding_ms.fact_fingerprints` | Time spent checking the current verification inputs, including hashing raw facts and looking up prior evidence. |
 | `l1_cache_hit` | True when the last complete consistency success applies to this run. |
 | `solver_queries[]` | On a miss, each incremental probe from pushing its frame through the satisfiability reply. Includes kind, subject and result. Encoding, startup, unsat-core retrieval and teardown contribute to the overall L1 stage. The human report lists the ten slowest probes. |
 
-On an unchanged project, `siv run` can skip binding and evaluation even if it had to extract a file whose facts stayed identical. File paths and line numbers count as changes to facts. A fact change rebuilds and validates the model. If only one rule reads the affected types or relations, other rules can still reuse their evidence. The runner follows subset ancestors and chains of relationship bindings. It checks all inputs when it cannot separate producers or a typed exception adds dependencies. A changed rule parameter triggers fresh evaluation of that rule. Project exceptions and baselines are always applied to the current evidence. A change to a typed exception guard can require a new query. External backends run each time. Protected governance evaluation uses a separate store.
+On an unchanged project, `siv run` can skip binding and evaluation even if it had to extract a file whose facts stayed identical. File paths and line numbers count as changes to facts. A fact change rebuilds and validates the model. If only one rule reads the affected types or relations, other rules can still reuse their evidence. The runner follows subset ancestors and chains of relationship bindings. It checks all inputs when it cannot separate producers or a typed exception adds dependencies. A changed rule parameter triggers fresh evaluation of that rule. Project exceptions and baselines are always applied to the current evidence. A change to a typed exception guard can require a new query. Opaque backends run each time by default. Protected governance evaluation uses a separate store.
+
+A pure opaque backend can opt into reuse with `cacheable = true` in its `backend.toml`. This promises deterministic results, no required side effects and no undeclared inputs. Keep the default for tools that rely on the clock, services, installed libraries that can change independently, or files outside the backend package and explicit file arguments. See [the backend contract](../adr/005-backend-runner.md#opaque-backend-reuse).
 
 Ordinary human output marks cached results. JSON includes `projection_skipped` and `verdicts[].backends[].cache_hit`, even without `--profile`. In SARIF look for `projectionSkipped` and `cachedBackends` in `runs[].properties.siv`. A reused failure can still be blocked or exempted by current policy.
 
@@ -300,7 +314,7 @@ solver. If a custom wrapper depends on other inputs, use `--no-cache`.
 | `siv run --invalidate-cache` | No | Yes | Yes |
 | `siv run --invalidate-cache --no-cache` | No | Yes | No |
 
-All four modes load manual input and run binding and evaluation. Bypass uses a temporary store so `siv facts --stats` still describes persisted facts. SIV checks for legacy manual scopes even when bypassing the cache. Invalidation clears automatic facts and L1 success only after preflight and collision checks, before starting extractors. A later failure can leave the cache empty or partly repopulated. Governance already uses isolated stores and rejects `--invalidate-cache`.
+All four modes load manual input. A complete verification hit can skip binding and evaluation. Bypass uses a temporary store so `siv facts --stats` still describes persisted facts. SIV checks for legacy manual scopes even when bypassing the cache. Invalidation clears automatic facts and L1 success only after preflight and collision checks, before starting extractors. A later failure can leave the cache empty or partly repopulated. Governance already uses isolated stores and rejects `--invalidate-cache`.
 
 If SIV cannot decode a stored payload, it stops before evaluating rules. Rebuild automatic data with `siv run --invalidate-cache`. Restore damaged manual data from the original JSONL with `siv ingest`, using the same producer and scope. An unreadable database can contain legacy manual scopes. If SIV cannot inspect those scopes, back up both databases and restore the damaged store before retrying, even with `--no-cache`. An external index still needs to be regenerated after source changes.
 
@@ -342,6 +356,8 @@ The last two commands preserve the manual inventory. Re-ingesting the same extra
 ## Verifier governance
 
 Use a source build that includes `siv govern`. The packaged 0.1.1 CLI predates governance. Before comparing revisions, update the [extractor manifests](extractor-contract.md) on both sides.
+
+**Upgrade order for governed projects.** If an executable `backend.toml` targets a declarative rule, remove the extra manifest or move the distinct check to its own opaque rule first. Remove the retired `error_direction` field. Every backend must satisfy both passing and failing expectations. Review and merge the manifest migration under the previous SIV version, including any required approvals. Upgrade the binary once the protected base also meets the new contract. The new loader rejects retired manifests on either side of the comparison. Re-certify opaque replacements with passing and failing scenarios.
 
 `siv init` creates the project policy in `siv/governance.siv`. In a Git checkout, run `siv govern --against origin/main` to see which changes require approval. Both verifiers inspect the same candidate code. Use `siv run --govern` to include this check in local validation. Ordinary `siv run` skips governance.
 

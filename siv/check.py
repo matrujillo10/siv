@@ -11,13 +11,13 @@ ROOT = Path(__file__).resolve().parents[1]
 CLI = Path(sys.argv[1]).resolve()
 
 
-def run(root, expected, *args):
+def run(root, expected, *args, total=3):
     result = subprocess.run([CLI, "--format", "json", "run", *args], cwd=root,
                             text=True, capture_output=True, check=False)
     report = json.loads(result.stdout)
     failed = {v["rule"] for v in report.get("verdicts", []) if v["status"] == "FAIL"}
     if (result.returncode != int(bool(expected)) or failed != expected
-            or report.get("total_invariants") != 3 or report.get("errors")
+            or report.get("total_invariants") != total or report.get("errors")
             or report.get("no_evidence") or report.get("skipped")):
         raise AssertionError((result.stderr, report))
     print("expected", sorted(expected) or "all pass")
@@ -40,6 +40,62 @@ def compare_cargo():
     if set(names) != {p["name"] for p in packages} or edges != expected:
         raise AssertionError(("Cargo workspace mismatch", edges ^ expected))
     print(f"Cargo metadata agrees on {len(names)} packages and {len(edges)} edges")
+
+
+def check_opaque_cache(root):
+    """Exercise an opt-in subprocess over the real Workspace.Crate.depends projection."""
+    package = root / "siv/architecture"
+    backend = package / "backends/graph"
+    backend.mkdir(parents=True)
+    with (package / "contracts.siv").open("a") as stream:
+        stream.write('''
+opaque rule core.ir_downstream on Workspace {
+  summary "The CLI must transitively depend on the IR"
+  docs "README.md"
+  reason "Exercise reachability in a standalone checker"
+}
+''')
+    ruleset = root / "siv/ruleset.siv"
+    ruleset.write_text(ruleset.read_text().replace("}", "  use core.ir_downstream\n}"))
+    (backend / "backend.toml").write_text('''
+id = "graph"
+rule = "core.ir_downstream"
+kind = "formal"
+command = ["python3", "-I", "-B", "check.py"]
+regime = "exact_static"
+cacheable = true
+''')
+    checker = backend / "check.py"
+    checker.write_text('''import json, sys
+data = json.load(sys.stdin)
+edges = [(r["from"], r["to"]) for r in data["relations"]]
+seen, todo = set(), ["siv-cli"]
+while todo:
+    current = todo.pop()
+    if current not in seen:
+        seen.add(current)
+        todo.extend(dst for src, dst in edges if src == current)
+ok = "siv-ir" in seen
+if not ok:
+    print(json.dumps({"kind": "finding", "entity_id": "siv-cli", "message": "IR dependency missing"}))
+print(json.dumps({"kind": "done", "status": "pass" if ok else "fail"}))
+''')
+    def verify(failed, hit, *flags):
+        report = run(root, {"core.ir_downstream"} if failed else set(), *flags, total=4)
+        verdict = next(v for v in report["verdicts"] if v["rule"] == "core.ir_downstream")
+        if report["projection_skipped"] != hit or verdict["backends"][0]["cache_hit"] != hit:
+            raise AssertionError(report)
+        print("opaque", verdict["status"], "cached" if hit else "fresh")
+        return verdict.get("findings", [])
+
+    verify(False, False)
+    verify(False, True)
+    checker.write_text(checker.read_text().replace('"siv-ir"', '"missing-crate"'))
+    fresh = verify(True, False)
+    warm = verify(True, True)
+    bypass = verify(True, False, "--no-cache")
+    if not fresh or fresh != warm or fresh != bypass:
+        raise AssertionError("Different opaque findings")
 
 
 def check(root):
@@ -86,6 +142,7 @@ def check(root):
         raise AssertionError("Different cached and fresh evidence")
     ir.write_text(original)
     run(root, set())
+    check_opaque_cache(root)
 
 
 compare_cargo()

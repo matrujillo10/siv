@@ -1,19 +1,22 @@
-//! Reuse only the unfiltered SQL evidence. Target selection, trust checks,
+//! Reuse only the unfiltered evidence. Target selection, trust checks,
 //! extraction, proof of consistency, policy application and the report are
 //! evaluated for the current invocation. The local store is trusted like
 //! the fact cache. Checksums detect damage, they do not authenticate it.
+mod opaque;
+pub(crate) use opaque::OpaqueKey;
+
 use crate::aggregator::InvariantMeta;
 use crate::certification::{FormalRuleSemantics, metamodel_schema_digest};
 use crate::declarative::DeclarativeEvaluation;
 use crate::projector::ProjectionResult;
 use crate::{InputScope, attribution::Group};
 use serde::{Deserialize, Serialize};
-use siv_ir::verdict::{L2Tier, Regime, VerdictStatus};
+use siv_ir::verdict::{BackendVerdict, L2Tier, Regime, VerdictStatus};
 use siv_lang::TypeEnv;
 use siv_pkg::LoadedProject;
 use siv_solver::{MergedModel, MergedRule};
 use siv_store::{FactStore, sha256_hex};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 // Bump on changes to schema validation, projection, SQL or evidence semantics.
 const FORMAT: &str = "raw-verification-v3";
@@ -55,6 +58,8 @@ struct Record {
     projection_key: String,
     projection: Option<ProjectionResult>,
     rules: BTreeMap<String, SavedRule>,
+    #[serde(default)]
+    opaque: BTreeMap<String, BackendVerdict>,
 }
 
 /// A single bounded generation in the automatically rebuildable store. No
@@ -65,6 +70,7 @@ pub(crate) struct Reuse {
     keys: BTreeMap<String, String>,
     versions: Vec<i64>,
     changed: bool,
+    active_opaque: BTreeSet<String>,
 }
 
 fn schema(env: &TypeEnv) -> String {
@@ -131,7 +137,13 @@ impl Reuse {
         meta: &BTreeMap<String, InvariantMeta>,
         explain: bool,
     ) -> Option<Self> {
-        if model.rules.is_empty() {
+        if model.rules.is_empty()
+            && !project
+                .rulesets
+                .values()
+                .flat_map(|rs| &rs.backends)
+                .any(|b| b.manifest.cacheable && model.opaque_rules.contains(&b.manifest.rule))
+        {
             return None;
         }
         let before = versions(store)?;
@@ -208,6 +220,7 @@ impl Reuse {
         let changed = record.projection_key != projection_key || record.rules.len() != keys.len();
         if record.projection_key != projection_key {
             record.projection = None;
+            record.opaque.clear();
             record.projection_key = projection_key;
         }
         record.rules.retain(|name, _| keys.contains_key(name));
@@ -223,6 +236,7 @@ impl Reuse {
             record,
             keys,
             versions: before,
+            active_opaque: BTreeSet::new(),
             changed,
         })
     }
@@ -284,7 +298,11 @@ impl Reuse {
         }
     }
 
-    pub fn save(self, store: &FactStore) {
+    pub fn save(mut self, store: &FactStore) {
+        self.changed |= self.record.opaque.len() != self.active_opaque.len();
+        self.record
+            .opaque
+            .retain(|k, _| self.active_opaque.contains(k));
         if !self.changed
             || self.record.projection.is_none()
             || versions(store).as_ref() != Some(&self.versions)

@@ -336,12 +336,13 @@ pub struct BackendManifest {
     pub rule: String,
     #[serde(flatten)]
     pub execution: BackendExecution,
+    /// Opaque backend promises a pure function of the projected input, package
+    /// bytes and explicit invocation. Omitted by default, so the backend always runs.
+    #[serde(default)]
+    pub cacheable: bool,
     pub regime: Regime,
     #[serde(default)]
     pub blind_spots: Vec<String>,
-    /// For `soundy_static` Back-ends: expected direction of approximation (`fn` or `fp`, ADR-007).
-    #[serde(default)]
-    pub error_direction: Option<ErrorDirection>,
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
     /// Linear-memory budget, in MiB, of a `programmatic` (WASM) Back-end instance. Exceeding it
@@ -364,13 +365,4 @@ pub enum BackendExecution {
         /// Subprocess command.
         command: Vec<String>,
     },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ErrorDirection {
-    /// May miss true violations (false negatives), must have zero false positives.
-    Fn,
-    /// May over-report (false positives), must have zero false negatives.
-    Fp,
 }

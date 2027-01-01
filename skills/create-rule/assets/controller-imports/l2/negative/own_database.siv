@@ -1,3 +1,0 @@
-scenario own_database on Layers expect fail {
-  Dependency dep { layer: "controller", target: "db", same_module: true }
-}

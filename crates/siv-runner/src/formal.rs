@@ -74,6 +74,28 @@ impl FormalEnvironment<'_> {
     }
 }
 
+pub(crate) fn formal_args(
+    backend_dir: &Path,
+    args: &[String],
+    environment: Option<&FormalEnvironment<'_>>,
+) -> Vec<OsString> {
+    args.iter()
+        .map(|arg| {
+            if let Some(env) = &environment {
+                return env
+                    .verifier_file(backend_dir, arg)
+                    .map_or_else(|| OsString::from(arg), PathBuf::into_os_string);
+            }
+            let candidate = backend_dir.join(arg);
+            if candidate.is_file() {
+                candidate.into_os_string()
+            } else {
+                arg.into()
+            }
+        })
+        .collect()
+}
+
 /// Like [`run_formal_backend`], with an optional verifier-local execution context.
 pub fn run_formal_backend_in(
     backend_dir: &Path,
@@ -105,22 +127,7 @@ pub fn run_formal_backend_in(
         );
     }
 
-    let args: Vec<OsString> = command[1..]
-        .iter()
-        .map(|arg| {
-            if let Some(env) = &environment {
-                return env
-                    .verifier_file(backend_dir, arg)
-                    .map_or_else(|| OsString::from(arg), PathBuf::into_os_string);
-            }
-            let candidate = backend_dir.join(arg);
-            if candidate.is_file() {
-                candidate.into_os_string()
-            } else {
-                arg.into()
-            }
-        })
-        .collect();
+    let args = formal_args(backend_dir, &command[1..], environment.as_ref());
     let stdin_bytes = match serde_json::to_vec(input) {
         Ok(b) => b,
         Err(e) => {

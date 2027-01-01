@@ -1,0 +1,3 @@
+scenario default_mux on Dependencies expect { router.profiling_boundary: fail } {
+  Import profiling { owner: "router", path: "expvar" }
+}
