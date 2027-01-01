@@ -364,13 +364,24 @@ impl Reuse {
         }
     }
 
-    pub fn projected(&mut self, projection: &ProjectionResult) {
+    pub fn projected(
+        &mut self,
+        projection: &ProjectionResult,
+        misses: Option<&mut BTreeMap<String, &'static str>>,
+    ) {
         if projection.data_quality_errors.is_empty() {
             if self.record.projection.is_none() {
                 self.record.projection = Some(projection.clone());
                 self.changed = true;
             }
         } else {
+            // Only rows that passed the key, validity and witness checks
+            // reached this point. Preserve the reason for earlier misses.
+            if let Some(misses) = misses {
+                for name in self.record.rules.keys() {
+                    misses.insert(name.clone(), "projection_invalid");
+                }
+            }
             self.record = Record::default();
         }
     }

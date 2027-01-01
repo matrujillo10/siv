@@ -1399,6 +1399,48 @@ fn manually_changed_locations_and_damaged_raw_facts_cannot_hit_a_valid_receipt()
 }
 
 #[test]
+fn profile_distinguishes_discarded_hits_from_rules_blocked_by_bad_data() {
+    let root = golden_set_copy("reuse_dq");
+    let opts = RunOptions::new(&root);
+    let binder = root.join("services/billing/siv.binder.siv");
+    fs::write(
+        &binder,
+        fs::read_to_string(&binder)
+            .unwrap()
+            .replace(r#"tier == "worker""#, "timeout_ms + 1 > 0"),
+    )
+    .unwrap();
+    let cold = assert_reuse(&opts, 0, false);
+    assert_eq!(cold, assert_reuse(&opts, 4, true));
+
+    // A detached deployment overflows the binder filter. Its own rule is
+    // blocked and the three unrelated rules must evaluate again.
+    let extra = root.join("topology/extra.json");
+    fs::write(
+        &extra,
+        r#"{"kind":"Deployment","name":"extra","tier":"worker","timeout_ms":9223372036854775807}"#,
+    )
+    .unwrap();
+    let result = run_project_profiled(&opts).unwrap();
+    assert_eq!(result.exit_code, ExitCode::Error);
+    let profile = result.profile.unwrap();
+    assert!(!profile.projection_skipped);
+    assert_eq!(profile.rules.len(), 4);
+    for row in &profile.rules {
+        assert!(!row.cache_hit);
+        if row.rule == "timeout_chain.ordered" {
+            assert_eq!(row.cache_reason.as_deref(), Some("not_evaluated"));
+            assert!(row.sql_ms.is_empty());
+        } else {
+            assert_eq!(row.cache_reason.as_deref(), Some("projection_invalid"));
+            assert!(!row.sql_ms.is_empty());
+        }
+    }
+    fs::remove_file(extra).unwrap();
+    assert_eq!(cold, assert_reuse(&opts, 4, true));
+}
+
+#[test]
 fn changing_only_a_rule_parameter_requires_its_own_evaluation() {
     let root = golden_set_copy("reuse_params");
     let mut opts = RunOptions::new(&root);

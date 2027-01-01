@@ -763,10 +763,20 @@ pub(crate) fn run_loaded_project(
         )
         .map_err(|err| RunProjectError::at("binding", err))?;
         if let Some(cache) = &mut reuse {
-            cache.projected(&projection);
+            cache.projected(
+                &projection,
+                timings.detailed.then_some(&mut timings.cache_misses),
+            );
             if !projection.data_quality_errors.is_empty() {
-                for b in custom_backends.values_mut().flatten() {
-                    b.cached = None;
+                for (name, backends) in &mut custom_backends {
+                    for b in backends {
+                        if timings.detailed && b.cached.is_some() {
+                            timings
+                                .cache_misses
+                                .insert(name.clone(), "projection_invalid");
+                        }
+                        b.cached = None;
+                    }
                 }
             }
         }
