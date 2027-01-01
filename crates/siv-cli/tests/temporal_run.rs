@@ -788,6 +788,53 @@ fn staged_relative_solver_uses_the_index_without_running_an_unstaged_replacement
     assert_eq!(local["l1"]["status"], "error");
 }
 
+#[cfg(unix)]
+#[test]
+fn project_relative_solver_uses_one_root_for_check_run_and_certify() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new("solver-root");
+    ordinary_extractor(&r);
+    r.write(
+        "checks/rules.siv",
+        &RULES[RULES.find("rule code.limit").unwrap()..],
+    );
+    r.write("siv/ruleset.siv", "ruleset app { use code.limit }");
+    r.write(
+        "checks/l2/scenarios/examples.siv",
+        "scenario okay on Code expect pass { Function a {complexity: 15} }
+         scenario over on Code expect { code.limit: fail } { Function a {complexity: 16} }",
+    );
+    r.write(
+        "siv/runtime.toml",
+        "[extractors.audit]\ntargets=['src']\n[solver]\nbinary='./tools/solver'\n",
+    );
+    r.write(
+        "tools/solver",
+        "#!/bin/sh\ntouch \"$0.used\"\nexec z3 \"$@\"\n",
+    );
+    fs::set_permissions(r.0.join("tools/solver"), fs::Permissions::from_mode(0o755)).unwrap();
+    r.git(&["add", "siv", "checks", "audit", "tools"]);
+    let package = r.0.join("checks");
+    let marker = r.0.join("tools/solver.used");
+    for args in [
+        &["check", "--strict"][..],
+        &["run"],
+        &["certify", package.to_str().unwrap()],
+    ] {
+        let out = r.outside(args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        assert!(marker.exists(), "{args:?} did not call the project solver");
+        fs::remove_file(&marker).unwrap();
+    }
+    // A cached result for the old wrapper must not hide its replacement.
+    r.write("tools/solver", "#!/bin/sh\nexit 9\n");
+    let local = r.outside(&["run", "--format", "json"]);
+    assert_eq!(local.status.code(), Some(3), "{local:?}");
+    let staged = r.outside(&["run", "--staged", "--format", "json"]);
+    assert!(staged.status.success(), "{staged:?}");
+    assert!(!marker.exists());
+}
+
 #[test]
 fn l1_identity_distinguishes_snapshot_mode_even_for_the_same_assertion() {
     let r = Repo::new("l1-identity");

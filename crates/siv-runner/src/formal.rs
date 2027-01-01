@@ -67,6 +67,13 @@ impl FormalEnvironment<'_> {
         let candidate = self
             .verifier_file(package, program)
             .map_or_else(|| OsString::from(program), PathBuf::into_os_string);
+        self.resolve_with_policy(candidate)
+    }
+
+    pub(crate) fn resolve_with_policy(
+        &self,
+        candidate: OsString,
+    ) -> Result<PathBuf, SubprocessError> {
         let spec = SubprocessSpec::new(candidate, std::iter::empty::<&str>())
             .cwd(self.verification_root)
             .env(self.policy());

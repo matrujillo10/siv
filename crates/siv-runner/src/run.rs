@@ -543,7 +543,6 @@ pub(crate) fn run_loaded_project(
             (!no_cache && !comparable).then_some(&store),
             opts,
             subprocess_tmp.as_deref(),
-            staged,
         )
     });
     if l1_plan.is_some() {
@@ -999,23 +998,17 @@ fn prepare_l1(
     cache: Option<&FactStore>,
     opts: &EvaluationOptions,
     scratch: Option<&Path>,
-    staged: bool,
 ) -> L1Plan {
-    let mut binary = solver.binary.clone();
-    let path = Path::new(&binary);
-    // A repo-relative wrapper is part of the staged verifier. Preserve PATH
-    // lookup for a plain executable name and explicit external absolute paths.
-    if staged && path.is_relative() && path.parent().is_some_and(|p| !p.as_os_str().is_empty()) {
-        let staged_path = opts.verification_root.join(path);
-        let Some(pinned) = staged_path.to_str() else {
+    let mut cfg = match SolverConfig::for_project(&opts.verification_root, solver) {
+        Ok(cfg) => cfg,
+        Err(e) => {
             return L1Plan::Ready(L1Report {
                 status: L1State::Error,
-                reason: Some("staged L1 solver path cannot be represented in UTF-8".into()),
+                reason: Some(e.to_string()),
                 ..L1Report::default()
             });
-        };
-        binary = pinned.into();
-    }
+        }
+    };
     if let Some(scratch) = scratch {
         let environment = FormalEnvironment {
             verification_root: &opts.verification_root,
@@ -1023,8 +1016,10 @@ fn prepare_l1(
             scratch,
             path: opts.path.as_deref(),
         };
-        match environment.resolve_verifier_program(&opts.verification_root, &binary) {
-            Ok(program) => binary = program.to_string_lossy().into_owned(),
+        // Resolve under this verifier's PATH. A bare solver name must not
+        // implicitly launch a same-named file at the root of the checkout.
+        match environment.resolve_with_policy(cfg.binary.into()) {
+            Ok(program) => cfg.binary = program.to_string_lossy().into_owned(),
             Err(e) => {
                 return L1Plan::Ready(L1Report {
                     status: L1State::Error,
@@ -1034,11 +1029,6 @@ fn prepare_l1(
             }
         }
     }
-    let cfg = SolverConfig {
-        binary,
-        scope: solver.default_scope,
-        timeout_ms: solver.timeout_ms,
-    };
     let entry = cache.and_then(|_| crate::l1_cache::Entry::prepare(merged, &cfg));
     if entry
         .as_ref()

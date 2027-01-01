@@ -672,11 +672,8 @@ fn load_merged_model(
         siv_runner::attribution::check_supply(&project, &merged)
             .map_err(|err| (ExitCode::Error, err))?;
 
-        let cfg = SolverConfig {
-            binary: project.runtime.solver.binary,
-            scope: project.runtime.solver.default_scope,
-            timeout_ms: project.runtime.solver.timeout_ms,
-        };
+        let cfg = SolverConfig::for_project(root, &project.runtime.solver)
+            .map_err(|e| (ExitCode::Error, e.to_string()))?;
         Ok((merged, VerificationLevel::L1, cfg))
     } else if let Ok((PackageKind::Ruleset, _)) = detect_package_kind(root) {
         let pkg = load_ruleset_package(root).map_err(|e| (ExitCode::Error, e.to_string()))?;
@@ -1626,11 +1623,7 @@ fn load_solver_config(project_root: &Path) -> Result<SolverConfig, String> {
         .map_err(|e| format!("failed reading {}: {e}", runtime_path.display()))?;
     let rt: siv_ir::manifest::RuntimeManifest = toml::from_str(&text)
         .map_err(|e| format!("failed parsing {}: {e}", runtime_path.display()))?;
-    Ok(SolverConfig {
-        binary: rt.solver.binary,
-        scope: rt.solver.default_scope,
-        timeout_ms: rt.solver.timeout_ms,
-    })
+    SolverConfig::for_project(project_root, &rt.solver).map_err(|e| e.to_string())
 }
 
 fn sanitize_ident(s: &str) -> String {
