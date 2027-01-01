@@ -208,6 +208,66 @@ fn cli_check_l1_l0_and_can_exist() {
 }
 
 #[test]
+fn cli_can_exist_requires_one_scenario_instead_of_checking_only_the_first() {
+    let pkg = repo_root().join("examples/python-layers/policy");
+    let probe = |path: &std::path::Path, code: i32| {
+        let out = Command::new(siv_bin())
+            .arg("--project")
+            .arg(&pkg)
+            .args(["--format", "json", "check", "--scope", "4", "--can-exist"])
+            .arg(path)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+
+    // The first example is satisfiable, while the next two are blocked.
+    let suite = pkg.join("l2/scenarios/database.siv");
+    let many = probe(&suite, 3);
+    assert_eq!(many["status"], "ERROR");
+    assert_eq!(many["exit_code"], 3);
+    assert!(many.get("can_exist").is_none());
+    let message = many["message"].as_str().unwrap();
+    for text in ["contains 3", "own_database", "inline_sql", "siv test"] {
+        assert!(message.contains(text), "{message}");
+    }
+
+    let empty = probe(&pkg.join("metamodel.siv"), 3);
+    assert!(
+        empty["message"]
+            .as_str()
+            .unwrap()
+            .contains("contains no `scenario`")
+    );
+
+    let path = std::env::temp_dir().join(format!("siv_can_exist_{}.siv", std::process::id()));
+    let allowed = r#"scenario allowed on Layers expect { arch.queries_in_db: fail } {
+        Query q { layer: "db", method: "execute" }
+    }"#;
+    let blocked = r#"scenario blocked on Layers expect pass {
+        Query q { layer: "service", method: "execute" }
+    }"#;
+    for (a, b) in [(allowed, blocked), (blocked, allowed)] {
+        std::fs::write(&path, format!("{a}\n{b}")).unwrap();
+        let result = probe(&path, 3);
+        assert!(result["message"].as_str().unwrap().contains("contains 2"));
+    }
+    if require_z3() {
+        // Satisfiability answers are independent of package expectations.
+        for (case, name, status) in [(allowed, "allowed", 0), (blocked, "blocked", 1)] {
+            std::fs::write(&path, case).unwrap();
+            let result = probe(&path, status);
+            assert_eq!(result["scenario"], name);
+            assert_eq!(result["can_exist"], status == 0);
+            assert_eq!(result["inconclusive"], false);
+            assert_eq!(result["scope"], 4);
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn cli_ingest_run_and_emit_rules_check_workflow() {
     // Use an isolated temp copy of the golden-set project so `.siv/cache/facts.db` and `rules.siv.md` stay clean
     let tmp = std::env::temp_dir().join(format!("siv_slice3_e2e_{}", std::process::id()));

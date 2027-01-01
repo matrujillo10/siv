@@ -61,6 +61,24 @@ This source build requires Z3 for `siv run`, `siv run --govern`, `siv govern eva
 
 The human report marks reused L1 evidence with `(cached)`. JSON exposes `l1.cache_hit` and SARIF exposes `runs[0].properties.siv.l1.cacheHit`. They are available without `--profile`. To require a fresh solver pass, run `siv run --no-cache` and check that L1 passed with the flag false.
 
+### Check whether one scenario can exist
+
+Use `siv check --can-exist FILE` to ask whether the active declarative rules
+admit a model containing the scenario's facts. Z3 may add more facts within
+the selected scope. For example, from this checkout with Z3 available, run
+
+```bash
+pkg=examples/golden-set/packages/timeout-chain
+siv --project "$pkg" check --scope 4 --can-exist "$pkg/l2/scenarios/valid_timeouts.siv"
+```
+
+This returns 0 for a possible scenario. Using `inverted_timeouts.siv` returns
+1 and identifies the blocking rule. The file must contain exactly one
+`scenario`. Zero or multiple scenarios return 3. The probe ignores the
+expected outcome and replaces the consistency and redundancy sweep.
+Run `siv check --strict` separately for that analysis. Use `siv test "$pkg"`
+to evaluate all shared scenarios against their expected outcomes.
+
 ### Test a rule and certify its package
 
 Use a source build from this checkout. Migrate scripts from `siv verify` to
