@@ -300,15 +300,31 @@ rule net.min_timeout_50 on Net {
         ..Default::default()
     };
 
-    let report = analyze_model(&merged, VerificationLevel::L0, &cfg).unwrap();
-    assert!(!report.has_failures(false));
-    assert!(report.has_failures(true));
-    assert!(
-        report
+    // A different rule is negated in each frame. Neither its assertion nor
+    // the generated formula name should appear in its own redundancy core.
+    let mut reversed = merged.clone();
+    reversed.rules.reverse();
+    for model in [&merged, &reversed] {
+        let report = analyze_model(model, VerificationLevel::L0, &cfg).unwrap();
+        assert!(!report.has_failures(false));
+        assert!(report.has_failures(true));
+        let redundant: Vec<_> = report
             .findings
             .iter()
-            .any(|f| f.kind == FindingKind::RedundantRule && f.subject == "net.min_timeout_50")
-    );
+            .filter(|f| f.kind == FindingKind::RedundantRule)
+            .collect();
+        assert_eq!(redundant.len(), 1, "{report:#?}");
+        assert_eq!(redundant[0].subject, "net.min_timeout_50");
+        let core = &redundant[0].unsat_core;
+        assert!(
+            core.iter().any(|s| s == "rule:net.min_timeout_100"),
+            "{report:#?}"
+        );
+        assert!(
+            core.iter()
+                .all(|s| !s.contains("siv_sweep_") && s != "rule:net.min_timeout_50")
+        );
+    }
 
     let models = synthesize_models(&merged, 3, false, &cfg).unwrap();
     assert_eq!(models.len(), 3);

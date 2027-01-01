@@ -556,21 +556,23 @@ pub fn analyze_model_with_profile(
         .iter()
         .any(|f| matches!(f.severity, FindingSeverity::Fail | FindingSeverity::Error));
     if !has_conflicts && encoded_rules.len() >= 2 {
+        // Share closed formulas within this sweep. Keep :named labels on the
+        // individual assertions so the unsat core still identifies each rule.
+        for (idx, (_, _, expr)) in encoded_rules.iter().enumerate() {
+            z3.send(&format!("(define-fun siv_sweep_{idx} () Bool {expr})"))?;
+        }
+        for idx in 0..model.exceptions.len() {
+            z3.send(&format!("(assert {})", exc_toggle_sym(idx)))?;
+        }
         for i in 0..encoded_rules.len() {
             let start = enabled.then(Instant::now);
             z3.push()?;
-            // Enable all exceptions
-            for idx in 0..model.exceptions.len() {
-                z3.send(&format!("(assert {})", exc_toggle_sym(idx)))?;
-            }
-            // Assert all rules EXCEPT i
-            for (j, (name, _, smt_expr)) in encoded_rules.iter().enumerate() {
+            for (j, (name, _, _)) in encoded_rules.iter().enumerate() {
                 if j != i {
-                    z3.send(&format!("(assert (! {smt_expr} :named {name}))"))?;
+                    z3.send(&format!("(assert (! siv_sweep_{j} :named {name}))"))?;
                 }
             }
-            // Assert (not rule_i)
-            z3.send(&format!("(assert (not {}))", encoded_rules[i].2))?;
+            z3.send(&format!("(assert (not siv_sweep_{i}))"))?;
             match check(&mut z3, start, "redundancy", &encoded_rules[i].1)? {
                 SatStatus::Unsat => {
                     findings.push(AnalysisFinding {
