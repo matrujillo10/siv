@@ -160,6 +160,78 @@ fn producer_schema(env: &TypeEnv) -> (String, Vec<&str>) {
     )
 }
 
+// Binder spans include the spelling of --project. They locate diagnostics
+// during loading but contribute no projected data. Keep the resolved order
+// and every other field. Destructure without `..` so a new field forces a
+// cache-key decision. Fact locations remain part of FactStore::fact_digests.
+fn binder_inputs(binder: &siv_ir::ir::ResolvedBinder) -> impl Serialize + '_ {
+    use siv_ir::ir::{
+        AppliedExclusion, ResolvedBinder, ResolvedBinding, ResolvedRelationBinding,
+        ResolvedUnclassified,
+    };
+
+    let ResolvedBinder {
+        name,
+        bindings,
+        relation_bindings,
+        unclassified_policies,
+    } = binder;
+    let entities = bindings
+        .iter()
+        .map(|b| {
+            let ResolvedBinding {
+                qualified_name,
+                source_type,
+                filter,
+                targets,
+                exclusions,
+                defined_in: _,
+            } = b;
+            let exclusions = exclusions
+                .iter()
+                .map(|x| {
+                    let AppliedExclusion {
+                        exclude_where,
+                        because,
+                        defined_in: _,
+                    } = x;
+                    (exclude_where.structural_key(), because)
+                })
+                .collect::<Vec<_>>();
+            (
+                qualified_name,
+                source_type,
+                filter.as_ref().map(|f| f.structural_key()),
+                targets,
+                exclusions,
+            )
+        })
+        .collect::<Vec<_>>();
+    let relations = relation_bindings
+        .iter()
+        .map(|b| {
+            let ResolvedRelationBinding {
+                source_relation,
+                targets,
+                defined_in: _,
+            } = b;
+            (source_relation, targets)
+        })
+        .collect::<Vec<_>>();
+    let policies = unclassified_policies
+        .iter()
+        .map(|p| {
+            let ResolvedUnclassified {
+                source_type,
+                policy,
+                defined_in: _,
+            } = p;
+            (source_type, policy)
+        })
+        .collect::<Vec<_>>();
+    (name, entities, relations, policies)
+}
+
 fn digest(value: &impl Serialize) -> Option<String> {
     serde_json::to_vec(value)
         .ok()
@@ -261,7 +333,7 @@ impl Reuse {
             automatic,
             manual,
             schema(&project.type_env),
-            &project.resolved_binder,
+            binder_inputs(&project.resolved_binder),
             &project.binding_sources,
             &model.bound_classes,
             &model.bound_relations,

@@ -5711,6 +5711,82 @@ fn l1_rechecks_a_guard_after_the_author_removes_baseline_permission() {
 }
 
 #[test]
+fn verification_reuses_equivalent_project_roots_but_not_changed_filters_or_fact_locations() {
+    let fx = BaselineFx::new("reuse_roots", "use base.min");
+    let binder = fx.proj.join("siv/binder.siv");
+    let select = |group| {
+        std::fs::write(
+            &binder,
+            format!("binder consumer {{ bind items: raw.Item where g == {group} as M.Item }}"),
+        )
+        .unwrap();
+    };
+    select(0);
+    let ingest = |line| fx.ingest(&[("a", 9, 0, "a.sql", line), ("b", 12, 1, "b.sql", 1)]);
+    ingest(3);
+    let run = |path: &std::path::Path, hit: bool, code| {
+        let out = Command::new(siv_bin())
+            .current_dir(&fx.tmp)
+            .arg("--project")
+            .arg(path)
+            .args(["--format", "json", "run", "--static"])
+            .output()
+            .unwrap();
+        let r: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(code), "{r}");
+        assert_eq!(r["projection_skipped"], hit, "{r}");
+        assert_eq!(r["verdicts"][0]["backends"][0]["cache_hit"], hit, "{r}");
+        r["verdicts"][0]["findings"].clone()
+    };
+    let rel = std::path::Path::new("project");
+    let first = run(&fx.proj, false, 1);
+    assert_eq!(first[0]["line"], 3);
+    assert_eq!(run(rel, true, 1), first);
+    assert_eq!(run(std::path::Path::new("./project/."), true, 1), first);
+    select(1);
+    run(rel, false, 0);
+    run(&fx.proj, true, 0);
+    select(0);
+    run(rel, false, 1);
+    ingest(7);
+    let moved = run(&fx.proj, false, 1);
+    assert_eq!(moved[0]["line"], 7);
+    assert_eq!(run(rel, true, 1), moved);
+}
+
+#[test]
+fn verification_preserves_the_effect_of_binder_exclusions_and_unclassified_policies() {
+    let fx = BaselineFx::new("reuse_policy", "use base.min");
+    // The override can exclude "a". Only "b" falls outside the filter entirely.
+    fx.ingest(&[("a", 9, 0, "a.sql", 3), ("b", 12, 1, "b.sql", 1)]);
+    let check = |exclude, policy, code, hit| {
+        let src = format!(
+            r#"binder consumer {{
+                bind items: raw.Item where g == 0 as M.Item
+                override consumer.items {{
+                    exclude where v == {exclude}
+                    because "Delegated"
+                }}
+                unclassified raw.Item => {policy}
+            }}"#
+        );
+        std::fs::write(fx.proj.join("siv/binder.siv"), src).unwrap();
+        let (status, r, _) = fx.run(&[]);
+        assert_eq!(status, Some(code), "{r}");
+        assert_eq!(r["projection_skipped"], hit, "{r}");
+        assert_eq!(r["failed"], i32::from(code == 1), "{r}");
+    };
+    check(9, "allow", 0, false);
+    check(9, "allow", 0, true);
+    check(8, "allow", 1, false);
+    check(9, "allow", 0, false);
+    check(9, "fail", 2, false);
+    // Exit 2 never publishes a replacement for the last complete projection.
+    check(9, "fail", 2, false);
+    check(9, "allow", 0, true);
+}
+
+#[test]
 fn l1_reuses_only_complete_logical_consistency_and_honors_cache_controls() {
     let fx = BaselineFx::new("l1_cache", "use base.min(floor: 10)");
     let verify = |flags: &[&str], code: i32, hit: bool| {
