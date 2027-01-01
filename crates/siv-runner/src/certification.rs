@@ -999,6 +999,35 @@ mod tests {
     }
 
     #[test]
+    fn explicit_module_edit_revokes_evidence_even_for_ignored_extensions() {
+        let project = tmp("explicit_entry_project");
+        let dir = tmp("explicit_entry_backend");
+        let mut backend = manifest();
+        backend.execution = BackendExecution::Programmatic {
+            entry: "build/module.pyc".into(),
+        };
+        let names = vec!["M".to_string()];
+        let subject = RuleSubject::Opaque {
+            name: "pkg.r",
+            metamodels: &names,
+        };
+        fs::create_dir(dir.join("build")).unwrap();
+        let module = dir.join("build/module.pyc");
+        fs::write(&module, "module-v1").unwrap();
+        let inputs =
+            CertificationInputs::compute(&evidence(), &dir, &backend, subject, &env()).unwrap();
+        let artifact = CertificationArtifact::new(inputs, L2Tier::Empirical).unwrap();
+        write_artifact(&project, &artifact).unwrap();
+        let tier =
+            || resolve_backend_tier(&evidence(), &project, &dir, &backend, subject, &env()).tier;
+        assert_eq!(tier(), L2Tier::Empirical);
+        fs::write(dir.join("noise.pyc"), "unused").unwrap();
+        assert_eq!(tier(), L2Tier::Empirical);
+        fs::write(module, "module-v2").unwrap();
+        assert_eq!(tier(), L2Tier::Uncertified);
+    }
+
+    #[test]
     fn resolve_is_uncertified_until_artifact_then_invalidated_by_edit() {
         let proj = tmp("proj_resolve");
         let d = backend_dir("resolve");

@@ -1127,8 +1127,35 @@ fn compute_extractor_fingerprint(
     env: &EnvPolicy,
     program_digests: Option<&mut ProgramDigests>,
 ) -> Result<(String, PreparedProgram)> {
-    let referenced: Vec<PathBuf> = command.iter().map(|a| extractor_dir.join(a)).collect();
-    let code = fingerprint_package_dir(extractor_dir, &referenced)?;
+    // Use the launcher's package-first lookup. Package files are read once
+    // by the normal walk, including explicit inputs under excluded paths.
+    // A relative script can also be supplied by the verifier's working
+    // directory. Record its bytes without hashing the temporary checkout path.
+    let mut referenced = Vec::new();
+    let mut args = Sha256::new();
+    args.update(b"command-files/v1\0");
+    for (position, arg) in command.iter().enumerate().skip(1) {
+        let part = VerifierPart::ExtractorArg(extractor_dir).resolve(project_root, arg);
+        let Some(file) = part.input.filter(|p| p.is_file()) else {
+            continue;
+        };
+        args.update((position as u64).to_le_bytes());
+        args.update(arg.as_bytes());
+        args.update(b"\0");
+        if file.starts_with(extractor_dir) {
+            args.update(b"package\0");
+            referenced.push(file);
+        } else {
+            args.update(b"external-file\0");
+            args.update(hash_file_streaming(&file)?);
+        }
+    }
+    let mut code = fingerprint_package_dir(extractor_dir, &referenced)?;
+    if command.len() > 1 {
+        // Version even the empty file set. A now-missing script must not
+        // recover a hit written when working-directory scripts were ignored.
+        code = combine_hashes(&code, &hex_encode(&args.finalize()));
+    }
     let name = &command[0];
     let program = prepare_program(extractor_id, name, project_root, env, program_digests)?;
     let identity = match &program.digest {
