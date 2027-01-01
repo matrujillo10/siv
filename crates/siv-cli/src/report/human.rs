@@ -30,8 +30,23 @@ pub fn render(report: &GuaranteeReport) -> String {
             }
         }
     }
+    // Declarative subject counts exclude predicate scopes, even if a scoped
+    // subject is compliant. Fingerprints filter findings only.
+    let predicate_rules: std::collections::HashSet<_> = report
+        .exception_usage
+        .iter()
+        .filter(|u| !u.inactive && u.kind == siv_ir::verdict::ExceptionKind::Predicate)
+        .map(|u| u.rule.as_str())
+        .collect();
     for v in &report.verdicts {
-        rule_block(&mut out, report, v);
+        let scoped = !v.opaque
+            && matches!(
+                v.coverage_kind,
+                CoverageKind::Entities | CoverageKind::Tuples
+            )
+            && v.entities_evaluated.is_some()
+            && predicate_rules.contains(v.rule.as_str());
+        rule_block(&mut out, report, v, scoped);
     }
     blind_spots_section(&mut out, report);
     unclassified_section(&mut out, report);
@@ -392,9 +407,9 @@ fn coverage_label(kind: CoverageKind, count: Option<usize>) -> String {
     format!("{n} {unit}")
 }
 
-fn status_label(v: &InvariantVerdict) -> String {
+fn status_label(v: &InvariantVerdict, scoped: bool) -> String {
     match (v.status, v.entities_evaluated) {
-        (VerdictStatus::Pass, Some(0)) => format!(
+        (VerdictStatus::Pass, Some(0)) if !scoped => format!(
             "PASS ({} evaluated)",
             coverage_label(v.coverage_kind, Some(0))
         ),
@@ -406,12 +421,15 @@ fn status_label(v: &InvariantVerdict) -> String {
     }
 }
 
-fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict) {
+fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict, scoped: bool) {
     let tier = v
         .l2_tier
         .map(|t| t.to_string())
         .unwrap_or_else(|| "none".to_string());
-    let coverage = coverage_label(v.coverage_kind, v.entities_evaluated);
+    let mut coverage = coverage_label(v.coverage_kind, v.entities_evaluated);
+    if scoped {
+        coverage.push_str(" after predicate exceptions");
+    }
     let cached = if !show_backends(v) && v.backends.iter().any(|b| b.cache_hit) {
         " (cached)"
     } else {
@@ -421,7 +439,7 @@ fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict) 
     let _ = writeln!(
         out,
         "  [{}] {} (L2: {tier}, {coverage}){opaque}{cached}",
-        status_label(v),
+        status_label(v, scoped),
         v.rule
     );
     if v.opaque && v.backends.is_empty() {

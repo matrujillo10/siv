@@ -313,6 +313,8 @@ Rules evaluate the resulting model. In JSON, each verdict and each entry in its 
 | `global` | The expression has no enumerable outer domain. A subject count is inapplicable (`null`). |
 | `unknown` | No measurement is available. |
 
+For a declarative `for` rule, the entity or tuple count covers subjects that pass `when` and remain outside predicate exception scopes. The CLI labels this count `after predicate exceptions` when such a scope is configured. A count of zero can coexist with exempted violations. For example, if a single record violates a rule and a predicate exempts that record, the report shows `0 entities after predicate exceptions` and lists the exempted finding. A fingerprint exception for the same finding leaves the count at one. Check `exception_usage` and `exempted_findings` alongside the count. Their totals cannot reconstruct the original population because scopes can overlap and include compliant subjects.
+
 Files can match even if a rule has no applicable subjects. The rule's formula determines its ordinary verdict. For example, a prohibition can pass on an empty domain, while a requirement that at least one subject exist will fail. Counts do not override the result. A global formula can have no applicable count. Missing evidence still blocks an active opaque rule without a backend.
 
 ### Migrating relation bindings

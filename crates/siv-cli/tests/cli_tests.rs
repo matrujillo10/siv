@@ -4555,6 +4555,65 @@ fn inactive_exceptions_warn_statically_and_are_not_stale_until_evaluated() {
 }
 
 #[test]
+fn coverage_after_predicate_exceptions_is_distinct_from_empty_input() {
+    let fx = BaselineFx::new("remaining", "use base.min\n  use base.pair");
+    let path = fx.proj.join("siv/exceptions.siv");
+    std::fs::write(
+        &path,
+        r#"exceptions consumer {
+  except old on base.min for items when g == 0 because "Existing item"
+}"#,
+    )
+    .unwrap();
+    fx.ingest(&[("a", 1, 0, "a.sql", 1)]);
+    for args in [&["run", "--no-cache"][..], &["run"][..], &["run"][..]] {
+        let (code, human, _) = fx.cmd(args);
+        assert_eq!(code, Some(0), "{human}");
+        assert!(
+            human.contains(
+                "[PASS] base.min (L2: declarative_exact, 0 entities after predicate exceptions)"
+            ),
+            "{human}"
+        );
+        assert!(human.contains("[EXEMPTED] base.min"), "{human}");
+        assert!(
+            human.contains("[PASS] base.pair (L2: declarative_exact, 1 tuple)"),
+            "{human}"
+        );
+        assert!(!human.contains("0 entities evaluated"), "{human}");
+    }
+    let (code, json, _) = fx.run(&[]);
+    assert_eq!(code, Some(0));
+    assert_eq!(verdict_of(&json, "base.min")["entities_evaluated"], 0);
+    assert_eq!(json["exempted_violations"], 1);
+    fx.ingest(&[("a", 1, 0, "a.sql", 1), ("b", 12, 1, "b.sql", 2)]);
+    let (code, human, _) = fx.cmd(&["run"]);
+    assert_eq!(code, Some(0), "{human}");
+    assert!(
+        human.contains("1 entity after predicate exceptions"),
+        "{human}"
+    );
+    let fp = siv_runner::fingerprint("base.min", &["a"]);
+    std::fs::write(
+        &path,
+        format!(
+            r#"exceptions consumer {{
+  except one on base.min fingerprint "{fp}" because "Individual item"
+}}"#
+        ),
+    )
+    .unwrap();
+    let (code, human, _) = fx.cmd(&["run"]);
+    assert_eq!(code, Some(0), "{human}");
+    assert!(
+        human.contains("[PASS] base.min (L2: declarative_exact, 2 entities)"),
+        "{human}"
+    );
+    assert!(human.contains("[EXEMPTED] base.min"), "{human}");
+    assert!(!human.contains("after predicate exceptions"), "{human}");
+}
+
+#[test]
 fn overlapping_exceptions_report_coverage_by_identity_and_origin() {
     let fx = BaselineFx::new("usage", "use base.min(floor: 10)");
     let fp = siv_runner::fingerprint("base.min", &["a"]);
@@ -4594,6 +4653,10 @@ fn overlapping_exceptions_report_coverage_by_identity_and_origin() {
     let (code, human, _) = fx.cmd(&["run"]);
     assert_eq!(code, Some(0));
     assert!(human.contains("2 distinct exempted violations"), "{human}");
+    assert!(
+        human.contains("0 entities after predicate exceptions"),
+        "{human}"
+    );
     assert!(
         human.contains("by_group on base.min (predicate, siv/exceptions.siv:3): 2 matched"),
         "{human}"
