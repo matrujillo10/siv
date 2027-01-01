@@ -66,13 +66,15 @@ impl TemporalSnapshot {
 impl TemporalScope {
     /// Run a trusted package against two explicit fixture roots without Git.
     /// The host performs the same preflight, schema and pair checks as a paired run.
+    /// Layout and preflight errors are fatal. The inner result preserves producer
+    /// defects as evidence against this fixture alongside its selected file count.
     pub fn run_fixture(
         input: &Path,
         extractor_dir: &Path,
         manifest: &ExtractorManifest,
         options: &serde_json::Map<String, serde_json::Value>,
         schema: &ExtractorSchema,
-    ) -> Result<(usize, Self)> {
+    ) -> Result<(usize, Result<Self>)> {
         let root = |name| {
             let path = input.join(name);
             let meta = path.symlink_metadata().map_err(|source| StoreError::Io {
@@ -107,7 +109,11 @@ impl TemporalScope {
         )?;
         let selected = plan.stats.files;
         // A single optional target produces no batch if both sides are empty.
-        Ok((selected, plan.execute()?.pop().unwrap_or_default()))
+        Ok((
+            selected,
+            plan.execute()
+                .map(|mut scopes| scopes.pop().unwrap_or_default()),
+        ))
     }
 
     /// Parse the oracle with the same row and pair grammar as producer output.

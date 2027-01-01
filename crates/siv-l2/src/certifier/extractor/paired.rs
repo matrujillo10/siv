@@ -12,7 +12,7 @@ pub(super) fn run(
     ext: &LoadedExtractor,
     schema: &ExtractorSchema,
     input: &FixtureInput,
-) -> Result<(usize, TemporalScope)> {
+) -> Result<(usize, siv_store::Result<TemporalScope>)> {
     Ok(TemporalScope::run_fixture(
         &input.dir,
         &ext.root,
@@ -20,6 +20,28 @@ pub(super) fn run(
         &input.options,
         schema,
     )?)
+}
+
+pub(super) fn failed(
+    size: &str,
+    expected: &TemporalScope,
+    error: siv_store::StoreError,
+) -> ExtractorFixtureSummary {
+    let wanted = expected.previous.iter().chain(&expected.current);
+    ExtractorFixtureSummary {
+        size: size.to_owned(),
+        passed: false,
+        expected_entities: wanted
+            .clone()
+            .filter(|r| matches!(r, FactRecord::Entity { .. }))
+            .count(),
+        expected_relations: wanted
+            .filter(|r| matches!(r, FactRecord::Relation { .. }))
+            .count(),
+        actual_entities: 0,
+        actual_relations: 0,
+        detail: format!("{size}: {error}"),
+    }
 }
 
 pub(super) fn compare(
@@ -94,6 +116,15 @@ pub(super) fn repeat(
             _scratch: Some(scratch),
         };
         let (files, actual) = run(ext, schema, &replay)?;
+        let actual = match actual {
+            Ok(actual) => actual,
+            Err(error) => {
+                return Ok(IncrementalOutcome {
+                    passed: false,
+                    detail: format!("temporal replay: {error}"),
+                });
+            }
+        };
         if files != count {
             return Ok(IncrementalOutcome {
                 passed: false,
