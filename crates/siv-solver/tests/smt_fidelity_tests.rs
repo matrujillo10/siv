@@ -755,3 +755,43 @@ fn min_max_results_are_unchanged_by_let_binding() {
         "{report:#?}"
     );
 }
+
+#[test]
+fn exists_type_and_parameter_scale_preserve_smt_and_consistency() {
+    let metamodel = "metamodel M { entity Task { cost: Int } subset Test of Task }";
+    let compact = format!(
+        "{metamodel}\n{}",
+        rule(
+            "m.check(rate: Int = 2)",
+            "M",
+            "assert exists(Test) and rate * count(t: Test) <= 3"
+        )
+    );
+    let expanded = format!(
+        "{metamodel}\n{}",
+        rule(
+            "m.check",
+            "M",
+            "assert (exists x: M.Test where true) and 2 * count(t: Test) <= 3"
+        )
+    );
+    assert_eq!(full_smt(&compact, 3), full_smt(&expanded, 3));
+    if !require_z3() {
+        return;
+    }
+    for (size, unsat) in [(0, true), (1, false), (2, true)] {
+        let src = format!(
+            "{compact}\n{}",
+            rule("m.size", "M", &format!("assert count(t: Test) == {size}"))
+        );
+        let report = analyze_model(&l0_model(&src), VerificationLevel::L0, &cfg(3)).unwrap();
+        assert_eq!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.kind == FindingKind::GlobalUnsat),
+            unsat,
+            "size {size}: {report:#?}"
+        );
+    }
+}

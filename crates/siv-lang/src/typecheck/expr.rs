@@ -7,7 +7,7 @@
 use super::env::{Ty, TypeEnv};
 use super::names::declare_once;
 use crate::error::{LangError, Result};
-use crate::resolved::{RBinding, RFormula, RTerm, RVar, VarId};
+use crate::resolved::{Coefficient, RBinding, RFormula, RTerm, RVar, VarId};
 use siv_ir::Span;
 use siv_ir::ast::*;
 use siv_ir::ir::{CoreCmpOp, CoreLit};
@@ -183,6 +183,23 @@ impl<'e> Resolver<'e> {
         }
     }
 
+    fn scale(&self, scope: &Scope<'_>, coeff: Coefficient, inner: &Expr) -> Result<Typed> {
+        let (ty, term) = self.int_term(scope, inner)?;
+        if ty != Ty::Prim(PrimType::Int) {
+            return Err(LangError::Type {
+                span: inner.span.clone(),
+                message: format!("linear scaling requires Int operand, found {ty}"),
+            });
+        }
+        Ok(Typed::term(
+            ty,
+            RTerm::Scale {
+                coeff,
+                term: Box::new(term),
+            },
+        ))
+    }
+
     pub(super) fn expr(&self, scope: &Scope<'_>, expr: &Expr) -> Result<Typed> {
         let env = self.env;
         match &expr.kind {
@@ -201,6 +218,22 @@ impl<'e> Resolver<'e> {
             ExprKind::Not(inner) => Ok(Typed::formula(RFormula::Not(Box::new(
                 self.formula(scope, inner)?,
             )))),
+            ExprKind::ExistsType(ty) => {
+                // No name enters source scope. Lowering alpha-renames the fresh
+                // binding if an enclosing variable has the same display name.
+                let binding = RBinding {
+                    var: RVar {
+                        id: self.fresh_var(),
+                        name: "witness".into(),
+                    },
+                    ty: env.resolve_entity_or_subset(scope.active, ty)?,
+                };
+                Ok(Typed::formula(RFormula::Quant {
+                    kind: QuantKind::Exists,
+                    vars: vec![binding],
+                    body: Box::new(RFormula::BoolLit(true)),
+                }))
+            }
             ExprKind::Quant {
                 kind,
                 vars: qvars,
@@ -249,20 +282,18 @@ impl<'e> Resolver<'e> {
                 ))
             }
             ExprKind::Scale { coeff, expr: inner } => {
-                let (it, t) = self.int_term(scope, inner)?;
-                if it != Ty::Prim(PrimType::Int) {
+                self.scale(scope, Coefficient::Literal(*coeff), inner)
+            }
+            ExprKind::ParamScale { param, expr: inner } => {
+                if !matches!(scope.names.get(param), Some(Binding::Param(PrimType::Int))) {
                     return Err(LangError::Type {
                         span: expr.span.clone(),
-                        message: format!("linear scaling requires Int operand, found {it}"),
+                        message: format!(
+                            "linear scaling requires an integer literal or Int rule parameter as coefficient, found '{param}'"
+                        ),
                     });
                 }
-                Ok(Typed::term(
-                    Ty::Prim(PrimType::Int),
-                    RTerm::Scale {
-                        coeff: *coeff,
-                        term: Box::new(t),
-                    },
-                ))
+                self.scale(scope, Coefficient::Param(param.clone()), inner)
             }
             ExprKind::Acyclic(rel_qi) => {
                 let rel = env.find_binary_relation_in_scope(scope.active, rel_qi)?;

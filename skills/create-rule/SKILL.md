@@ -48,6 +48,10 @@ parameters, relations, subsets and graph predicates.
   vary. If the language cannot express the requirement, explain the gap.
   For an agreed external check, include its backend manifest, implementation
   and tests. Leave the rule unverified until that backend works.
+- **Population and scaling** — Use `assert exists(Test)` for a required
+  population. Use `exists t: Test where ...` when the witness must satisfy
+  a condition. For a configurable ratio, put the `Int` parameter on the
+  left of `*`, as in `count(t: Test) <= limit * count(j: Job)`.
 - **Prohibition** — If every matching tuple violates policy, declare a
   `prohibition rule`. End the invariant after the selection. For example,
   `invariant { for d: Dependency when not d.same_module }` rejects cross-module

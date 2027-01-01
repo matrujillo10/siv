@@ -21,7 +21,7 @@ Plain YAML was already rejected for Front-ends (embedding logic in strings break
 Adopt a **dedicated, bounded mini-DSL (`.siv`)** parsed natively in Rust, paired with **TOML** strictly for `siv/deps.toml`, `siv/runtime.toml`, and package manifests (`siv.<kind>.toml`).
 
 Key language design choices locked in:
-1. **Decidable core by construction:** finite-domain quantifiers (`forall`, `exists`), boolean logic, integer linear arithmetic (grammar forbids `var * var`), bounded graph reachability (`reaches`, `acyclic`), finite aggregates (`count`, `sum`, `min`, `max`), and non-recursive named `predicate` macros. Non-decidable rules must declare `opaque rule`.
+1. **Decidable core by construction:** finite-domain quantifiers (`forall`, `exists`), boolean logic, integer linear arithmetic (coefficients are integer literals or instantiated `Int` rule parameters), bounded graph reachability (`reaches`, `acyclic`), finite aggregates (`count`, `sum`, `min`, `max`), and non-recursive named `predicate` macros. Non-decidable rules must declare `opaque rule`.
 2. **Primitive types (`v0`):** `String`, `Int`, `Bool`, and `Enum` (no `Float` and no complex regex in L0/L1 formulas).
 3. **Uniform rule structure:** each ordinary declarative rule declares `summary`, `docs`, optional typed parameters with defaults, and an explicit `invariant { for ... when ... assert/forbid ... }` block. A `prohibition rule` ends at its selection (amendment 9). Verification `regime` and `blind_spots` live on each **Back-end**, not the Front-end, because one Front-end may have multiple Back-ends.
 4. **Explicit method-call syntax for relations:** `table.has(col)`, `gateway.fronts(worker)` (supports 2+ arguments cleanly and feels native to engineers).

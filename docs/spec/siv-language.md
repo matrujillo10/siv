@@ -261,7 +261,7 @@ scenario invalid_timeout_chain on ServiceBoundary expect fail {
 Every `.siv` formula lowers deterministically to a minimal decidable core over finite domains:
 - **Types:** `Bool`, `Int`, `String`, `Enum`, `Entity`, `Subset ⊆ Entity` (no `Float`, no regex in L0/L1).
 - **Atoms:** `attr(var, field)`, `rel(name, receiver, args...)`, `reaches(from, to, via_rel, avoiding_subset?)`.
-- **Linear Integer Arithmetic & Aggregates:** `+`, `-`, `const * expr`, `==`, `!=`, `<`, `<=`, `>`, `>=`, and finite `count`, `sum`, `min`, `max` (nonlinear `var * var` is disallowed by grammar). `Int` is a mathematical integer for static analysis and an exact `i64` at run time; see "Integer semantics" in §4.8.
+- **Linear Integer Arithmetic & Aggregates:** `+`, `-`, `const * expr`, `==`, `!=`, `<`, `<=`, `>`, `>=`, and finite `count`, `sum`, `min`, `max` (nonlinear products are rejected). `Int` is a mathematical integer for static analysis and an exact `i64` at run time; see "Integer semantics" in §4.8.
 - **Logic:** `not`, `and`, `or`, `implies`, finite `forall(var: Type, Formula)`, finite `exists(var: Type, Formula)`.
 
 | `.siv` Surface Syntax | Lowered `siv-ir` Core |
@@ -272,6 +272,7 @@ Every `.siv` formula lowers deterministically to a minimal decidable core over f
 | `prohibition rule` with `for x: A when P` | `forall(x: A, implies(P, false))` |
 | `prohibition rule` with `for x: A` | `forall(x: A, false)` |
 | `for x: A forbid Q` | `forall(x: A, not(Q))` |
+| `exists(T)` | `exists(witness: T, true)` with a fresh variable |
 | `P implies Q` | `implies(P, Q)` |
 | `forall x: A where P implies Q` | `forall(x: A, implies(P, Q))` (the `where` clause *is* the body, not a filter) |
 | `a.rel(b, c)` | `rel("rel", a, b, c)` |
@@ -341,11 +342,12 @@ implies_expr    = or_expr [ "implies" implies_expr ] ;               (* right-as
 or_expr         = and_expr { "or" and_expr } ;
 and_expr        = not_expr { "and" not_expr } ;
 not_expr        = "not" not_expr | quant_expr | cmp_expr ;
-quant_expr      = ( "exists" | "forall" ) var_decl { "," var_decl } "where" expr ;
+quant_expr      = "exists" "(" qual_ident ")"
+                | ( "exists" | "forall" ) var_decl { "," var_decl } "where" expr ;
 cmp_expr        = arith_expr { cmp_op arith_expr } ;          (* supports chaining: a < b < c *)
 cmp_op          = "==" | "!=" | "<" | "<=" | ">" | ">=" | "in" ;
 arith_expr      = term { ( "+" | "-" ) term } ;
-term            = [ INT "*" ] primary ;                       (* linear arithmetic only *)
+term            = [ ( INT | IDENT ) "*" ] primary ;           (* IDENT must be an Int rule parameter *)
 
 primary         = acyclic_expr
                 | has_expr
@@ -408,9 +410,9 @@ literal         = STRING | INT | "true" | "false" | qual_ident ;
 
 ## 4. Type & Scoping Rules
 
-1. **No undeclared variables:** every variable must be introduced by `for`, `exists`, `forall`, `count`/`sum`/`min`/`max`, or rule parameters.
+1. **No undeclared variables:** every variable must be introduced by `for`, `exists`, `forall`, `count`/`sum`/`min`/`max`, or rule parameters. The shorthand `exists(T)` introduces no visible variable. It is true exactly when the entity or subset `T` has at least one member. The closing parenthesis ends the check, so `exists(Test) and P` means `(exists t: Test where true) and P`. To constrain the witness, write `exists t: Test where ...`. Like other quantifiers, use parentheses when comparing the result, e.g. `(exists(Test)) == configured`.
 2. **Non-recursive predicates:** a `predicate` may invoke another `predicate`, never itself (directly or indirectly); all predicates inline prior to L0/L1.
-3. **Strict typing:** no implicit coercions (`Enum` values never compare against `String`; `Int` only compares against `Int`). Nonlinear multiplication is rejected at parse time.
+3. **Strict typing:** no implicit coercions (`Enum` values never compare against `String`; `Int` only compares against `Int`). A coefficient on the left of `*` must be an integer literal or an `Int` rule parameter. SIV uses the instantiated parameter value, including any ruleset override, before generating SQL or SMT. For example, with `rate: Int = 2`, `rate * count(t: Test)` is equivalent to `2 * count(t: Test)` unless overridden. Attributes, entity variables and aggregates cannot act as coefficients. Write `rate * (x.a + x.b)` to scale a sum.
 4. **Subset subtyping:** `subset TenantScoped of Table` inherits all fields and relations of `Table` and is accepted wherever `Table` is expected.
 5. **Exact receiver & argument typing:** `relation Gateway.fronts(Worker)` rejects reversed receiver/arguments at type-check time.
 6. **Qualified disambiguation:** if a rule spans `on M1, M2` and both metamodels declare an entity with the same name, explicit qualification (`M1.Service` vs. `M2.Service`) is required. A qualifier only disambiguates *among the metamodels listed in `on`*: `M3.Service` in a rule that is not `on M3` is an error (it does not silently reach a metamodel the rule did not declare). Inside a metamodel's own declarations unqualified names see that metamodel only, while a qualified name may name another metamodel (`relation Deployment.deploys(DataModel.Table)`).
@@ -450,7 +452,7 @@ literal         = STRING | INT | "true" | "false" | qual_ident ;
     - the boolean connectives `and`, `or`, `not`, and the literals `true` / `false`;
     - `has(x.f)` (the field is present and not `null`; the variable name `x` is ignored, attributes are the entity's own);
     - comparison chains with `==`, `!=`, `<`, `<=`, `>`, `>=` (`1 < n < 10` means `1 < n and n < 10`), and membership `a in [v1, v2, ...]` with a **non-empty** literal list (the same rule as in rules; `in []` is rejected, and `in [..]` must end its chain);
-    - as comparison operands: attribute names (bare `f` or qualified `x.f`), `String` / `Int` / `Bool` literals, enum references (`Status.Active`, `M.Status.Active`), `+` / `-` and integer scaling `k * e` over `Int` operands, and any boolean expression above, so `has(x.f) == false` and `(a > 1) == (b > 1)` behave as they do in rules (`==` / `!=` only; a boolean cannot be an operand of ordering, `+`, `-` or scaling). As in rules (item 14), comparing a known optional `Bool` field directly against a compound boolean formula via `==` / `!=` is a type error (guard with `has(...)` or compare against a `Bool` literal). For required `Bool` attributes or untyped `eval_attr_filter` calls with a boolean formula on either side of `==` / `!=`, an absent `Bool` attribute counts as `false`.
+    - as comparison operands: attribute names (bare `f` or qualified `x.f`), `String` / `Int` / `Bool` literals, enum references (`Status.Active`, `M.Status.Active`), `+` / `-` and integer scaling `k * e` with a literal coefficient over `Int` operands, and any boolean expression above, so `has(x.f) == false` and `(a > 1) == (b > 1)` behave as they do in rules (`==` / `!=` only; a boolean cannot be an operand of ordering, `+`, `-` or scaling). As in rules (item 14), comparing a known optional `Bool` field directly against a compound boolean formula via `==` / `!=` is a type error (guard with `has(...)` or compare against a `Bool` literal). For required `Bool` attributes or untyped `eval_attr_filter` calls with a boolean formula on either side of `==` / `!=`, an absent `Bool` attribute counts as `false`.
 
     Everything else is a **type error** naming the construct: `forall` / `exists`, `count`, `sum` / `min` / `max`, `acyclic`, relation atoms (`x.link(y)`), `reaches`, predicate calls, `implies`, a bare attribute used as a condition (write `f == true`), and a list literal anywhere but the right-hand side of `in`. Comparisons over absent attributes are `false` exactly as in rules (item 8). The evaluator re-checks this on every filter it runs and fails with an error rather than answering `false`, so a construct it cannot run can never make `not <construct>` match every entity.
 

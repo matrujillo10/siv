@@ -86,6 +86,13 @@ pub enum RFormula {
     Atom(RTerm),
 }
 
+/// Both cases lower to the same literal coefficient in the core IR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Coefficient {
+    Literal(i64),
+    Param(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RTerm {
     Attr {
@@ -102,7 +109,7 @@ pub enum RTerm {
         right: Box<RTerm>,
     },
     Scale {
-        coeff: i64,
+        coeff: Coefficient,
         term: Box<RTerm>,
     },
     Count {

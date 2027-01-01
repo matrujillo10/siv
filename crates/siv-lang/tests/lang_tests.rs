@@ -1176,3 +1176,105 @@ fn prohibition_is_explicit_and_uses_a_selection_instead_of_an_assertion() {
     .unwrap();
     assert!(typecheck_files(&[file]).is_err());
 }
+
+#[test]
+fn exists_type_and_parameter_scaling_lower_to_ordinary_quantifiers_and_constants() {
+    let src = r#"
+metamodel M {
+  entity Job { cost: Int }
+  subset Test of Job
+}
+rule compact(rate: Int = 2) on M {
+  summary "bounded cost" docs "d"
+  invariant { for j: Job assert exists(M.Test) and rate * j.cost <= count(t: Test) }
+}
+rule expanded on M {
+  summary "bounded cost" docs "d"
+  invariant { for j: Job assert (exists witness: Test where true) and -3 * j.cost <= count(t: Test) }
+}
+"#;
+    let file = parse_file("linear.siv", src).unwrap();
+    let env = typecheck_files(std::slice::from_ref(&file)).unwrap();
+    let Declaration::Rule(compact) = &file.declarations[1] else {
+        panic!()
+    };
+    let Declaration::Rule(expanded) = &file.declarations[2] else {
+        panic!()
+    };
+    let overrides = HashMap::from([("rate".into(), Literal::Int(-3))]);
+    let lower = |rule, params| lower_rule(&env, rule, params).unwrap().formula();
+    let defaults = HashMap::new();
+    let default = lower(compact, &defaults);
+    let overridden = lower(compact, &overrides);
+    assert_ne!(default, overridden);
+    assert_eq!(overridden, lower(expanded, &defaults));
+    assert_eq!(
+        compact.invariant.body.to_string(),
+        "exists(M.Test) and rate * j.cost <= count(t: Test)"
+    );
+}
+
+#[test]
+fn coefficients_require_int_rule_parameters_and_cannot_be_raw_filter_attributes() {
+    for (term, message) in [
+        ("flag * j.cost", "Int rule parameter"),
+        ("j * j.cost", "Int rule parameter"),
+        ("missing * j.cost", "Int rule parameter"),
+        ("rate * flag", "requires Int operand"),
+    ] {
+        let src = format!(
+            r#"
+metamodel M {{ entity Job {{ cost: Int }} }}
+rule r(flag: Bool = true, rate: Int = 2) on M {{
+  summary "bad" docs "d" invariant {{ for j: Job assert {term} > 0 }}
+}}
+"#
+        );
+        let file = parse_file("bad.siv", &src).unwrap();
+        let errors = typecheck_files(&[file]).unwrap_err();
+        assert!(errors.to_string().contains(message), "{term}: {errors:?}");
+    }
+    for condition in ["cost * units > 3", "exists(Job)"] {
+        let src =
+            format!(r#"rule r on M {{ summary "s" docs "d" invariant {{ assert {condition} }} }}"#);
+        let file = parse_file("filter.siv", &src).unwrap();
+        let Declaration::Rule(rule) = &file.declarations[0] else {
+            panic!()
+        };
+        assert!(!siv_lang::filter_shape_errors(&rule.invariant.body).is_empty());
+    }
+}
+
+#[test]
+fn shorthand_preserves_contextual_predicate_calls_and_resolves_only_declared_types() {
+    let src = r#"
+metamodel M { entity Task { active: Bool } }
+predicate exists(t: Task) = t.active
+rule r on M {
+  summary "s" docs "d"
+  invariant { for witness: Task assert (exists(Task)) == exists(witness) }
+}
+"#;
+    let file = parse_file("context.siv", src).unwrap();
+    let env = typecheck_files(std::slice::from_ref(&file)).unwrap();
+    let Declaration::Rule(rule) = &file.declarations[2] else {
+        panic!()
+    };
+    let formula = lower_rule(&env, rule, &HashMap::new()).unwrap().formula();
+    assert!(formula.to_string().contains("exists witness__1: M.Task"));
+    assert_eq!(
+        rule.invariant.body.to_string(),
+        "(exists(Task)) == exists(witness)"
+    );
+    let bad = parse_file(
+        "context.siv",
+        &src.replace("exists(Task)", "exists(Unknown)"),
+    )
+    .unwrap();
+    assert!(
+        typecheck_files(&[bad])
+            .unwrap_err()
+            .to_string()
+            .contains("Unknown")
+    );
+}

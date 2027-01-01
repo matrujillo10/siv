@@ -8,7 +8,7 @@
 //! [`LangError::Internal`]; there are no silent fallbacks.
 
 use crate::error::{LangError, Result};
-use crate::resolved::{RBinding, RFormula, RTerm, RVar, ResolvedRule, VarId};
+use crate::resolved::{Coefficient, RBinding, RFormula, RTerm, RVar, ResolvedRule, VarId};
 use crate::typecheck::{TypeEnv, resolve_exception_guard};
 use siv_ir::ast::*;
 use siv_ir::ir::{CoreCmpOp, CoreFormula, CoreLit, CoreTerm};
@@ -386,7 +386,19 @@ impl Lowerer<'_> {
                 right: Box::new(self.term(names, right)?),
             },
             RTerm::Scale { coeff, term } => CoreTerm::Scale {
-                coeff: *coeff,
+                coeff: match coeff {
+                    Coefficient::Literal(value) => *value,
+                    Coefficient::Param(name) => match self.param(name)? {
+                        Literal::Int(value) => *value,
+                        other => {
+                            return Err(LangError::Internal {
+                                message: format!(
+                                    "Int coefficient '{name}' has a non-Int value {other}"
+                                ),
+                            });
+                        }
+                    },
+                },
                 term: Box::new(self.term(names, term)?),
             },
             RTerm::Count { var, filter } => {

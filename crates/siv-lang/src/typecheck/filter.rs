@@ -45,6 +45,13 @@ fn reject(errors: &mut Vec<LangError>, expr: &Expr, what: &str, hint: &str) {
 fn reject_unsupported_kind(expr: &Expr, errors: &mut Vec<LangError>) -> bool {
     match &expr.kind {
         ExprKind::Implies(..) => reject(errors, expr, "'implies'", "write 'not A or B' instead"),
+        ExprKind::ExistsType(_) => reject(errors, expr, "'exists' quantifier", ONLY),
+        ExprKind::ParamScale { .. } => reject(
+            errors,
+            expr,
+            "a named coefficient",
+            "use an integer literal as the coefficient",
+        ),
         ExprKind::Quant { kind, .. } => reject(errors, expr, &format!("'{kind}' quantifier"), ONLY),
         ExprKind::Count { .. } => reject(errors, expr, "'count'", ONLY),
         ExprKind::Aggregate { kind, .. } => {

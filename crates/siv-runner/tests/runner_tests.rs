@@ -2923,3 +2923,38 @@ fn run_project_fails_closed_on_missing_or_broken_intermediate_target_preserving_
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn exists_type_and_parameter_scale_match_expanded_rules_in_sql() {
+    let src = r#"
+metamodel M { entity Task { cost: Int } }
+rule m.compact(rate: Int = 2) on M {
+  summary "bounded tasks" docs "d"
+  invariant { assert exists(M.Task) and rate * count(t: Task) <= 3 }
+}
+rule m.expanded on M {
+  summary "bounded tasks" docs "d"
+  invariant { assert (exists t: Task where true) and 2 * count(t: Task) <= 3 }
+}
+"#;
+    let file = siv_lang::parse_file("linear.siv", src).unwrap();
+    let env = siv_lang::typecheck_files(std::slice::from_ref(&file)).unwrap();
+    let merged = merge_l0_package(&env, &[file]).unwrap();
+    assert_eq!(merged.rules.len(), 2);
+    for (count, expected) in [
+        (0, VerdictStatus::Fail),
+        (1, VerdictStatus::Pass),
+        (2, VerdictStatus::Fail),
+    ] {
+        let mut store = FactStore::open_in_memory().unwrap();
+        let facts: String = (0..count)
+            .map(|index| format!("{{\"kind\":\"entity\",\"id\":\"t{index}\",\"type\":\"M.Task\",\"attrs\":{{\"cost\":1}},\"source_file\":\"a\",\"line\":1}}\n"))
+            .collect();
+        ingest_jsonl(&mut store, Cursor::new(facts), "test", "facts.jsonl").unwrap();
+        project_binder_to_sqlite(&mut store, &env, &empty_binder()).unwrap();
+        for rule in &merged.rules {
+            let verdict = eval_declarative_rule(store.connection(), &merged, rule, "s").unwrap();
+            assert_eq!(verdict.status, expected, "{} with {count} tasks", rule.name);
+        }
+    }
+}

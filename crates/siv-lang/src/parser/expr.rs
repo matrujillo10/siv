@@ -1,11 +1,11 @@
 use super::Parser;
-use crate::error::Result;
+use crate::error::{LangError, Result};
 use crate::lexer::TokenKind;
 use siv_ir::Span;
 use siv_ir::ast::*;
 
 impl Parser {
-    // --- Precedence ladder: implies < or < and < not/quant < cmp < arith (+/-) < term (INT * x) < primary ---
+    // --- Precedence ladder: implies < or < and < not/quant < cmp < arith (+/-) < term (constant * x) < primary ---
 
     pub(super) fn parse_expr(&mut self) -> Result<Expr> {
         self.parse_implies_expr()
@@ -70,6 +70,16 @@ impl Parser {
     fn parse_quant_expr(&mut self) -> Result<Expr> {
         let start = self.peek().span.clone();
         let kind = if self.eat_kw("exists") {
+            // Keep `exists` contextual: an existing predicate named exists
+            // can still appear as a comparison operand.
+            if self.eat(&TokenKind::LParen) {
+                let ty = self.parse_qual_ident()?;
+                let end = self.expect(&TokenKind::RParen, "')'")?;
+                return Ok(Expr {
+                    kind: ExprKind::ExistsType(ty),
+                    span: start.merge(&end),
+                });
+            }
             QuantKind::Exists
         } else {
             self.expect_kw("forall")?;
@@ -155,53 +165,29 @@ impl Parser {
     }
 
     fn parse_term(&mut self) -> Result<Expr> {
-        // Linear arithmetic only: [ ["-"] INT "*" ] primary
-        let negative_scale = self.peek().kind == TokenKind::Minus
-            && matches!(self.peek_at(1).kind, TokenKind::IntLit(_))
-            && self.peek_at(2).kind == TokenKind::Star;
-        if negative_scale {
-            let start = self.advance().span; // '-'
-            let TokenKind::IntLit(n) = self.advance().kind else {
-                unreachable!()
-            };
-            self.advance(); // consume '*'
-            return self.finish_linear_scale(start, -n);
+        let left = self.parse_primary()?;
+        if self.peek().kind != TokenKind::Star {
+            return Ok(left);
         }
-
-        if let TokenKind::IntLit(coeff) = self.peek().kind
-            && self.peek_at(1).kind == TokenKind::Star
-        {
-            let start = self.advance().span;
-            self.advance(); // consume '*'
-            return self.finish_linear_scale(start, coeff);
-        }
-
-        let expr = self.parse_primary()?;
+        let nonlinear = "nonlinear multiplication is forbidden in .siv (write an integer literal or Int rule parameter on the left)";
+        let operator = self.advance();
+        let expr = Box::new(self.parse_primary()?);
         if self.peek().kind == TokenKind::Star {
-            return Err(self.error_here(
-                "nonlinear multiplication is forbidden in .siv (write constant coefficient on the left, e.g. '2 * x')"
-                    .to_string(),
-            ));
+            return Err(self.error_here(nonlinear.into()));
         }
-        Ok(expr)
-    }
-
-    fn finish_linear_scale(&mut self, start: Span, coeff: i64) -> Result<Expr> {
-        let expr = self.parse_primary()?;
-        let span = start.merge(&expr.span);
-        if self.peek().kind == TokenKind::Star {
-            return Err(self.error_here(
-                "nonlinear multiplication is forbidden in .siv (only 'INT * expr' is allowed)"
-                    .to_string(),
-            ));
-        }
-        Ok(Expr {
-            kind: ExprKind::Scale {
-                coeff,
-                expr: Box::new(expr),
-            },
-            span,
-        })
+        let span = left.span.merge(&expr.span);
+        let kind = match left.kind {
+            ExprKind::Literal(Literal::Int(coeff)) => ExprKind::Scale { coeff, expr },
+            // Name resolution must prove this is an Int rule parameter.
+            ExprKind::Var(param) => ExprKind::ParamScale { param, expr },
+            _ => {
+                return Err(LangError::Parse {
+                    span: operator.span,
+                    message: nonlinear.into(),
+                });
+            }
+        };
+        Ok(Expr { kind, span })
     }
 
     // --- Primary expressions ---
