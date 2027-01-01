@@ -58,7 +58,7 @@
         },
         {
           "name": "keyword.other.metadata.siv",
-          "match": "\\b(summary|docs|reason|because|invariant)\\b"
+          "match": "\\b(summary|docs|reason|because|invariant|baseline)\\b"
         }
       ]
     },

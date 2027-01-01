@@ -15,7 +15,7 @@ TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
 
 KEYWORDS = {
     "siv": "metamodel enum entity subset relation predicate rule opaque ruleset binder exceptions scenario "
-    "summary docs reason invariant for when forbid assert exists forall where and or not implies in on of as "
+    "summary docs reason invariant allow baseline for when forbid assert exists forall where and or not implies in on of as "
     "use bind import preset override exclude because unclassified except expect via avoiding count acyclic has "
     "true false pass fail warn",
     "python": "from import def return with as class for in if elif else try except raise not and or None True False "

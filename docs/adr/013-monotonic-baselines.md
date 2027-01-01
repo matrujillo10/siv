@@ -12,6 +12,8 @@ Keying baselined violations by `source_file:line` breaks on every routine refact
 
 ## Decision
 
+**Author opt-in.** Rule bodies may declare `allow baseline`. Without it, projects cannot freeze or apply debt for that rule. Bulk plans skip ineligible rules. An explicit request, or a retained file for a rule without permission, fails with exit 3. Removing permission requires explicit removal of that file. This also applies to prohibitions and opaque rules. Existing governance approval requirements still apply.
+
 ### 1. Stable Canonical Violation Fingerprint
 
 Every static violation emitted by `siv` carries a deterministic, line- and parameter-independent fingerprint keyed by the **rule name** and the **violating bound tuple**:

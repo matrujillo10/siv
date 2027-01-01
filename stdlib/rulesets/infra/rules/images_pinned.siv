@@ -1,4 +1,5 @@
 rule infra.images_pinned(require_digest: Bool = false) on Infra {
+  allow baseline
   summary "Container images must not float on latest (or must be pinned by digest)"
   docs "./docs/images_pinned.md"
 

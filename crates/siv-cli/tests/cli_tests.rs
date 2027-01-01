@@ -2765,12 +2765,12 @@ impl BaselineFx {
         .unwrap();
         std::fs::write(
             pkg.join("rules/min.siv"),
-            "rule base.min(floor: Int = 10) on M {\n  summary \"v >= floor\"\n  docs \"d.md\"\n  invariant {\n    for i: Item\n    assert i.v >= floor\n  }\n}\n",
+            "rule base.min(floor: Int = 10) on M {\n  allow baseline\n  summary \"v >= floor\"\n  docs \"d.md\"\n  invariant {\n    for i: Item\n    assert i.v >= floor\n  }\n}\n",
         )
         .unwrap();
         std::fs::write(
             pkg.join("rules/pair.siv"),
-            "rule base.pair on M {\n  summary \"within a group v must not increase\"\n  docs \"d.md\"\n  invariant {\n    for a: Item, b: Item\n    when a.g == b.g\n    assert a.v >= b.v\n  }\n}\n",
+            "rule base.pair on M {\n  allow baseline\n  summary \"within a group v must not increase\"\n  docs \"d.md\"\n  invariant {\n    for a: Item, b: Item\n    when a.g == b.g\n    assert a.v >= b.v\n  }\n}\n",
         )
         .unwrap();
         write_project(&proj, &pkg, "base-pkg", use_lines);
@@ -2852,6 +2852,74 @@ fn status_of(report: &serde_json::Value, rule: &str) -> String {
 
 fn len_of(v: &serde_json::Value, key: &str) -> usize {
     v.get(key).and_then(|x| x.as_array()).map_or(0, Vec::len)
+}
+
+#[test]
+fn baseline_bulk_freeze_selects_only_rules_with_permission_even_with_growth() {
+    let fx = BaselineFx::new("eligible", "use base.min(floor: 10)\n use base.pair");
+    let pair = fx.tmp.join("pkg/rules/pair.siv");
+    let denied = std::fs::read_to_string(&pair)
+        .unwrap()
+        .replace("allow baseline", "");
+    std::fs::write(pair, denied).unwrap();
+    fx.ingest(&[("a", 1, 0, "a.sql", 1), ("b", 2, 0, "b.sql", 2)]);
+    let (code, out, err) = fx.cmd(&["--format", "json", "baseline", "freeze", "--allow-grow"]);
+    assert_eq!(code, Some(0), "{out} {err}");
+    let plan: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(len_of(&plan, "rules"), 1);
+    assert_eq!(plan["rules"][0]["rule"], "base.min");
+    let (code, report, _) = fx.run(&["--static"]);
+    assert_eq!(code, Some(1), "{report}");
+    assert_eq!(status_of(&report, "base.min"), "BASELINED");
+    assert_eq!(status_of(&report, "base.pair"), "FAIL");
+    for cmd in ["freeze", "prune"] {
+        let (code, _, err) = fx.cmd(&["baseline", cmd, "--rule", "base.pair"]);
+        assert_eq!(code, Some(3), "{err}");
+        assert!(
+            err.contains("base.pair") && err.contains("allow baseline"),
+            "{err}"
+        );
+    }
+    assert!(!fx.baseline_path("base.pair").exists());
+}
+
+#[test]
+fn baseline_permission_revocation_blocks_existing_debt_until_explicit_removal() {
+    let fx = BaselineFx::new("revoke", "use base.min(floor: 10)");
+    fx.ingest(&[("a", 1, 0, "a.sql", 1)]);
+    assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
+    let path = fx.baseline_path("base.min");
+    let before = std::fs::read(&path).unwrap();
+    let rule = fx.tmp.join("pkg/rules/min.siv");
+    let revoked = std::fs::read_to_string(&rule)
+        .unwrap()
+        .replace("allow baseline", "");
+    std::fs::write(rule, revoked).unwrap();
+    for cmd in [
+        &["run", "--static", "--allow-stale"][..],
+        &["baseline", "freeze", "--allow-grow"],
+        &["baseline", "prune"],
+    ] {
+        let (code, _, err) = fx.cmd(cmd);
+        assert_eq!(code, Some(3), "{cmd:?} {err}");
+        assert!(
+            err.contains("siv/baselines/base.min.json") && err.contains("allow baseline"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(fx.run(&["--static"]).0, Some(1));
+    fx.ingest(&[("a", 10, 0, "a.sql", 1)]);
+    assert_eq!(fx.run(&["--static"]).0, Some(0));
+    let (code, out, _) = fx.cmd(&["baseline", "freeze"]);
+    assert_eq!(code, Some(0));
+    assert!(out.contains("no eligible rules"), "{out}");
+    assert_eq!(
+        fx.cmd(&["baseline", "freeze", "--rule", "base.min"]).0,
+        Some(3)
+    );
+    assert!(!path.exists());
 }
 
 #[test]
@@ -3903,7 +3971,7 @@ fn baseline_custom_backend_findings_are_fingerprinted_by_entity_id_and_deduplica
     .unwrap();
     std::fs::write(
         pkg.join("min.siv"),
-        "rule check.min on M {\n summary \"Minimum value\" docs \"d.md\"\n invariant { for i: Item assert i.v >= 10 }\n}",
+        "rule check.min on M {\n allow baseline\n summary \"Minimum value\" docs \"d.md\"\n invariant { for i: Item assert i.v >= 10 }\n}",
     )
     .unwrap();
     std::fs::write(
@@ -3977,7 +4045,7 @@ fn cli_baseline_migrate_is_pure_idempotent_and_preserves_partially_baselined_pro
     .unwrap();
     std::fs::write(
         pkg.join("rules/r.siv"),
-        "rule base.min(floor: Int = 10) on M {\n  summary \"min\"\n  docs \"d.md\"\n  invariant { for i: Item assert i.v >= floor }\n}\n\
+        "rule base.min(floor: Int = 10) on M {\n  allow baseline\n  summary \"min\"\n  docs \"d.md\"\n  invariant { for i: Item assert i.v >= floor }\n}\n\
          rule base.unbaselined on M {\n  summary \"unbaselined\"\n  docs \"d.md\"\n  invariant { for i: Item assert i.v >= 100 }\n}\n",
     )
     .unwrap();

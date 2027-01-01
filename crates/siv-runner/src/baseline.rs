@@ -462,6 +462,8 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), BaselineError> {
 pub struct BaselineState {
     /// Rules the project evaluates (formal and opaque).
     pub active_rules: BTreeSet<String>,
+    /// Rule declarations with explicit author permission, independent of project selection.
+    pub eligible_rules: BTreeSet<String>,
     /// Params hash of every active rule instance.
     pub params_hashes: BTreeMap<String, String>,
     /// The baseline files loaded at the start of the run.
@@ -472,6 +474,32 @@ pub struct BaselineState {
 }
 
 impl BaselineState {
+    /// Validate author permission before extraction. An unknown rule remains an orphan
+    /// (reported by `warnings`), never a source of waivers for a different rule.
+    pub(crate) fn load(root: &Path, env: &siv_lang::TypeEnv) -> Result<Self, BaselineError> {
+        let files = load_baselines(root)?;
+        for name in files.keys() {
+            if env.rules.get(name).is_some_and(|rule| !rule.allow_baseline) {
+                return Err(BaselineError::Invalid {
+                    path: format!("{BASELINE_DIR}/{name}.json"),
+                    message: format!(
+                        "rule '{name}' does not declare `allow baseline`. Review and explicitly remove this baseline before running again"
+                    ),
+                });
+            }
+        }
+        Ok(Self {
+            files,
+            eligible_rules: env
+                .rules
+                .values()
+                .filter(|r| r.allow_baseline)
+                .map(|r| r.name.clone())
+                .collect(),
+            ..Self::default()
+        })
+    }
+
     /// Rules with a baseline file but no active rule, and rules whose header `params_hash`
     /// differs from the current rule parameters (entries still match by `(rule, tuple)`
     /// fingerprint). Reported on stderr and in `GuaranteeReport.baseline_warnings`.
@@ -580,6 +608,11 @@ pub fn apply_baselines(
             state.conclusive.insert(v.rule.clone());
         }
 
+        // The runner rejects revoked files at preflight. A manually assembled
+        // state must also never grant permission just by containing a file.
+        if !state.eligible_rules.contains(&v.rule) {
+            continue;
+        }
         let Some(file) = state.files.get(&v.rule) else {
             continue;
         };
@@ -784,6 +817,15 @@ pub fn plan_baseline(
                 rule,
                 "rule is inactive. Restore it or explicitly remove its baseline when retiring the rule".into(),
             ));
+            continue;
+        }
+        if !state.eligible_rules.contains(&rule) {
+            if rule_filter.is_some() || existing.is_some() {
+                refused.push((
+                    rule,
+                    "the rule author has not declared `allow baseline`".into(),
+                ));
+            }
             continue;
         }
         let verdict = report.verdicts.iter().find(|v| v.rule == rule);
@@ -1526,11 +1568,29 @@ mod tests {
             .collect();
         let mut state = BaselineState::default();
         state.active_rules.insert(rule.into());
+        state.eligible_rules.insert(rule.into());
         state.params_hashes.insert(rule.into(), ph.clone());
         state
             .files
             .insert(rule.into(), BaselineFile::new(rule, &ph, entries));
         state
+    }
+
+    #[test]
+    fn baseline_matching_cannot_bypass_author_permission_in_a_manual_state() {
+        let mut state = state_with("r", &["a"]);
+        state.eligible_rules.clear();
+        let backends = vec![backend(
+            "decl",
+            "r",
+            VerdictStatus::Fail,
+            vec![stamped("r", "a")],
+        )];
+        let mut verdicts = vec![consolidate("r", &backends)];
+        apply_baselines(&mut verdicts, &backends, &mut state, true, &[]);
+        assert_eq!(verdicts[0].status, VerdictStatus::Fail);
+        assert_eq!(verdicts[0].findings.len(), 1);
+        assert!(verdicts[0].baselined_findings.is_empty());
     }
 
     #[test]
@@ -1922,6 +1982,7 @@ mod tests {
         // is FAIL, `resolved` is stale, and warnings report both legacy schema_version 1 and params_hash.
         let mut state = BaselineState::default();
         state.active_rules.insert("r".into());
+        state.eligible_rules.insert("r".into());
         state.params_hashes.insert("r".into(), new_ph.clone());
         state.files.insert("r".into(), parsed.clone());
 
@@ -2084,6 +2145,7 @@ mod tests {
         // Migrate with `prune`: preserves `kept`, its `source_hint`, AND all extra metadata.
         let mut state = BaselineState::default();
         state.active_rules.insert("r".into());
+        state.eligible_rules.insert("r".into());
         state.params_hashes.insert("r".into(), ph.clone());
         state.files.insert("r".into(), parsed);
         let backends = vec![backend(

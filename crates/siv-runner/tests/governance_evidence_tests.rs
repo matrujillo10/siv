@@ -156,7 +156,7 @@ fn rule(project: &Path, invariant: &str) {
         project,
         "package/rule.siv",
         &format!(
-            "rule sample.check on M {{ summary \"Check\" docs \"d\" invariant {{ {invariant} }} }}"
+            "rule sample.check on M {{ allow baseline summary \"Check\" docs \"d\" invariant {{ {invariant} }} }}"
         ),
     );
 }

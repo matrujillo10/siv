@@ -191,6 +191,19 @@ impl Parser {
 
     // --- Rules ---
 
+    fn parse_allow_baseline(&mut self, enabled: &mut bool) -> Result<()> {
+        let span = self.expect_kw("allow")?;
+        self.expect_kw("baseline")?;
+        if *enabled {
+            return Err(LangError::Parse {
+                span,
+                message: "duplicate 'allow baseline' in rule".to_string(),
+            });
+        }
+        *enabled = true;
+        Ok(())
+    }
+
     pub(super) fn parse_rule(&mut self) -> Result<RuleDecl> {
         let start = self.peek().span.clone();
         let prohibition = self.eat_kw("prohibition");
@@ -233,10 +246,13 @@ impl Parser {
         self.expect(&TokenKind::LBrace, "'{'")?;
 
         let mut summary = None;
+        let mut allow_baseline = false;
         let mut docs = None;
         let mut invariant = None;
         while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
-            if self.at_kw("summary") {
+            if self.at_kw("allow") {
+                self.parse_allow_baseline(&mut allow_baseline)?;
+            } else if self.at_kw("summary") {
                 let kw_span = self.advance().span;
                 if summary.is_some() {
                     return Err(LangError::Parse {
@@ -263,7 +279,8 @@ impl Parser {
                 invariant = Some(self.parse_invariant_block(prohibition)?);
             } else {
                 return Err(self.error_here(
-                    "expected 'summary', 'docs', or 'invariant' inside rule body".to_string(),
+                    "expected 'allow baseline', 'summary', 'docs', or 'invariant' inside rule body"
+                        .to_string(),
                 ));
             }
         }
@@ -272,6 +289,7 @@ impl Parser {
 
         Ok(RuleDecl {
             name,
+            allow_baseline,
             params,
             metamodels,
             summary: summary.ok_or_else(|| LangError::Parse {
@@ -302,10 +320,13 @@ impl Parser {
         self.expect(&TokenKind::LBrace, "'{'")?;
 
         let mut summary = None;
+        let mut allow_baseline = false;
         let mut reason = None;
         let mut docs = None;
         while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
-            if self.at_kw("summary") {
+            if self.at_kw("allow") {
+                self.parse_allow_baseline(&mut allow_baseline)?;
+            } else if self.at_kw("summary") {
                 let kw_span = self.advance().span;
                 if summary.is_some() {
                     return Err(LangError::Parse {
@@ -337,7 +358,7 @@ impl Parser {
                 docs = Some(d);
             } else {
                 return Err(self.error_here(
-                    "expected 'summary', 'reason', or 'docs' inside opaque rule body".to_string(),
+                    "expected 'allow baseline', 'summary', 'reason', or 'docs' inside opaque rule body".to_string(),
                 ));
             }
         }
@@ -346,6 +367,7 @@ impl Parser {
 
         Ok(OpaqueRuleDecl {
             name,
+            allow_baseline,
             metamodels,
             summary: summary.ok_or_else(|| LangError::Parse {
                 span: span.clone(),

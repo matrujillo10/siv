@@ -12,10 +12,10 @@ use std::path::Path;
 
 #[derive(Debug, Subcommand)]
 pub enum BaselineAction {
-    /// Record the current violations of a rule as its baseline, or tighten an existing baseline
+    /// Record violations of rules that declare `allow baseline`, or tighten an existing baseline
     /// by dropping its stale entries. Adding violations to an existing baseline needs --allow-grow.
     Freeze {
-        /// Only this rule (default: every rule)
+        /// Only this rule (default: every eligible rule)
         #[arg(long)]
         rule: Option<String>,
         /// Allow adding new violations to an existing baseline (an explicit, reviewable waiver)
@@ -24,7 +24,7 @@ pub enum BaselineAction {
     },
     /// Remove stale entries (violations that no longer occur); never adds any
     Prune {
-        /// Only this rule (default: every rule)
+        /// Only this rule (default: every eligible rule)
         #[arg(long)]
         rule: Option<String>,
     },
@@ -96,7 +96,11 @@ fn modify(
         emit_cli_error(format, ExitCode::Error, &err.to_string());
         return ExitCode::Error;
     }
-    print_plan(&plan, format);
+    if matches!(format, OutputFormat::Human) && plan.rules.is_empty() {
+        println!("no eligible rules. Only the rule author can declare `allow baseline`");
+    } else {
+        print_plan(&plan, format);
+    }
     ExitCode::Pass
 }
 

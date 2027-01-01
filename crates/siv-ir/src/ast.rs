@@ -174,6 +174,9 @@ pub struct RuleDecl {
     pub metamodels: Vec<QualIdent>,
     pub summary: String,
     pub docs: String,
+    /// Only the author of a rule can make its violations eligible for a project baseline.
+    #[serde(default)]
+    pub allow_baseline: bool,
     pub invariant: InvariantBlock,
     pub span: Span,
 }
@@ -185,6 +188,9 @@ pub struct OpaqueRuleDecl {
     pub summary: String,
     pub reason: String,
     pub docs: String,
+    /// Only the author of a rule can make its violations eligible for a project baseline.
+    #[serde(default)]
+    pub allow_baseline: bool,
     pub span: Span,
 }
 

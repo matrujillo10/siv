@@ -102,6 +102,7 @@ impl Repo {
             &format!("pkg/{rule}.siv"),
             &format!(
                 r#"rule app.{rule} on M {{
+            allow baseline
             summary "check name" docs "./rule.md"
             invariant {{ for t: T assert t.name {op} "{value}" }}
         }}"#

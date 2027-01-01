@@ -4,6 +4,7 @@
 {{file:examples/python-layers/policy/rules/queries_in_db.siv|policy/rules/queries_in_db.siv}}
 <dl>
 <dt><code>rule</code></dt><dd><code>arch.queries_in_db</code> names the check in the report. <code>on Layers</code> selects the model that defines a query.</dd>
+<dt><code>allow baseline</code></dt><dd>The author permits projects to record reviewed violations in a <a href="baselines.html#freeze">baseline</a>. The rule still evaluates every query.</dd>
 <dt><code>summary</code> and <code>docs</code></dt><dd>The summary tells the reader how to fix a violation. The documentation path points to the rule’s explanation.</dd>
 <dt><code>invariant</code></dt><dd>This block contains the condition SIV checks.</dd>
 <dt><code>for</code></dt><dd>Take each <code>Query</code> in the model and refer to it as <code>query</code>.</dd>

@@ -2,6 +2,14 @@
 
 A baseline records known violations that a project accepts temporarily. A new violation still blocks the check.
 
+## Author permission
+
+Rules block new and existing violations by default. The author can put `allow baseline` next to `summary` in the body of a rule, prohibition or opaque rule. The [Python example](../../examples/python-layers/policy/rules/queries_in_db.siv) and the standard library rules used in the adoption guides opt in. No project setting grants this permission. Governance still controls approval of particular baseline changes.
+
+Bulk `freeze` and `prune` select eligible rules. Targeting an ineligible rule explicitly exits with code `3`, even when it has no findings. Neither `--allow-grow` nor `--allow-stale` can grant permission.
+
+**Upgrade.** Review each committed baseline with its rule author. If the declaration lacks `allow baseline`, verification rejects the file before extraction. Remove that file explicitly and address the findings, or upgrade to an author-approved rule that permits baselining. A format-only `baseline migrate` never grants permission. A file for a removed rule still produces an orphan warning and prevents automatic pruning.
+
 ## 1. Stable canonical violation fingerprint
 
 A match depends on the rule name and ordered identifiers of the violating entities. Moving an import down a few lines preserves the match. Renaming a module can change its identifier and produce both a new finding and a stale entry.

@@ -1,4 +1,5 @@
 rule arch.queries_in_db on Layers {
+  allow baseline
   summary "Move database calls to the module's db package"
   docs "./docs/queries_in_db.md"
 
