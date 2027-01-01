@@ -5,12 +5,12 @@ use siv_ir::ast::{
 };
 use siv_ir::ir::ResolvedBinder;
 use siv_ir::verdict::{
-    BackendVerdict, DanglingEndpoint, DataQualityGroup, ErrorDetail, ErrorKind, L2Tier, Regime,
-    UnboundRelation, UnclassifiedFinding, VerdictStatus,
+    BackendVerdict, DataQualityGroup, ErrorDetail, ErrorKind, L2Tier, Regime, UnboundRelation,
+    UnclassifiedFinding, VerdictStatus,
 };
 use siv_lang::TypeEnv;
-use siv_lang::typecheck::Ty;
-use siv_store::{FactStore, RawEntity};
+use siv_lang::typecheck::{RelationInfo, Ty};
+use siv_store::{FactStore, RawEntity, RawRelation};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -22,7 +22,6 @@ pub struct ProjectionResult {
     pub projected_entities: usize,
     pub projected_relations: usize,
     pub unclassified: Vec<UnclassifiedFinding>,
-    pub dangling_endpoints: Vec<DanglingEndpoint>,
     /// Raw relation names that bound to nothing, sorted by name (see [`UnboundRelation`]).
     pub unbound_relations: Vec<UnboundRelation>,
     pub data_quality_errors: Vec<DataQualityGroup>,
@@ -278,10 +277,8 @@ pub(crate) fn project_binder(
     // Map `entity_id -> set of canonical types` for relation resolution
     let mut entity_types: HashMap<String, HashSet<String>> = HashMap::new();
     let mut classified_ids: HashSet<&str> = HashSet::new();
-    // Entities / `(entity_id, target_canonical_type)` explicitly excluded by `override ... exclude where`.
-    let mut excluded_entities: HashSet<String> = HashSet::new();
-    let mut excluded_targets: HashSet<(String, String)> = HashSet::new();
-
+    // Only consulted when no other binding supplies the required membership.
+    let mut exclusions: HashMap<&str, HashSet<&str>> = HashMap::new();
     let tx = conn.transaction()?;
     let mut projected_entities = 0usize;
     let mut filter_errors: Vec<FilterEvalFailure> = Vec::new();
@@ -356,10 +353,10 @@ pub(crate) fn project_binder(
             // Matching a binding (even if explicitly excluded by an override) counts as classified
             classified_ids.insert(&raw.id);
             if excluded {
-                excluded_entities.insert(raw.id.clone());
-                for t in targets {
-                    excluded_targets.insert((raw.id.clone(), t.clone()));
-                }
+                exclusions
+                    .entry(&raw.id)
+                    .or_default()
+                    .extend(targets.iter().map(String::as_str));
                 continue;
             }
 
@@ -403,26 +400,11 @@ pub(crate) fn project_binder(
         }
     }
 
-    // Snapshot explicit memberships for excluded entities only (O(|excluded_entities|)) so a
-    // legitimate non-excluded binding for the same entity still stands while `bind relation`
-    // never resurrects excluded entities or excluded targets.
-    let mut explicitly_bound_entities: HashSet<String> = HashSet::new();
-    let mut explicitly_bound_targets: HashSet<(String, String)> = HashSet::new();
-    for id in &excluded_entities {
-        if let Some(tys) = entity_types.get(id) {
-            explicitly_bound_entities.insert(id.clone());
-            for ty in tys {
-                explicitly_bound_targets.insert((id.clone(), ty.clone()));
-            }
-        }
-    }
-
     timing.mark("entities");
 
     // 4. Pre-resolve relation bindings (both cross-metamodel and raw-extractor -> metamodel, ADR-012)
-    let mut implications: HashMap<String, Vec<siv_lang::typecheck::RelationInfo>> = HashMap::new();
-    let mut raw_targets: HashMap<(&str, bool, &str), Vec<siv_lang::typecheck::RelationInfo>> =
-        HashMap::new();
+    let mut implications: HashMap<String, Vec<RelationInfo>> = HashMap::new();
+    let mut raw_targets: HashMap<(&str, bool, &str), Vec<RelationInfo>> = HashMap::new();
     for rb in &binder.relation_bindings {
         let resolve = |name: &str| {
             env.resolve_relation_by_qual(&QualIdent::new(
@@ -450,263 +432,158 @@ pub(crate) fn project_binder(
         }
     }
 
-    let raw_binding = |i: usize| {
-        let r = &raw_relations[i];
-        raw_targets.get(&(
-            r.extractor_id.as_str(),
-            is_manual(&r.extractor_id, &r.scope_key),
-            r.name.as_str(),
-        ))
-    };
-
-    // Pre-index declared relations by canonical name so Pass 5 enforces per-edge typing and
-    // implication closure matching the solver's `bind relation` axiom (`smt.rs`):
-    // `(u ∈ Recv(S) ∧ v ∈ Param(S) ∧ S(u, v)) => (u ∈ Recv(T) ∧ v ∈ Param(T) ∧ T(u, v))`.
-    let declared_relations: HashMap<&str, &siv_lang::typecheck::RelationInfo> = env
+    // Membership is final. Each raw relation has a fixed set of canonical
+    // projections, including chained bindings. Validate the complete graph
+    // before writing any edge or dispatching any rule.
+    let declared: HashMap<_, _> = env
         .metamodels
         .values()
         .flat_map(|mm| &mm.relations)
         .map(|rel| (rel.canonical.as_str(), rel))
         .collect();
-
-    // 5a. Per-edge relation binding closure:
-    //   - Raw-extractor sources (names not declared in any metamodel) project each `(from, to)`
-    //     edge into their bound targets atomically: both endpoints must be allowed by
-    //     `should_insert_rel_member` before either endpoint is promoted or the edge is emitted.
-    //   - Declared metamodel sources enter the closure for an edge `(from, to)` only once both
-    //     endpoints belong to the source relation's declared receiver and parameter types, and
-    //     cross-metamodel implications iterate to a fixpoint so the outcome is order-independent.
-    //   - Visited sets stay local per `(raw_relation, to_id)` edge so cycles and diamonds
-    //     terminate while distinct raw facts preserve their edge counts.
-    struct EdgeState<'a> {
-        rel_idx: usize,
-        to_id: &'a str,
-        emitted: BTreeSet<&'a str>,
-        pending: Vec<&'a str>,
-    }
-
-    let mut edges: Vec<EdgeState<'_>> = Vec::new();
-    let mut rel_edge_ranges: Vec<std::ops::Range<usize>> = Vec::with_capacity(raw_relations.len());
-    for (rel_idx, rel) in raw_relations.iter().enumerate() {
-        let start = edges.len();
-        for to_id in &rel.to_ids {
-            edges.push(EdgeState {
-                rel_idx,
-                to_id: to_id.as_str(),
-                emitted: BTreeSet::new(),
-                pending: Vec::new(),
-            });
-        }
-        rel_edge_ranges.push(start..edges.len());
-    }
-
-    // Seed raw-extractor relation bindings (source is not a declared metamodel relation).
-    for (rel_idx, rel) in raw_relations.iter().enumerate() {
-        let targets = raw_binding(rel_idx).or_else(|| {
-            if declared_relations.contains_key(rel.name.as_str()) {
-                None
-            } else {
-                implications.get(rel.name.as_str())
-            }
-        });
-        let Some(targets) = targets else {
-            continue;
-        };
-        for edge in &mut edges[rel_edge_ranges[rel_idx].clone()] {
-            for target in targets {
-                if edge.emitted.contains(target.canonical.as_str()) {
-                    continue;
-                }
-                let from_ok = should_insert_rel_member(
-                    env,
-                    &seen_entity_owner,
-                    &excluded_entities,
-                    &excluded_targets,
-                    &explicitly_bound_entities,
-                    &explicitly_bound_targets,
-                    &rel.from_id,
-                    &target.receiver,
-                );
-                let to_ok = target.params.first().is_none_or(|param| {
-                    should_insert_rel_member(
-                        env,
-                        &seen_entity_owner,
-                        &excluded_entities,
-                        &excluded_targets,
-                        &explicitly_bound_entities,
-                        &explicitly_bound_targets,
-                        edge.to_id,
-                        param,
-                    )
-                });
-                if !from_ok || !to_ok {
-                    continue;
-                }
-                insert_member_with_ancestors(
-                    &mut insert_member,
-                    env,
-                    &target.receiver,
-                    &rel.from_id,
-                    &mut entity_types,
-                )?;
-                if let Some(param) = target.params.first() {
-                    insert_member_with_ancestors(
-                        &mut insert_member,
-                        env,
-                        param,
-                        edge.to_id,
-                        &mut entity_types,
-                    )?;
-                }
-                edge.emitted.insert(target.canonical.as_str());
-                edge.pending.push(target.canonical.as_str());
-            }
-        }
-    }
-
-    // Fixpoint: resolve declared metamodel relation sources and propagate cross-metamodel
-    // `bind relation` implications per edge once both endpoints of the source relation hold.
-    let mut declared_matched: Vec<Option<&str>> = vec![None; raw_relations.len()];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (rel_idx, rel) in raw_relations.iter().enumerate() {
-            if declared_matched[rel_idx].is_none() {
-                declared_matched[rel_idx] =
-                    resolve_raw_relation_name(env, &rel.name, &rel.from_id, &entity_types)?;
-            }
-            if let Some(canon) = declared_matched[rel_idx] {
-                let info = declared_relations.get(canon).copied();
-                let from_typed = info.is_none_or(|i| {
-                    entity_types
-                        .get(&rel.from_id)
-                        .is_some_and(|tys| tys.contains(&i.receiver))
-                });
-                if from_typed {
-                    let param_ty = info.and_then(|i| i.params.first());
-                    for edge in &mut edges[rel_edge_ranges[rel_idx].clone()] {
-                        let to_typed = param_ty.is_none_or(|param| {
-                            entity_types
-                                .get(edge.to_id)
-                                .is_some_and(|tys| tys.contains(param))
-                        });
-                        if to_typed && edge.emitted.insert(canon) {
-                            edge.pending.push(canon);
-                            changed = true;
-                        }
-                    }
-                }
-            }
-
-            for edge in &mut edges[rel_edge_ranges[rel_idx].clone()] {
-                while let Some(source_canon) = edge.pending.pop() {
-                    let Some(targets) = implications.get(source_canon) else {
-                        continue;
-                    };
-                    for target in targets {
-                        if edge.emitted.contains(target.canonical.as_str()) {
-                            continue;
-                        }
-                        let from_ok = should_insert_rel_member(
-                            env,
-                            &seen_entity_owner,
-                            &excluded_entities,
-                            &excluded_targets,
-                            &explicitly_bound_entities,
-                            &explicitly_bound_targets,
-                            &rel.from_id,
-                            &target.receiver,
-                        );
-                        let to_ok = target.params.first().is_none_or(|param| {
-                            should_insert_rel_member(
-                                env,
-                                &seen_entity_owner,
-                                &excluded_entities,
-                                &excluded_targets,
-                                &explicitly_bound_entities,
-                                &explicitly_bound_targets,
-                                edge.to_id,
-                                param,
-                            )
-                        });
-                        if !from_ok || !to_ok {
-                            continue;
-                        }
-                        insert_member_with_ancestors(
-                            &mut insert_member,
-                            env,
-                            &target.receiver,
-                            &rel.from_id,
-                            &mut entity_types,
-                        )?;
-                        if let Some(param) = target.params.first() {
-                            insert_member_with_ancestors(
-                                &mut insert_member,
-                                env,
-                                param,
-                                edge.to_id,
-                                &mut entity_types,
-                            )?;
-                        }
-                        edge.emitted.insert(target.canonical.as_str());
-                        edge.pending.push(target.canonical.as_str());
-                        changed = true;
-                    }
-                }
-            }
-        }
-    }
-
-    // Collect unbound-relation and dangling-endpoint diagnostics, and materialize valid edges.
-    let mut projected_relations = 0usize;
-    let mut dangling_endpoints = Vec::new();
-    // Raw relation name -> (facts dropped, first location). A fact is dropped when it reaches
-    // no canonical relation and no `bind relation` source.
+    let mut plan_ids = HashMap::new();
+    let mut plans = Vec::new();
+    let mut sources = Vec::with_capacity(raw_relations.len());
+    let mut errors = RelationErrors::default();
     let mut unbound: BTreeMap<&str, (usize, &str, usize)> = BTreeMap::new();
-    for (rel_idx, rel) in raw_relations.iter().enumerate() {
-        let is_bound = declared_matched[rel_idx].is_some()
-            || raw_binding(rel_idx).is_some()
-            || implications.contains_key(rel.name.as_str());
-        if !is_bound {
-            unbound
-                .entry(rel.name.as_str())
-                .and_modify(|e| e.0 += 1)
-                .or_insert((1, rel.source_file.as_str(), rel.line));
-            continue;
-        }
-        if !seen_entity_owner.contains_key(rel.from_id.as_str()) {
-            dangling_endpoints.push(DanglingEndpoint {
-                relation: rel.name.clone(),
-                endpoint_id: rel.from_id.clone(),
-                role: "from".to_string(),
-                source_file: rel.source_file.clone(),
-                line: rel.line,
-            });
-        }
-        for to_id in &rel.to_ids {
-            if !seen_entity_owner.contains_key(to_id.as_str()) {
-                dangling_endpoints.push(DanglingEndpoint {
-                    relation: rel.name.clone(),
-                    endpoint_id: to_id.clone(),
-                    role: "to".to_string(),
-                    source_file: rel.source_file.clone(),
-                    line: rel.line,
-                });
+    for rel in &raw_relations {
+        // Fully qualified producer and model names need no receiver lookup.
+        let source = if project.is_some()
+            || implications.contains_key(&rel.name)
+            || declared.contains_key(rel.name.as_str())
+        {
+            rel.name.as_str()
+        } else {
+            match resolve_raw_relation_name(env, &rel.name, &rel.from_id, &entity_types) {
+                Ok(name) => name.unwrap_or(&rel.name),
+                Err(err) => {
+                    errors.add(rel, "ambiguous source", err.to_string());
+                    &rel.name
+                }
             }
+        };
+        // Raw targets are producer-specific. A second producer can emit the
+        // same name without using this binding. The subsequent model
+        // implications, in contrast, apply to every canonical model edge.
+        let key = (
+            rel.extractor_id.as_str(),
+            is_manual(&rel.extractor_id, &rel.scope_key),
+            source,
+        );
+        let index = *plan_ids.entry(key).or_insert_with(|| {
+            let mut pending = vec![source];
+            if let Some(targets) = raw_targets.get(&key) {
+                pending.extend(targets.iter().map(|t| t.canonical.as_str()));
+            }
+            let mut reached = BTreeMap::new();
+            while let Some(name) = pending.pop() {
+                if let Some(info) = declared.get(name)
+                    && reached.insert(name, *info).is_some()
+                {
+                    continue;
+                }
+                if let Some(targets) = implications.get(name) {
+                    pending.extend(targets.iter().map(|t| t.canonical.as_str()));
+                }
+            }
+            let index = plans.len();
+            plans.push(reached.into_values().collect::<Vec<_>>());
+            index
+        });
+        sources.push(index);
+        let plan = &plans[index];
+        if plan.is_empty() {
+            unbound
+                .entry(&rel.name)
+                .and_modify(|e| e.0 += 1)
+                .or_insert((1, &rel.source_file, rel.line));
+        }
+        if rel.to_ids.is_empty() {
+            errors.add(
+                rel,
+                "empty target list",
+                format!("from '{}' needs at least one destination", rel.from_id),
+            );
+        }
+        // Every emitted id must resolve, even for unused relations. Only
+        // relations projected into the model require model membership.
+        let mut check = |id: &str, from: bool| {
+            let role = if from { "from" } else { "to" };
+            let types = entity_types.get(id);
+            let mut mismatches = Vec::new();
+            for info in plan.iter() {
+                // Binary relation arity is checked by the type checker.
+                let expected = if from {
+                    &info.receiver
+                } else {
+                    &info.params[0]
+                };
+                if !types.is_some_and(|ts| ts.contains(expected)) {
+                    mismatches.push((expected.as_str(), info.canonical.as_str()));
+                }
+            }
+            let reason = if id.trim().is_empty() {
+                "empty id"
+            } else if !seen_entity_owner.contains_key(id) {
+                "missing"
+            } else if !mismatches.is_empty() {
+                if exclusions.get(id).is_some_and(|targets| {
+                    targets.iter().any(|t| {
+                        mismatches
+                            .iter()
+                            .any(|(expected, _)| env.is_subtype(t, expected))
+                    })
+                }) {
+                    "excluded"
+                } else {
+                    "wrong type"
+                }
+            } else {
+                return;
+            };
+            let actual = types
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>();
+            let actual = actual.into_iter().collect::<Vec<_>>().join(", ");
+            let actual = if actual.is_empty() {
+                "no membership"
+            } else {
+                &actual
+            };
+            let requirement = if mismatches.is_empty() {
+                "an existing entity".to_owned()
+            } else {
+                mismatches
+                    .into_iter()
+                    .map(|(ty, name)| format!("{ty} for {name}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            errors.add(
+                rel,
+                reason,
+                format!("{role} '{id}' expected {requirement}, found {actual}"),
+            );
+        };
+        check(&rel.from_id, true);
+        for id in &rel.to_ids {
+            check(id, false);
         }
     }
-
+    errors.finish()?;
     timing.mark("resolve_relations");
 
-    // 5b. Project validated per-edge tuples into `mm_rels` (every edge already satisfies both
-    // receiver and parameter type membership by construction in Pass 5a).
+    let mut projected_relations = 0;
     let mut insert_relation =
         tx.prepare("INSERT INTO mm_rels (canonical_rel, from_id, to_id) VALUES (?1, ?2, ?3)")?;
-    for edge in &edges {
-        let rel = &raw_relations[edge.rel_idx];
-        for canon in &edge.emitted {
-            insert_relation.execute(params![canon, rel.from_id, edge.to_id])?;
-            projected_relations += 1;
+    for (rel, index) in raw_relations.iter().zip(sources) {
+        for id in &rel.to_ids {
+            for info in &plans[index] {
+                insert_relation.execute(params![info.canonical, rel.from_id, id])?;
+                projected_relations += 1;
+            }
         }
     }
 
@@ -714,7 +591,7 @@ pub(crate) fn project_binder(
 
     timing.mark("write_relations");
 
-    // 6. Store attributes, now that relations have finished adding types, and validate them:
+    // Store attributes using the entity bindings' final types, and validate them:
     // strict presence & type checks grouped by `(root_type, field)` with bounded examples.
     let mut insert_attr = tx.prepare(
         "INSERT INTO mm_attrs (entity_id, attr_name, val_text, val_int, val_bool)
@@ -831,7 +708,6 @@ pub(crate) fn project_binder(
         projected_entities,
         projected_relations,
         unclassified,
-        dangling_endpoints,
         unbound_relations,
         data_quality_errors,
     })
@@ -883,37 +759,40 @@ fn same_relation_other_spelling(a: &str, b: &str) -> bool {
     long.ends_with(&short)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn should_insert_rel_member(
-    env: &TypeEnv,
-    known_entity_ids: &HashMap<&str, (&str, &str)>,
-    excluded_entities: &HashSet<String>,
-    excluded_targets: &HashSet<(String, String)>,
-    explicitly_bound_entities: &HashSet<String>,
-    explicitly_bound_targets: &HashSet<(String, String)>,
-    entity_id: &str,
-    canonical_ty: &str,
-) -> bool {
-    // Never create ghost `mm_members` rows for dangling relation endpoints.
-    if !known_entity_ids.contains_key(entity_id) {
-        return false;
-    }
-    // Never resurrect an entity excluded by `override ... exclude where` if no other binding
-    // (or direct canonical type) bound it.
-    if excluded_entities.contains(entity_id) && !explicitly_bound_entities.contains(entity_id) {
-        return false;
-    }
-    // Never promote an entity into a type (or subset of a type) it was excluded from unless
-    // another binding explicitly bound it there.
-    let mut cur = Some(canonical_ty);
-    while let Some(ty) = cur {
-        let key = (entity_id.to_string(), ty.to_string());
-        if excluded_targets.contains(&key) && !explicitly_bound_targets.contains(&key) {
-            return false;
+/// Group by raw relation and reason, retaining a bounded deterministic
+/// selection of examples even when many edges point to the same missing id.
+#[derive(Default)]
+struct RelationErrors<'a> {
+    groups: BTreeMap<(&'a str, &'static str), (usize, BTreeSet<String>)>,
+}
+
+impl<'a> RelationErrors<'a> {
+    fn add(&mut self, rel: &'a RawRelation, reason: &'static str, detail: String) {
+        let (count, examples) = self.groups.entry((&rel.name, reason)).or_default();
+        *count += 1;
+        examples.insert(format!(
+            "{} {}:{} {detail}",
+            rel.extractor_id, rel.source_file, rel.line
+        ));
+        if examples.len() > MAX_DQ_EXAMPLES {
+            examples.pop_last();
         }
-        cur = env.subset_parent.get(ty).map(String::as_str);
     }
-    true
+
+    fn finish(self) -> Result<()> {
+        if self.groups.is_empty() {
+            return Ok(());
+        }
+        let mut message = "invalid relation endpoints".to_owned();
+        for ((name, reason), (count, examples)) in self.groups {
+            use std::fmt::Write;
+            let _ = write!(message, "\n  {name}: {count} {reason}");
+            for example in examples {
+                let _ = write!(message, "\n    {example}");
+            }
+        }
+        Err(RunnerError::DataQuality(message))
+    }
 }
 
 fn insert_member_with_ancestors(
@@ -948,12 +827,11 @@ fn resolve_raw_relation_name<'a>(
         if rel.canonical == raw_name {
             return Ok(Some(&rel.canonical));
         }
-        // Only a bare method may be resolved by receiver membership alone.
+        // Receiver membership disambiguates short names. An incompatible
+        // receiver must still be diagnosed for a uniquely named relation.
         if rel.matches_name(raw_name) {
             let compatible = from_tys.is_some_and(|types| types.contains(&rel.receiver));
-            if compatible || raw_name.contains('.') {
-                candidates.push((rel.canonical.as_str(), compatible));
-            }
+            candidates.push((rel.canonical.as_str(), compatible));
         }
     }
     if candidates.len() > 1 && candidates.iter().any(|(_, compatible)| *compatible) {

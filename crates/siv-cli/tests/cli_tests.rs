@@ -566,7 +566,8 @@ fn cli_full_v0_golden_set_end_to_end_without_manual_jsonl() {
 
     // 4. Add an unclassified SQL table (`analytics.raw_events`) -> exit 2 (`unclassified sql.Table => fail`)
     let extra_sql = proj.join("db/migrations/003_unclassified.sql");
-    std::fs::write(&extra_sql, "CREATE TABLE analytics.raw_events (id INT);\n").unwrap();
+    // No columns here, so only the classification policy is at issue.
+    std::fs::write(&extra_sql, "CREATE TABLE analytics.raw_events ();\n").unwrap();
     let run_unclass = Command::new(siv_bin())
         .env("PATH", &sql_path)
         .args(["--project", proj.to_str().unwrap(), "run", "--static"])

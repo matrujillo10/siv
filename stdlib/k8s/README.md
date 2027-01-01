@@ -156,9 +156,9 @@ merge their namespaced and cluster-scoped forms the same way (`cluster_scoped`, 
 
 ### Relations (named `k8s.<Receiver>.<name>`)
 
-Relation names in the facts are the qualified `metamodel.Receiver.name` that a binder's `bind
-relation` source spells (`bind relation k8s.Workload.has_container as ...`); a bare
-`Workload.has_container` would never bind.
+The extractor emits canonical names such as `k8s.Workload.has_container`.
+Use that name as the source of `bind relation`. A short source name such as
+`Workload.has_container` works when it resolves unambiguously.
 
 | Relation | Meaning |
 |---|---|
@@ -176,8 +176,8 @@ relation` source spells (`bind relation k8s.Workload.has_container as ...`); a b
 | `HorizontalPodAutoscaler.scales(Workload)` | `scaleTargetRef` (kind and name; the apiVersion is not compared) |
 | `PodDisruptionBudget.protects(Workload)` | `selector`, same namespace |
 
-**References to objects that are not in the target emit no relation.** The host reports a
-`DANGLING ENDPOINT` for every relation endpoint without an entity, which would fire for the
+**References to objects that are not in the target emit no relation.** The host aborts binding
+if a relation endpoint has no entity, which would fire for the
 `default` ServiceAccount, built-in roles such as `cluster-admin`, and Secrets managed outside Git.
 The count of unresolved references is the `unresolved_refs` attribute instead, and the name that
 was referenced stays available as an attribute (`service_account_name`, `role_ref_name`,

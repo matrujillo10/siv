@@ -484,21 +484,6 @@ pub fn graph(
         // The solver omits raw sources. Follow the same relation implications
         // as the runtime projector, in reverse from every relation read by the rule.
         let mut pending = scope.relations().clone();
-        // The projector also assigns both endpoints to their target types and
-        // ancestors. A rule can read those members without reading the relation.
-        for target in bindings.keys() {
-            if let Some(info) = relations.get(target)
-                && scope.types().iter().any(|ty| {
-                    p.type_env.is_subtype(&info.receiver, ty)
-                        || info
-                            .params
-                            .iter()
-                            .any(|param| p.type_env.is_subtype(param, ty))
-                })
-            {
-                pending.insert(target.clone());
-            }
-        }
         let mut seen = BTreeSet::new();
         while let Some(target) = pending.pop_first() {
             if !seen.insert(target.clone()) {

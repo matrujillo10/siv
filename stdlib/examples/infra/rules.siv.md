@@ -42,6 +42,14 @@ These rules are mechanically enforced by `siv`. Follow them before committing ch
 - Relation `k8s.Workload.has_container` implies `Infra.Workload.has_container`
 - Relation `k8s.Service.selects` implies `Infra.Service.selects`
 
+### Fact Producers
+
+    entity "k8s.Container" uses extractor "k8s" for k8s.Container (package "siv-extract-k8s")
+    entity "k8s.Service" uses extractor "k8s" for k8s.Service (package "siv-extract-k8s")
+    entity "k8s.Workload" uses extractor "k8s" for k8s.Workload (package "siv-extract-k8s")
+    relation "k8s.Service.selects" uses extractor "k8s" for k8s.Service.selects (package "siv-extract-k8s")
+    relation "k8s.Workload.has_container" uses extractor "k8s" for k8s.Workload.has_container (package "siv-extract-k8s")
+
 ## Approved Exceptions
 
 - **`infra.no_privileged_containers`** exempted for `infra_k8s.containers` when `name == "node-agent"` — *The node agent reads host kernel counters and needs privileged mode; reviewed with security, ticket SEC-142*

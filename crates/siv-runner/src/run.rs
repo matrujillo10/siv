@@ -44,7 +44,7 @@ pub struct RunOptions {
     pub project_root: PathBuf,
     /// Re-run every extractor instead of trusting the incremental Fact Store cache.
     pub no_cache: bool,
-    /// Treat 0-entity / unknown-coverage rules and dangling relation endpoints as blocking `NO_EVIDENCE`.
+    /// Treat 0-entity / unknown-coverage rules as blocking `NO_EVIDENCE`.
     pub strict_coverage: bool,
     /// Do not fail a rule because its baseline has stale entries (ADR-013). The entries are
     /// still listed in the report.
@@ -376,12 +376,6 @@ pub(crate) fn run_loaded_project(
     if comparable {
         RunEvidence::initialize(store.connection(), &baseline_state)
             .map_err(RunProjectError::error)?;
-        if !proj.dangling_endpoints.is_empty() {
-            evidence.diagnostics.push(format!(
-                "{} unresolved relation endpoint(s) compromise the comparison",
-                proj.dangling_endpoints.len()
-            ));
-        }
     }
 
     timings.stage("binding");
@@ -549,11 +543,7 @@ pub(crate) fn run_loaded_project(
         &mut baseline_state,
         opts.allow_stale,
     );
-    let stale_exceptions = if proj.dangling_endpoints.is_empty() {
-        exceptions.stale(&baseline_state.conclusive)
-    } else {
-        Vec::new()
-    };
+    let stale_exceptions = exceptions.stale(&baseline_state.conclusive);
     for verdict in &mut consolidated {
         if stale_exceptions
             .iter()
@@ -622,7 +612,6 @@ pub(crate) fn run_loaded_project(
         merged.opaque_rules.clone(),
         proj.unclassified,
     );
-    report.dangling_endpoints = proj.dangling_endpoints;
     report.unbound_relations = proj.unbound_relations;
     report.baseline_warnings = baseline_warnings;
     report.stale_exceptions = stale_exceptions;
@@ -646,12 +635,6 @@ pub(crate) fn run_loaded_project(
         }
         report.l1 = l1;
         timings.stage("l1");
-    }
-    if opts.strict_coverage && !report.dangling_endpoints.is_empty() {
-        report.blocking_dangling_endpoints = true;
-        if report.exit_code == ExitCode::Pass {
-            report.exit_code = ExitCode::NoEvidence;
-        }
     }
     if !uncovered_dq.is_empty() {
         if comparable {
