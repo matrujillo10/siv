@@ -138,6 +138,7 @@ impl Timings {
                     sql_ms: t.sql.values,
                     elapsed_ms: ms(t.elapsed),
                     subjects: v.entities_evaluated,
+                    coverage_kind: v.coverage_kind,
                     findings: v.findings.len(),
                     // Data quality failures can produce a verdict without running a backend.
                     backends: t

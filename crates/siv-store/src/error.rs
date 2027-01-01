@@ -122,6 +122,16 @@ pub enum StoreError {
         second_loc: String,
     },
 
+    #[error(
+        "extractor '{extractor}' required target '{target}' matched 0 files with file_patterns {patterns:?} (relative to the {base}). Check the patterns or set optional = true on this target if an empty selection is intentional"
+    )]
+    EmptyTarget {
+        extractor: String,
+        target: String,
+        patterns: Vec<String>,
+        base: &'static str,
+    },
+
     #[error("invalid `file_patterns` glob '{pattern}': {reason}")]
     InvalidFilePattern { pattern: String, reason: String },
 

@@ -469,6 +469,7 @@ pub fn run_wasm_backend_with(
     let mut bv = parse_backend_findings(manifest, l2_tier, &stdout_str, elapsed_ms);
     if bv.status != VerdictStatus::Error {
         bv.entities_evaluated = Some(input.entities.len());
+        bv.coverage_kind = siv_ir::verdict::CoverageKind::Entities;
     }
     bv
 }
@@ -885,6 +886,7 @@ pub(crate) fn parse_backend_findings(
         error: None,
         blind_spots: manifest.blind_spots.clone(),
         entities_evaluated: None,
+        coverage_kind: siv_ir::verdict::CoverageKind::Unknown,
     }
 }
 
@@ -935,6 +937,7 @@ pub(crate) fn error_verdict(
         }),
         blind_spots: manifest.blind_spots.clone(),
         entities_evaluated: None,
+        coverage_kind: siv_ir::verdict::CoverageKind::Unknown,
     }
 }
 

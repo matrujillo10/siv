@@ -287,10 +287,12 @@ pub(crate) fn run_loaded_project(
 
     // Run configured external CLI extractors (per-extractor atomic commits via `replace_scopes_and_prune`)
     timings.stage("store_open");
+    let mut selections = BTreeMap::new();
     for (preflight, ext_name, pkg_name, prepared) in prepared_extractors {
         let start = Instant::now();
-        let stats = execute_prepared_extractor(prepared, &mut store, no_cache)
+        let mut stats = execute_prepared_extractor(prepared, &mut store, no_cache)
             .map_err(|err| format_extractor_store_error("extraction", ext_name, pkg_name, err))?;
+        selections.insert(ext_name, std::mem::take(&mut stats.targets));
         timings
             .extractors
             .push((stats, preflight + start.elapsed()));
@@ -590,6 +592,9 @@ pub(crate) fn run_loaded_project(
             attribution::schema_metamodels(ext_pkg.schema_file.as_ref()),
         );
         extractor_reports.push(ExtractorReport {
+            targets: selections
+                .remove(ext_name.as_str())
+                .expect("configured extractor ran"),
             name: ext_name.clone(),
             package: package.clone(),
             version: ext_pkg.manifest.package.version.clone(),
@@ -845,6 +850,7 @@ fn run_custom_backends(
                             }),
                             blind_spots: lb.manifest.blind_spots.clone(),
                             entities_evaluated: None,
+                            coverage_kind: siv_ir::verdict::CoverageKind::Unknown,
                         },
                         start.elapsed(),
                     ));
@@ -883,6 +889,7 @@ fn format_extractor_store_error(
     let message = match err {
         siv_store::StoreError::TargetEscapesProject { .. }
         | siv_store::StoreError::TargetInaccessible { .. }
+        | siv_store::StoreError::EmptyTarget { .. }
         | siv_store::StoreError::OverlappingTargets { .. }
         | siv_store::StoreError::ReservedExtractorVersion { .. }
         | siv_store::StoreError::ManualScopeCollision { .. }

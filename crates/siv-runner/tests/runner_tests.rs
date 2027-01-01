@@ -1,5 +1,7 @@
 use siv_ir::ast::{Declaration, Expr, OpaqueRuleDecl, RuleDecl};
-use siv_ir::verdict::{BackendVerdict, DisagreementKind, ExitCode, L2Tier, Regime, VerdictStatus};
+use siv_ir::verdict::{
+    BackendVerdict, CoverageKind, DisagreementKind, ExitCode, L2Tier, Regime, VerdictStatus,
+};
 use siv_runner::{
     InvariantMeta, aggregate_verdicts, build_guarantee_report, eval_declarative_rule,
     project_binder_to_sqlite,
@@ -211,6 +213,7 @@ fn aggregator_detects_static_blind_spot_and_blocking_no_evidence() {
             error: None,
             blind_spots: vec!["dynamic ORM queries".into()],
             entities_evaluated: Some(1),
+            coverage_kind: CoverageKind::Entities,
         },
         BackendVerdict {
             backend_id: "dynamic".into(),
@@ -223,6 +226,7 @@ fn aggregator_detects_static_blind_spot_and_blocking_no_evidence() {
             error: None,
             blind_spots: vec![],
             entities_evaluated: Some(1),
+            coverage_kind: CoverageKind::Entities,
         },
         BackendVerdict {
             backend_id: "dyn_tx".into(),
@@ -235,6 +239,7 @@ fn aggregator_detects_static_blind_spot_and_blocking_no_evidence() {
             error: None,
             blind_spots: vec![],
             entities_evaluated: Some(0),
+            coverage_kind: CoverageKind::Entities,
         },
     ];
 
@@ -281,6 +286,11 @@ fn aggregator_records_per_backend_tiers_and_the_opaque_flag() {
         error: None,
         blind_spots: spots,
         entities_evaluated: n,
+        coverage_kind: if n.is_some() {
+            CoverageKind::Entities
+        } else {
+            CoverageKind::Unknown
+        },
     };
     let consolidated = aggregate_verdicts(
         &metas,
@@ -1952,6 +1962,7 @@ fn tier_verdict(rule: &str, backend: &str, tier: L2Tier, status: VerdictStatus) 
         error: None,
         blind_spots: vec![],
         entities_evaluated: Some(1),
+        coverage_kind: CoverageKind::Entities,
     }
 }
 
@@ -1961,6 +1972,51 @@ fn meta(rule: &str, opaque: bool) -> InvariantMeta {
         summary: "s".into(),
         docs: "d.md".into(),
         opaque,
+    }
+}
+
+#[test]
+fn aggregator_keeps_the_unit_of_the_backend_that_supplied_the_count() {
+    let metas = [meta("r.mixed", false)];
+    let mut custom = tier_verdict(
+        "r.mixed",
+        "formal",
+        L2Tier::Differential,
+        VerdictStatus::Pass,
+    );
+    custom.entities_evaluated = Some(12);
+    let mut declarative = tier_verdict(
+        "r.mixed",
+        "decl",
+        L2Tier::DeclarativeExact,
+        VerdictStatus::Pass,
+    );
+
+    for (domain, count, expected) in [
+        (
+            CoverageKind::Tuples,
+            Some(2),
+            (Some(2), CoverageKind::Tuples),
+        ),
+        (
+            CoverageKind::Global,
+            None,
+            (Some(12), CoverageKind::Entities),
+        ),
+    ] {
+        declarative.entities_evaluated = count;
+        declarative.coverage_kind = domain;
+        let mut backends = [custom.clone(), declarative.clone()];
+        for _ in 0..2 {
+            let result = aggregate_verdicts(&metas, &backends);
+            let v = &result[0];
+            assert_eq!((v.entities_evaluated, v.coverage_kind), expected);
+            for (b, summary) in backends.iter().zip(&v.backends) {
+                assert_eq!(summary.coverage_kind, b.coverage_kind);
+                assert_eq!(summary.entities_evaluated, b.entities_evaluated);
+            }
+            backends.reverse();
+        }
     }
 }
 
@@ -2028,6 +2084,10 @@ fn aggregator_reports_minimum_tier_over_non_skipped_backends() {
 fn opaque_rule_without_backend_is_blocking_no_evidence_exit_2() {
     let metas = vec![meta("r.opaque", true), meta("r.plain", false)];
     let out = aggregate_verdicts(&metas, &[]);
+    for verdict in &out {
+        assert_eq!(verdict.entities_evaluated, None);
+        assert_eq!(verdict.coverage_kind, CoverageKind::Unknown);
+    }
 
     assert_eq!(out[0].status, VerdictStatus::NoEvidence);
     assert!(

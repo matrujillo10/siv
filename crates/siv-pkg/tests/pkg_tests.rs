@@ -609,7 +609,7 @@ fn extractor_options_table_round_trips_to_json() {
     let tmp = v1_surface_project("opts_ok", "", Some(OPTIONS_RUNTIME));
     let project = load_project(&tmp).unwrap();
     let cfg = &project.runtime.extractors["sql"];
-    assert_eq!(cfg.targets, vec!["db".to_string()]);
+    assert_eq!(cfg.targets, vec!["db".into()]);
     assert_eq!(
         serde_json::Value::Object(cfg.options.clone()),
         serde_json::json!({

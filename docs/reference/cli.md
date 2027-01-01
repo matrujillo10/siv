@@ -51,7 +51,28 @@ When combining validation and governance, technical errors take precedence over 
 
 ## Verdicts and coverage
 
-A rule may pass, fail, encounter a technical error, lack evidence or be skipped. A report can contain several verdicts and has one process exit code. For example, a misspelled layer can match no modules. With strict coverage, SIV reports `NO_EVIDENCE` for that check. Inspect the indexed names before accepting any result.
+Each configured target must select at least one file. If a required target selects zero, SIV aborts preflight (exit 3) before opening the cache or running extractors. Check the pattern base first. A pattern containing `/` is relative to the project root for `per_file` and the target for `directory`.
+
+If a directory may intentionally contain no matching files, mark that target optional in `siv/runtime.toml`.
+
+```toml
+[extractors.sql]
+targets = ["db", { path = "pending", optional = true }]
+```
+
+Both paths must exist and stay inside the project. In this example, `db` must have matching files. The human report and JSON `extractors[].targets[]` show the configured `path`, `optional` flag and `matched_files` count. These counts precede cache lookup and deduplication. Two overlapping per-file targets can count the same file. A fully cached run still reports every match.
+
+Rules evaluate the resulting model. In JSON, each verdict and each entry in its `backends` list carries a `coverage_kind` describing its own `entities_evaluated` field.
+
+| Kind | Meaning |
+|---|---|
+| `entities` | Subjects in a single-variable domain or an entity count supplied by a backend. |
+| `tuples` | Ordered combinations of subjects for a multi-variable domain. |
+| `witnesses` or `witness_tuples` | Matches of a leading existential quantifier or sequence of existential quantifiers. |
+| `global` | The expression has no enumerable outer domain. A subject count is inapplicable (`null`). |
+| `unknown` | No measurement is available. |
+
+Files can match even if a rule has no applicable subjects. The rule's formula determines its ordinary verdict. For example, a prohibition can pass on an empty domain, while a requirement that at least one subject exist will fail. The existing `--strict-coverage` gate still turns a pass with zero or no count into blocking `NO_EVIDENCE`, including global formulas.
 
 ## Profiling an ordinary run
 

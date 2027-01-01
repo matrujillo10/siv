@@ -156,6 +156,7 @@ pub(crate) fn run_custom_backend_on_facts_in(
             error: None,
             blind_spots: Vec::new(),
             entities_evaluated: Some(input.entities.len()),
+            coverage_kind: siv_ir::verdict::CoverageKind::Entities,
         },
     };
     Ok(verdict)
@@ -194,6 +195,7 @@ mod tests {
             }),
             blind_spots: Vec::new(),
             entities_evaluated: None,
+            coverage_kind: siv_ir::verdict::CoverageKind::Unknown,
         };
         let err = reject_undecided_oracle(&bv).unwrap_err();
         match err {

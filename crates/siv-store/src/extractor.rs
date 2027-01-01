@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use siv_ir::ast::{Declaration, MetamodelMember, SivFile};
 use siv_ir::fact::FactRecord;
 use siv_ir::manifest::{CacheScope, ExtractorManifest, ExtractorRuntimeConfig};
+use siv_ir::verdict::TargetReport;
 use siv_process::{
     AddressSpaceLimit, EnvPolicy, SubprocessError, SubprocessSpec, resolve_program, run_subprocess,
     truncate_excerpt,
@@ -45,6 +46,7 @@ pub const HOST_CACHE_SEMANTICS_GENERATION: &str = "host_cache_semantics/v3";
 pub struct ExtractorRunStats {
     pub extractor_id: String,
     pub files: usize,
+    pub targets: Vec<TargetReport>,
     /// Always zero. Retained for consumers of the original profile format.
     pub git_fingerprints: usize,
     pub scopes_removed: usize,
@@ -137,6 +139,7 @@ pub struct PreparedExtractor {
     project_root: PathBuf,
     scopes: Vec<ScopeEntry>,
     files: usize,
+    targets: Vec<TargetReport>,
     hashing: Duration,
     schema: Option<ExtractorSchema>,
     verification_root: PathBuf,
@@ -207,7 +210,8 @@ pub fn validate_extractor_targets(
     let project_root = project_root.as_path();
 
     let mut seen_dir_targets: Vec<(String, String, PathBuf)> = Vec::new();
-    for target in &runtime_cfg.targets {
+    for cfg in &runtime_cfg.targets {
+        let target = cfg.path();
         let abs = project_root.join(target);
         let checked = validate_target_contained(&abs, project_root)
             .map_err(|e| attach_extractor_id(e, extractor_id))?;
@@ -223,11 +227,11 @@ pub fn validate_extractor_targets(
                     return Err(StoreError::OverlappingTargets {
                         extractor: extractor_id.clone(),
                         target_a: prev_raw.clone(),
-                        target_b: target.clone(),
+                        target_b: target.to_owned(),
                     });
                 }
             }
-            seen_dir_targets.push((target.clone(), norm, canon));
+            seen_dir_targets.push((target.to_owned(), norm, canon));
         }
     }
     Ok(())
@@ -377,6 +381,7 @@ fn prepare(
 
     let mut hashing = fingerprint_start.elapsed();
     let mut files = 0;
+    let mut targets = Vec::with_capacity(runtime_cfg.targets.len());
     // Discover target scopes according to declared cache granularity and `file_patterns` (ADR-012)
     let patterns = &manifest.extractor.file_patterns;
     let matcher = FilePatterns::new(patterns)?;
@@ -385,8 +390,30 @@ fn prepare(
     let mut seen_per_file_keys: HashMap<String, (PathBuf, String)> = HashMap::new();
     let mut per_file_canon_owners: HashMap<PathBuf, (String, String)> = HashMap::new();
     let mut dir_file_owners: HashMap<PathBuf, String> = HashMap::new();
-    for target in &runtime_cfg.targets {
+    for cfg in &runtime_cfg.targets {
+        let target = cfg.path();
         let abs = project_root_ref.join(target);
+        // Count the selected files here, before cache lookup or overlapping
+        // per-file targets can make a nonempty target look empty.
+        let mut record_selection = |matched_files| -> Result<()> {
+            if matched_files == 0 && !cfg.is_optional() {
+                return Err(StoreError::EmptyTarget {
+                    extractor: extractor_id.clone(),
+                    target: target.to_owned(),
+                    patterns: patterns.clone(),
+                    base: match manifest.extractor.cache_scope {
+                        CacheScope::Directory => "target",
+                        CacheScope::PerFile => "project root",
+                    },
+                });
+            }
+            targets.push(TargetReport {
+                path: target.to_owned(),
+                optional: cfg.is_optional(),
+                matched_files,
+            });
+            Ok(())
+        };
         match manifest.extractor.cache_scope {
             CacheScope::Directory => {
                 // One list drives both the cache hash and the payload's `files`.
@@ -398,6 +425,7 @@ fn prepare(
                 let listed =
                     scope_files_filtered_in_project(&effective_abs, project_root_ref, patterns)
                         .map_err(|e| attach_extractor_id(e, extractor_id))?;
+                record_selection(listed.len())?;
                 // Also reject indirect overlap through in-project symlinks inside one target
                 // pointing into another configured `directory` target.
                 for (file_path, _) in &listed {
@@ -409,10 +437,10 @@ fn prepare(
                         return Err(StoreError::OverlappingTargets {
                             extractor: extractor_id.clone(),
                             target_a: prev_target.clone(),
-                            target_b: target.clone(),
+                            target_b: target.to_owned(),
                         });
                     }
-                    dir_file_owners.insert(canon_file, target.clone());
+                    dir_file_owners.insert(canon_file, target.to_owned());
                 }
                 let start = Instant::now();
                 let raw_hash = hash_scope_files(&listed)?;
@@ -443,6 +471,7 @@ fn prepare(
                         matched.push((file, rel));
                     }
                 }
+                record_selection(matched.len())?;
                 let start = Instant::now();
                 let digests = fingerprint_files(&matched)?;
                 hashing += start.elapsed();
@@ -460,7 +489,7 @@ fn prepare(
                         return Err(StoreError::OverlappingTargets {
                             extractor: extractor_id.clone(),
                             target_a: rel,
-                            target_b: target.clone(),
+                            target_b: target.to_owned(),
                         });
                     }
                     if let Some((prev_rel, prev_target)) = per_file_canon_owners.get(&canon_file)
@@ -471,11 +500,11 @@ fn prepare(
                         return Err(StoreError::OverlappingTargets {
                             extractor: extractor_id.clone(),
                             target_a: prev_target.clone(),
-                            target_b: target.clone(),
+                            target_b: target.to_owned(),
                         });
                     }
                     seen_per_file_keys.insert(rel.clone(), (canon_file.clone(), raw_hash.clone()));
-                    per_file_canon_owners.insert(canon_file, (rel.clone(), target.clone()));
+                    per_file_canon_owners.insert(canon_file, (rel.clone(), target.to_owned()));
                     files += 1;
                     let inputs = vec![f.clone()];
                     scopes.push((rel, f, combine_hashes(&code_hash, &raw_hash), inputs));
@@ -495,6 +524,7 @@ fn prepare(
         scopes,
         hashing,
         files,
+        targets,
         schema: None,
     })
 }
@@ -562,6 +592,7 @@ pub fn execute_prepared_extractor(
         env_policy,
         scopes,
         files,
+        targets,
         hashing: _,
         schema,
     } = prepared;
@@ -594,6 +625,7 @@ pub fn execute_prepared_extractor(
 
     let mut stats = ExtractorRunStats {
         files,
+        targets,
         scopes_removed,
         extractor_id: extractor_id.clone(),
         ..Default::default()

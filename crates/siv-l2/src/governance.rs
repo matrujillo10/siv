@@ -548,7 +548,7 @@ pub fn replay_extractor_fixtures(
             })?;
         let (expected, _) = parse_jsonl(Cursor::new(expected_text))?;
         let rt = ExtractorRuntimeConfig {
-            targets: vec![".".into()],
+            targets: vec![siv_ir::manifest::ExtractorTarget::optional(".")],
             trusted: true,
             options,
             ..Default::default()
@@ -968,6 +968,7 @@ mod governance_tests {
             error: None,
             blind_spots: Vec::new(),
             entities_evaluated: Some(0),
+            coverage_kind: siv_ir::verdict::CoverageKind::Entities,
         };
         let replay = make_evidence(&bv, Some(VerdictStatus::Pass));
         assert_eq!(replay.backend, "declarative");
