@@ -59,8 +59,38 @@ pub struct RuleTestReport {
     pub rule: Option<String>,
     pub scenarios: Vec<ScenarioOutcome>,
     pub warnings: Vec<String>,
-    pub failures: Vec<String>,
+    pub missing_expectations: Vec<String>,
+    pub opaque_without_backend: Vec<String>,
+    pub backends: Vec<BackendTestSummary>,
     pub passed: bool,
+}
+
+/// Scenario checks only. A test cannot claim a tier or an artifact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackendTestSummary {
+    pub backend_id: String,
+    pub rule: String,
+    pub scenarios_run: usize,
+    pub scenarios_failed: usize,
+    pub scenarios_skipped: usize,
+    pub technical_errors: usize,
+    pub discrepancies: Vec<DiscrepancySample>,
+    pub passed: bool,
+}
+
+impl From<BackendL2Summary> for BackendTestSummary {
+    fn from(check: BackendL2Summary) -> Self {
+        Self {
+            backend_id: check.backend_id,
+            rule: check.rule,
+            scenarios_run: check.scenarios_run,
+            scenarios_failed: check.scenarios_failed,
+            scenarios_skipped: check.scenarios_skipped,
+            technical_errors: check.technical_errors,
+            discrepancies: check.discrepancies,
+            passed: check.certified,
+        }
+    }
 }
 
 /// Measurements from a single rule evaluation on a hand-authored scenario.
@@ -192,4 +222,35 @@ pub struct ExtractorL2Report {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incremental_determinism_detail: Option<String>,
     pub certified: bool,
+}
+
+/// The extractor checks are shared, but a test never claims certification.
+#[derive(Debug, Serialize)]
+pub struct ExtractorTestReport<'a> {
+    pub package: &'a str,
+    pub selected_files: usize,
+    pub coverage_gaps: &'a [String],
+    pub schema_checked: bool,
+    pub schema_violations: &'a [String],
+    pub fixtures: &'a [ExtractorFixtureSummary],
+    pub incremental_determinism_passed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incremental_determinism_detail: Option<&'a str>,
+    pub passed: bool,
+}
+
+impl ExtractorL2Report {
+    pub fn as_test_report(&self) -> ExtractorTestReport<'_> {
+        ExtractorTestReport {
+            package: &self.package,
+            selected_files: self.selected_files,
+            coverage_gaps: &self.coverage_gaps,
+            schema_checked: self.schema_checked,
+            schema_violations: &self.schema_violations,
+            fixtures: &self.fixtures,
+            incremental_determinism_passed: self.incremental_determinism_passed,
+            incremental_determinism_detail: self.incremental_determinism_detail.as_deref(),
+            passed: self.certified,
+        }
+    }
 }

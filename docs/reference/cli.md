@@ -73,6 +73,11 @@ coverage and determinism checks with either command.
 
 - `test` does not run Z3 or issue, revoke or refresh certificates. Its JSON
   uses `passed`. A ruleset test with no applicable scenarios fails.
+  Inspect `missing_expectations`, `opaque_without_backend` and `backends`
+  for failure details. Each backend reports scenario counts, technical
+  errors, structured discrepancies and its own `passed` flag. Extractor
+  tests report `fixtures`, `selected_files`, schema and coverage results.
+  Test results never claim a certification tier or an artifact key.
 - `--rule` typechecks the whole package, executes only the selected rule
   and runs shared cases that name it or say `expect pass`. A legacy
   package-wide `expect fail` in a multi-rule package cannot identify a
