@@ -419,31 +419,43 @@ pub(crate) fn run_loaded_project(
     // Run configured external CLI extractors (per-extractor atomic commits via `replace_scopes_and_prune`)
     let mut selections = BTreeMap::new();
     let mut failures = Vec::new();
-    let (aliases, plans): (Vec<_>, Vec<_>) = prepared_extractors
+    let (aliases, mut plans): (Vec<_>, Vec<_>) = prepared_extractors
         .into_iter()
         .map(|(preflight, name, _, prepared)| ((preflight, name), prepared))
         .unzip();
-    // The solver needs the logical model only. Reserve a single slot on
-    // misses and only when there is also extraction work. A cache hit,
-    // a one-job run or a failure to create the worker takes the serial path.
+    // Do not reduce the width of any extractor batch for the solver.
+    // Only a partial last batch has a spare slot. A one-job run, a hit
+    // or an exact number of batches keeps the serial L1 path.
     let mut early_l1 = None;
-    let results = if let (Ok(model), Some(L1Plan::Check { cfg, .. }), Some(remaining)) = (
-        &merged,
-        &l1_plan,
-        std::num::NonZeroUsize::new(jobs.get() - 1),
-    ) && !plans.is_empty()
+    let tail_size = plans.len() % jobs.get();
+    let tail = if matches!(l1_plan, Some(L1Plan::Check { .. })) && tail_size != 0 {
+        plans.split_off(plans.len() - tail_size)
+    } else {
+        Vec::new()
+    };
+    let mut results = execute_prepared_extractors(plans, &mut store, no_cache, jobs);
+    if let (Ok(model), Some(L1Plan::Check { cfg, .. })) = (&merged, &l1_plan)
+        && !tail.is_empty()
+        && !results
+            .iter()
+            .any(|r| r.as_ref().is_err_and(|e| e.is_store_wide()))
     {
         let queries = timings.detailed.then_some(&mut timings.solver_queries);
-        let (results, completed) = std::thread::scope(|scope| {
-            let worker = std::thread::Builder::new()
-                .spawn_scoped(scope, move || {
-                    let start = Instant::now();
-                    let report = solve_l1(model, cfg, queries);
-                    (start, Instant::now(), report)
-                })
-                .ok();
-            let slots = if worker.is_some() { remaining } else { jobs };
-            let results = execute_prepared_extractors(plans, &mut store, no_cache, slots);
+        let (batch, completed) = std::thread::scope(|scope| {
+            // If an earlier producer failed, still collect independent
+            // extraction failures but skip the speculative solver.
+            let worker = if results.iter().all(|r| r.is_ok()) {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, move || {
+                        let start = Instant::now();
+                        let report = solve_l1(model, cfg, queries);
+                        (start, Instant::now(), report)
+                    })
+                    .ok()
+            } else {
+                None
+            };
+            let results = execute_prepared_extractors(tail, &mut store, no_cache, jobs);
             let extracted = Instant::now();
             let completed = worker.map(|worker| {
                 let (start, end, report) = worker
@@ -457,10 +469,8 @@ pub(crate) fn run_loaded_project(
             timings.parallel_l1(start, end, extracted);
             early_l1 = Some(report);
         }
-        results
-    } else {
-        execute_prepared_extractors(plans, &mut store, no_cache, jobs)
-    };
+        results.extend(batch);
+    }
     for ((preflight, ext_name), result) in aliases.into_iter().zip(results) {
         let (mut stats, elapsed) = match result {
             Ok(stats) => stats,

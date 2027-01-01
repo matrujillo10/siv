@@ -196,8 +196,11 @@ siv --format json run --profile
 Compare a cold run, a second run in the same worktree and a run after one edit. Use a release binary. Measure CLI startup and output separately when budgeting hook latency.
 
 The `--jobs N` limit (a positive integer) covers extraction and L1 together.
-For example, with two jobs a consistency cache miss reserves one slot for Z3
-while extractors run serially. A hit leaves both slots available for extraction.
+Full batches always use the entire limit for extraction. On a consistency
+cache miss, Z3 can use a spare slot in the last batch. With three extractors
+and two jobs, the first two extractors can run together, then the third
+can run alongside Z3. With two extractors and two jobs, the solver runs
+after extraction.
 With one job extraction and L1 never overlap. The solver only reads the
 logical model. If extraction fails, SIV waits for the solver to finish,
 reports the extraction error and discards any new solver result.

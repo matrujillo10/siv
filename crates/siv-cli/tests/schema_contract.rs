@@ -247,6 +247,21 @@ fn agent_guide_tracks_producer_changes_without_a_binder_edit() {
     }
 }
 
+fn add_peer(p: &Project, name: &str) {
+    p.write(
+        &format!("siv/extractors/{name}/siv.extractor.toml"),
+        &format!(
+            "[package]\nname='{name}'\nversion='1.0.0'\n\
+             [extractor]\ndependencies=[]\ncache_scope='per_file'\n\
+             file_patterns=['**/*.jsonl']\ncommand=['python3','emit.py']\n"
+        ),
+    );
+    p.write(
+        &format!("siv/extractors/{name}/schema.siv"),
+        &format!("metamodel {name} {{ entity Task {{}} }}"),
+    );
+}
+
 #[test]
 fn extractor_batches_overlap_but_are_bounded_and_preserve_reports() {
     let p = Project::new("concurrent-jobs");
@@ -255,16 +270,7 @@ fn extractor_batches_overlap_but_are_bounded_and_preserve_reports() {
     let mut runtime = "[extractors.jobs]\ntargets=['data']\n".to_owned();
     for name in ["second", "third"] {
         runtime.push_str(&format!("[extractors.{name}]\ntargets=['data']\n"));
-        p.write(
-            &format!("siv/extractors/{name}/siv.extractor.toml"),
-            &format!(
-                "[package]\nname='{name}'\nversion='1.0.0'\n[extractor]\ndependencies=[]\ncache_scope='per_file'\nfile_patterns=['**/*.jsonl']\ncommand=['python3','emit.py']\n"
-            ),
-        );
-        p.write(
-            &format!("siv/extractors/{name}/schema.siv"),
-            &format!("metamodel {name} {{ entity Task {{}} }}"),
-        );
+        add_peer(&p, name);
     }
     p.write("siv/runtime.toml", &runtime);
     // Synchronize on files rather than asserting a latency bound. The first
@@ -296,6 +302,14 @@ if name == 'jobs':
     }
     let serial = p.cli(&["run", "--jobs", "1"], 1);
     p.write("barrier", "");
+    // A cold check must still use both slots for the full first batch.
+    let cold = p.cli(&["run", "--jobs", "2", "--invalidate-cache"], 1);
+    assert_eq!(cold, serial);
+    for name in ["jobs", "second", "third"] {
+        for suffix in ["start", "done"] {
+            fs::remove_file(p.0.join(format!("{name}.{suffix}"))).unwrap();
+        }
+    }
     // Refresh each extractor without invalidating L1. Both slots should
     // go to extraction on a consistency cache hit.
     p.write("data/jobs.jsonl", &format!("{VALID}\n"));
@@ -682,6 +696,15 @@ fn solver_and_extractor_share_jobs_without_publishing_after_an_abort() {
     let p = Project::new("concurrent-solver");
     p.automatic();
     p.write("siv/extractors/jobs/schema.siv", SCHEMA);
+    // Leave an incomplete batch after two jobs. Only the remaining
+    // producer can rendezvous with Z3 under this two-job budget.
+    for name in ["alpha", "beta"] {
+        add_peer(&p, name);
+        p.write(
+            &format!("siv/extractors/{name}/emit.py"),
+            "import sys\nsys.stdin.read()\n",
+        );
+    }
     let solver = p.0.join("probe-z3");
     p.write(
         "probe-z3",
@@ -703,7 +726,7 @@ os.execvp('z3', ['z3', *sys.argv[1:]])
     p.write(
         "siv/runtime.toml",
         &format!(
-            "[solver]\nbinary='{}'\n[extractors.jobs]\ntargets=['data']\n",
+            "[solver]\nbinary='{}'\n[extractors.alpha]\ntargets=['data']\n[extractors.beta]\ntargets=['data']\n[extractors.jobs]\ntargets=['data']\n",
             solver.display()
         ),
     );
