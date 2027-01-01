@@ -106,10 +106,11 @@ After extractor changes, compare cached and
 
 Report `blind_spots` and the original verdict separately from your conclusion.
 Check the L1 status and scope. This source build requires Z3 for `siv run`.
-A hit in `--profile` reuses only a successful consistency check. Application
-facts and deviations are evaluated on each run. Use `check --strict` for a
-separate redundancy sweep. Report
-confirmed violations, false positives, unresolved paths and skipped checks.
+Read `l1_cache_hit`, the extractor counts, `projection_skipped` and each rule's
+`cache_hit` separately in the profile. SIV can reuse a successful consistency
+check and raw rule results. It reapplies project exceptions and baselines.
+Use `check --strict` for the redundancy sweep. Report confirmed violations,
+false positives, unresolved paths and skipped checks.
 For a misleading verdict, show the team the smallest change to the facts,
 binding or invariant that separates the two cases. A missing fact cannot
 establish safety.
@@ -128,15 +129,15 @@ An ordinary `BASELINED` result can coexist with a failed temporal rule.
 Inspect both. A recorded measurement stays fixed even after an improvement.
 Use `baseline freeze` or `baseline prune` only for authorized debt maintenance.
 A temporal project without a configured default also requires `--against`
-for these commands. Check governance separately. The current protected
-comparison does not replay temporal extractors.
+for these commands. Review protected changes separately. Governance can replay
+paired fixtures to attribute a change, but project-wide comparisons with
+temporal producers remain inconclusive.
 
 ## 5. Review verifier changes
 
 When `siv govern` is available, compare against the protected Git revision.
-Use the checks required by CI in the same run, for example
-`siv govern evaluate --against origin/main --l1 --format json`
-with Z3. Exit 0 means a report was produced. Report `validation_exit_code`,
+Use `siv govern evaluate --against origin/main --format json` with Z3.
+The protected comparison uses the exact revision and always checks consistency. Exit 0 means a report was produced. Report `validation_exit_code`,
 governance status, affected rules, operations and full request IDs separately.
 Copy the entire `GOV-` ID (64 hex digits) for explicit approvals.
 Only CI authorization checks live votes. Never cast a vote for the reviewer

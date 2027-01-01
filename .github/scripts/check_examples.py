@@ -198,6 +198,12 @@ def extractor(root):
                 facts.append(json.dumps(dict(row, source_file=path, line=1)) + "\n")
         put(fixture / "expected.facts.jsonl", "".join(facts))
     verify(shell(root, certify), "TEST PASS", "L2 CERTIFIED")
+    options = package / "l2/fixtures/small/options.json"
+    put(options, '{"typo_option":true}')
+    for action in ("test", "certify"):
+        diagnostic = run(root, "siv", "--format", "json", action, str(package), code=3)
+        verify(diagnostic, "a.py:1", "This extractor takes no options")
+    options.unlink()
     src = root / "src/service.py"
     put(src, "def work():\n    def legacy(): pass\n    return legacy\n")
     verify(shell(root, consumer), "[PASS] jobs.limit", "entities=2 relations=1")
