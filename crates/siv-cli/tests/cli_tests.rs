@@ -1751,6 +1751,24 @@ fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios()
     )
     .unwrap();
     assert_uncertified();
+    let output = Command::new(siv_bin())
+        .current_dir(&pkg)
+        .args(["test", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let test: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let backend = &test["backends"][0];
+    assert_eq!(backend["rule"], "opq_pkg.min_val", "{test}");
+    assert_eq!(backend["passed"], false, "{test}");
+    assert_eq!(backend["scenarios_failed"], 1, "{test}");
+    assert_eq!(
+        backend["discrepancies"][0]["backend_status"], "PASS",
+        "{test}"
+    );
+    assert!(backend.get("artifact_key").is_none());
+    assert!(backend.get("certified").is_none());
+    assert_eq!(artifact_files(&proj), original);
     let (code, out) = certify(&proj, &pkg);
     assert_eq!(code, Some(1), "{out}");
     assert!(
@@ -4240,6 +4258,9 @@ fn cli_package_test_selects_named_expectations_and_never_needs_z3() {
     assert_eq!(report["passed"], true);
     assert_eq!(report["rule"], "opq_pkg.min_val");
     assert!(report.get("certified").is_none());
+    for group in ["opaque_without_backend", "missing_expectations", "backends"] {
+        assert!(report[group].is_array(), "{report}");
+    }
     let cases_run = report["scenarios"].as_array().unwrap();
     assert_eq!(cases_run.len(), 2);
     for case in cases_run {
@@ -4271,7 +4292,7 @@ fn cli_package_test_selects_named_expectations_and_never_needs_z3() {
     .unwrap();
     let no_tests = invoke(&["test", "--rule", "opq_pkg.min_val"], 1);
     assert!(
-        no_tests["failures"][0]
+        no_tests["missing_expectations"][0]
             .as_str()
             .unwrap()
             .contains("no applicable")
@@ -4377,6 +4398,8 @@ fn cli_retires_old_commands_and_keeps_selection_exclusive_to_test() {
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["passed"], true);
     assert!(report.get("certified").is_none());
+    assert!(report["fixtures"].is_array());
+    assert!(report["selected_files"].as_u64().unwrap() > 0);
     let out = Command::new(siv_bin())
         .arg("test")
         .arg(&extractor)

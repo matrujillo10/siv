@@ -49,32 +49,19 @@ pub fn test_ruleset_package(pkg_dir: &Path, rule: Option<&str>) -> Result<RuleTe
         0,
         None,
     )?;
-    let mut failures = report.missing_expectations;
-    for name in report.opaque_without_backend {
-        failures.push(format!("opaque rule '{name}' has no executable backend"));
-    }
-    for backend in report.backends.iter().filter(|b| !b.certified) {
-        failures.push(format!(
-            "{}: {} failed comparisons, {} technical errors, {} tests",
-            backend.backend_id,
-            backend.scenarios_failed,
-            backend.technical_errors,
-            backend.scenarios_run
-        ));
-        failures.extend(
-            backend
-                .discrepancies
-                .iter()
-                .map(|d| format!("{}: {}", d.source, d.detail)),
-        );
-    }
+    let passed = report.missing_expectations.is_empty()
+        && report.opaque_without_backend.is_empty()
+        && report.backends.iter().all(|b| b.certified)
+        && report.scenarios.iter().all(|s| s.passed);
     Ok(RuleTestReport {
         package: report.package,
         rule: rule.map(str::to_owned),
-        passed: failures.is_empty() && report.scenarios.iter().all(|s| s.passed),
+        passed,
         scenarios: report.scenarios,
         warnings: report.warnings,
-        failures,
+        missing_expectations: report.missing_expectations,
+        opaque_without_backend: report.opaque_without_backend,
+        backends: report.backends.into_iter().map(Into::into).collect(),
     })
 }
 
