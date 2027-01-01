@@ -1475,7 +1475,7 @@ rule m.contra on M {
         .unwrap_or_else(|| panic!("expected DeadAntecedent on m.contra: {rep:#?}"));
     assert_eq!(finding.unsat_core, vec!["rule:m.contra"]);
 
-    // A separate explicit prohibition rule killing another rule's antecedent is also reported.
+    // An explicit prohibition makes a narrower ordinary obligation redundant.
     let cross_forbid = r#"
 metamodel M {
   entity Call { raw: Bool  x: Int }
@@ -1495,11 +1495,12 @@ rule m.check_raw on M {
     let env2 = typecheck_files(std::slice::from_ref(&f2)).unwrap();
     let model2 = merge_l0_package(&env2, &[f2]).unwrap();
     let rep2 = analyze_model(&model2, VerificationLevel::L0, &cfg).unwrap();
+    assert!(!rep2.has_failures(false), "{rep2:#?}");
     let finding2 = rep2
         .findings
         .iter()
-        .find(|f| f.kind == FindingKind::DeadAntecedent && f.subject == "m.check_raw")
-        .unwrap_or_else(|| panic!("expected DeadAntecedent on m.check_raw: {rep2:#?}"));
+        .find(|f| f.kind == FindingKind::RedundantRule && f.subject == "m.check_raw")
+        .unwrap_or_else(|| panic!("expected redundancy on m.check_raw: {rep2:#?}"));
     assert_eq!(finding2.unsat_core, vec!["rule:m.no_raw"]);
 }
 

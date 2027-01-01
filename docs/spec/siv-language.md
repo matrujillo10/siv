@@ -80,7 +80,9 @@ prohibition rule policy.no_physical on DataModel {
 
 To prohibit a whole group, use a single variable and omit `when`, e.g. `invariant { for t: TenantScoped }`. An explicit total prohibition allows that group to be empty. Two conditional prohibitions that together force the same group to be empty signal a conflict. A requirement that a prohibited group contain an instance also conflicts.
 
-Migrate `for x: A when P forbid true` by changing the declaration to `prohibition rule` and deleting `forbid true`. Keep ordinary `forbid Q` when some selected tuples can comply. An ordinary rule that contradicts its own selection fails consistency analysis. In L2 tests, demonstrate an offending tuple and a passing scenario with no matches.
+An ordinary guard made unreachable by an explicit prohibition can make its rule redundant. Guards that are impossible under ordinary constraints still fail.
+
+Migrate `for x: A when P forbid true` (or `for x: A when P assert false`) by changing the declaration to `prohibition rule` and deleting `forbid true`. Keep ordinary `forbid Q` when some selected tuples can comply. An ordinary rule that contradicts its own selection fails consistency analysis. In L2 tests, demonstrate an offending tuple and a passing scenario with no matches.
 
 ### Cross-Layer Arithmetic & Multi-Metamodel Rules
 ```text

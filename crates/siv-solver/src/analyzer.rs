@@ -142,7 +142,6 @@ pub fn analyze_model_with_profile(
         desc: String,
         rule_label: String,
         probe_smt: String,
-        ordinary_only: bool,
     }
 
     let mut quantified_types: BTreeSet<String> = BTreeSet::new();
@@ -157,9 +156,6 @@ pub fn analyze_model_with_profile(
             // reject every prohibition. Probe its negation separately.
             continue;
         }
-        // A tuple cannot exist if any coordinate is explicitly forbidden.
-        // Test these ordinary rules in the same frame as their banned types.
-        let ordinary_only = rule.for_vars.iter().any(|(_, ty)| banned(ty));
         if let Some(ref guard) = rule.when_guard {
             // Standalone rule antecedent check
             let probe = enc.encode_exists_tuple(&rule.for_vars, None, Some(guard))?;
@@ -168,7 +164,6 @@ pub fn analyze_model_with_profile(
                 desc: format!("rule '{}' when-guard", rule.name),
                 rule_label: rule_label.clone(),
                 probe_smt: probe,
-                ordinary_only,
             });
 
             // A guard is existential over its declared domain. A narrower
@@ -198,7 +193,6 @@ pub fn analyze_model_with_profile(
                             ),
                             rule_label: rule_label.clone(),
                             probe_smt: probe,
-                            ordinary_only: ordinary_only || bc.targets.iter().any(|ty| banned(ty)),
                         });
                     }
                 }
@@ -211,7 +205,6 @@ pub fn analyze_model_with_profile(
                 desc: format!("rule '{}' quantified domain", rule.name),
                 rule_label,
                 probe_smt: probe,
-                ordinary_only,
             });
         }
     }
@@ -417,9 +410,13 @@ pub fn analyze_model_with_profile(
     // Check each group and antecedent once. Explicitly banned groups must still
     // be possible under the domain and ordinary rules. This catches a
     // broken definition or conflicting ordinary rules hidden by a ban.
+    // A prohibition can deliberately make an ordinary guard unreachable.
+    // Check that guard against ordinary constraints. The redundancy sweep
+    // still considers implication by the entire policy.
+    let has_prohibitions = model.rules.iter().any(|r| r.is_prohibition);
     for ordinary_only in [false, true] {
         if ordinary_only {
-            if total_bans.is_empty() {
+            if !has_prohibitions {
                 break;
             }
             z3.push()?;
@@ -435,7 +432,7 @@ pub fn analyze_model_with_profile(
         // --- Query 3b: Dead Rule Antecedents (and BoundClass x When-Guard intersections) ---
         for probe in antecedent_probes
             .iter()
-            .filter(|p| p.ordinary_only == ordinary_only)
+            .filter(|_| ordinary_only == has_prohibitions)
         {
             let start = enabled.then(Instant::now);
             z3.push()?;
@@ -454,7 +451,7 @@ pub fn analyze_model_with_profile(
                         )
                     } else if core.as_slice() == std::slice::from_ref(&probe.rule_label) {
                         format!(
-                            "Self-contradictory rule on {}: within scope {}, no instance can satisfy both this condition and the rule's own body",
+                            "Self-contradictory rule on {}: within scope {}, no instance can satisfy both this condition and the rule's own body. If every selected tuple must violate the policy, declare a 'prohibition rule'",
                             probe.desc, cfg.scope
                         )
                     } else {
@@ -526,9 +523,9 @@ pub fn analyze_model_with_profile(
                 z3.send(&format!("(assert {})", exc_toggle_sym(idx)))?;
             }
             // Assert all rules EXCEPT i
-            for (j, (_, _, smt_expr)) in encoded_rules.iter().enumerate() {
+            for (j, (name, _, smt_expr)) in encoded_rules.iter().enumerate() {
                 if j != i {
-                    z3.send(&format!("(assert {smt_expr})"))?;
+                    z3.send(&format!("(assert (! {smt_expr} :named {name}))"))?;
                 }
             }
             // Assert (not rule_i)
@@ -543,7 +540,7 @@ pub fn analyze_model_with_profile(
                             "Rule '{}' is already implied by the remaining active rules (within scope {})",
                             encoded_rules[i].1, cfg.scope
                         ),
-                        unsat_core: Vec::new(),
+                        unsat_core: z3.get_unsat_core()?.into_iter().map(|s| enc.human_label(&s)).collect(),
                     });
                 }
                 SatStatus::Unknown => {
