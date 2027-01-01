@@ -57,8 +57,8 @@
 //! * Fact values of `Int` attributes are `i64`; anything else is a data-quality `ERROR`
 //!   (`projection_rejects_non_i64_int_facts`). Z3 therefore bounds every `Int` attribute symbol to
 //!   `[i64::MIN, i64::MAX]` (no world the runner can never see).
-//! * The runner evaluates arithmetic (`+`, `-`, scalar `*`, `sum`) exactly over `i64`. When an
-//!   exact result does not fit, the SQL back-end answers `ERROR` (`ErrorKind::IntegerOverflow`)
+//! * The runner evaluates arithmetic (`+`, `-`, scalar `*`, `sum`) exactly over `i64`. When a required
+//!   result remains outside that range, the SQL back-end answers `ERROR` (`ErrorKind::IntegerOverflow`)
 //!   and a binder filter fails the entity with a data-quality `ERROR`; neither ever yields a
 //!   REAL-coerced comparison, a panic or a wrap.
 //! * Z3 keeps intermediate arithmetic unbounded, so for the same world it answers with the
@@ -410,6 +410,20 @@ fn try_sql(c: &Compiled, jsonl: &str) -> Result<bool, String> {
     let rule = &c.merged.rules[0];
     let verdict = eval_declarative_rule(store.connection(), &c.merged, rule, "s")
         .map_err(|e| e.to_string())?;
+    if verdict.status != VerdictStatus::Error {
+        let retry = siv_runner::declarative::eval_deferred_for_test(
+            store.connection(),
+            &c.merged,
+            rule,
+            "s",
+        )
+        .expect("the deferred plan must decide every conclusive matrix case");
+        assert_eq!(
+            verdict, retry,
+            "SQL plan disagreement: {:?} on {jsonl}",
+            rule.formula
+        );
+    }
     match verdict.status {
         VerdictStatus::Error => Err(verdict
             .error

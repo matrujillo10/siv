@@ -191,8 +191,29 @@ pub fn eval_declarative_rule(
     rule: &MergedRule,
     summary: &str,
 ) -> Result<BackendVerdict> {
-    let mut evaluation =
+    let evaluation =
         eval_declarative_evidence(conn, model, rule, summary, &mut Default::default())?;
+    Ok(apply_scope_exceptions(evaluation))
+}
+
+/// Force the recovery plan on ordinary facts in the CLI conformance matrix.
+/// This dev-only entry point leaves production evaluation unchanged.
+#[cfg(feature = "test-sql-plans")]
+#[doc(hidden)]
+pub fn eval_deferred_for_test(
+    conn: &Connection,
+    model: &MergedModel,
+    rule: &MergedRule,
+    summary: &str,
+) -> Result<BackendVerdict> {
+    deferred::register(conn)?;
+    let mut ctx = SqlCtx::new(model, "", "matrix_");
+    ctx.deferred = true;
+    let evaluation = query_rule(conn, &mut ctx, rule, summary, &mut Default::default(), true)?;
+    Ok(apply_scope_exceptions(evaluation))
+}
+
+fn apply_scope_exceptions(mut evaluation: DeclarativeEvaluation) -> BackendVerdict {
     let mut matches = evaluation.matched.into_iter();
     evaluation.raw.findings.retain(|_| {
         matches
@@ -203,7 +224,7 @@ pub fn eval_declarative_rule(
     if evaluation.raw.status == VerdictStatus::Fail && evaluation.raw.findings.is_empty() {
         evaluation.raw.status = VerdictStatus::Pass;
     }
-    Ok(evaluation.raw)
+    evaluation.raw
 }
 
 /// The unfiltered declarative findings, and the matching scope exceptions for each finding.
@@ -227,7 +248,7 @@ pub(crate) fn eval_declarative_evidence(
     // Keep the normal short-circuit queries. Only an arithmetic error
     // triggers a retry, on the same snapshot and prepared graph tables.
     // Never mix partial findings or exception matches from two attempts.
-    let detail = match query_rule(conn, &mut ctx, rule, summary, timing) {
+    let detail = match query_rule(conn, &mut ctx, rule, summary, timing, true) {
         Err(RunnerError::Sqlite(e)) => match overflow_detail(&e) {
             Some(detail) => detail,
             None => return Err(e.into()),
@@ -236,7 +257,7 @@ pub(crate) fn eval_declarative_evidence(
     };
     deferred::register(conn)?;
     ctx.deferred = true;
-    match query_rule(conn, &mut ctx, rule, summary, timing) {
+    match query_rule(conn, &mut ctx, rule, summary, timing, false) {
         Err(RunnerError::Sqlite(e)) if overflow_detail(&e).is_some() => Ok(DeclarativeEvaluation {
             raw: overflow_verdict(rule, &detail),
             matched: Vec::new(),
@@ -253,6 +274,7 @@ fn query_rule(
     rule: &MergedRule,
     summary: &str,
     timing: &mut crate::profile::Breakdown,
+    prepare_graph: bool,
 ) -> Result<DeclarativeEvaluation> {
     let sql = ctx.build_violation_query(rule)?;
     let (mut coverage_kind, coverage) = ctx.build_coverage_query(rule)?;
@@ -263,7 +285,7 @@ fn query_rule(
         Some(format!("SELECT EXISTS ({})", domain.select("1", None)))
     };
     timing.mark("lower");
-    if !ctx.deferred {
+    if prepare_graph {
         ctx.prepare(conn)?;
         timing.mark("prepare_graph");
     }
@@ -1035,14 +1057,14 @@ impl<'a> SqlCtx<'a> {
                 };
                 // Strict bivalued semantics: any comparison touching an absent optional field (NULL)
                 // evaluates to false (0) rather than propagating SQL NULL into NOT/FORALL.
-                let fallible = |term: &CoreTerm| {
-                    matches!(
-                        term,
-                        CoreTerm::Arith { .. }
-                            | CoreTerm::Scale { .. }
-                            | CoreTerm::Count { .. }
-                            | CoreTerm::Aggregate { .. }
-                    )
+                // Adding a term must explicitly decide whether it can carry
+                // the overflow marker into a deferred comparison.
+                let fallible = |term: &CoreTerm| match term {
+                    CoreTerm::Arith { .. }
+                    | CoreTerm::Scale { .. }
+                    | CoreTerm::Count { .. }
+                    | CoreTerm::Aggregate { .. } => true,
+                    CoreTerm::Literal(_) | CoreTerm::Attr { .. } | CoreTerm::Var(_) => false,
                 };
                 if self.deferred && (fallible(left) || fallible(right)) {
                     // Only integer terms can produce the marker. Each operand
