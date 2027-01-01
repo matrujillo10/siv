@@ -257,23 +257,20 @@ impl BaselineFile {
         }
     }
 
-    /// A reviewed entry retains its original measurements. Removing an
-    /// entry is allowed. A newly recorded identity is governed separately.
+    /// The measured field is part of the grant, never the violation ID.
+    /// Changing the field requires a new grant. A retained field's original
+    /// reading is immutable even when a project allows new grants.
     pub(crate) fn check_frozen(&self, previous: &Self) -> Result<(), BaselineError> {
         let old: BTreeMap<_, _> = previous
             .entries
             .iter()
-            .map(|item| {
-                (
-                    previous.canonical_fingerprint(item),
-                    item.extra.get("frozen"),
-                )
-            })
+            .map(|item| (previous.canonical_fingerprint(item), item))
             .collect();
         for entry in &self.entries {
             let id = self.canonical_fingerprint(entry);
-            if let Some(frozen) = old.get(&id)
-                && *frozen != entry.extra.get("frozen")
+            if let Some(prior) = old.get(&id)
+                && frozen_field(prior) == frozen_field(entry)
+                && prior.extra.get("frozen") != entry.extra.get("frozen")
             {
                 return Err(BaselineError::Invalid {
                     path: format!("{BASELINE_DIR}/{}.json", self.rule),
@@ -343,6 +340,16 @@ impl BaselineFile {
         let mut seen_canonical = HashSet::new();
         let mut legacy_scheme: Option<LegacyV1Scheme> = None;
         for entry in &file.entries {
+            if let Some(frozen) = entry.extra.get("frozen")
+                && !frozen.as_object().is_some_and(|fields| {
+                    fields.len() == 1 && fields.iter().all(|(k, v)| !k.is_empty() && v.is_i64())
+                })
+            {
+                return Err(invalid(format!(
+                    "entry {} requires one frozen integer",
+                    entry.fingerprint
+                )));
+            }
             if !is_sha256_spelling(&entry.fingerprint) {
                 return Err(invalid(format!(
                     "fingerprint '{}' is not of the form sha256:<64 hex digits>",
@@ -401,6 +408,17 @@ impl BaselineFile {
         }
         Ok(file)
     }
+}
+
+/// BaselineFile::parse validates the shape before reading this key.
+pub(crate) fn frozen_field(entry: &BaselineEntry) -> Option<&str> {
+    entry
+        .extra
+        .get("frozen")?
+        .as_object()?
+        .keys()
+        .next()
+        .map(String::as_str)
 }
 
 fn is_sha256_spelling(s: &str) -> bool {
@@ -535,15 +553,7 @@ impl BaselineState {
             if let Some(file) = self.files.get(name) {
                 let path = rule.baseline_limit.as_ref().map(|limit| limit.path());
                 for item in &file.entries {
-                    let valid = match (&path, item.extra.get("frozen")) {
-                        (Some(field), Some(values)) => values.as_object().is_some_and(|fields| {
-                            fields.len() == 1
-                                && values.get(field).is_some_and(serde_json::Value::is_i64)
-                        }),
-                        (None, None) => true,
-                        _ => false,
-                    };
-                    if !valid {
+                    if path.as_deref() != frozen_field(item) {
                         let need = path
                             .as_ref()
                             .map(|field| format!("one frozen integer for '{field}'"))
@@ -1313,6 +1323,7 @@ pub struct BaselineGrowth {
     /// `true` when the whole file is new at the ref.
     pub new_file: bool,
     pub added: Vec<BaselineEntry>,
+    pub reconfigured: Vec<BaselineEntry>,
 }
 
 fn run_git(
@@ -1385,6 +1396,7 @@ pub fn check_against(
                 rule: rule.clone(),
                 new_file: true,
                 added: file.entries.clone(),
+                reconfigured: Vec::new(),
             });
             continue;
         }
@@ -1398,22 +1410,26 @@ pub fn check_against(
         }
         let old = BaselineFile::parse(&shown.stdout_lossy(), rule, &format!("{git_ref}:{rel}"))?;
         file.check_frozen(&old)?;
-        let old_fps: HashSet<String> = old
+        let old_grants: BTreeMap<_, _> = old
             .entries
             .iter()
-            .map(|e| old.canonical_fingerprint(e))
+            .map(|e| (old.canonical_fingerprint(e), frozen_field(e)))
             .collect();
-        let added: Vec<BaselineEntry> = file
-            .entries
-            .iter()
-            .filter(|e| !old_fps.contains(&file.canonical_fingerprint(e)))
-            .cloned()
-            .collect();
-        if !added.is_empty() {
+        let mut added = Vec::new();
+        let mut reconfigured = Vec::new();
+        for entry in &file.entries {
+            match old_grants.get(&file.canonical_fingerprint(entry)) {
+                None => added.push(entry.clone()),
+                Some(field) if *field != frozen_field(entry) => reconfigured.push(entry.clone()),
+                _ => {}
+            }
+        }
+        if !added.is_empty() || !reconfigured.is_empty() {
             growth.push(BaselineGrowth {
                 rule: rule.clone(),
                 new_file: false,
                 added,
+                reconfigured,
             });
         }
     }
