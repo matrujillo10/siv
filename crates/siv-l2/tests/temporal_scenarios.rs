@@ -430,3 +430,36 @@ fn certify_totals_over_each_snapshot_separately_from_modified_pair_growth() {
     assert!(report.passed, "{report:#?}");
     assert_cross_checks(&suite);
 }
+
+#[test]
+fn temporal_rules_reject_executable_backends_before_certification() {
+    let suite = Suite::new("backend", CASES);
+    let dir = suite.0.join("backends/extra");
+    fs::create_dir_all(&dir).unwrap();
+    for (name, execution) in [
+        ("code.ratchet", "kind = 'formal'\ncommand = ['unused']"),
+        (
+            "code.deleted",
+            "kind = 'programmatic'\nentry = 'unused.wasm'",
+        ),
+    ] {
+        fs::write(
+            dir.join("backend.toml"),
+            format!("id = 'extra'\nrule = '{name}'\nregime = 'exact_static'\n{execution}\n"),
+        )
+        .unwrap();
+        for err in [
+            siv_pkg::load_ruleset_package(&suite.0)
+                .unwrap_err()
+                .to_string(),
+            certify_ruleset_package(&suite.0, &SolverConfig::default(), 2)
+                .unwrap_err()
+                .to_string(),
+        ] {
+            assert!(
+                err.contains("must target an opaque rule") && err.contains(name),
+                "{err}"
+            );
+        }
+    }
+}

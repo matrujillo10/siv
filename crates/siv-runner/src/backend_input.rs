@@ -1,7 +1,9 @@
 //! Least-privilege `BackendInput` construction (ADR-005, "Strict least-privilege projection").
 //!
-//! A programmatic (WASM) or formal Back-end is attached to **one** rule and receives only what
-//! that rule can observe, computed from the rule itself rather than from its metamodel:
+//! Executable backends attach only to opaque rules. They receive current facts from the
+//! declared metamodels. A temporal rule runs in the built-in engine and cannot be represented
+//! by the single-snapshot backend protocol. The formal scope calculation remains useful for
+//! dependency tracking and for inspecting ordinary declarative rules:
 //!
 //! * **entities**: those that are members of a type the rule quantifies over (`for`, `forall`,
 //!   `exists`, `count`, `sum`, ...), of the `avoiding` type of a `reaches`, or of an endpoint type
@@ -13,12 +15,11 @@
 //!   projected entities;
 //! * **params**: the rule's resolved parameters, unchanged.
 //!
-//! An `opaque` rule has no formula to narrow by: it receives everything its declared metamodels
-//! define (declared fields only). An empty metamodel list therefore yields an empty input.
+//! An `opaque` rule has no formula to narrow by. An empty metamodel list yields an empty input.
 //!
 //! The output is deterministic: entities by id, types and attributes by name, relation tuples by
-//! `(relation, from, to)`. The CLI (`siv run`) and the L2 certifier (Tier 1 scenarios and Tier 2
-//! Z3 worlds) all call [`build_least_privilege_input`] with the same [`RuleSubject`], so a
+//! `(relation, from, to)`. The CLI (`siv run`) and the L2 certifier call
+//! [`build_least_privilege_input`] with the same [`RuleSubject`], so a
 //! Back-end is certified on exactly the input shape it receives in production.
 
 use crate::certification::RuleSubject;
@@ -226,6 +227,13 @@ pub fn build_least_privilege_input(
     env: &TypeEnv,
     params: BTreeMap<String, serde_json::Value>,
 ) -> Result<BackendInput> {
+    // Loading rejects executable manifests on every declarative rule. Direct library
+    // callers must not silently lose an entire snapshot when inspecting a formal rule.
+    if let RuleSubject::Formal(rule) = subject
+        && env.rules.get(&rule.name).is_some_and(|sig| sig.temporal)
+    {
+        return Err(crate::RunnerError::TemporalBackendInput(rule.name.clone()));
+    }
     let scope = InputScope::for_subject(subject, env);
 
     // Membership of each projected entity, restricted to the types the rule can see.
