@@ -1203,8 +1203,23 @@ fn cmd_test(pkg_dir: &Path, rule: Option<&str>, format: OutputFormat) -> ExitCod
                     for warning in &report.warnings {
                         println!("  [WARN] {warning}");
                     }
-                    for reason in &report.failures {
+                    for reason in &report.missing_expectations {
                         println!("  [FAIL] {reason}");
+                    }
+                    for name in &report.opaque_without_backend {
+                        println!("  [FAIL] opaque rule '{name}' has no executable backend");
+                    }
+                    for backend in report.backends.iter().filter(|b| !b.passed) {
+                        println!(
+                            "  [FAIL] {}: {} failed comparisons, {} technical errors, {} tests",
+                            backend.backend_id,
+                            backend.scenarios_failed,
+                            backend.technical_errors,
+                            backend.scenarios_run
+                        );
+                        for d in &backend.discrepancies {
+                            println!("  [FAIL] {}: {}", d.source, d.detail);
+                        }
                     }
                     print_scenarios(&report.scenarios);
                 }
@@ -1473,12 +1488,12 @@ fn print_l2_ruleset_report(report: &L2Report, format: OutputFormat) {
 fn print_extractor_report(report: &ExtractorL2Report, format: OutputFormat, certifying: bool) {
     match format {
         OutputFormat::Json => {
-            let mut json = serde_json::to_value(report).unwrap();
-            if !certifying {
-                json.as_object_mut().unwrap().remove("certified");
-                json["passed"] = report.certified.into();
-            }
-            println!("{}", serde_json::to_string_pretty(&json).unwrap());
+            let json = if certifying {
+                serde_json::to_string_pretty(report)
+            } else {
+                serde_json::to_string_pretty(&report.as_test_report())
+            };
+            println!("{}", json.unwrap());
         }
         OutputFormat::Human => {
             let status = match (certifying, report.certified) {
