@@ -583,7 +583,7 @@ pub(crate) fn run_loaded_project(
                 rule,
                 &meta.summary,
                 &mut timer.sql,
-                opts.explain,
+                opts.explain.then_some((&exceptions, &baseline_state)),
             )
             .map_err(RunProjectError::error)?;
             if let Some(cache) = &mut reuse {

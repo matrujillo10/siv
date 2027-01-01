@@ -194,7 +194,7 @@ pub fn eval_declarative_rule(
     summary: &str,
 ) -> Result<BackendVerdict> {
     let evaluation =
-        eval_declarative_evidence(conn, model, rule, summary, &mut Default::default(), false)?;
+        eval_declarative_evidence(conn, model, rule, summary, &mut Default::default(), None)?;
     Ok(apply_scope_exceptions(evaluation))
 }
 
@@ -244,14 +244,19 @@ pub(crate) fn eval_declarative_evidence(
     rule: &MergedRule,
     summary: &str,
     timing: &mut crate::profile::Breakdown,
-    explain: bool,
+    explain: Option<(
+        &crate::tolerances::Exceptions,
+        &crate::baseline::BaselineState,
+    )>,
 ) -> Result<DeclarativeEvaluation> {
     register_checked_arithmetic(conn)?;
     let mut ctx = SqlCtx::new(model, "", "");
 
     let mut evaluation = decide(conn, &mut ctx, rule, summary, timing)?;
-    if explain && !evaluation.raw.findings.is_empty() {
-        explain::append(conn, &mut ctx, rule, &mut evaluation.raw.findings);
+    if let Some((exceptions, baselines)) = explain
+        && !evaluation.raw.findings.is_empty()
+    {
+        explain::append(conn, &mut ctx, rule, &mut evaluation, exceptions, baselines);
         timing.mark("explain");
     }
     Ok(evaluation)

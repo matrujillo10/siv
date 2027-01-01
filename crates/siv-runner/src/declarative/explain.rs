@@ -1,7 +1,9 @@
 //! Optional, read-only expansion of an already decided violation. Reuse
 //! the evaluator's lowering and materialized graph tables. Never make an
 //! explanation part of the decision, count, exception or identity.
-use super::{CoreFormula as F, CoreTerm as T, Finding, MergedRule, Result, SqlCtx, deferred};
+use super::{
+    CoreFormula as F, CoreTerm as T, DeclarativeEvaluation, MergedRule, Result, SqlCtx, deferred,
+};
 use rusqlite::{Connection, params_from_iter};
 use siv_ir::verdict::{QuantifierEvidence, QuantifierKind, QuantifierMatch};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -31,22 +33,48 @@ pub(super) fn append(
     conn: &Connection,
     ctx: &mut SqlCtx<'_>,
     rule: &MergedRule,
-    findings: &mut [Finding],
+    evaluation: &mut DeclarativeEvaluation,
+    exceptions: &crate::tolerances::Exceptions,
+    baselines: &crate::baseline::BaselineState,
 ) {
     let Some(formula) = witness_formula(rule) else {
         return;
     };
     if !ctx.deferred {
         if let Err(e) = deferred::register(conn) {
-            for f in findings {
+            for f in &mut evaluation.raw.findings {
                 f.evidence.incomplete = Some(e.to_string());
             }
             return;
         }
         ctx.deferred = true;
     }
+    // Prioritize blocking findings, without disturbing SQL order or the
+    // parallel vector of exception matches used by policy evaluation.
+    let mut recorded = BTreeSet::new();
+    if let Some(file) = baselines.files.get(&rule.name) {
+        recorded.extend(
+            file.entries
+                .iter()
+                .map(|entry| file.canonical_fingerprint(entry)),
+        );
+    }
+    let mut ordered: Vec<_> = evaluation
+        .raw
+        .findings
+        .iter_mut()
+        .zip(&evaluation.matched)
+        .map(|(finding, typed)| {
+            let id = crate::baseline::fingerprint(&rule.name, &finding.tuple);
+            let waived = !typed.is_empty()
+                || exceptions.matches_fingerprint(&rule.name, &id)
+                || recorded.contains(&id);
+            (waived, finding)
+        })
+        .collect();
+    ordered.sort_by_key(|(waived, _)| *waived);
     let mut remaining = MATCHES_PER_RULE;
-    for finding in findings {
+    for (_, finding) in ordered {
         if remaining == 0 {
             finding.evidence.incomplete = Some(limit_message());
             continue;
