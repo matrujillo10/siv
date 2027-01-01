@@ -270,9 +270,11 @@ fn automatic<'a>(
 /// Fail before evaluation if any active declarative rule has no way to
 /// receive one of its inputs. A valid filter may select zero facts. Opaque
 /// rules expose an upper bound on access, not a list of required inputs.
+/// Record dual-snapshot classes for L1 using the resolved producer, never
+/// the target type or a guess based on the source spelling.
 pub fn check_supply(
     project: &LoadedProject,
-    model: &MergedModel,
+    model: &mut MergedModel,
 ) -> std::result::Result<(), String> {
     let mut available = Supply::default();
     let mut temporal = BTreeSet::new();
@@ -321,6 +323,18 @@ pub fn check_supply(
         }
     }
     if missing.is_empty() {
+        let historical = |src: &BoundSource| {
+            !src.manual
+                && project.runtime.extractors.contains_key(&src.alias)
+                && project
+                    .extractors
+                    .get(&src.alias)
+                    .is_some_and(|pkg| pkg.manifest.extractor.temporal)
+        };
+        let sources = &project.binding_sources.entities;
+        for class in &mut model.bound_classes {
+            class.temporal = needs_pairs && sources.get(&class.source_type).is_some_and(historical);
+        }
         return Ok(());
     }
     Err(format!(

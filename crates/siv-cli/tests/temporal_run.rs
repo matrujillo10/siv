@@ -476,16 +476,25 @@ print(json.dumps({"kind":"entity","type":"data.Setting","id":"setting","attrs":{
     );
     r.write(
         "siv/binder.siv",
-        "binder app { bind raw.Function as Code.Function bind data.Setting as Code.Setting }",
+        "binder app { bind functions: raw.Function as Code.Function bind settings: data.Setting as Code.Setting }",
     );
     r.write("checks/rules.siv",&format!("{RULES}\nrule code.config on Code {{ summary \"Setting\" docs \"setting.md\" invariant {{ for s: Setting assert s.complexity < 18 }} }}"));
     r.write(
         "siv/ruleset.siv",
         "ruleset app { use code.ratchet use code.preserve use code.config }",
     );
-    let report = r.run(&[], 1);
+    let report = r.run(&["--profile"], 1);
     assert_eq!(verdict(&report, "code.ratchet")["status"], "PASS");
     assert_eq!(verdict(&report, "code.config")["status"], "FAIL");
+    let historical: Vec<_> = report["profile"]["solver_queries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|q| q["kind"] == "bound_class")
+        .filter_map(|q| q["subject"].as_str())
+        .filter(|s| s.starts_with("previous:"))
+        .collect();
+    assert_eq!(historical, ["previous:app.functions"]);
     r.write("siv/ruleset.siv", "ruleset app { use code.ratchet }");
     for bindings in [
         "bind raw.Function as Code.Function bind data.Setting as Code.Function",
@@ -921,10 +930,58 @@ fn l1_identity_distinguishes_snapshot_mode_even_for_the_same_assertion() {
         ordinary.to_owned(),
     ] {
         r.write("checks/rules.siv", &rule);
-        let first = r.run(&[], 0);
+        let first = r.run(&["--profile"], 0);
         let second = r.run(&[], 0);
+        let prior = first["profile"]["solver_queries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|q| {
+                q["kind"] == "bound_class"
+                    && q["subject"].as_str().unwrap().starts_with("previous:")
+            });
+        assert_eq!(prior, rule.starts_with("temporal "), "{first}");
         assert_eq!(first["l1"]["cache_hit"], false, "{first}");
         assert_eq!(second["l1"]["cache_hit"], true, "{second}");
         assert_eq!(second["projection_skipped"], false);
+    }
+}
+
+#[test]
+fn empty_base_cannot_hide_a_conflict_on_the_historical_fusion() {
+    let r = Repo::new("historical-fusion");
+    r.git(&["switch", "main"]);
+    r.write("src/app.fn", "");
+    r.git(&["commit", "-qam", "empty historical population"]);
+    r.git(&["switch", "-qc", "review"]);
+    r.write("src/app.fn", "new 1\n");
+    r.write(
+        "checks/model.siv",
+        "metamodel Code { entity Function {complexity: Int} entity Alias {complexity: Int} }",
+    );
+    r.write(
+        "siv/binder.siv",
+        "binder app { bind both: raw.Function as Code.Function, Code.Alias }",
+    );
+    r.write("siv/ruleset.siv", "ruleset app { use code.a use code.b }");
+    r.write(
+        "checks/rules.siv",
+        r#"
+      temporal rule code.a on Code { summary "One" docs "a.md"
+        invariant { for a: previous.Function assert previous.a.complexity > 0 } }
+      temporal rule code.b on Code { summary "Two" docs "b.md"
+        invariant { for b: previous.Alias assert previous.b.complexity <= 0 } }
+    "#,
+    );
+    let out = r.cmd(env!("CARGO_BIN_EXE_siv"), &["check", "--scope", "2"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("previous:app.both"),
+        "{out:?}"
+    );
+    let report = r.run(&[], 1);
+    assert_eq!(report["l1"]["status"], "fail", "{report}");
+    for name in ["code.a", "code.b"] {
+        assert_eq!(verdict(&report, name)["entities_evaluated"], 0);
     }
 }

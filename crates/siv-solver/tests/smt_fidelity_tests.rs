@@ -1247,3 +1247,93 @@ fn aggregate_text_filters_shadow_the_outer_variable_only_inside_the_filter() {
         assert!(name.starts_with(prefix) && name != prefix);
     }
 }
+
+#[test]
+fn temporal_fusion_probes_prior_membership_and_guard_even_without_a_pair() {
+    if !require_z3() {
+        return;
+    }
+    let report = |other: &str| {
+        let src = format!(
+            "metamodel M {{ entity A {{ n: Int }} entity B {{ n: Int }} subset V of B }}\n\
+             temporal {}temporal {}",
+            rule("m.first", "M", "for a: previous.A assert previous.a.n > 0"),
+            rule("m.second", "M", other),
+        );
+        let model = l1_model(&src, &[("both", "src.Thing", &["M.A", "M.V"])]);
+        analyze_model(&model, VerificationLevel::L1, &cfg(2)).unwrap()
+    };
+    for (body, kind, subject) in [
+        (
+            "for b: previous.B assert previous.b.n <= 0",
+            FindingKind::DeadBoundClass,
+            "previous:app.both",
+        ),
+        (
+            "for b: previous.B when previous.b.n <= 0 assert previous.b.n >= -5",
+            FindingKind::DeadAntecedent,
+            "m.second @ previous:app.both",
+        ),
+    ] {
+        let r = report(body);
+        assert!(
+            r.findings.iter().any(|f| f.subject == subject
+                && f.kind == kind
+                && f.severity == FindingSeverity::Fail
+                && f.unsat_core
+                    .iter()
+                    .any(|x| x == "binder_shared_attrs:app.both")),
+            "{r:#?}"
+        );
+    }
+    // No policy requiring a pair. A deletion and an addition are valid witnesses.
+    for body in [
+        "for b: B assert b.n <= 0",
+        "assert count(b: previous.B) <= 1",
+    ] {
+        let r = report(body);
+        assert!(!r.has_failures(false), "{r:#?}");
+    }
+}
+
+#[test]
+fn temporal_class_prohibition_waives_occupancy_on_its_side_only() {
+    if !require_z3() {
+        return;
+    }
+    for (domain, other, subject) in [
+        ("previous.A", "", "app.both"),
+        ("A", "previous.", "previous:app.both"),
+    ] {
+        let check = |extra: &str| {
+            let src = format!(
+                "metamodel M {{ entity A {{ n: Int }} entity B {{ n: Int }} subset V of A }}\n\
+                 temporal prohibition {}{extra}",
+                rule("m.ban", "M", &format!("for a: {domain}")),
+            );
+            let model = l1_model(&src, &[("both", "src.Thing", &["M.V", "M.B"])]);
+            analyze_model(&model, VerificationLevel::L1, &cfg(2)).unwrap()
+        };
+        let waived = check("");
+        assert!(!waived.has_failures(false), "{waived:#?}");
+        // Two conditional prohibitions on the opposite side force its class
+        // empty without declaring that intention.
+        let required = check(&format!(
+            "temporal prohibition {}temporal prohibition {}",
+            rule(
+                "m.low",
+                "M",
+                &format!("for b: {other}B when {other}b.n < 0")
+            ),
+            rule(
+                "m.high",
+                "M",
+                &format!("for b: {other}B when {other}b.n >= 0")
+            )
+        ));
+        assert!(
+            kinds(&required).contains(&(FindingKind::DeadBoundClass, subject.to_string())),
+            "{required:#?}"
+        );
+    }
+}

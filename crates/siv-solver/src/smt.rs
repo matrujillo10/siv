@@ -223,6 +223,24 @@ impl<'a> SmtEncoder<'a> {
                     out.push_str(&format!("(assert (=> paired_{i} (= {now} {prior})))\n"));
                 }
             }
+
+            // An old instance can be deleted. Witness its complete class on the
+            // previous side without requiring a current binding or a pair.
+            for bc in self.model.bound_classes.iter().filter(|bc| bc.temporal) {
+                let historical = previous_type(&bc.id);
+                for i in 0..self.scope {
+                    let members: Vec<_> = bc
+                        .targets
+                        .iter()
+                        .map(|ty| in_sym(&previous_type(ty), i))
+                        .collect();
+                    out.push_str(&format!(
+                        "(define-fun {} () Bool {})\n",
+                        bc_sym(&historical, i),
+                        smt_and(&members)
+                    ));
+                }
+            }
         }
 
         // 3. Attributes for every root entity (plus presence flags for optional fields).
@@ -364,7 +382,7 @@ impl<'a> SmtEncoder<'a> {
             let shared = bound_class_shared_fields(&self.model.env, bc)?;
             let mut clauses = Vec::new();
             for sf in &shared {
-                let previous = temporal.then(|| {
+                let previous = (temporal && bc.temporal).then(|| {
                     sf.members
                         .iter()
                         .map(|(root, opt)| (previous_type(root), *opt))

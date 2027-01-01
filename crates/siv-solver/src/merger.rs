@@ -59,6 +59,10 @@ pub struct BoundClass {
     pub id: String,
     pub source_type: String,
     pub targets: Vec<String>, // Canonical entity/subset names
+    /// An active temporal extractor can supply this binding on both sides.
+    /// A raw solver model has no producer catalog, so treats bindings as two-sided
+    /// in temporal compositions. Project analysis narrows this during supply checks.
+    pub temporal: bool,
 }
 
 /// A field name shared by two or more targets of one bound class (same type in every target).
@@ -306,6 +310,7 @@ pub fn merge_l1_project(
             id,
             source_type: b.source_type.clone(),
             targets: canon_targets,
+            temporal: true,
         };
         // Fail closed on shared field names with incompatible types (also re-checked by the encoder).
         bound_class_shared_fields(env, &bc)?;

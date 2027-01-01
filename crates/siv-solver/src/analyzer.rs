@@ -215,7 +215,12 @@ fn analyze(
             // subset need not witness it. Keep the composition check for
             // cross-root fusions through related types (e.g. golden-set invoices).
             for (vname, vty) in &rule.for_vars {
+                let old = previous_base(vty);
+                let vty = old.unwrap_or(vty);
                 for bc in &model.bound_classes {
+                    if old.is_some() && !bc.temporal {
+                        continue;
+                    }
                     if bc
                         .targets
                         .iter()
@@ -225,17 +230,19 @@ fn analyze(
                             .iter()
                             .any(|t| root_of(model, t) != root_of(model, vty))
                     {
+                        let previous = old.map(|_| previous_type(&bc.id));
+                        let id = previous.as_deref().unwrap_or(&bc.id);
                         let probe = enc.encode_exists_tuple(
                             &rule.for_vars,
-                            Some((vname.as_str(), bc.id.as_str())),
+                            Some((vname.as_str(), id)),
                             Some(guard),
                         )?;
                         antecedent_probes.push(AntecedentProbe {
                             rule_idx,
-                            subject: format!("{} @ {}", rule.name, bc.id),
+                            subject: format!("{} @ {id}", rule.name),
                             desc: format!(
                                 "bound class '{}' matching '{}' when-guard",
-                                bc.id, rule.name
+                                id, rule.name
                             ),
                             rule_label: rule_label.clone(),
                             probe_smt: probe,
@@ -257,16 +264,19 @@ fn analyze(
     }
 
     let mut groups = Vec::new();
+    let temporal = model.has_temporal_rules();
     for bc in &model.bound_classes {
-        let any = (0..cfg.scope)
-            .map(|i| bc_sym(&bc.id, i))
-            .collect::<Vec<_>>();
-        groups.push((
-            FindingKind::DeadBoundClass,
-            bc.id.clone(),
-            smt_or(&any),
-            bc.targets.iter().any(|t| banned(t)),
-        ));
+        let mut probe = |id: String, waived| {
+            let any = (0..cfg.scope).map(|i| bc_sym(&id, i)).collect::<Vec<_>>();
+            groups.push((FindingKind::DeadBoundClass, id, smt_or(&any), waived));
+        };
+        probe(bc.id.clone(), bc.targets.iter().any(|t| banned(t)));
+        if temporal && bc.temporal {
+            probe(
+                previous_type(&bc.id),
+                bc.targets.iter().any(|t| banned(&previous_type(t))),
+            );
+        }
     }
     for ty in quantified_types {
         let any = (0..cfg.scope).map(|i| in_sym(&ty, i)).collect::<Vec<_>>();
