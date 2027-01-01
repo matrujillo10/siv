@@ -631,3 +631,41 @@ temporal rule code.ratchet on Code {{
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn staged_relative_solver_uses_the_index_without_running_an_unstaged_replacement() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new("staged-solver");
+    r.write(
+        "siv/runtime.toml",
+        &format!("{RUNTIME}\n[solver]\nbinary='./solver'\n"),
+    );
+    r.write("solver", "#!/bin/sh\nexec z3 \"$@\"\n");
+    fs::set_permissions(r.0.join("solver"), fs::Permissions::from_mode(0o755)).unwrap();
+    r.git(&["add", "siv/runtime.toml", "solver"]);
+    r.write("solver", "#!/bin/sh\nexit 9\n");
+    let report = r.run(&["--staged"], 0);
+    assert_eq!(report["l1"]["status"], "pass");
+    let local = r.run(&[], 3);
+    assert_eq!(local["l1"]["status"], "error");
+}
+
+#[test]
+fn l1_identity_distinguishes_snapshot_mode_even_for_the_same_assertion() {
+    let r = Repo::new("l1-identity");
+    let ordinary = &RULES[RULES.find("rule code.limit").unwrap()..];
+    r.write("siv/ruleset.siv", "ruleset app { use code.limit }");
+    for rule in [
+        ordinary.to_owned(),
+        format!("temporal {ordinary}"),
+        ordinary.to_owned(),
+    ] {
+        r.write("checks/rules.siv", &rule);
+        let first = r.run(&[], 0);
+        let second = r.run(&[], 0);
+        assert_eq!(first["l1"]["cache_hit"], false, "{first}");
+        assert_eq!(second["l1"]["cache_hit"], true, "{second}");
+        assert_eq!(second["projection_skipped"], false);
+    }
+}
