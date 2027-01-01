@@ -293,6 +293,7 @@ siv test-l2 <path/to/extractor-dir>
    [extractors."<name-or-ruleset/stack>".options]   # optional, extractor-specific
    io_calls = ["mycorp.http.*"]
    ```
+   Check `extractors[].targets[].matched_files` in the JSON report for every target, including on cache hits. A path must select at least one file. For an existing directory that may legitimately have no matching files, use `{ path = "src", optional = true }` in the array. Patterns with a slash are anchored at the project root for `per_file` and at the target for `directory`.
    Options must be representable as JSON: TOML datetimes, `nan` and `inf` are rejected when the project loads.
 3. Map its technology types and relations in `siv/binder.siv` (or a reusable Preset), then run:
    ```bash

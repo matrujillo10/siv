@@ -287,10 +287,12 @@ pub(crate) fn run_loaded_project(
 
     // Run configured external CLI extractors (per-extractor atomic commits via `replace_scopes_and_prune`)
     timings.stage("store_open");
+    let mut selections = BTreeMap::new();
     for (preflight, ext_name, pkg_name, prepared) in prepared_extractors {
         let start = Instant::now();
-        let stats = execute_prepared_extractor(prepared, &mut store, no_cache)
+        let mut stats = execute_prepared_extractor(prepared, &mut store, no_cache)
             .map_err(|err| format_extractor_store_error("extraction", ext_name, pkg_name, err))?;
+        selections.insert(ext_name, std::mem::take(&mut stats.targets));
         timings
             .extractors
             .push((stats, preflight + start.elapsed()));
@@ -392,6 +394,7 @@ pub(crate) fn run_loaded_project(
     // Evaluate all active declarative rules + any attached WASM/formal Back-ends
     let mut metas = Vec::new();
     let mut backend_verdicts = Vec::new();
+    let mut coverage_kinds = BTreeMap::new();
     let mut covered_dq_mms: HashSet<String> = HashSet::new();
     for rule in &merged.rules {
         let mut timer = RuleTiming::start();
@@ -426,6 +429,7 @@ pub(crate) fn run_loaded_project(
         )
         .map_err(RunProjectError::error)?;
         timer.backends.push(start.elapsed());
+        coverage_kinds.insert(rule.name.as_str(), raw.coverage_kind);
         let (declarative, exemptions) = exceptions
             .declarative(
                 store.connection(),
@@ -544,6 +548,16 @@ pub(crate) fn run_loaded_project(
     }
 
     let mut consolidated = aggregate_verdicts(&metas, &backend_verdicts);
+    for v in &mut consolidated {
+        // A secondary backend can supply an entity count when the
+        // declarative backend had no enumerable domain.
+        if let Some(&kind) = coverage_kinds.get(v.rule.as_str())
+            && (v.entities_evaluated.is_none()
+                || matches!(v.backends.first(), Some(b) if b.entities_evaluated.is_some()))
+        {
+            v.coverage_kind = kind;
+        }
+    }
     if opts.strict_coverage {
         apply_strict_coverage(&mut consolidated);
     }
@@ -590,6 +604,9 @@ pub(crate) fn run_loaded_project(
             attribution::schema_metamodels(ext_pkg.schema_file.as_ref()),
         );
         extractor_reports.push(ExtractorReport {
+            targets: selections
+                .remove(ext_name.as_str())
+                .expect("configured extractor ran"),
             name: ext_name.clone(),
             package: package.clone(),
             version: ext_pkg.manifest.package.version.clone(),
@@ -883,6 +900,7 @@ fn format_extractor_store_error(
     let message = match err {
         siv_store::StoreError::TargetEscapesProject { .. }
         | siv_store::StoreError::TargetInaccessible { .. }
+        | siv_store::StoreError::EmptyTarget { .. }
         | siv_store::StoreError::OverlappingTargets { .. }
         | siv_store::StoreError::ReservedExtractorVersion { .. }
         | siv_store::StoreError::ManualScopeCollision { .. }

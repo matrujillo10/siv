@@ -68,7 +68,7 @@ pub fn certify_extractor_package(pkg_dir: &Path) -> Result<ExtractorL2Report> {
 
         let mut store = FactStore::open_in_memory()?;
         let rt = ExtractorRuntimeConfig {
-            targets: vec![".".to_string()],
+            targets: vec![siv_ir::manifest::ExtractorTarget::optional(".")],
             trusted: true,
             options,
             ..Default::default()
