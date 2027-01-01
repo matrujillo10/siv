@@ -29,6 +29,7 @@ pub fn run_formal_backend(
 }
 
 /// Execution paths and environment for a formal backend using separate verifier and system roots.
+#[derive(Clone, Copy)]
 pub struct FormalEnvironment<'a> {
     pub verification_root: &'a Path,
     pub system_root: &'a Path,
@@ -74,26 +75,38 @@ impl FormalEnvironment<'_> {
     }
 }
 
-pub(crate) fn formal_args(
+/// The cache fingerprint and actual launch must see the same subprocess,
+/// excluding stdin (the projection is keyed separately).
+pub(crate) fn formal_spec(
     backend_dir: &Path,
+    program: &str,
     args: &[String],
+    timeout_ms: u64,
     environment: Option<&FormalEnvironment<'_>>,
-) -> Vec<OsString> {
-    args.iter()
-        .map(|arg| {
-            if let Some(env) = &environment {
-                return env
-                    .verifier_file(backend_dir, arg)
-                    .map_or_else(|| OsString::from(arg), PathBuf::into_os_string);
-            }
-            let candidate = backend_dir.join(arg);
-            if candidate.is_file() {
-                candidate.into_os_string()
-            } else {
-                arg.into()
-            }
-        })
-        .collect()
+) -> Result<SubprocessSpec, SubprocessError> {
+    let args = args.iter().map(|arg| {
+        if let Some(env) = environment {
+            return env
+                .verifier_file(backend_dir, arg)
+                .map_or_else(|| OsString::from(arg), PathBuf::into_os_string);
+        }
+        let candidate = backend_dir.join(arg);
+        if candidate.is_file() {
+            candidate.into_os_string()
+        } else {
+            arg.into()
+        }
+    });
+    let mut spec = SubprocessSpec::new(program, args)
+        .timeout(Duration::from_millis(timeout_ms.max(50)))
+        .max_stdout_bytes(FORMAL_MAX_STDOUT_BYTES);
+    if let Some(env) = environment {
+        spec.program = env
+            .resolve_verifier_program(backend_dir, program)?
+            .into_os_string();
+        spec = spec.cwd(env.verification_root).env(env.policy());
+    }
+    Ok(spec)
 }
 
 /// Like [`run_formal_backend`], with an optional verifier-local execution context.
@@ -105,7 +118,6 @@ pub fn run_formal_backend_in(
     environment: Option<FormalEnvironment<'_>>,
 ) -> BackendVerdict {
     let start = Instant::now();
-    let timeout_ms = manifest.timeout_ms.max(50);
 
     let BackendExecution::Formal { command } = &manifest.execution else {
         return error_verdict(
@@ -117,7 +129,7 @@ pub fn run_formal_backend_in(
         );
     };
 
-    if command.is_empty() {
+    let Some((program, args)) = command.split_first() else {
         return error_verdict(
             manifest,
             l2_tier,
@@ -125,9 +137,8 @@ pub fn run_formal_backend_in(
             0,
             "formal backend.toml missing `command` array".to_string(),
         );
-    }
+    };
 
-    let args = formal_args(backend_dir, &command[1..], environment.as_ref());
     let stdin_bytes = match serde_json::to_vec(input) {
         Ok(b) => b,
         Err(e) => {
@@ -140,27 +151,25 @@ pub fn run_formal_backend_in(
             );
         }
     };
-    let mut spec = SubprocessSpec::new(&command[0], args)
-        .stdin(stdin_bytes)
-        .timeout(Duration::from_millis(timeout_ms))
-        .max_stdout_bytes(FORMAL_MAX_STDOUT_BYTES);
-
-    if let Some(env) = &environment {
-        match env.resolve_verifier_program(backend_dir, &command[0]) {
-            Ok(program) => spec.program = program.into_os_string(),
-            Err(e) => {
-                return error_verdict(
-                    manifest,
-                    l2_tier,
-                    ErrorKind::Crash,
-                    start.elapsed().as_millis() as u64,
-                    format!("could not resolve formal backend '{}': {e}", command[0]),
-                );
-            }
+    let spec = match formal_spec(
+        backend_dir,
+        program,
+        args,
+        manifest.timeout_ms,
+        environment.as_ref(),
+    ) {
+        Ok(spec) => spec.stdin(stdin_bytes),
+        Err(e) => {
+            return error_verdict(
+                manifest,
+                l2_tier,
+                ErrorKind::Crash,
+                start.elapsed().as_millis() as u64,
+                format!("could not resolve formal backend '{program}': {e}"),
+            );
         }
-        spec = spec.cwd(env.verification_root).env(env.policy());
-    }
-
+    };
+    let timeout_ms = spec.timeout.as_millis() as u64;
     let output = match run_subprocess(&spec) {
         Ok(o) => o,
         Err(e) => {
@@ -169,7 +178,7 @@ pub fn run_formal_backend_in(
                 l2_tier,
                 ErrorKind::Crash,
                 start.elapsed().as_millis() as u64,
-                format!("failed running formal backend '{}': {e}", command[0]),
+                format!("failed running formal backend '{program}': {e}"),
             );
         }
     };

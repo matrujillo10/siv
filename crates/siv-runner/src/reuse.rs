@@ -7,7 +7,7 @@ pub(crate) use opaque::OpaqueKey;
 
 use crate::aggregator::InvariantMeta;
 use crate::certification::{FormalRuleSemantics, metamodel_schema_digest};
-use crate::declarative::DeclarativeEvaluation;
+use crate::declarative::{DeclarativeEvaluation, Witnesses, witness_formula, witness_order};
 use crate::projector::ProjectionResult;
 use crate::{InputScope, attribution::Group};
 use serde::{Deserialize, Serialize};
@@ -19,16 +19,32 @@ use siv_store::{FactStore, sha256_hex};
 use std::collections::{BTreeMap, BTreeSet};
 
 // Bump on changes to schema validation, projection, SQL or evidence semantics.
-const FORMAT: &str = "raw-verification-v4";
+const FORMAT: &str = "raw-verification-v5";
 
 #[derive(Serialize, Deserialize)]
 struct SavedRule {
-    complete: bool,
     key: String,
     evidence: DeclarativeEvaluation,
 }
 
 impl SavedRule {
+    fn can_explain(
+        &self,
+        rule: &MergedRule,
+        exceptions: &crate::tolerances::Exceptions,
+        baselines: &crate::baseline::BaselineState,
+    ) -> bool {
+        match &self.evidence.witnesses {
+            Witnesses::Complete => true,
+            Witnesses::Partial(order) => {
+                *order == witness_order(rule, &self.evidence, exceptions, baselines)
+            }
+            Witnesses::Missing => {
+                self.evidence.raw.findings.is_empty() || witness_formula(rule).is_none()
+            }
+        }
+    }
+
     fn valid(&self, rule: &MergedRule, key: &str) -> bool {
         let result = &self.evidence;
         let raw = &result.raw;
@@ -135,7 +151,10 @@ impl Reuse {
         project: &LoadedProject,
         model: &MergedModel,
         meta: &BTreeMap<String, InvariantMeta>,
-        explain: bool,
+        explain: Option<(
+            &crate::tolerances::Exceptions,
+            &crate::baseline::BaselineState,
+        )>,
     ) -> Option<Self> {
         if model.rules.is_empty()
             && !project
@@ -231,13 +250,16 @@ impl Reuse {
         record.rules.retain(|name, _| keys.contains_key(name));
         for rule in &model.rules {
             if let Some(saved) = record.rules.get(&rule.name)
-                && (!saved.valid(rule, &keys[&rule.name]) || (explain && !saved.complete))
+                && (!saved.valid(rule, &keys[&rule.name])
+                    || explain.is_some_and(|(exceptions, baselines)| {
+                        !saved.can_explain(rule, exceptions, baselines)
+                    }))
             {
                 record.rules.remove(&rule.name);
             }
         }
         Some(Self {
-            explain,
+            explain: explain.is_some(),
             record,
             keys,
             versions: before,
@@ -278,25 +300,11 @@ impl Reuse {
             return;
         }
         let key = self.keys[&rule.name].clone();
-        // The same cached decision serves both modes. A failed expansion
-        // remains useful for ordinary runs, never as a complete explanation.
-        let complete = evaluation.raw.findings.is_empty()
-            || crate::declarative::witness_formula(rule).is_none()
-            || (self.explain
-                && evaluation
-                    .raw
-                    .findings
-                    .iter()
-                    .all(|f| f.evidence.incomplete.is_none()));
         let mut evidence = evaluation.clone();
-        if !complete {
+        if matches!(evidence.witnesses, Witnesses::Missing) {
             without_witnesses(&mut evidence);
         }
-        let saved = SavedRule {
-            key,
-            complete,
-            evidence,
-        };
+        let saved = SavedRule { key, evidence };
         if saved.valid(rule, &self.keys[&rule.name]) {
             self.record.rules.insert(rule.name.clone(), saved);
             self.changed = true;
