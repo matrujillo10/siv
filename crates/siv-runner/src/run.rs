@@ -317,12 +317,7 @@ pub(crate) fn run_loaded_project(
             Err(err) => {
                 // A shared storage failure invalidates further writes. An individual
                 // producer failure leaves other extractors independent.
-                let shared = matches!(
-                    err,
-                    siv_store::StoreError::Sqlite(_)
-                        | siv_store::StoreError::IncompatibleSchema { .. }
-                        | siv_store::StoreError::ManualMigration(_)
-                );
+                let shared = err.is_store_wide();
                 failures.push(extractor_diagnostic(ext_name, err));
                 if shared {
                     break;
