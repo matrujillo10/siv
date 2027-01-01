@@ -6,9 +6,11 @@ python3 crates/siv-cli/benches/projection.py /tmp/before/siv target/release/siv 
 """
 
 import argparse
+from contextlib import closing
 import json
 import os
 from pathlib import Path
+import sqlite3
 import statistics
 import subprocess
 import tempfile
@@ -93,6 +95,16 @@ rule g.reverse on M {
             print(key(i), i % 3, *map(key, targets if i else []), file=stream)
 
 
+def force_projection(root):
+    # This is the disposable graph created below. Keep the extraction and
+    # solver caches warm. Older builds have no verification table.
+    path = root / ".siv/cache/facts.db"
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='verification'").fetchone():
+            db.execute("DELETE FROM verification")
+            db.commit()
+
+
 def measure(root, binary, warm=True):
     command = [binary, "run", "--profile", "--format", "json"]
     with tempfile.TemporaryFile() as output:
@@ -110,12 +122,22 @@ def measure(root, binary, warm=True):
     # every solver finding and the complete verification verdicts.
     report["l1"].pop("cache_hit", None)
     profile = report.pop("profile")
-    if warm and [e["scopes_extracted"] for e in profile["extractors"]] != [0]:
+    if warm and [(e["scopes_extracted"], e["cache_hits"]) for e in profile["extractors"]] != [(0, 1)]:
         raise RuntimeError("Expected a warm extraction cache")
+    if (report.pop("projection_skipped", False) or profile.get("projection_skipped")
+            or "write_relations" not in profile["binding_ms"]):
+        raise RuntimeError("Expected full projection")
+    if len(profile["rules"]) != 2 or any(
+            r.get("cache_hit") or "violations" not in r.get("sql_ms", {}) for r in profile["rules"]):
+        raise RuntimeError("Expected fresh SQL for both rules")
+    for verdict in report["verdicts"]:
+        if any(b.pop("cache_hit", False) for b in verdict["backends"]):
+            raise RuntimeError("Expected fresh backend evidence")
     return (child.returncode, report), dict(
         wall_ms=wall, cpu_ms=1000 * (usage.ru_utime + usage.ru_stime),
         binding_ms=profile["stages"]["binding"],
         relations_ms=profile["binding_ms"]["write_relations"],
+        evaluation_ms=profile["stages"]["evaluation"],
         cli_peak_mib=usage.ru_maxrss / 1024,
     )
 
@@ -133,12 +155,15 @@ def main():
     binaries = [args.reference.resolve(), args.candidate.resolve()]
     samples = [[], []]
     with tempfile.TemporaryDirectory() as tmp:
-        project = Path(tmp)
+        project = Path(tmp).resolve()
         make_graph(project, args.nodes, args.shape)
         expected, _ = measure(project, binaries[0], warm=False)
         for rep in range(args.runs):
             for i in [rep % 2, 1 - rep % 2]:
+                force_projection(project)
                 result, stats = measure(project, binaries[i])
+                if result[1]["l1"] != expected[1]["l1"]:
+                    raise RuntimeError("L1 results differ. Compare builds with the same solver policy.")
                 if result != expected:
                     raise RuntimeError(f"Exit code or report changed with {binaries[i]}")
                 samples[i].append(stats)
