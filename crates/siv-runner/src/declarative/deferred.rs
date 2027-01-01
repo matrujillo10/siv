@@ -11,11 +11,20 @@ fn overflow() -> Value {
     Value::Blob(Vec::new())
 }
 
+fn absent(ctx: &Context<'_>, i: usize) -> bool {
+    matches!(ctx.get_raw(i), ValueRef::Null)
+}
+
 fn pending(ctx: &Context<'_>, i: usize) -> bool {
     matches!(ctx.get_raw(i), ValueRef::Blob(_))
 }
 
 fn binary(ctx: &Context<'_>, op: fn(i64, i64) -> Option<i64>) -> Result<Value> {
+    // A missing operand makes the arithmetic term absent, even if the
+    // other operand overflowed. Neither input order can change that.
+    if absent(ctx, 0) || absent(ctx, 1) {
+        return Ok(Value::Null);
+    }
     if pending(ctx, 0) || pending(ctx, 1) {
         return Ok(overflow());
     }
@@ -26,6 +35,9 @@ fn binary(ctx: &Context<'_>, op: fn(i64, i64) -> Option<i64>) -> Result<Value> {
 }
 
 fn compare(ctx: &mut Context<'_>) -> Result<Option<bool>> {
+    if absent(ctx, 1) || absent(ctx, 2) {
+        return Ok(Some(false));
+    }
     if pending(ctx, 1) || pending(ctx, 2) {
         return Ok(None);
     }
@@ -68,6 +80,10 @@ impl Aggregate<Accumulator, Value> for Fold {
     }
 
     fn step(&self, ctx: &mut Context<'_>, acc: &mut Accumulator) -> Result<()> {
+        // An absent value contributes nothing, even with an unknown filter.
+        if absent(ctx, 0) {
+            return Ok(());
+        }
         match ctx.get::<Option<bool>>(1)? {
             Some(false) => return Ok(()),
             None => acc.unknown = true,

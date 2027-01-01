@@ -137,7 +137,7 @@ pub fn register_checked_arithmetic(conn: &Connection) -> Result<()> {
 
 /// `Some(detail)` when `e` is an integer-overflow failure (ours, or SQLite's own, which reports the
 /// bare message `integer overflow`).
-fn overflow_detail(e: &rusqlite::Error) -> Option<String> {
+pub(crate) fn overflow_detail(e: &rusqlite::Error) -> Option<String> {
     let rusqlite::Error::SqliteFailure(_, Some(msg)) = e else {
         return None;
     };
@@ -598,8 +598,13 @@ pub(crate) fn coverage_domain(
     rule: &MergedRule,
     schema: &'static str,
     prefix: &'static str,
+    deferred: bool,
 ) -> Result<CoverageDomain> {
     let mut ctx = SqlCtx::new(model, schema, prefix);
+    if deferred {
+        deferred::register(conn)?;
+        ctx.deferred = true;
+    }
     let domain = ctx.raw_domain(rule)?;
     ctx.prepare(conn)?;
     Ok(domain)

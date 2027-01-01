@@ -1101,6 +1101,13 @@ fn eval_filter(
                 let left = last;
                 last_expr = rhs;
                 last = eval(rhs);
+                let bool_link = matches!(op, CmpOp::Eq | CmpOp::Ne)
+                    && (is_bool_formula(prev_expr) || is_bool_formula(rhs));
+                // Missing operands settle ordinary comparisons even when
+                // the other side is still undecided.
+                if !bool_link && (matches!(left, Some(None)) || matches!(last, Some(None))) {
+                    return Ok(false);
+                }
                 let (Some(prev), Some(rv)) = (left, last.as_ref()) else {
                     continue;
                 };
@@ -1109,9 +1116,7 @@ fn eval_filter(
                 // comparisons over an absent attribute are false), so `has(x) == b` is total.
                 // The coercion is local to this link: the next link sees `rhs`'s own value, as in
                 // the pairwise expansion `a == b and b == c`.
-                let (l, r) = if matches!(op, CmpOp::Eq | CmpOp::Ne)
-                    && (is_bool_formula(prev_expr) || is_bool_formula(rhs))
-                {
+                let (l, r) = if bool_link {
                     (
                         prev.clone().or(Some(AttrVal::Bool(false))),
                         rv.clone().or(Some(AttrVal::Bool(false))),
@@ -1220,10 +1225,12 @@ fn eval_attr_val(
             items.map(AttrVal::List)
         }
         ExprKind::Arith { op, left, right } => {
-            let (Some(AttrVal::Int(a)), Some(AttrVal::Int(b))) = (
-                eval_attr_val(env, left, attrs)?,
-                eval_attr_val(env, right, attrs)?,
-            ) else {
+            let left = eval_attr_val(env, left, attrs);
+            let right = eval_attr_val(env, right, attrs);
+            if matches!(left, Ok(None)) || matches!(right, Ok(None)) {
+                return Ok(None);
+            }
+            let (Some(AttrVal::Int(a)), Some(AttrVal::Int(b))) = (left?, right?) else {
                 return Ok(None);
             };
             let exact = match op {

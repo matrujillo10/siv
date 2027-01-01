@@ -570,3 +570,51 @@ fn automatic_extractors_reject_undeclared_fact_names_even_with_a_legacy_cache() 
         assert_eq!(report.exit_code, ExitCode::Pass);
     }
 }
+
+#[test]
+fn decisive_overflowing_guards_stay_comparable_in_governance() {
+    let pair = ProjectPair::new("decisive_guard");
+    for project in [&pair.base, &pair.candidate] {
+        write(
+            project,
+            "extractor/schema.siv",
+            "metamodel raw { entity Thing { n: Int } }",
+        );
+        write(
+            project,
+            "package/meta.siv",
+            "metamodel M { entity T { n: Int } }",
+        );
+    }
+    write(
+        &pair.candidate,
+        "data/facts.jsonl",
+        &format!(
+            "{}\n",
+            serde_json::json!({
+                "kind":"entity","id":"a","type":"raw.Thing","attrs":{"n":i64::MAX},
+                "source_file":"data/facts.jsonl","line":1
+            })
+        ),
+    );
+    rule(
+        &pair.base,
+        "for a: T when a.n + 1 > 0 or a.n > 0 assert a.n > 0",
+    );
+    rule(&pair.candidate, "for a: T when a.n < 0 assert a.n > 0");
+    let base = pair.evaluate(&pair.base);
+    let candidate = pair.evaluate(&pair.candidate);
+    for (before, after, counts) in [
+        (&base, &base, (1, 1)),
+        (&base, &candidate, (1, 0)),
+        (&candidate, &base, (0, 1)),
+    ] {
+        let report = compare_evaluations(before, after).unwrap();
+        let backend = &report.backends[0];
+        assert_eq!(backend.state, EvidenceState::Known, "{backend:?}");
+        let coverage = backend.coverage.as_ref().unwrap();
+        assert_eq!((coverage.before, coverage.after), counts);
+        assert_eq!(coverage.lost.count, usize::from(counts == (1, 0)));
+        assert_eq!(coverage.gained.count, usize::from(counts == (0, 1)));
+    }
+}

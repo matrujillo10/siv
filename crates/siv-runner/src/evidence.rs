@@ -2,7 +2,7 @@
 
 use crate::baseline::{BaselineState, fingerprint_bytes};
 use crate::declarative::{
-    CoverageDomain, coverage_domain, read_count, register_checked_arithmetic,
+    CoverageDomain, coverage_domain, overflow_detail, read_count, register_checked_arithmetic,
 };
 use crate::error::{Result, RunnerError};
 use crate::run::{RunProjectError, run_loaded_project};
@@ -398,13 +398,33 @@ fn compare_coverage(
     candidate: &EvaluationRun,
     rule: &str,
 ) -> Result<IdentityDelta> {
+    // Re-evaluation for governance must use the same guard semantics as
+    // the verdict. A count or identity delta can be the first query to
+    // encounter an overflow. Discard partial results and retry both sides.
+    match compare_coverage_plan(store, base, candidate, rule, false) {
+        Err(RunnerError::Sqlite(e) | RunnerError::Store(siv_store::StoreError::Sqlite(e)))
+            if overflow_detail(&e).is_some() =>
+        {
+            compare_coverage_plan(store, base, candidate, rule, true)
+        }
+        result => result,
+    }
+}
+
+fn compare_coverage_plan(
+    store: &ComparisonStore,
+    base: &EvaluationRun,
+    candidate: &EvaluationRun,
+    rule: &str,
+    deferred: bool,
+) -> Result<IdentityDelta> {
     let conn = store.connection();
     let domain = |run: &EvaluationRun, schema, prefix| -> Result<Option<CoverageDomain>> {
         run.model
             .rules
             .iter()
             .find(|r| r.name == rule)
-            .map(|r| coverage_domain(conn, &run.model, r, schema, prefix))
+            .map(|r| coverage_domain(conn, &run.model, r, schema, prefix, deferred))
             .transpose()
     };
     let before = domain(base, "reference.", "ref_")?;

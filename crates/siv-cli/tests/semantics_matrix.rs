@@ -3330,3 +3330,35 @@ fn decisive_links_agree_across_rules_and_filters_after_overflow() {
         );
     }
 }
+
+#[test]
+fn absent_optional_settles_comparisons_with_an_overflowing_sibling() {
+    let world = [tf("t1", &[("f", Int(i64::MAX))])];
+    let data = facts_jsonl(&world, "M", false);
+    for cmp in [
+        "g + (f + 1) > 0",
+        "(f + 1) - g > 0",
+        "g != f + 1",
+        "f + 1 == g",
+        "g < f + 1",
+        "f + 1 >= g",
+    ] {
+        for (cond, expected) in [(cmp.to_string(), false), (format!("not ({cmp})"), true)] {
+            let scoped = cond.replace('f', "t.f").replace('g', "t.g");
+            let inv = format!("for t: T assert {scoped}");
+            assert_eq!(try_sql(&compile_rule(&inv), &data), Ok(expected), "{inv}");
+            assert_eq!(
+                run_filter(FilterForm::BindWhere, &cond, &world).contains("t1"),
+                expected,
+                "{cond}"
+            );
+            assert_eq!(
+                run_filter(FilterForm::OverrideExclude, &cond, &world).contains("t1"),
+                !expected,
+                "{cond}"
+            );
+        }
+    }
+    let inv = "assert sum(t.g for t: T where t.f + 1 > 0) == 0";
+    assert_eq!(try_sql(&compile_rule(inv), &data), Ok(true), "{inv}");
+}
