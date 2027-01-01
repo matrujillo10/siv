@@ -489,6 +489,27 @@ pub struct ExemptedFinding {
     pub exceptions: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExceptionKind {
+    Predicate,
+    Fingerprint,
+}
+
+/// Observed raw violations of one declaration, including zero matches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExceptionUsage {
+    pub rule: String,
+    pub name: String,
+    pub kind: ExceptionKind,
+    pub source_file: String,
+    pub line: usize,
+    /// A rule and ordered tuple count once across backends.
+    pub matched_violations: usize,
+    /// Counts can be partial if evaluation was inconclusive.
+    pub conclusive: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StaleException {
     pub rule: String,
@@ -520,6 +541,11 @@ pub struct GuaranteeReport {
     pub stale_baseline_entries: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exempted_findings: Vec<ExemptedFinding>,
+    /// Distinct violation fingerprints across all exceptions and backends.
+    #[serde(default)]
+    pub exempted_violations: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exception_usage: Vec<ExceptionUsage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stale_exceptions: Vec<StaleException>,
     /// Rules with unmatched exceptions whose usage cannot yet be determined.

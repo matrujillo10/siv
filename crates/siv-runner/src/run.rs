@@ -580,15 +580,17 @@ pub(crate) fn run_loaded_project(
     }
 
     let mut consolidated = aggregate_verdicts(&metas, &backend_verdicts);
-    apply_baselines(
+    let exempted_violations = apply_baselines(
         &mut consolidated,
         &backend_verdicts,
         &mut baseline_state,
         opts.allow_stale,
+        &exceptions.exempted,
     );
-    let stale_exceptions = exceptions.stale(&baseline_state.conclusive);
+    let summary = exceptions.summarize(&baseline_state.conclusive);
     for verdict in &mut consolidated {
-        if stale_exceptions
+        if summary
+            .stale
             .iter()
             .any(|exception| exception.rule == verdict.rule)
             && matches!(
@@ -657,8 +659,10 @@ pub(crate) fn run_loaded_project(
     );
     report.unbound_relations = proj.unbound_relations;
     report.baseline_warnings = baseline_warnings;
-    report.stale_exceptions = stale_exceptions;
-    report.undetermined_exception_rules = exceptions.undetermined(&baseline_state.conclusive);
+    report.stale_exceptions = summary.stale;
+    report.undetermined_exception_rules = summary.undetermined_rules;
+    report.exception_usage = summary.usage;
+    report.exempted_violations = exempted_violations;
     report.exempted_findings = exceptions.exempted;
     report.extractors = extractor_reports;
     timings.stage("reporting");

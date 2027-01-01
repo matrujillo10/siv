@@ -267,10 +267,33 @@ fn header(out: &mut String, report: &GuaranteeReport) {
 }
 
 fn exceptions_section(out: &mut String, report: &GuaranteeReport) {
+    if !report.exception_usage.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nException usage ({} distinct exempted violations):",
+            report.exempted_violations
+        );
+        for usage in &report.exception_usage {
+            let kind = match usage.kind {
+                siv_ir::verdict::ExceptionKind::Predicate => "predicate",
+                siv_ir::verdict::ExceptionKind::Fingerprint => "fingerprint",
+            };
+            let partial = if usage.conclusive {
+                ""
+            } else {
+                " (inconclusive)"
+            };
+            let _ = writeln!(
+                out,
+                "  - {} on {} ({kind}, {}:{}): {} matched{partial}",
+                usage.name, usage.rule, usage.source_file, usage.line, usage.matched_violations
+            );
+        }
+    }
     if !report.exempted_findings.is_empty() {
         let _ = writeln!(
             out,
-            "\nExempted violations ({}):",
+            "\nExempted backend findings ({}):",
             report.exempted_findings.len()
         );
         for exemption in &report.exempted_findings {
@@ -657,6 +680,8 @@ mod tests {
             unbound_relations: Vec::new(),
             baseline_warnings: Vec::new(),
             exempted_findings: Vec::new(),
+            exempted_violations: 0,
+            exception_usage: Vec::new(),
             stale_exceptions: Vec::new(),
             undetermined_exception_rules: Vec::new(),
             data_quality_unattributed: Vec::new(),
