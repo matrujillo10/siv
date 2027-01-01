@@ -653,6 +653,19 @@ fn exempted_fingerprints(exemptions: &[ExemptedFinding]) -> HashSet<&str> {
         .collect()
 }
 
+/// A recorded identity alone may still block when its value rose above
+/// the ceiling. Witness prioritization uses this same comparison.
+pub(crate) fn accepts(item: &BaselineEntry, f: &Finding) -> bool {
+    match (&f.evidence.baseline, item.extra.get("frozen")) {
+        (None, None) => true,
+        (Some(current), Some(frozen)) => frozen
+            .get(&current.field)
+            .and_then(serde_json::Value::as_i64)
+            .is_some_and(|limit| current.current <= limit),
+        _ => false,
+    }
+}
+
 /// Matches the findings of every consolidated verdict against its baseline file (ADR-013).
 ///
 /// * Findings of one rule are de-duplicated by fingerprint (several Back-ends may report the same
@@ -723,14 +736,7 @@ pub fn apply_baselines(
             let Some(item) = recorded.get(&f.fingerprint) else {
                 return false;
             };
-            match (&f.evidence.baseline, item.extra.get("frozen")) {
-                (None, None) => true,
-                (Some(current), Some(frozen)) => frozen
-                    .get(&current.field)
-                    .and_then(serde_json::Value::as_i64)
-                    .is_some_and(|limit| current.current <= limit),
-                _ => false,
-            }
+            accepts(item, f)
         };
         let (baselined, new): (Vec<Finding>, Vec<Finding>) = std::mem::take(&mut v.findings)
             .into_iter()
