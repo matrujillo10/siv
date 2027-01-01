@@ -32,7 +32,7 @@ use siv_store::{
     ExtractorPreflight, ExtractorSchema, FactStore, execute_prepared_extractor,
     prepare_cli_extractor_for_verifier,
 };
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -241,9 +241,7 @@ pub(crate) fn run_loaded_project(
                     err,
                 )
             })?;
-            if let Some(schema) = &ext_pkg.schema_file {
-                prepared.set_schema(ExtractorSchema::from_file(schema));
-            }
+            prepared.set_schema(ExtractorSchema::new(ext_pkg.schema.clone()));
             if let Some(temp_dir) = &subprocess_tmp {
                 prepared.set_temp_dir(temp_dir);
             }
@@ -287,10 +285,12 @@ pub(crate) fn run_loaded_project(
 
     // Run configured external CLI extractors (per-extractor atomic commits via `replace_scopes_and_prune`)
     timings.stage("store_open");
+    let mut selections = BTreeMap::new();
     for (preflight, ext_name, pkg_name, prepared) in prepared_extractors {
         let start = Instant::now();
-        let stats = execute_prepared_extractor(prepared, &mut store, no_cache)
+        let mut stats = execute_prepared_extractor(prepared, &mut store, no_cache)
             .map_err(|err| format_extractor_store_error("extraction", ext_name, pkg_name, err))?;
+        selections.insert(ext_name, std::mem::take(&mut stats.targets));
         timings
             .extractors
             .push((stats, preflight + start.elapsed()));
@@ -365,6 +365,8 @@ pub(crate) fn run_loaded_project(
     )
     .map_err(|err| RunProjectError::at("model_merge", err))?;
 
+    attribution::check_supply(project, &merged)
+        .map_err(|err| RunProjectError::at("model_merge", err))?;
     timings.stage("model_merge");
     timings.binding.start(timings.detailed);
     let proj = project_binder(
@@ -372,6 +374,7 @@ pub(crate) fn run_loaded_project(
         &project.type_env,
         &project.resolved_binder,
         comparable,
+        Some(project),
         &mut timings.binding,
     )
     .map_err(|err| RunProjectError::at("binding", err))?;
@@ -386,6 +389,7 @@ pub(crate) fn run_loaded_project(
     // Evaluate all active declarative rules + any attached WASM/formal Back-ends
     let mut metas = Vec::new();
     let mut backend_verdicts = Vec::new();
+    let mut coverage_kinds = BTreeMap::new();
     let mut covered_dq_mms: HashSet<String> = HashSet::new();
     for rule in &merged.rules {
         let mut timer = RuleTiming::start();
@@ -420,6 +424,7 @@ pub(crate) fn run_loaded_project(
         )
         .map_err(RunProjectError::error)?;
         timer.backends.push(start.elapsed());
+        coverage_kinds.insert(rule.name.as_str(), raw.coverage_kind);
         let (declarative, exemptions) = exceptions
             .declarative(
                 store.connection(),
@@ -538,6 +543,16 @@ pub(crate) fn run_loaded_project(
     }
 
     let mut consolidated = aggregate_verdicts(&metas, &backend_verdicts);
+    for v in &mut consolidated {
+        // A secondary backend can supply an entity count when the
+        // declarative backend had no enumerable domain.
+        if let Some(&kind) = coverage_kinds.get(v.rule.as_str())
+            && (v.entities_evaluated.is_none()
+                || matches!(v.backends.first(), Some(b) if b.entities_evaluated.is_some()))
+        {
+            v.coverage_kind = kind;
+        }
+    }
     if opts.strict_coverage {
         apply_strict_coverage(&mut consolidated);
     }
@@ -568,18 +583,16 @@ pub(crate) fn run_loaded_project(
     // Extractors that ran, their declared blind spots, and which rules they can affect.
     let facts = attribution::extractor_facts(&store)
         .map_err(|err| RunProjectError::at("reporting", err))?;
-    let mut declared: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut extractor_reports = Vec::new();
     for (ext_name, ext_pkg) in &project.extractors {
         if !project.runtime.extractors.contains_key(ext_name) {
             continue;
         }
         let package = ext_pkg.manifest.package.name.clone();
-        declared.insert(
-            package.clone(),
-            attribution::schema_metamodels(ext_pkg.schema_file.as_ref()),
-        );
         extractor_reports.push(ExtractorReport {
+            targets: selections
+                .remove(ext_name.as_str())
+                .expect("configured extractor ran"),
             name: ext_name.clone(),
             package: package.clone(),
             version: ext_pkg.manifest.package.version.clone(),
@@ -588,12 +601,7 @@ pub(crate) fn run_loaded_project(
             blind_spots: ext_pkg.manifest.extractor.blind_spots.clone(),
         });
     }
-    let fed = attribution::fed_metamodels(
-        &facts,
-        &declared,
-        &project.type_env,
-        &project.resolved_binder,
-    );
+    let fed = attribution::fed_metamodels(project, &merged);
     let rule_metamodels: BTreeMap<&str, &[String]> = merged
         .rules
         .iter()
@@ -866,6 +874,7 @@ fn format_extractor_store_error(
     let message = match err {
         siv_store::StoreError::TargetEscapesProject { .. }
         | siv_store::StoreError::TargetInaccessible { .. }
+        | siv_store::StoreError::EmptyTarget { .. }
         | siv_store::StoreError::OverlappingTargets { .. }
         | siv_store::StoreError::ReservedExtractorVersion { .. }
         | siv_store::StoreError::ManualScopeCollision { .. }

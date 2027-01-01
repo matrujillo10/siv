@@ -107,7 +107,7 @@ pub fn project_binder_to_sqlite(
     env: &TypeEnv,
     binder: &ResolvedBinder,
 ) -> Result<ProjectionResult> {
-    project_binder(store, env, binder, false, &mut Default::default())
+    project_binder(store, env, binder, false, None, &mut Default::default())
 }
 
 pub(crate) fn project_binder(
@@ -115,11 +115,25 @@ pub(crate) fn project_binder(
     env: &TypeEnv,
     binder: &ResolvedBinder,
     comparable: bool,
+    project: Option<&siv_pkg::LoadedProject>,
     timing: &mut crate::profile::Breakdown,
 ) -> Result<ProjectionResult> {
-    let raw_entities = store.load_all_entities()?;
+    let schemas = project
+        .map(|project| crate::sources::Sources::new(project, store))
+        .transpose()?;
+    let raw_entities = store.load_entities_checked(|entity| match &schemas {
+        Some(sources) => sources.check_entity(entity),
+        None => Ok(()),
+    })?;
     timing.mark("read_entities");
-    let raw_relations = store.load_all_relations()?;
+    let mut raw_relations = store.load_all_relations()?;
+    if let Some(sources) = &schemas {
+        sources.check_relations(&raw_entities, &mut raw_relations)?;
+    }
+    let is_manual =
+        |id: &str, scope: &str| schemas.as_ref().is_some_and(|s| s.is_manual(id, scope));
+    let entity_source =
+        |selector: &str| project.and_then(|p| p.binding_sources.entities.get(selector));
     timing.mark("read_relations");
 
     let conn = store.connection_mut();
@@ -203,6 +217,7 @@ pub(crate) fn project_binder(
     struct BindingPlan<'a> {
         bc_id: String,
         binding: &'a siv_ir::ir::ResolvedBinding,
+        producer: Option<&'a siv_pkg::BoundSource>,
         targets: Vec<String>,
         filter_fields: EnumFields,
     }
@@ -223,21 +238,21 @@ pub(crate) fn project_binder(
                 env.resolve_entity_or_subset(&all_mms, &qi).ok()
             })
             .collect();
+        let producer = entity_source(&binding.source_type);
+        let source = producer.map_or(binding.source_type.as_str(), |p| p.name.as_str());
         let mut filter_types = targets.clone();
-        if let Some(Some(ty)) = direct_types.get(binding.source_type.as_str()) {
+        if let Some(Some(ty)) = direct_types.get(source) {
             filter_types.push(ty.clone());
         }
         filter_types.sort();
         filter_types.dedup();
-        by_source
-            .entry(&binding.source_type)
-            .or_default()
-            .push(BindingPlan {
-                bc_id,
-                binding,
-                targets,
-                filter_fields: enum_fields_of(env, &filter_types),
-            });
+        by_source.entry(source).or_default().push(BindingPlan {
+            bc_id,
+            binding,
+            producer,
+            targets,
+            filter_fields: enum_fields_of(env, &filter_types),
+        });
     }
 
     // Detect cross-extractor entity ID collisions before projecting so distinct entities never silently merge
@@ -297,10 +312,17 @@ pub(crate) fn project_binder(
         for BindingPlan {
             bc_id,
             binding,
+            producer,
             targets,
             filter_fields,
         } in plans
         {
+            if producer.is_some_and(|p| {
+                p.extractor_id != raw.extractor_id
+                    || p.manual != is_manual(&raw.extractor_id, &raw.scope_key)
+            }) {
+                continue;
+            }
             let filter_attrs = canonicalize_enum_attrs(env, filter_fields, &raw.attrs);
             let (matched, excluded) = match binding_decision(env, binding, &filter_attrs) {
                 Ok(decision) => decision,
@@ -356,8 +378,16 @@ pub(crate) fn project_binder(
         if pol.policy == UnclassifiedPolicy::Allow {
             continue;
         }
+        let producer = entity_source(&pol.source_type);
+        let source = producer.map_or(pol.source_type.as_str(), |p| p.name.as_str());
         for raw in &raw_entities {
-            if raw.fact_type == pol.source_type && !classified_ids.contains(raw.id.as_str()) {
+            if raw.fact_type == source
+                && !classified_ids.contains(raw.id.as_str())
+                && producer.is_none_or(|p| {
+                    p.extractor_id == raw.extractor_id
+                        && p.manual == is_manual(&raw.extractor_id, &raw.scope_key)
+                })
+            {
                 unclassified.push(UnclassifiedFinding {
                     source_type: raw.fact_type.clone(),
                     entity_id: raw.id.clone(),
@@ -373,6 +403,7 @@ pub(crate) fn project_binder(
 
     // 4. Pre-resolve relation bindings (both cross-metamodel and raw-extractor -> metamodel, ADR-012)
     let mut implications: HashMap<String, Vec<RelationInfo>> = HashMap::new();
+    let mut raw_targets: HashMap<(&str, bool, &str), Vec<RelationInfo>> = HashMap::new();
     for rb in &binder.relation_bindings {
         let resolve = |name: &str| {
             env.resolve_relation_by_qual(&QualIdent::new(
@@ -387,7 +418,16 @@ pub(crate) fn project_binder(
             .unwrap_or_else(|_| rb.source_relation.clone());
         for target in &rb.targets {
             let info = resolve(target).map_err(|e| RunnerError::Lowering(e.to_string()))?;
-            implications.entry(source.clone()).or_default().push(info);
+            if let Some(p) =
+                project.and_then(|p| p.binding_sources.relations.get(&rb.source_relation))
+            {
+                raw_targets
+                    .entry((&p.extractor_id, p.manual, &p.name))
+                    .or_default()
+                    .push(info);
+            } else {
+                implications.entry(source.clone()).or_default().push(info);
+            }
         }
     }
 
@@ -400,27 +440,40 @@ pub(crate) fn project_binder(
         .flat_map(|mm| &mm.relations)
         .map(|rel| (rel.canonical.as_str(), rel))
         .collect();
-    let mut plans = HashMap::new();
+    let mut plan_ids = HashMap::new();
+    let mut plans = Vec::new();
     let mut sources = Vec::with_capacity(raw_relations.len());
     let mut errors = RelationErrors::default();
     let mut unbound: BTreeMap<&str, (usize, &str, usize)> = BTreeMap::new();
     for rel in &raw_relations {
         // Fully qualified producer and model names need no receiver lookup.
-        let source =
-            if implications.contains_key(&rel.name) || declared.contains_key(rel.name.as_str()) {
-                rel.name.as_str()
-            } else {
-                match resolve_raw_relation_name(env, &rel.name, &rel.from_id, &entity_types) {
-                    Ok(name) => name.unwrap_or(&rel.name),
-                    Err(err) => {
-                        errors.add(rel, "ambiguous source", err.to_string());
-                        &rel.name
-                    }
+        let source = if project.is_some()
+            || implications.contains_key(&rel.name)
+            || declared.contains_key(rel.name.as_str())
+        {
+            rel.name.as_str()
+        } else {
+            match resolve_raw_relation_name(env, &rel.name, &rel.from_id, &entity_types) {
+                Ok(name) => name.unwrap_or(&rel.name),
+                Err(err) => {
+                    errors.add(rel, "ambiguous source", err.to_string());
+                    &rel.name
                 }
-            };
-        sources.push(source);
-        let plan = plans.entry(source).or_insert_with(|| {
+            }
+        };
+        // Raw targets are producer-specific. A second producer can emit the
+        // same name without using this binding. The subsequent model
+        // implications, in contrast, apply to every canonical model edge.
+        let key = (
+            rel.extractor_id.as_str(),
+            is_manual(&rel.extractor_id, &rel.scope_key),
+            source,
+        );
+        let index = *plan_ids.entry(key).or_insert_with(|| {
             let mut pending = vec![source];
+            if let Some(targets) = raw_targets.get(&key) {
+                pending.extend(targets.iter().map(|t| t.canonical.as_str()));
+            }
             let mut reached = BTreeMap::new();
             while let Some(name) = pending.pop() {
                 if let Some(info) = declared.get(name)
@@ -432,8 +485,12 @@ pub(crate) fn project_binder(
                     pending.extend(targets.iter().map(|t| t.canonical.as_str()));
                 }
             }
-            reached.into_values().collect::<Vec<_>>()
+            let index = plans.len();
+            plans.push(reached.into_values().collect::<Vec<_>>());
+            index
         });
+        sources.push(index);
+        let plan = &plans[index];
         if plan.is_empty() {
             unbound
                 .entry(&rel.name)
@@ -520,9 +577,9 @@ pub(crate) fn project_binder(
     let mut projected_relations = 0;
     let mut insert_relation =
         tx.prepare("INSERT INTO mm_rels (canonical_rel, from_id, to_id) VALUES (?1, ?2, ?3)")?;
-    for (rel, source) in raw_relations.iter().zip(sources) {
+    for (rel, index) in raw_relations.iter().zip(sources) {
         for id in &rel.to_ids {
-            for info in &plans[source] {
+            for info in &plans[index] {
                 insert_relation.execute(params![info.canonical, rel.from_id, id])?;
                 projected_relations += 1;
             }

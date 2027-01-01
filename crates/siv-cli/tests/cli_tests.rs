@@ -243,6 +243,20 @@ fn cli_ingest_run_and_emit_rules_check_workflow() {
     )
     .unwrap();
 
+    std::fs::create_dir_all(proj_dir.join("siv/ingest")).unwrap();
+    std::fs::write(
+        proj_dir.join("siv/ingest/manual.siv"),
+        concat!(
+            include_str!("../../../stdlib/sql/schema.siv"),
+            "\n",
+            include_str!("../../../examples/golden-set/project/siv/ingest/manual.siv"),
+            "\n",
+            include_str!(
+                "../../../examples/golden-set/extractors/topology-json-extractor/schema.siv"
+            ),
+        ),
+    )
+    .unwrap();
     // 1. Ingest compliant Fact IR JSONL
     let facts_path = tmp.join("facts.jsonl");
     std::fs::write(
@@ -455,7 +469,9 @@ fn cli_full_v0_golden_set_end_to_end_without_manual_jsonl() {
         root.display(),
     );
     std::fs::write(proj.join("siv/deps.toml"), deps_toml).unwrap();
+    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
     for rel in [
+        "siv/ingest/manual.siv",
         "siv/runtime.toml",
         "siv/ruleset.siv",
         "siv/binder.siv",
@@ -652,6 +668,12 @@ fn cli_rejects_runtime_typo_and_missing_extractor_and_supports_stats_clear_and_s
         gs_root.display()
     );
     std::fs::write(proj.join("siv/deps.toml"), deps_no_ext).unwrap();
+    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
+    std::fs::write(
+        proj.join("siv/ingest/sql.siv"),
+        include_str!("../../../stdlib/sql/schema.siv"),
+    )
+    .unwrap();
     let run_zero = Command::new(siv_bin())
         .args(["--project", proj.to_str().unwrap(), "run", "--static"])
         .output()
@@ -680,6 +702,12 @@ fn cli_rejects_runtime_typo_and_missing_extractor_and_supports_stats_clear_and_s
         String::from_utf8_lossy(&run_strict_cov.stdout)
     );
 
+    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
+    std::fs::write(
+        proj.join("siv/ingest/manual.siv"),
+        "metamodel postgres { entity Table { name: String schema: String } }",
+    )
+    .unwrap();
     // 4. Ingest a fact, verify `siv facts --stats` reports it, then `siv cache clear` preserves it
     let facts_file = tmp.join("one.jsonl");
     std::fs::write(
@@ -797,6 +825,12 @@ timeout_ms = 5000
         "ruleset consumer {\n  use param_pkg.min_val(floor: 42)\n}\n",
     )
     .unwrap();
+    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
+    std::fs::write(
+        proj.join("siv/ingest/manual.siv"),
+        "metamodel raw { entity Item { v: Int g?: Int } } metamodel M { entity Root {} }",
+    )
+    .unwrap();
     std::fs::write(
         proj.join("siv/binder.siv"),
         "binder consumer {\n  bind items: raw.Item as M.Item\n}\n",
@@ -844,7 +878,7 @@ timeout_ms = 5000
 }
 
 #[test]
-fn cli_unattributed_data_quality_prints_full_report_and_exits_3() {
+fn cli_invalid_source_contract_aborts_even_for_inactive_target_model() {
     let sql_path = path_with(&siv_extract_sql_dir());
     let tmp = std::env::temp_dir().join(format!("siv_unattr_dq_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
@@ -868,7 +902,9 @@ fn cli_unattributed_data_quality_prints_full_report_and_exits_3() {
         "ruleset acme_billing {\n  use multi_tenant.require_column(column_name: \"org_id\")\n  use multi_tenant.no_physical_delete\n  use retention.purge_expired\n}\n",
     )
     .unwrap();
+    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
     for rel in [
+        "siv/ingest/manual.siv",
         "siv/runtime.toml",
         "siv/binder.siv",
         "siv/exceptions.siv",
@@ -907,18 +943,13 @@ fn cli_unattributed_data_quality_prints_full_report_and_exits_3() {
         String::from_utf8_lossy(&out.stderr)
     );
     let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(parsed["passed"], 3, "other 3 rules must still report PASS");
-    assert_eq!(
-        parsed["errors"], 1,
-        "unattributed DQ groups must be reflected in report.errors"
-    );
+    // The source contract applies even when no active rule reads this type.
+    assert_eq!(parsed["status"], "ERROR", "{parsed}");
     assert_eq!(parsed["exit_code"], 3);
-    let unattr = parsed["data_quality_unattributed"]
-        .as_array()
-        .expect("GuaranteeReport JSON must contain data_quality_unattributed");
-    assert_eq!(unattr.len(), 1);
-    assert_eq!(unattr[0]["canonical_type"], "ServiceBoundary.Gateway");
-    assert_eq!(unattr[0]["field"], "timeout_ms");
+    assert!(parsed.get("verdicts").is_none());
+    for part in ["timeout_ms", "Int", "gateway.json"] {
+        assert!(parsed.to_string().contains(part), "{parsed}");
+    }
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -1057,6 +1088,12 @@ fn cli_formal_backend_without_valid_done_record_is_error_exit_3() {
             "ruleset consumer {\n  use proto_pkg.min_val()\n}\n",
         )
         .unwrap();
+        std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
+        std::fs::write(
+            proj.join("siv/ingest/manual.siv"),
+            "metamodel raw { entity Item { v: Int } }",
+        )
+        .unwrap();
         std::fs::write(
             proj.join("siv/binder.siv"),
             "binder consumer {\n  bind items: raw.Item as M.Item\n}\n",
@@ -1147,6 +1184,12 @@ fn write_project(proj: &std::path::Path, pkg: &std::path::Path, pkg_name: &str, 
     std::fs::write(
         proj.join("siv/ruleset.siv"),
         format!("ruleset consumer {{\n  {use_line}\n}}\n"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
+    std::fs::write(
+        proj.join("siv/ingest/manual.siv"),
+        "metamodel raw { entity Item { v: Int g?: Int } } metamodel M { entity Root {} }",
     )
     .unwrap();
     std::fs::write(
@@ -1813,6 +1856,88 @@ fn cli_integer_overflow_is_a_per_rule_error_with_exit_3() {
     );
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[cfg(unix)]
+#[test]
+fn locally_discovered_external_extractor_requires_consent_before_execution() {
+    use std::{fs, os::unix::fs::symlink};
+    let tmp = std::env::temp_dir().join(format!("siv_discovered_trust_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let project = tmp.join("project");
+    let package = tmp.join("shared");
+    fs::create_dir_all(project.join("siv/extractors")).unwrap();
+    fs::create_dir_all(project.join("src")).unwrap();
+    fs::create_dir_all(&package).unwrap();
+    fs::write(project.join("src/example.txt"), "one").unwrap();
+    fs::write(
+        package.join("siv.extractor.toml"),
+        r#"[package]
+name = "example"
+version = "0.1.0"
+[extractor]
+dependencies = []
+schema = "schema.siv"
+cache_scope = "per_file"
+file_patterns = ["**/*.txt"]
+command = ["python3", "extract.py"]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        package.join("schema.siv"),
+        "metamodel Demo { entity Item { name: String } }",
+    )
+    .unwrap();
+    fs::write(package.join("extract.py"), r#"from pathlib import Path
+import sys
+sys.stdin.read()
+Path(__file__).with_name("ran").touch()
+print('{"kind":"header","schema_version":1}')
+print('{"kind":"entity","id":"one","type":"Demo.Item","attrs":{"name":"one"},"source_file":"src/example.txt","line":1}')
+"#).unwrap();
+    symlink(&package, project.join("siv/extractors/link")).unwrap();
+    let marker = package.join("ran");
+    let invoke = |cmd| {
+        Command::new(siv_bin())
+            .arg("--project")
+            .arg(&project)
+            .arg(cmd)
+            .output()
+            .unwrap()
+    };
+    assert!(invoke("init").status.success());
+
+    let runtime = project.join("siv/runtime.toml");
+    let config = "[extractors.link]\ntargets = ['src']\n";
+    fs::write(&runtime, config).unwrap();
+    if require_z3() {
+        let checked = invoke("verify");
+        assert!(checked.status.success(), "{checked:?}");
+    }
+    let refused = invoke("run");
+    assert_eq!(refused.status.code(), Some(3), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    for needle in [
+        "outside the project root",
+        "[extractors.link]",
+        "trusted = true",
+    ] {
+        assert!(stderr.contains(needle), "{stderr}");
+    }
+    assert!(!marker.exists());
+    assert!(!project.join(".siv/cache/facts.db").exists());
+
+    fs::write(&runtime, "").unwrap();
+    let disabled = invoke("run");
+    assert!(disabled.status.success(), "{disabled:?}");
+    assert!(!marker.exists());
+
+    fs::write(&runtime, format!("{config}trusted = true\n")).unwrap();
+    let approved = invoke("run");
+    assert!(approved.status.success(), "{approved:?}");
+    assert!(marker.is_file());
+    let _ = fs::remove_dir_all(tmp);
 }
 
 /// ADR-012 amendment 3: an extractor from an external package never runs without `trusted = true`,
@@ -3005,13 +3130,19 @@ fn baseline_invalid_or_unknown_schema_files_are_exit_3_and_inconclusive_rules_ar
     assert_eq!(fx.cmd(&["baseline", "prune"]).0, Some(3));
     std::fs::remove_file(dir.join("base.min.json")).unwrap();
 
-    // A rule that is in ERROR (data-quality: `v` is not an Int) never makes entries stale.
+    // A rule that is in ERROR (data-quality: `v` is absent in the source) never makes entries stale.
     assert_eq!(fx.cmd(&["baseline", "freeze"]).0, Some(0));
     let frozen = std::fs::read(fx.baseline_path("base.min")).unwrap();
+    std::fs::create_dir_all(fx.proj.join("siv/ingest")).unwrap();
+    std::fs::write(
+        fx.proj.join("siv/ingest/manual.siv"),
+        "metamodel raw { entity Item { v?: Int g: Int } }",
+    )
+    .unwrap();
     let facts = fx.tmp.join("facts.jsonl");
     std::fs::write(
         &facts,
-        "{\"kind\":\"entity\",\"id\":\"item:a\",\"type\":\"raw.Item\",\"attrs\":{\"v\":\"oops\",\"g\":0},\"source_file\":\"a.sql\",\"line\":1}\n",
+        "{\"kind\":\"entity\",\"id\":\"item:a\",\"type\":\"raw.Item\",\"attrs\":{\"g\":0},\"source_file\":\"a.sql\",\"line\":1}\n",
     )
     .unwrap();
     assert_eq!(fx.cmd(&["ingest", facts.to_str().unwrap()]).0, Some(0));

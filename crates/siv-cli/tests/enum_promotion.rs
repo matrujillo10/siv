@@ -55,6 +55,10 @@ fn run(tag: &str, binder: &str, a: &str, b: &str) -> (Option<i32>, Value) {
         "app/siv/binder.siv",
         &format!("binder app {{\n  bind roots: raw.Root as M.Root\n  {binder}\n}}\n"),
     );
+    write(
+        "app/siv/ingest/manual.siv",
+        "metamodel raw { entity Root { name: String } entity Item { a: String b: String } relation Root.owns(Item) relation Root.logs(Item) }",
+    );
     let facts = [
         serde_json::json!({"kind": "entity", "id": "r", "type": "raw.Root", "attrs": {"name": "r"}, "source_file": "f", "line": 1}),
         serde_json::json!({"kind": "entity", "id": "i", "type": "raw.Item", "attrs": {"a": a, "b": b}, "source_file": "f", "line": 2}),
@@ -147,7 +151,7 @@ fn enum_spellings_of_bound_entities_cannot_turn_a_run_green() {
 fn an_untyped_endpoint_aborts_before_dispatching_either_backend() {
     let (code, report) = run(
         "untyped",
-        "bind relation raw.Root.owns as M.Root.owns",
+        "bind items: raw.Item where false as M.Item\n  bind relation raw.Root.owns as M.Root.owns",
         "Pending",
         "Done",
     );

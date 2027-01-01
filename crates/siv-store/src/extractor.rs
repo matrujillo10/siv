@@ -2,14 +2,15 @@ use crate::error::{Result, StoreError};
 use crate::fingerprint::{fingerprint_package_dir, hex_encode};
 use crate::git::Index;
 use crate::ingest::parse_jsonl;
+pub use crate::schema::ExtractorSchema;
 use crate::store::{
     FactStore, compute_file_hash, hash_scope_files, scope_files_filtered_in_project,
 };
 use crate::walk::{DiscoveredFile, FilePatterns, validate_target_contained, walk_with_index};
 use sha2::{Digest, Sha256};
-use siv_ir::ast::{Declaration, MetamodelMember, SivFile};
 use siv_ir::fact::FactRecord;
 use siv_ir::manifest::{CacheScope, ExtractorManifest, ExtractorRuntimeConfig};
+use siv_ir::verdict::TargetReport;
 use siv_process::{
     AddressSpaceLimit, EnvPolicy, SubprocessError, SubprocessSpec, resolve_program, run_subprocess,
     truncate_excerpt,
@@ -45,6 +46,7 @@ pub const HOST_CACHE_SEMANTICS_GENERATION: &str = "host_cache_semantics/v3";
 pub struct ExtractorRunStats {
     pub extractor_id: String,
     pub files: usize,
+    pub targets: Vec<TargetReport>,
     /// Always zero. Retained for consumers of the original profile format.
     pub git_fingerprints: usize,
     pub scopes_removed: usize,
@@ -52,76 +54,6 @@ pub struct ExtractorRunStats {
     pub scopes_extracted: usize,
     pub entities_written: usize,
     pub relations_written: usize,
-}
-
-/// Names that an extractor with a declared output schema may emit.
-#[derive(Debug, Clone)]
-pub struct ExtractorSchema {
-    entities: BTreeSet<String>,
-    relations: BTreeSet<String>,
-}
-
-impl ExtractorSchema {
-    pub fn from_file(file: &SivFile) -> Self {
-        let mut scope = Self {
-            entities: BTreeSet::new(),
-            relations: BTreeSet::new(),
-        };
-        for metamodel in file.declarations.iter().filter_map(|decl| match decl {
-            Declaration::Metamodel(metamodel) => Some(metamodel),
-            _ => None,
-        }) {
-            for member in &metamodel.members {
-                let name = match member {
-                    MetamodelMember::Entity(entity) => &entity.name,
-                    MetamodelMember::Subset(subset) => &subset.name,
-                    MetamodelMember::Relation(relation) => {
-                        let receiver = relation.receiver.as_dotted();
-                        let short_receiver = receiver.rsplit('.').next().unwrap_or(&receiver);
-                        let canonical_receiver = if receiver.contains('.') {
-                            receiver.clone()
-                        } else {
-                            format!("{}.{receiver}", metamodel.name)
-                        };
-                        scope
-                            .relations
-                            .insert(format!("{canonical_receiver}.{}", relation.name));
-                        // L2 has always permitted Receiver.relation alongside qualified names.
-                        scope
-                            .relations
-                            .insert(format!("{short_receiver}.{}", relation.name));
-                        continue;
-                    }
-                    MetamodelMember::Enum(_) => continue,
-                };
-                scope.entities.insert(format!("{}.{name}", metamodel.name));
-            }
-        }
-        scope
-    }
-
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.entities
-            .iter()
-            .chain(&self.relations)
-            .map(String::as_str)
-    }
-
-    fn check_record(&self, extractor: &str, record: &FactRecord) -> Result<()> {
-        let (kind, name, names) = match record {
-            FactRecord::Header { .. } => return Ok(()),
-            FactRecord::Entity { fact_type, .. } => ("entity type", fact_type, &self.entities),
-            FactRecord::Relation { name, .. } => ("relation", name, &self.relations),
-        };
-        if !names.contains(name) {
-            return Err(StoreError::UndeclaredFact {
-                extractor: extractor.to_owned(),
-                kind,
-                name: name.clone(),
-            });
-        }
-        Ok(())
-    }
 }
 
 /// Read-only, pre-hashed extraction plan produced by [`prepare_cli_extractor`] without opening
@@ -137,6 +69,7 @@ pub struct PreparedExtractor {
     project_root: PathBuf,
     scopes: Vec<ScopeEntry>,
     files: usize,
+    targets: Vec<TargetReport>,
     hashing: Duration,
     schema: Option<ExtractorSchema>,
     verification_root: PathBuf,
@@ -157,9 +90,7 @@ impl PreparedExtractor {
     /// Bind the cache to validation against these admitted names. Entries created without
     /// this validation are refreshed atomically, and manual ingests are left alone.
     pub fn set_schema(&mut self, schema: ExtractorSchema) {
-        let names = serde_json::to_string(&(&schema.entities, &schema.relations))
-            .expect("fact names are strings");
-        let validation = format!("extractor_output_schema/v1\0{names}");
+        let validation = schema.cache_identity();
         for (_, _, hash, _) in &mut self.scopes {
             *hash = combine_hashes(hash, &validation);
         }
@@ -207,7 +138,8 @@ pub fn validate_extractor_targets(
     let project_root = project_root.as_path();
 
     let mut seen_dir_targets: Vec<(String, String, PathBuf)> = Vec::new();
-    for target in &runtime_cfg.targets {
+    for cfg in &runtime_cfg.targets {
+        let target = cfg.path();
         let abs = project_root.join(target);
         let checked = validate_target_contained(&abs, project_root)
             .map_err(|e| attach_extractor_id(e, extractor_id))?;
@@ -223,11 +155,11 @@ pub fn validate_extractor_targets(
                     return Err(StoreError::OverlappingTargets {
                         extractor: extractor_id.clone(),
                         target_a: prev_raw.clone(),
-                        target_b: target.clone(),
+                        target_b: target.to_owned(),
                     });
                 }
             }
-            seen_dir_targets.push((target.clone(), norm, canon));
+            seen_dir_targets.push((target.to_owned(), norm, canon));
         }
     }
     Ok(())
@@ -377,6 +309,7 @@ fn prepare(
 
     let mut hashing = fingerprint_start.elapsed();
     let mut files = 0;
+    let mut targets = Vec::with_capacity(runtime_cfg.targets.len());
     // Discover target scopes according to declared cache granularity and `file_patterns` (ADR-012)
     let patterns = &manifest.extractor.file_patterns;
     let matcher = FilePatterns::new(patterns)?;
@@ -385,8 +318,30 @@ fn prepare(
     let mut seen_per_file_keys: HashMap<String, (PathBuf, String)> = HashMap::new();
     let mut per_file_canon_owners: HashMap<PathBuf, (String, String)> = HashMap::new();
     let mut dir_file_owners: HashMap<PathBuf, String> = HashMap::new();
-    for target in &runtime_cfg.targets {
+    for cfg in &runtime_cfg.targets {
+        let target = cfg.path();
         let abs = project_root_ref.join(target);
+        // Count the selected files here, before cache lookup or overlapping
+        // per-file targets can make a nonempty target look empty.
+        let mut record_selection = |matched_files| -> Result<()> {
+            if matched_files == 0 && !cfg.is_optional() {
+                return Err(StoreError::EmptyTarget {
+                    extractor: extractor_id.clone(),
+                    target: target.to_owned(),
+                    patterns: patterns.clone(),
+                    base: match manifest.extractor.cache_scope {
+                        CacheScope::Directory => "target",
+                        CacheScope::PerFile => "project root",
+                    },
+                });
+            }
+            targets.push(TargetReport {
+                path: target.to_owned(),
+                optional: cfg.is_optional(),
+                matched_files,
+            });
+            Ok(())
+        };
         match manifest.extractor.cache_scope {
             CacheScope::Directory => {
                 // One list drives both the cache hash and the payload's `files`.
@@ -398,6 +353,7 @@ fn prepare(
                 let listed =
                     scope_files_filtered_in_project(&effective_abs, project_root_ref, patterns)
                         .map_err(|e| attach_extractor_id(e, extractor_id))?;
+                record_selection(listed.len())?;
                 // Also reject indirect overlap through in-project symlinks inside one target
                 // pointing into another configured `directory` target.
                 for (file_path, _) in &listed {
@@ -409,10 +365,10 @@ fn prepare(
                         return Err(StoreError::OverlappingTargets {
                             extractor: extractor_id.clone(),
                             target_a: prev_target.clone(),
-                            target_b: target.clone(),
+                            target_b: target.to_owned(),
                         });
                     }
-                    dir_file_owners.insert(canon_file, target.clone());
+                    dir_file_owners.insert(canon_file, target.to_owned());
                 }
                 let start = Instant::now();
                 let raw_hash = hash_scope_files(&listed)?;
@@ -443,6 +399,7 @@ fn prepare(
                         matched.push((file, rel));
                     }
                 }
+                record_selection(matched.len())?;
                 let start = Instant::now();
                 let digests = fingerprint_files(&matched)?;
                 hashing += start.elapsed();
@@ -460,7 +417,7 @@ fn prepare(
                         return Err(StoreError::OverlappingTargets {
                             extractor: extractor_id.clone(),
                             target_a: rel,
-                            target_b: target.clone(),
+                            target_b: target.to_owned(),
                         });
                     }
                     if let Some((prev_rel, prev_target)) = per_file_canon_owners.get(&canon_file)
@@ -471,11 +428,11 @@ fn prepare(
                         return Err(StoreError::OverlappingTargets {
                             extractor: extractor_id.clone(),
                             target_a: prev_target.clone(),
-                            target_b: target.clone(),
+                            target_b: target.to_owned(),
                         });
                     }
                     seen_per_file_keys.insert(rel.clone(), (canon_file.clone(), raw_hash.clone()));
-                    per_file_canon_owners.insert(canon_file, (rel.clone(), target.clone()));
+                    per_file_canon_owners.insert(canon_file, (rel.clone(), target.to_owned()));
                     files += 1;
                     let inputs = vec![f.clone()];
                     scopes.push((rel, f, combine_hashes(&code_hash, &raw_hash), inputs));
@@ -495,6 +452,7 @@ fn prepare(
         scopes,
         hashing,
         files,
+        targets,
         schema: None,
     })
 }
@@ -562,6 +520,7 @@ pub fn execute_prepared_extractor(
         env_policy,
         scopes,
         files,
+        targets,
         hashing: _,
         schema,
     } = prepared;
@@ -594,6 +553,7 @@ pub fn execute_prepared_extractor(
 
     let mut stats = ExtractorRunStats {
         files,
+        targets,
         scopes_removed,
         extractor_id: extractor_id.clone(),
         ..Default::default()
@@ -703,10 +663,10 @@ pub fn execute_prepared_extractor(
         by_scope.insert(k.clone(), Vec::new());
     }
     let project_root_str = project_root.to_string_lossy().replace('\\', "/");
+    if let Some(schema) = &schema {
+        schema.check_batch(extractor_id, &records)?;
+    }
     for rec in records {
-        if let Some(schema) = &schema {
-            schema.check_record(extractor_id, &rec)?;
-        }
         let sf_raw = match &rec {
             FactRecord::Header { .. } => continue,
             FactRecord::Entity { source_file, .. } => source_file.as_str(),

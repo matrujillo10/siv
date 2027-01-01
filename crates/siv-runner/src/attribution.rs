@@ -1,18 +1,15 @@
-//! Attribution of extractors to rules for the Guarantee Report (ADR-010 amendment 7).
+//! Validate the inputs of active rules and attribute extractor blind spots.
 //!
-//! An extractor's declared `blind_spots` limit what it can see, so they limit every rule whose
-//! facts it can produce. The Fact Store records which extractor wrote each fact; the Binder maps
-//! raw fact types to metamodel types. A rule ranges over metamodels, so the metamodels an
-//! extractor feeds are computed from the types it actually emitted (plus the metamodels its
-//! `schema.siv` declares, which covers an extractor that emitted nothing this time). A rule is
-//! attributed to every extractor that feeds one of its metamodels. This is an over-approximation:
-//! it may name an extractor whose facts a given rule never reads, but it never hides one that
-//! could affect it.
+//! Both decisions use the same supply paths, even if this run emitted no facts.
+//! The static check is precise to the entity types and relations read by a rule.
+//! Reports conservatively attribute all extractors feeding its metamodels.
 
+use crate::InputScope;
 use crate::error::Result;
-use siv_ir::ast::{Declaration, QualIdent};
-use siv_ir::ir::ResolvedBinder;
+use siv_ir::ast::QualIdent;
 use siv_lang::TypeEnv;
+use siv_pkg::{BoundSource, LoadedProject};
+use siv_solver::MergedModel;
 use siv_store::FactStore;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -72,110 +69,164 @@ fn qual(name: &str) -> QualIdent {
     )
 }
 
-/// Metamodels (by name) a raw fact type can end up in, following the projector's rules: a direct
-/// or unambiguous canonical match, plus the targets of every binding on that source type.
-fn entity_type_metamodels(env: &TypeEnv, binder: &ResolvedBinder, fact_type: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut canon_types = Vec::new();
-    if env.entity_fields.contains_key(fact_type) {
-        canon_types.push(fact_type.to_string());
-    } else if let Ok(c) = env.resolve_entity_or_subset(&[], &qual(fact_type)) {
-        canon_types.push(c);
-    }
-    for b in binder
-        .bindings
-        .iter()
-        .filter(|b| b.source_type == fact_type)
-    {
-        for t in &b.targets {
-            if let Ok(c) = env.resolve_entity_or_subset(&[], &qual(t)) {
-                canon_types.push(c);
-            }
-        }
-    }
-    for c in canon_types {
-        if let Some(mm) = env.metamodel_of(&c) {
-            out.push(mm.to_string());
-        }
-    }
-    out
+/// A relation supplies edges only. It cannot establish either endpoint's
+/// membership. Only entity declarations and entity bindings do that.
+#[derive(Default)]
+struct Supply {
+    types: BTreeSet<String>,
+    relations: BTreeSet<String>,
 }
 
-/// Metamodels a raw relation name can feed: its own canonical relation (if declared) and the
-/// targets of every relation binding whose source resolves to it (or is spelled the same).
-fn relation_metamodels(env: &TypeEnv, binder: &ResolvedBinder, name: &str) -> Vec<String> {
-    let canonical = env
-        .resolve_relation_by_qual(&qual(name))
-        .ok()
-        .map(|info| info.canonical);
-    let mut infos = Vec::new();
-    if let Ok(info) = env.resolve_relation_by_qual(&qual(name)) {
-        infos.push(info);
+impl Supply {
+    fn add_type(&mut self, env: &TypeEnv, name: &str) {
+        let mut next = Some(name);
+        while let Some(ty) = next {
+            if !self.types.insert(ty.to_owned()) {
+                break;
+            }
+            next = env.subset_parent.get(ty).map(String::as_str);
+        }
     }
-    for rb in &binder.relation_bindings {
-        let same_source = rb.source_relation == name
-            || canonical.as_deref().is_some_and(|c| {
-                env.resolve_relation_by_qual(&qual(&rb.source_relation))
-                    .is_ok_and(|i| i.canonical == c)
-            });
-        if same_source {
-            for t in &rb.targets {
-                if let Ok(info) = env.resolve_relation_by_qual(&qual(t)) {
-                    infos.push(info);
+
+    fn producer(
+        project: &LoadedProject,
+        model: &MergedModel,
+        schema: &TypeEnv,
+        alias: &str,
+        manual: bool,
+    ) -> Self {
+        let env = &model.env;
+        let mut out = Self::default();
+        let owned = |src: &BoundSource| src.alias == alias && src.manual == manual;
+        for ty in schema.entity_fields.keys() {
+            if env.entity_fields.contains_key(ty) {
+                out.add_type(env, ty);
+            }
+        }
+        for class in &model.bound_classes {
+            if project
+                .binding_sources
+                .entities
+                .get(&class.source_type)
+                .is_some_and(owned)
+            {
+                for ty in &class.targets {
+                    out.add_type(env, ty);
                 }
             }
         }
+
+        for rel in schema.metamodels.values().flat_map(|mm| &mm.relations) {
+            if env.resolve_relation_by_qual(&qual(&rel.canonical)).is_ok() {
+                out.relations.insert(rel.canonical.clone());
+            }
+        }
+        for binding in &project.resolved_binder.relation_bindings {
+            if project
+                .binding_sources
+                .relations
+                .get(&binding.source_relation)
+                .is_some_and(owned)
+            {
+                for target in &binding.targets {
+                    // Targets were checked when loading the binder.
+                    if let Ok(info) = env.resolve_relation_by_qual(&qual(target)) {
+                        out.relations.insert(info.canonical);
+                    }
+                }
+            }
+        }
+
+        // Start only from actual producer declarations. Cyclic implications
+        // without an incoming edge cannot supply each other.
+        loop {
+            let before = out.relations.len();
+            for edge in &model.bound_relations {
+                if out.relations.contains(&edge.source_canonical) {
+                    out.relations.insert(edge.target_canonical.clone());
+                }
+            }
+            if before == out.relations.len() {
+                break;
+            }
+        }
+        out
     }
-    let mut out = Vec::new();
-    for info in infos {
-        for ty in std::iter::once(&info.receiver).chain(info.params.iter()) {
-            if let Some(mm) = env.metamodel_of(ty) {
-                out.push(mm.to_string());
+}
+
+fn automatic<'a>(
+    project: &'a LoadedProject,
+    model: &'a MergedModel,
+) -> impl Iterator<Item = (&'a str, Supply)> {
+    project
+        .extractors
+        .iter()
+        .filter(|(alias, _)| project.runtime.extractors.contains_key(*alias))
+        .map(|(alias, package)| {
+            (
+                package.manifest.package.name.as_str(),
+                Supply::producer(project, model, &package.schema, alias, false),
+            )
+        })
+}
+
+/// Fail before evaluation if any active declarative rule has no way to
+/// receive one of its inputs. A valid filter may select zero facts. Opaque
+/// rules expose an upper bound on access, not a list of required inputs.
+pub fn check_supply(
+    project: &LoadedProject,
+    model: &MergedModel,
+) -> std::result::Result<(), String> {
+    let mut available = Supply::default();
+    let manual = project
+        .ingest_schemas
+        .iter()
+        .map(|(alias, schema)| Supply::producer(project, model, schema, alias, true));
+    for source in automatic(project, model).map(|(_, s)| s).chain(manual) {
+        available.types.extend(source.types);
+        available.relations.extend(source.relations);
+    }
+
+    let mut missing = BTreeSet::new();
+    for rule in &model.rules {
+        let scope = InputScope::for_rule(rule, &model.env);
+        for ty in scope.types().difference(&available.types) {
+            missing.insert(format!("rule '{}': entity type '{ty}'", rule.name));
+        }
+        for name in scope.relations().difference(&available.relations) {
+            missing.insert(format!("rule '{}': relation '{name}'", rule.name));
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "no active producer for required inputs:\n  {}\nConfigure an extractor or ingest schema and map its outputs with 'bind' or 'bind relation'.",
+        missing.into_iter().collect::<Vec<_>>().join("\n  ")
+    ))
+}
+
+/// Extractor package name -> model vocabularies it can affect. A producer
+/// selected by a qualified binding does not confer it on a sibling producer.
+pub fn fed_metamodels(
+    project: &LoadedProject,
+    model: &MergedModel,
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out = BTreeMap::<String, BTreeSet<String>>::new();
+    for (package, supply) in automatic(project, model) {
+        let names = out.entry(package.to_owned()).or_default();
+        let mut types = supply.types;
+        for rel in model.env.metamodels.values().flat_map(|mm| &mm.relations) {
+            if supply.relations.contains(&rel.canonical) {
+                types.insert(rel.receiver.clone());
+                types.extend(rel.params.iter().cloned());
+            }
+        }
+        for ty in types {
+            if let Some(name) = model.env.metamodel_of(&ty) {
+                names.insert(name.to_owned());
             }
         }
     }
     out
-}
-
-/// `extractor_id -> metamodels it feeds` (see the module docs). `declared` lists, per extractor
-/// id, the metamodels of its `schema.siv`.
-pub fn fed_metamodels(
-    facts: &ExtractorFacts,
-    declared: &BTreeMap<String, BTreeSet<String>>,
-    env: &TypeEnv,
-    binder: &ResolvedBinder,
-) -> BTreeMap<String, BTreeSet<String>> {
-    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (ext, types) in &facts.types {
-        let set = out.entry(ext.clone()).or_default();
-        for ty in types {
-            set.extend(entity_type_metamodels(env, binder, ty));
-        }
-    }
-    for (ext, names) in &facts.relations {
-        let set = out.entry(ext.clone()).or_default();
-        for name in names {
-            set.extend(relation_metamodels(env, binder, name));
-        }
-    }
-    for (ext, mms) in declared {
-        out.entry(ext.clone())
-            .or_default()
-            .extend(mms.iter().cloned());
-    }
-    out
-}
-
-/// Names of the metamodels declared by an extractor's `schema.siv`.
-pub fn schema_metamodels(file: Option<&siv_ir::ast::SivFile>) -> BTreeSet<String> {
-    file.map(|f| {
-        f.declarations
-            .iter()
-            .filter_map(|d| match d {
-                Declaration::Metamodel(m) => Some(m.name.clone()),
-                _ => None,
-            })
-            .collect()
-    })
-    .unwrap_or_default()
 }

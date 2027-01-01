@@ -589,6 +589,12 @@ fn python_upgrade_project(tag: &str) -> (PathBuf, PathBuf) {
     copy_dir(&src, &pkg_copy);
     let root = pkg_copy.join("example-project");
 
+    std::fs::create_dir_all(root.join("siv/ingest")).unwrap();
+    std::fs::write(
+        root.join("siv/ingest/python-transactions.siv"),
+        "metamodel other { entity Note {} }",
+    )
+    .unwrap();
     // Replace `app/` with a clean transaction at `app/ok.py` plus a violating transaction inside
     // `app/target/bad.py`: if a historical pre-generation cache omitted `app/target/`, the rule
     // would report a FALSE PASS (exit 0) instead of FAIL (exit 1).

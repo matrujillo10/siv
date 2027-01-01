@@ -199,7 +199,7 @@ fn human_report_has_header_l1_extractors_rule_and_blind_spot_sections() {
     let header = pos("Guarantee Report (checkout) — total=1 pass=0 fail=1");
     let l1 = pos("L1 consistency: NOT RUN (");
     let ext = pos("python-transactions 0.3.0 — 5 entities, 4 relations, 8 declared blind spot(s)");
-    let rule = pos("[FAIL] reliability.no_io_in_tx (L2: declarative_exact, 2 entities)");
+    let rule = pos("[FAIL] reliability.no_io_in_tx (L2: declarative_exact, 2 tuples)");
     let attributed = pos("extractors: python-transactions (8 declared blind spot(s)");
     let finding = pos("- app/checkout.py:6: ");
     let blind = pos("Blind spots (what a passing verdict does not cover):");
@@ -260,7 +260,7 @@ fn passing_project_is_a_valid_sarif_log_with_no_results_and_vacuous_pass_is_anno
 
     let human = String::from_utf8(run(&proj, None, &[]).stdout).unwrap();
     assert!(
-        human.contains("[PASS] reliability.no_io_in_tx (L2: declarative_exact, 2 entities)"),
+        human.contains("[PASS] reliability.no_io_in_tx (L2: declarative_exact, 2 tuples)"),
         "{human}"
     );
 
@@ -269,7 +269,9 @@ fn passing_project_is_a_valid_sarif_log_with_no_results_and_vacuous_pass_is_anno
     std::fs::write(&file, fixed.replace("@transaction.atomic\n", "")).unwrap();
     let human = String::from_utf8(run(&proj, None, &[]).stdout).unwrap();
     assert!(
-        human.contains("[PASS (0 entities evaluated)] reliability.no_io_in_tx (L2: declarative_exact, 0 entities)"),
+        human.contains(
+            "[PASS (0 tuples evaluated)] reliability.no_io_in_tx (L2: declarative_exact, 0 tuples)"
+        ),
         "{human}"
     );
     let strict = run(&proj, Some("sarif"), &["--strict-coverage"]);
@@ -280,10 +282,7 @@ fn passing_project_is_a_valid_sarif_log_with_no_results_and_vacuous_pass_is_anno
     assert_eq!(n["level"], "error");
     assert_eq!(n["associatedRule"]["id"], "reliability.no_io_in_tx");
     assert!(
-        n["message"]["text"]
-            .as_str()
-            .unwrap()
-            .contains("0 entities"),
+        n["message"]["text"].as_str().unwrap().contains("0 tuples"),
         "{n}"
     );
     assert_eq!(
@@ -351,6 +350,12 @@ fn mix_project(tag: &str, facts: &[(&str, &str, i64, u64)], runtime: &str) -> (P
     std::fs::write(
         proj.join("siv/binder.siv"),
         "binder consumer {\n  bind items: raw.Item as M.Item\n}\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
+    std::fs::write(
+        proj.join("siv/ingest/manual.siv"),
+        "metamodel raw { entity Item { v: Int } }",
     )
     .unwrap();
     let lines: String = facts
@@ -1087,17 +1092,23 @@ fn dangling_endpoints_abort_before_verdicts_in_all_formats_even_without_strict_c
     .unwrap();
     std::fs::write(
         proj.join("siv/binder.siv"),
-        "binder b {\n  bind relation raw.links as M.A.links\n}\n",
+        "binder b {\n  bind relation M.A.links as M.A.links\n}\n",
     )
     .unwrap();
     std::fs::write(proj.join("siv/ruleset.siv"), "ruleset app { use p.ok }\n").unwrap();
 
+    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
+    std::fs::write(
+        proj.join("siv/ingest/manual.siv"),
+        "metamodel M { entity A { n?: Int } entity B { n: Int } relation A.links(B) }",
+    )
+    .unwrap();
     let facts = tmp.join("facts.jsonl");
     std::fs::write(
         &facts,
         concat!(
             "{\"kind\":\"entity\",\"id\":\"a1\",\"type\":\"M.A\",\"attrs\":{\"n\":1},\"source_file\":\"f.json\",\"line\":1}\n",
-            "{\"kind\":\"relation\",\"name\":\"raw.links\",\"from\":\"a1\",\"to\":\"ghost\",\"source_file\":\"f.json\",\"line\":2}\n",
+            "{\"kind\":\"relation\",\"name\":\"M.A.links\",\"from\":\"a1\",\"to\":\"ghost\",\"source_file\":\"f.json\",\"line\":2}\n",
         ),
     )
     .unwrap();
@@ -1118,7 +1129,7 @@ fn dangling_endpoints_abort_before_verdicts_in_all_formats_even_without_strict_c
         assert_eq!(report["exit_code"], 3);
         assert!(report.get("verdicts").is_none(), "{report}");
         let message = report["message"].as_str().unwrap();
-        for text in ["raw.links: 1 missing", "f.json:2", "to 'ghost'", "M.B"] {
+        for text in ["M.A.links: 1 missing", "f.json:2", "to 'ghost'", "M.B"] {
             assert!(message.contains(text), "{message}");
         }
         let human = run(&proj, None, flags);
@@ -1273,5 +1284,122 @@ fn profile_attributes_queries_to_their_rules_and_solver_probes() {
         .map(|p| p["elapsed_ms"].as_f64().unwrap())
         .sum();
     assert!(probe_ms <= profile["stages"]["l1"].as_f64().unwrap() + 0.000001);
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn a_missing_selection_aborts_before_opening_the_cache_even_with_other_targets() {
+    let (tmp, proj) = quickstart_copy("empty_target");
+    let runtime = proj.join("siv/runtime.toml");
+    std::fs::create_dir(proj.join("more")).unwrap();
+    std::fs::write(proj.join("more/notes.txt"), "unselected").unwrap();
+    let configure = |target: &str| {
+        std::fs::write(
+            &runtime,
+            format!("[extractors.python-transactions]\ntrusted=true\ntargets=['app', {target}]\n"),
+        )
+        .unwrap();
+    };
+    configure("'more'");
+    for args in [&[][..], &["--no-cache"], &["--strict-coverage"]] {
+        let out = run(&proj, Some("json"), args);
+        assert_eq!(out.status.code(), Some(3), "{out:?}");
+        let doc = stdout_json(&out);
+        assert_eq!(doc["status"], "aborted");
+        assert_eq!(doc["phase"], "preflight");
+        assert_eq!(doc["diagnostics"][0]["extractor"], "python-transactions");
+        assert!(
+            doc["message"]
+                .as_str()
+                .unwrap()
+                .contains("'more' matched 0 files")
+        );
+        assert!(doc.get("verdicts").is_none());
+        assert!(!proj.join(".siv/cache/facts.db").exists());
+    }
+    configure("{path='more', optional=true}");
+    let doc = stdout_json(&run(&proj, Some("json"), &[]));
+    assert_eq!(doc["status"], "completed", "{doc}");
+    let targets = &doc["extractors"][0]["targets"];
+    assert_eq!(targets[0]["path"], "app");
+    assert_eq!(targets[0]["optional"], false);
+    assert!(targets[0]["matched_files"].as_u64().unwrap() > 0);
+    assert_eq!(
+        targets[1],
+        serde_json::json!({"path":"more", "optional":true, "matched_files":0})
+    );
+    assert_eq!(doc["verdicts"][0]["coverage_kind"], "tuples");
+    let hot = stdout_json(&run(&proj, Some("json"), &["--profile"]));
+    assert_eq!(hot["extractors"][0]["targets"], *targets);
+    assert_eq!(hot["profile"]["extractors"][0]["scopes_extracted"], 0);
+    let human = String::from_utf8(run(&proj, None, &[]).stdout).unwrap();
+    assert!(
+        human.contains("target more (optional): 0 matched files"),
+        "{human}"
+    );
+
+    // A cache hit cannot bypass a changed target policy.
+    configure("'more'");
+    assert_eq!(run(&proj, None, &[]).status.code(), Some(3));
+    configure("{path='more', optional=true, typo=true}");
+    assert_eq!(run(&proj, None, &[]).status.code(), Some(3));
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn rule_counts_describe_the_domain_independently_of_file_selection() {
+    let (tmp, proj) = quickstart_copy("coverage_unit");
+    for (invariant, kind, count, label) in [
+        (
+            "for n: CallNode when n.kind == \"missing\" forbid true",
+            "entities",
+            Some(0),
+            "0 entities",
+        ),
+        (
+            "assert count(n: CallNode) > 0",
+            "global",
+            None,
+            "subject count not applicable",
+        ),
+        (
+            "assert exists n: CallNode where n.kind == \"tx_scope\"",
+            "witnesses",
+            Some(1),
+            "1 witness",
+        ),
+        (
+            r#"assert exists n: CallNode where exists m: CallNode where n.kind == "tx_scope" and m.kind == "external_io""#,
+            "witness_tuples",
+            Some(2),
+            "2 witness tuples",
+        ),
+    ] {
+        let rule = format!(
+            "rule reliability.no_io_in_tx on Execution {{\n summary \"Count\"\n docs \"./docs/no_io_in_tx.md\"\n invariant {{ {invariant} }}\n}}\n"
+        );
+        std::fs::write(tmp.join("rules/no_io_in_tx.siv"), rule).unwrap();
+        let result = run(&proj, Some("json"), &[]);
+        let doc = stdout_json(&result);
+        assert_eq!(result.status.code(), Some(0), "{doc}");
+        assert!(
+            doc["extractors"][0]["targets"][0]["matched_files"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+        assert_eq!(doc["verdicts"][0]["coverage_kind"], kind);
+        assert_eq!(
+            doc["verdicts"][0]["entities_evaluated"],
+            serde_json::json!(count)
+        );
+        let text = String::from_utf8(run(&proj, None, &[]).stdout).unwrap();
+        assert!(text.contains(label), "{text}");
+        let strict = run(&proj, Some("json"), &["--strict-coverage"]);
+        assert_eq!(
+            strict.status.code(),
+            Some(if count.unwrap_or(0) == 0 { 2 } else { 0 })
+        );
+    }
     std::fs::remove_dir_all(tmp).unwrap();
 }

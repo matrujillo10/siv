@@ -6,8 +6,8 @@ use super::report::{ExtractorFixtureSummary, ExtractorL2Report};
 use crate::error::{L2Error, Result};
 use siv_ir::fact::FactRecord;
 use siv_ir::manifest::ExtractorRuntimeConfig;
-use siv_lang::{TypeEnv, typecheck_files};
 use siv_pkg::load_extractor_package;
+use siv_store::ExtractorSchema;
 use siv_store::{FactStore, parse_jsonl, run_cli_extractor};
 use std::collections::BTreeMap;
 use std::fs;
@@ -15,17 +15,13 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 /// Runs L2 certification on an Extractor package (`siv.extractor.toml`, ADR-007 & ADR-012):
-/// 1. Validates declared `schema.siv` (if present) and checks every emitted entity/attribute/relation against it.
+/// 1. Validates declared `schema.siv` and checks every emitted entity/attribute/relation against it.
 /// 2. Verifies `l2/fixtures/{small,medium,large}/` against `expected.facts.jsonl`.
 /// 3. Checks identity across clean roots, creation orders and cached runs, with additional
 ///    single-file edit checks for `cache_scope = "per_file"`.
 pub fn certify_extractor_package(pkg_dir: &Path) -> Result<ExtractorL2Report> {
     let ext = load_extractor_package(pkg_dir)?;
-    let schema_env = match &ext.schema_file {
-        Some(sf) => Some(typecheck_files(std::slice::from_ref(sf))?),
-        None => None,
-    };
-    let schema_checked = schema_env.is_some();
+    let schema = ExtractorSchema::new(ext.schema.clone());
     let mut schema_violations = Vec::new();
     let mut fixtures = Vec::new();
     let mut fixture_inputs: Vec<FixtureInput> = Vec::new();
@@ -68,7 +64,7 @@ pub fn certify_extractor_package(pkg_dir: &Path) -> Result<ExtractorL2Report> {
 
         let mut store = FactStore::open_in_memory()?;
         let rt = ExtractorRuntimeConfig {
-            targets: vec![".".to_string()],
+            targets: vec![siv_ir::manifest::ExtractorTarget::optional(".")],
             trusted: true,
             options,
             ..Default::default()
@@ -78,15 +74,13 @@ pub fn certify_extractor_package(pkg_dir: &Path) -> Result<ExtractorL2Report> {
         let actual_entities = store.load_all_entities()?;
         let actual_relations = store.load_all_relations()?;
 
-        if let Some(env) = &schema_env {
-            validate_facts_against_schema(
-                env,
-                size,
-                &actual_entities,
-                &actual_relations,
-                &mut schema_violations,
-            );
-        }
+        validate_facts_against_schema(
+            &schema,
+            size,
+            &actual_entities,
+            &actual_relations,
+            &mut schema_violations,
+        );
 
         let exp_ent_count = expected_recs
             .iter()
@@ -125,7 +119,7 @@ pub fn certify_extractor_package(pkg_dir: &Path) -> Result<ExtractorL2Report> {
 
     Ok(ExtractorL2Report {
         package: ext.manifest.package.name,
-        schema_checked,
+        schema_checked: true,
         schema_violations,
         fixtures,
         incremental_determinism_passed,
@@ -180,122 +174,37 @@ fn json_kind(v: &serde_json::Value) -> &'static str {
 
 /// Verifies every emitted entity, attribute type, and relation against the extractor's `schema.siv` (ADR-012).
 pub(super) fn validate_facts_against_schema(
-    env: &TypeEnv,
+    schema: &ExtractorSchema,
     fixture_size: &str,
     entities: &[siv_store::RawEntity],
     relations: &[siv_store::RawRelation],
     violations: &mut Vec<String>,
 ) {
-    use siv_ir::ast::PrimType;
-    use siv_lang::typecheck::Ty;
-
-    let mut entity_types: BTreeMap<&str, &str> = BTreeMap::new();
+    let types: BTreeMap<_, _> = entities
+        .iter()
+        .map(|e| (e.id.as_str(), e.fact_type.as_str()))
+        .collect();
     for e in entities {
-        entity_types.insert(e.id.as_str(), e.fact_type.as_str());
-        let Some(declared_fields) = env.entity_fields.get(&e.fact_type) else {
+        schema.check_entity(&e.id, &e.fact_type, &e.attrs, |message| {
             violations.push(format!(
-                "[{fixture_size}] entity '{}' has undeclared type '{}' (not in schema.siv)",
-                e.id, e.fact_type
+                "[{fixture_size}] {}:{}: {message}",
+                e.source_file, e.line
             ));
-            continue;
-        };
-        for (attr_name, attr_val) in &e.attrs {
-            let Some(expected_field) = declared_fields.get(attr_name) else {
-                violations.push(format!(
-                    "[{fixture_size}] entity '{}' ({}) emitted undeclared attribute '{attr_name}'",
-                    e.id, e.fact_type
-                ));
-                continue;
-            };
-            if attr_val.is_null() {
-                if !expected_field.optional {
-                    violations.push(format!(
-                        "[{fixture_size}] entity '{}' ({}) required attribute '{attr_name}' is null",
-                        e.id, e.fact_type
-                    ));
-                }
-                continue;
-            }
-            let ty_ok = match &expected_field.ty {
-                Ty::Prim(PrimType::String) => attr_val.is_string(),
-                Ty::Prim(PrimType::Int) => attr_val.as_i64().is_some(),
-                Ty::Prim(PrimType::Bool) => attr_val.is_boolean(),
-                Ty::Enum(canon_enum) => attr_val
-                    .as_str()
-                    .is_some_and(|s| env.canonical_enum_variant(canon_enum, s).is_some()),
-                _ => false,
-            };
-            if !ty_ok {
-                violations.push(format!(
-                    "[{fixture_size}] entity '{}' ({}) attribute '{attr_name}' expects {}, got {attr_val}",
-                    e.id, e.fact_type, expected_field.ty
-                ));
-            }
-        }
-        for (fname, finfo) in declared_fields {
-            if !finfo.optional && !e.attrs.contains_key(fname) {
-                violations.push(format!(
-                    "[{fixture_size}] entity '{}' ({}) is missing required attribute '{fname}' ({})",
-                    e.id, e.fact_type, finfo.ty
-                ));
-            }
-        }
+        });
     }
-
     for r in relations {
-        let mut matched_rel = None;
-        for mm in env.metamodels.values() {
-            for rel_info in &mm.relations {
-                let short_recv = rel_info
-                    .receiver
-                    .rsplit('.')
-                    .next()
-                    .unwrap_or(&rel_info.receiver);
-                let recv_rel = format!("{short_recv}.{}", rel_info.name);
-                if rel_info.canonical == r.name || recv_rel == r.name {
-                    matched_rel = Some(rel_info);
-                    break;
-                }
-            }
-            if matched_rel.is_some() {
-                break;
-            }
-        }
-        let Some(rel_info) = matched_rel else {
-            violations.push(format!(
-                "[{fixture_size}] relation '{}' (from '{}') is not declared in schema.siv",
-                r.name, r.from_id
-            ));
-            continue;
-        };
-        // Fact IR permits one record to describe several unary edges. The
-        // typechecker guarantees exactly one parameter for a v1 relation.
-        let expected_param = &rel_info.params[0];
-        if r.to_ids.is_empty() {
-            violations.push(format!(
-                "[{fixture_size}] relation '{}' has no targets",
-                r.name
-            ));
-            continue;
-        }
-        if let Some(from_ty) = entity_types.get(r.from_id.as_str())
-            && !env.is_subtype(from_ty, &rel_info.receiver)
-        {
-            violations.push(format!(
-                "[{fixture_size}] relation '{}' expects receiver '{}', got '{}' ({})",
-                r.name, rel_info.receiver, r.from_id, from_ty
-            ));
-        }
-        for to_id in &r.to_ids {
-            if let Some(to_ty) = entity_types.get(to_id.as_str())
-                && !env.is_subtype(to_ty, expected_param)
-            {
+        schema.check_relation(
+            &r.name,
+            &r.from_id,
+            &r.to_ids,
+            |id| types.get(id).copied(),
+            |message| {
                 violations.push(format!(
-                    "[{fixture_size}] relation '{}' expects target '{expected_param}', got '{to_id}' ({to_ty})",
-                    r.name
+                    "[{fixture_size}] {}:{}: {message}",
+                    r.source_file, r.line
                 ));
-            }
-        }
+            },
+        );
     }
 }
 
@@ -370,7 +279,7 @@ mod tests {
             "metamodel M { entity A {} entity B {} relation A.links(B) }",
         )
         .unwrap();
-        let env = typecheck_files(&[file]).unwrap();
+        let env = ExtractorSchema::new(siv_lang::typecheck_files(&[file]).unwrap().into());
         for (targets, expected) in [
             (r#"["b","c"]"#, None),
             (r#"["b","a"]"#, Some("got 'a' (M.A)")),

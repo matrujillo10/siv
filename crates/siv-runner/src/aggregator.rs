@@ -1,8 +1,8 @@
 use siv_ir::ast::UnclassifiedPolicy;
 use siv_ir::verdict::{
-    BackendSummary, BackendVerdict, Disagreement, DisagreementKind, ExitCode, GuaranteeReport,
-    InvariantVerdict, L1Report, L2Tier, REPORT_SCHEMA_VERSION, Regime, UnclassifiedFinding,
-    VerdictStatus,
+    BackendSummary, BackendVerdict, CoverageKind, Disagreement, DisagreementKind, ExitCode,
+    GuaranteeReport, InvariantVerdict, L1Report, L2Tier, REPORT_SCHEMA_VERSION, Regime,
+    UnclassifiedFinding, VerdictStatus,
 };
 use std::collections::BTreeMap;
 
@@ -49,6 +49,7 @@ pub fn aggregate_verdicts(
                 blind_spots: Vec::new(),
                 disagreements: Vec::new(),
                 entities_evaluated: Some(0),
+                coverage_kind: CoverageKind::Unknown,
                 opaque: meta.opaque,
                 backends: Vec::new(),
                 extractors: Vec::new(),
@@ -185,6 +186,11 @@ pub fn aggregate_verdicts(
             blind_spots,
             disagreements,
             entities_evaluated,
+            coverage_kind: if entities_evaluated.is_some() {
+                CoverageKind::Entities
+            } else {
+                CoverageKind::Unknown
+            },
             opaque: meta.opaque,
             backends: items
                 .iter()

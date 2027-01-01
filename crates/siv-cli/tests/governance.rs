@@ -241,6 +241,10 @@ fn original_negative_must_witness_the_exact_rule_and_mutants_are_protected() {
 fn protected_alias_policy_applies_to_changes_including_new_debt() {
     let r = Repo::new("debt");
     r.package();
+    r.file(
+        "siv/ingest/manual.siv",
+        "metamodel raw { entity Thing { name: String } }",
+    );
     r.file("siv/binder.siv", "binder p {bind things: raw.Thing as M.T}");
     r.file(
         "siv/governance.siv",
@@ -754,6 +758,10 @@ fn deleting_a_raw_or_transitive_relation_binding_is_reviewed_without_data_loss()
             "metamodel M { entity T { name: String } relation T.edge(T) relation T.link(T) }",
         );
         r.file("pkg/first.siv",r#"rule app.first on M { summary "graph" docs "./graph" invariant { for a: T, b: T when a.edge(b) assert false } }"#);
+        r.file(
+            "siv/ingest/manual.siv",
+            "metamodel raw { entity Thing { name: String } relation Thing.calls(Thing) }",
+        );
         r.file("siv/binder.siv","binder p { bind things: raw.Thing as M.T bind relation raw.Thing.calls as M.T.link bind relation M.T.link as M.T.edge }");
         r.commit();
         assert_eq!(r.evaluate()["requests"], json!([]));
@@ -808,9 +816,15 @@ fn bad_schema_cannot_hide_an_active_extractor() {
         "extractor/schema.siv",
         "metamodel raw { entity Other { name: String } }",
     );
-    let v = r.evaluate();
-    assert_eq!(v["complete"], false, "{v}");
-    assert!(v["diagnostics"].to_string().contains("raw.Thing"), "{v}");
+    let v = r.cli(&["govern", "evaluate", "--against", "HEAD"], 3);
+    assert_eq!(v["status"], "ERROR", "{v}");
+    for detail in [
+        "binder.siv",
+        "unknown entity source 'raw.Thing'",
+        "raw.Other",
+    ] {
+        assert!(v["error"].as_str().unwrap().contains(detail), "{v}");
+    }
 }
 
 #[test]

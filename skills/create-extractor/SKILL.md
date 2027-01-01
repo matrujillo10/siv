@@ -74,6 +74,8 @@ All three locations use the **exact same self-contained package format**:
 
 ## Step 3: Design `schema.siv` First (Schema-First)
 
+Every producer requires a schema. A missing required field fails the run even when a binder filter would omit the entity. Use a canonical `Metamodel.Receiver.relation` name to avoid ambiguity. For manual JSONL, declare `siv/ingest/<id>.siv` before calling `siv ingest --extractor <id>`.
+
 Before writing extraction code, define the extractor's output contract in `schema.siv` using standard `.siv` `metamodel` syntax:
 
 ```siv
@@ -283,16 +285,18 @@ siv test-l2 <path/to/extractor-dir>
 ## Step 7: Wire Into a Project (Opt-In)
 
 1. Declare the extractor in `siv/deps.toml` (only needed for standalone extractors or `subdir` imports; omit for bundled or `siv/extractors/` local extractors).
-2. Activate it explicitly in `siv/runtime.toml`:
+2. Activate it in `siv/runtime.toml`. Each standalone dependency requires a runtime table under the same alias. Local and bundled extractors stay inactive until configured.
    ```toml
    [extractors."<name-or-ruleset/stack>"]
    targets = ["src"]
-   # Only for approved Git or out-of-repo extractors, including bundled ones:
+   # Review external code first. Git packages, links outside the project,
+   # packages in .siv/git-cache and bundles from external rulesets require consent.
    # trusted = true
 
    [extractors."<name-or-ruleset/stack>".options]   # optional, extractor-specific
    io_calls = ["mycorp.http.*"]
    ```
+   Check `extractors[].targets[].matched_files` in the JSON report for every target, including on cache hits. A path must select at least one file. For an existing directory that may legitimately have no matching files, use `{ path = "src", optional = true }` in the array. Patterns with a slash are anchored at the project root for `per_file` and at the target for `directory`.
    Options must be representable as JSON: TOML datetimes, `nan` and `inf` are rejected when the project loads.
 3. Map its technology types and relations in `siv/binder.siv` (or a reusable Preset), then run:
    ```bash

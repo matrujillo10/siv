@@ -8,6 +8,9 @@ pub type Result<T> = std::result::Result<T, PkgError>;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum PkgError {
+    #[error("invalid producer schema '{}': {detail}", path.display())]
+    FactSchema { path: PathBuf, detail: String },
+
     #[error("I/O error reading '{path}': {source}")]
     Io {
         path: PathBuf,
@@ -45,6 +48,9 @@ pub enum PkgError {
 
     #[error("'{0}' must contain exactly one governance declaration")]
     InvalidGovernanceFile(PathBuf),
+
+    #[error("'{0}': move [solver] to siv/runtime.toml. siv/deps.toml only declares dependencies")]
+    MisplacedSolver(PathBuf),
 
     #[error("missing required project file '{0}' (run `siv init` to scaffold a project)")]
     MissingProjectFile(PathBuf),

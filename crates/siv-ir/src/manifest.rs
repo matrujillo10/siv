@@ -226,13 +226,57 @@ fn default_extractor_timeout_ms() -> u64 {
     60_000
 }
 
+/// An ordinary path requires at least one match. An explicit optional
+/// target still has to be accessible and inside the project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum ExtractorTarget {
+    Path(String),
+    Config {
+        path: String,
+        #[serde(default)]
+        optional: bool,
+    },
+}
+
+impl ExtractorTarget {
+    pub fn path(&self) -> &str {
+        match self {
+            Self::Path(path) | Self::Config { path, .. } => path,
+        }
+    }
+
+    pub fn optional(path: impl Into<String>) -> Self {
+        Self::Config {
+            path: path.into(),
+            optional: true,
+        }
+    }
+
+    pub fn is_optional(&self) -> bool {
+        matches!(self, Self::Config { optional: true, .. })
+    }
+}
+
+impl From<&str> for ExtractorTarget {
+    fn from(path: &str) -> Self {
+        Self::Path(path.into())
+    }
+}
+
+impl From<String> for ExtractorTarget {
+    fn from(path: String) -> Self {
+        Self::Path(path)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExtractorRuntimeConfig {
     #[serde(default)]
-    pub targets: Vec<String>,
-    /// Required (`true`) for **external** extractors (git dependencies, `path` dependencies
-    /// outside the project root, and extractors bundled in such rulesets); ADR-012 amendment 3.
+    pub targets: Vec<ExtractorTarget>,
+    /// Required for Git packages, packages resolving outside the project or into its
+    /// Git cache, and extractors bundled by external rulesets (ADR-012 amendment 3).
     #[serde(default)]
     pub trusted: bool,
     #[serde(default = "default_extractor_timeout_ms")]
