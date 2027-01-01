@@ -399,7 +399,7 @@ fn cli_test_l2_certifies_external_reference_extractors() {
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
 
-    // 1. stdlib/sql (siv-extract-sql, directory cache_scope, small/medium/large fixtures)
+    // 1. stdlib/sql (siv-extract-sql, per_target cache_scope, small/medium/large fixtures)
     let sql_out = Command::new(siv_bin())
         .env("PATH", &sql_path)
         .args([

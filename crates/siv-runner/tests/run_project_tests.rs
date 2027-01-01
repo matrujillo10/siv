@@ -703,6 +703,24 @@ fn mixed_versions_keep_the_violating_hit_and_prune_only_retired_scopes() {
 fn previously_pruned_real_legacy_key_recovers_violation_then_hits() {
     let cli = std::env::var_os("SIV_TEST_LEGACY_CLI").expect("path to 1c4789e siv");
     let (tmp, root) = python_upgrade_project("legacy");
+    // Exercise the old CLI with its own protocol, then migrate the complete
+    // package to the current manifest and SDK before opening the legacy cache.
+    let package = root
+        .parent()
+        .unwrap()
+        .join("extractors/python-transactions");
+    let manifest = package.join("siv.extractor.toml");
+    let sdk = package.join("src/siv_extractor.py");
+    let current_manifest = fs::read_to_string(&manifest).unwrap();
+    let current_sdk = fs::read_to_string(&sdk).unwrap();
+    fs::write(
+        &manifest,
+        current_manifest
+            .replace("dependencies = []\n", "")
+            .replace("per_target", "directory"),
+    )
+    .unwrap();
+    fs::write(&sdk, current_sdk.replace("per_target", "directory")).unwrap();
     let run_old = |status| {
         let output = Command::new(&cli)
             .arg("--project")
@@ -737,6 +755,8 @@ fn previously_pruned_real_legacy_key_recovers_violation_then_hits() {
     assert!(pruned[2].is_empty());
     run_old(0);
     assert_eq!(stored_rows(&db, ext), pruned);
+    fs::write(manifest, current_manifest).unwrap();
+    fs::write(sdk, current_sdk).unwrap();
 
     let mut opts = RunOptions::new(&root);
     let upgraded = run_project(&opts).unwrap();

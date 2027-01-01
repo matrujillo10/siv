@@ -2489,7 +2489,7 @@ fn directory_scope_upgrade_preserves_grouping_relations_cache_containment_and_fa
     use siv_ir::manifest::CacheScope;
     use siv_store::run_cli_extractor;
 
-    // A single-scope directory extractor that groups files across subdirectories (including
+    // A single-scope per_target extractor that groups files across subdirectories (including
     // `target/` and `venv/`), emitting one entity per file and cross-file relations from the root
     // file to every nested file in the same scope.
     let script = r#"import json, os, sys
