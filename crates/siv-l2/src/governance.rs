@@ -8,7 +8,7 @@ use crate::certifier::{
 use crate::scenario::{expectations, matches_rules, scenario_files, scenario_to_facts};
 use crate::{L2Error, Result};
 use serde::{Deserialize, Serialize};
-use siv_ir::ast::{Declaration, ScenarioDecl};
+use siv_ir::ast::{Declaration, ScenarioDecl, ScenarioExpect, SivFile};
 use siv_ir::fact::FactRecord;
 use siv_ir::manifest::{BackendExecution, ExtractorRuntimeConfig};
 use siv_ir::verdict::{BackendVerdict, VerdictStatus};
@@ -108,11 +108,20 @@ pub fn replay_ruleset_scenarios_for_active_in(
     active_backends: Option<&BTreeSet<String>>,
     formal_environment: Option<&siv_runner::formal::FormalEnvironment<'_>>,
 ) -> Result<RulesetReplay> {
-    let _original = load_ruleset_package(original_dir)?;
+    let original = load_ruleset_package(original_dir)?;
     let verifier = load_ruleset_package(verifier_dir)?;
-    let cases = original_scenarios(original_dir)?;
+    let mut cases = original_scenarios(original_dir)?;
+    // Check authored names before selection: a typo must not look like a deliberate removal.
+    if cases
+        .iter()
+        .any(|(_, sc)| matches!(sc.expect, ScenarioExpect::Rules(_)))
+    {
+        let mut files = original.files;
+        files.extend(replay_files(&cases));
+        typecheck_files(&files)?;
+    }
     replay_cases(
-        &cases,
+        &mut cases,
         &verifier,
         active_rules,
         active_backends,
@@ -132,8 +141,15 @@ fn original_scenarios(root: &Path) -> Result<Vec<(String, ScenarioDecl)>> {
     Ok(out)
 }
 
+fn replay_files(cases: &[(String, ScenarioDecl)]) -> impl Iterator<Item = SivFile> {
+    cases.iter().map(|(_, sc)| SivFile {
+        path: "<l2-governance-replay>".to_string(),
+        declarations: vec![Declaration::Scenario(sc.clone())],
+    })
+}
+
 fn replay_cases(
-    cases: &[(String, ScenarioDecl)],
+    cases: &mut [(String, ScenarioDecl)],
     verifier: &LoadedRuleset,
     active_rules: Option<&BTreeSet<String>>,
     active_backends: Option<&BTreeSet<String>>,
@@ -151,20 +167,20 @@ fn replay_cases(
         });
     }
     let mut files = verifier.files.clone();
-    // The scenario declarations are lowered against the original ruleset's metamodel. The caller
-    // supplies scenarios parsed from that package, so re-typechecking against candidate is required.
-    // A failed candidate typecheck is surfaced as a distinct metamodel incompatibility state.
-    let scenario_files = cases
-        .iter()
-        .map(|(_, sc)| siv_ir::ast::SivFile {
-            path: "<l2-governance-replay>".to_string(),
-            declarations: vec![Declaration::Scenario(sc.clone())],
-        })
-        .collect::<Vec<_>>();
-    // Candidate verifier loading/typechecking failures are unexpected replay errors and remain
-    // inconclusive. Only a valid candidate that cannot express an original case is incompatible.
-    typecheck_files(&files)?;
-    files.extend(scenario_files);
+    // A removed rule changes which results are expected, not which facts are replayed.
+    // Keep the original case even if every named expectation is inactive.
+    let candidate = typecheck_files(&files)?;
+    for (_, sc) in cases.iter_mut() {
+        if let ScenarioExpect::Rules(items) = &mut sc.expect {
+            items.retain(|(name, _)| {
+                let name = name.as_dotted();
+                candidate.rules.contains_key(&name)
+                    && active_rules.is_none_or(|active| active.contains(&name))
+            });
+        }
+    }
+    // Only a valid candidate that cannot express the original facts is incompatible.
+    files.extend(replay_files(cases));
     let env = match typecheck_files(&files) {
         Ok(env) => env,
         Err(e) => {
@@ -196,7 +212,7 @@ fn replay_cases(
         })
         .collect::<BTreeMap<_, _>>();
     let mut scenarios = Vec::new();
-    for (category, sc) in cases {
+    for (category, sc) in cases.iter() {
         let facts = match scenario_to_facts(&env, sc) {
             Ok(f) => f,
             Err(e) => {

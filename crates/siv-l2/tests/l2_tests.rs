@@ -2114,3 +2114,73 @@ fn shared_suite_requires_an_exercised_pass_only_for_ordinary_subject_rules() {
     );
     std::fs::remove_dir_all(tmp).unwrap();
 }
+
+#[test]
+fn governance_replays_surviving_rules_after_removing_a_named_rule() {
+    use siv_l2::{
+        ReplayCompatibility, compare_ruleset_replays_with_active, replay_ruleset_scenarios,
+    };
+    use std::collections::BTreeSet;
+
+    let root = std::env::temp_dir().join(format!("siv_surviving_{}", std::process::id()));
+    let original = root.join("original");
+    let candidate = root.join("candidate");
+    for dir in [&original, &candidate] {
+        write_two_rule_package(dir, ALWAYS_PASS_PY);
+        std::fs::remove_dir_all(dir.join("backends")).unwrap();
+        std::fs::remove_dir_all(dir.join("l2")).unwrap();
+    }
+    std::fs::create_dir_all(original.join("l2/scenarios")).unwrap();
+    let suite = original.join("l2/scenarios/shared.siv");
+    let cases = r#"
+        scenario both on M expect { m.v_positive: fail, m.w_positive: fail } { Item x { v: -1, w: -1 } }
+        scenario only_w on M expect { m.w_positive: fail } { Item x { v: 1, w: -1 } }
+    "#;
+    std::fs::write(&suite, cases).unwrap();
+    std::fs::write(candidate.join("rules/w.siv"), "").unwrap();
+    let before = replay_ruleset_scenarios(&original, &original).unwrap();
+    let after = replay_ruleset_scenarios(&original, &candidate).unwrap();
+    assert_eq!(after.compatibility, ReplayCompatibility::Compatible);
+    assert_eq!(after.scenarios.len(), 2);
+    assert!(
+        after
+            .scenarios
+            .iter()
+            .all(|s| s.passed && s.evidence.len() == 1)
+    );
+    assert_eq!(after.scenarios[1].expected, VerdictStatus::Pass);
+    assert_eq!(after.scenarios[1].evidence[0].expected, None);
+
+    let active = BTreeSet::from([("m.v_positive".into(), "declarative".into())]);
+    let delta = compare_ruleset_replays_with_active(&before, &after, Some(&active));
+    assert!(!delta.inconclusive);
+    let surviving = delta
+        .scenarios
+        .iter()
+        .find(|s| s.identity == "both" && s.rule == "m.v_positive")
+        .unwrap();
+    assert!(surviving.original_failed);
+    assert_eq!(surviving.candidate_status, Some(VerdictStatus::Fail));
+    assert!(surviving.lost_fingerprints.is_empty());
+
+    // Broken facts still report a genuinely incompatible metamodel.
+    std::fs::write(
+        candidate.join("metamodel.siv"),
+        "metamodel M { entity Item { v: Int } }",
+    )
+    .unwrap();
+    let incompatible = replay_ruleset_scenarios(&original, &candidate).unwrap();
+    assert_eq!(
+        incompatible.compatibility,
+        ReplayCompatibility::IncompatibleMetamodel
+    );
+
+    // Original spelling errors must never become silently ignored expectations.
+    std::fs::write(&suite, cases.replace("m.w_positive", "m.typo")).unwrap();
+    let error = replay_ruleset_scenarios(&original, &candidate).unwrap_err();
+    assert!(
+        error.to_string().contains("unknown rule 'm.typo'"),
+        "{error}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
