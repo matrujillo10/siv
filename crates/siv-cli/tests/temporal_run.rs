@@ -592,3 +592,42 @@ fn invalid_extractor_output_has_a_named_fixture_report_for_test_and_certify() {
         );
     }
 }
+
+#[test]
+fn temporal_explanation_resolves_witness_values_via_pairs_in_both_directions() {
+    let r = Repo::new("explain");
+    r.write("src/app.fn", "renamed 16 original\noriginal 3\n");
+    r.write("siv/ruleset.siv", "ruleset app { use code.ratchet }");
+    for (domain, guard, witness) in [
+        ("previous.Function", "exists(h)", "original"),
+        ("Function", "exists(previous.h)", "renamed"),
+    ] {
+        r.write("checks/rules.siv", &format!(r#"
+temporal rule code.ratchet on Code {{
+  summary "No regression"
+  docs "ratchet.md"
+  invariant {{ for f: Function when f.complexity > 10 forbid exists h: {domain} where ({guard} and h.complexity > previous.h.complexity) }}
+}}
+"#));
+        let plain = r.run(&["--jobs", "1"], 1);
+        let report = r.run(&["--profile", "--jobs", "2", "--explain"], 1);
+        let findings = &verdict(&report, "code.ratchet")["findings"];
+        assert_eq!(
+            findings[0]["fingerprint"],
+            verdict(&plain, "code.ratchet")["findings"][0]["fingerprint"]
+        );
+        assert_eq!(report["profile"]["extractors"][0]["cache_hits"], 1);
+        assert_eq!(report["projection_skipped"], false);
+        assert_eq!(
+            verdict(&report, "code.ratchet")["backends"][0]["cache_hit"],
+            false
+        );
+        assert_eq!(
+            findings[0]["evidence"]["quantifiers"][0]["matches"],
+            serde_json::json!([
+                {"entity_id": witness, "values":{"previous.complexity":15, "complexity":16}}
+            ]),
+            "{report}"
+        );
+    }
+}
