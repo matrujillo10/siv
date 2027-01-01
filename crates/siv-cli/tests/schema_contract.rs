@@ -381,14 +381,25 @@ command=['python3','emit.py']
         errors.contains("cannot parse") && errors.contains("extractors.slow.timeout_ms"),
         "{errors}"
     );
-    p.automatic();
+    // Repair only the second producer. Its new results can be cached even
+    // though the first producer still prevents any verdict.
     p.write("siv/runtime.toml", runtime);
     p.write(
         "siv/extractors/slow/emit.py",
         "import sys\nsys.stdin.read()\n",
     );
     p.write("data/jobs.jsonl", VALID);
-    p.cli(&["run"], 1);
+    let partial = p.cli(&["run", "--invalidate-cache"], 3);
+    assert_eq!(partial["diagnostics"].as_array().unwrap().len(), 1);
+    assert_eq!(partial["diagnostics"][0]["extractor"], "jobs");
+    assert!(partial.get("verdicts").is_none());
+    p.automatic();
+    p.write("siv/runtime.toml", runtime);
+    let repaired = p.cli(&["run", "--profile"], 1);
+    let extractors = repaired["profile"]["extractors"].as_array().unwrap();
+    assert_eq!(extractors.len(), 2);
+    assert_eq!(extractors[0]["cache_hits"], 0);
+    assert_eq!(extractors[1]["cache_hits"], 1);
 }
 
 #[test]
