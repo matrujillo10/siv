@@ -943,6 +943,37 @@ fn tier1_judges_a_backend_by_its_own_rule_in_multi_rule_packages() {
     // The package expectation holds for the oracle (all three scenarios), as before
     assert_eq!(report.scenarios.len(), 3);
     assert!(report.scenarios.iter().all(|s| s.passed), "{report:#?}");
+    let shared = report
+        .scenarios
+        .iter()
+        .find(|s| s.name == "only_w_bad")
+        .unwrap();
+    assert_eq!(shared.observations.len(), 3);
+    let by_rule = |name: &str| {
+        shared
+            .observations
+            .iter()
+            .filter(|o| o.rule == name)
+            .count()
+    };
+    assert_eq!(by_rule("m.v_positive"), 2);
+    assert_eq!(by_rule("m.w_positive"), 1);
+    for o in &shared.observations {
+        let failed = o.rule == "m.w_positive";
+        assert_eq!(o.status == siv_ir::verdict::VerdictStatus::Fail, failed);
+        assert_eq!(o.findings, usize::from(failed));
+        if o.backend_id != "v-checker" {
+            assert_eq!(o.entities_evaluated, Some(1));
+        }
+    }
+    let mut legacy = serde_json::to_value(shared).unwrap();
+    legacy.as_object_mut().unwrap().remove("observations");
+    assert!(
+        serde_json::from_value::<siv_l2::ScenarioOutcome>(legacy)
+            .unwrap()
+            .observations
+            .is_empty()
+    );
     // The correct v-Back-end passes `only_w_bad` (package expect FAIL, but the v-rule PASSES it)
     let v = report
         .backends
