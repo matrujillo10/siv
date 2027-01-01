@@ -107,10 +107,14 @@ enum Command {
 
     /// Check package or project consistency and redundancy with Z3
     Check {
+        /// Treat analysis warnings as failures (inconclusive checks are errors)
         #[arg(long)]
         strict: bool,
+        /// Override the bounded solver's entity scope (minimum 1)
         #[arg(long)]
         scope: Option<usize>,
+        /// Probe one scenario file for satisfiability instead of running the analysis.
+        /// Supply exactly one scenario. Its expect clause does not affect the answer.
         #[arg(long)]
         can_exist: Option<PathBuf>,
     },
@@ -704,18 +708,26 @@ fn load_single_scenario(path: &Path) -> Result<ScenarioDecl, String> {
     let src = fs::read_to_string(path)
         .map_err(|e| format!("failed reading scenario '{}': {e}", path.display()))?;
     let file = siv_lang::parse_file(&path.to_string_lossy(), &src).map_err(|e| e.to_string())?;
-    file.declarations
-        .into_iter()
-        .find_map(|d| match d {
-            Declaration::Scenario(s) => Some(s),
-            _ => None,
-        })
-        .ok_or_else(|| {
-            format!(
-                "file '{}' contains no `scenario` declaration",
-                path.display()
-            )
-        })
+    let mut scenarios = file.declarations.into_iter().filter_map(|d| match d {
+        Declaration::Scenario(s) => Some(s),
+        _ => None,
+    });
+    let first = scenarios.next().ok_or_else(|| {
+        format!(
+            "--can-exist requires exactly one scenario. File '{}' contains no `scenario` declaration",
+            path.display()
+        )
+    })?;
+    if let Some(second) = scenarios.next() {
+        return Err(format!(
+            "--can-exist requires exactly one scenario. File '{}' contains {} (first two: '{}', '{}'). Split the file or use `siv test <package>` to check the suite's expectations",
+            path.display(),
+            2 + scenarios.count(),
+            first.name,
+            second.name,
+        ));
+    }
+    Ok(first)
 }
 
 fn emit_cli_error(format: OutputFormat, code: ExitCode, message: &str) {
