@@ -213,6 +213,49 @@ fn profiled_run(root: &Path) -> Output {
 }
 
 #[test]
+fn unused_relation_sample_is_stable_when_fact_order_changes() {
+    let root = cross_file_project("sample_order");
+    let a = root.join("data/a.txt");
+    let b = root.join("data/b.txt");
+    let original = fs::read_to_string(&a).unwrap();
+    let edge = |file: &str, line: u32| {
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "kind":"relation", "name":"toy.W.other", "from":"w1", "to":["c1"],
+                "source_file":file, "line":line,
+            })
+        )
+    };
+    let later_file = fs::read_to_string(&b).unwrap() + &edge("data/b.txt", 1);
+    fs::write(&b, later_file).unwrap();
+
+    for (lines, reused) in [([7, 12], false), ([12, 7], true), ([12, 9], false)] {
+        let [first, second] = lines.map(|n| edge("data/a.txt", n));
+        fs::write(&a, original.clone() + &first + &second).unwrap();
+        let cached = profiled_run(&root);
+        let clean = run(&root, Some("json"));
+        assert_eq!(json(&cached)["projection_skipped"], reused);
+        for out in [cached, clean] {
+            // The bound edge still violates m.no_cc. The unused edges
+            // contribute just one summary with the same earliest location.
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            let doc = json(&out);
+            assert_eq!(doc["verdicts"][0]["status"], "FAIL", "{doc}");
+            assert_eq!(
+                doc["unbound_relations"],
+                serde_json::json!([{
+                    "relation":"toy.W.other", "facts":3, "source_file":"data/a.txt",
+                    "line":lines[0].min(lines[1]),
+                }]),
+                "{doc}"
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn a_forbidden_edge_resolves_across_per_file_outputs() {
     let root = cross_file_project("cross_file");
     let check = |cache_hits| {
