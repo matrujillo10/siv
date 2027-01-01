@@ -834,7 +834,6 @@ pub(crate) fn run_loaded_project(
         };
         let custom = custom_backends.get(op).map_or_else(Vec::new, |lbs| {
             run_custom_backends(
-                opts,
                 execution,
                 &store,
                 lbs,
@@ -1218,7 +1217,6 @@ struct ConfiguredBackend<'a> {
 /// Failing to build a Back-end's input is a technical `ERROR` for that rule (fail closed),
 /// never a silently dropped Back-end.
 fn run_custom_backends(
-    opts: &EvaluationOptions,
     execution: Option<FormalEnvironment<'_>>,
     store: &FactStore,
     backends: &[ConfiguredBackend<'_>],
@@ -1398,7 +1396,6 @@ mod tests {
         };
         let mms = vec!["M".to_string()];
         let verdicts = run_custom_backends(
-            &EvaluationOptions::new(&tmp, &tmp),
             None,
             &store,
             &[ConfiguredBackend {
