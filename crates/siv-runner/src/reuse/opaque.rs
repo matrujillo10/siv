@@ -4,15 +4,13 @@ use super::{Reuse, digest};
 use crate::certification::{
     CertificationEvidence, CertificationInputs, RuleSubject, resolve_artifact,
 };
-use crate::formal::formal_args;
+use crate::formal::formal_spec;
 use siv_ir::backend::BACKEND_SCHEMA_VERSION;
 use siv_ir::manifest::{BackendExecution, BackendManifest};
 use siv_ir::verdict::{BackendVerdict, L2Tier, VerdictStatus};
 use siv_lang::TypeEnv;
 use siv_pkg::{LoadedBackend, LoadedProject};
-use siv_process::{
-    ENV_MEMORY_LIMIT_MB, ENV_PASSTHROUGH, EnvPolicy, SubprocessSpec, collect_env, resolve_program,
-};
+use siv_process::resolve_program;
 use siv_store::{dependency_fingerprint, hash_file_streaming};
 use std::path::Path;
 
@@ -45,31 +43,30 @@ fn execution(backend: &LoadedBackend) -> Option<String> {
         }
         BackendExecution::Formal { command } => {
             let (program, args) = command.split_first()?;
-            let command = SubprocessSpec::new(program, std::iter::empty::<&str>());
-            let executable = file(&resolve_program(&command).ok()?)?;
+            let spec = formal_spec(dir, program, args, backend.manifest.timeout_ms, None).ok()?;
+            let executable = file(&resolve_program(&spec).ok()?)?;
+            let cwd = spec.cwd.clone().or_else(|| std::env::current_dir().ok())?;
             let mut files = Vec::new();
-            let argv = formal_args(dir, args, None);
-            for arg in &argv {
-                let path = Path::new(arg);
+            for arg in &spec.args {
+                let path = cwd.join(arg);
                 if path.try_exists().ok()? {
-                    files.push(file(path)?);
+                    files.push(file(&path)?);
                 }
             }
             // Hash the same child environment as run_subprocess. Never store
             // environment values or include them in diagnostics.
-            let mut env = collect_env(
-                &EnvPolicy::default(),
-                std::env::vars_os(),
-                std::env::var(ENV_PASSTHROUGH).ok().as_deref(),
-            );
+            let mut env = spec.child_environment();
             env.sort();
             digest(&(
                 executable,
-                std::env::current_dir().ok()?,
-                argv,
+                cwd,
+                spec.args,
                 files,
                 env,
-                std::env::var_os(ENV_MEMORY_LIMIT_MB),
+                spec.address_space_limit.resolve(),
+                spec.timeout,
+                spec.max_stdout_bytes,
+                spec.max_stderr_bytes,
             ))
         }
     }

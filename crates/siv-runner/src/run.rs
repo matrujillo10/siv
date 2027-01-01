@@ -498,7 +498,21 @@ pub(crate) fn run_loaded_project(
     timings.stage("extraction");
     let merged = merged?;
     timings.binding.start(timings.detailed);
-    let mut reuse = if !no_cache && !comparable {
+    let execution = subprocess_tmp.as_deref().map(|scratch| FormalEnvironment {
+        verification_root: &opts.verification_root,
+        system_root: &opts.system_root,
+        scratch,
+        path: opts.path.as_deref(),
+    });
+    // A verifier-local launch changes program/argument resolution, cwd, PATH,
+    // and child environment. Reuse is restricted to the ordinary project.
+    let mut reuse = if !no_cache
+        && !comparable
+        && execution.is_none()
+        && opts.verification_root == project.root
+        && opts.system_root == project.root
+        && opts.path.is_none()
+    {
         crate::reuse::Reuse::prepare(&store, project, &merged, &meta_map)
     } else {
         None
@@ -647,7 +661,7 @@ pub(crate) fn run_loaded_project(
         let custom = custom_backends.get(op).map_or_else(Vec::new, |lbs| {
             run_custom_backends(
                 opts,
-                subprocess_tmp.as_deref(),
+                execution,
                 &store,
                 lbs,
                 subject,
@@ -1020,7 +1034,7 @@ struct ConfiguredBackend<'a> {
 /// never a silently dropped Back-end.
 fn run_custom_backends(
     opts: &EvaluationOptions,
-    scratch: Option<&Path>,
+    execution: Option<FormalEnvironment<'_>>,
     store: &FactStore,
     backends: &[ConfiguredBackend<'_>],
     subject: RuleSubject<'_>,
@@ -1035,12 +1049,6 @@ fn run_custom_backends(
             out.push((hit.clone(), start.elapsed()));
             continue;
         }
-        let execution = scratch.map(|scratch| FormalEnvironment {
-            verification_root: &opts.verification_root,
-            system_root: &opts.system_root,
-            scratch,
-            path: opts.path.as_deref(),
-        });
         let resolution = match &configured.evidence {
             Ok(evidence) => resolve_backend_tier_in(
                 evidence,
@@ -1093,7 +1101,7 @@ fn run_custom_backends(
                 }
             };
         let verdict = match &lb.manifest.execution {
-            BackendExecution::Programmatic { .. } => match scratch {
+            BackendExecution::Programmatic { .. } => match execution.map(|e| e.scratch) {
                 Some(scratch) => run_wasm_backend_with(
                     &lb.dir,
                     &lb.manifest,
