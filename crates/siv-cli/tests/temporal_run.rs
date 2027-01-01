@@ -274,6 +274,32 @@ fn deletion_and_reused_id_do_not_confer_membership_on_the_current_side() {
     assert_eq!(verdict(&report, "code.preserve")["status"], "FAIL");
     assert_eq!(verdict(&report, "code.ratchet")["status"], "PASS");
     assert_eq!(report["extractors"][0]["entities"], 1);
+    // The same path and ID now describe a distinct entity on the current side.
+    // A physical SARIF annotation there would blame an unrelated line.
+    let finding = &verdict(&report, "code.preserve")["findings"][0];
+    assert_eq!(finding["tuple_snapshots"], serde_json::json!(["previous"]));
+    assert_eq!(finding["source_file"], "src/app.fn");
+    assert_eq!(finding["line"], 1);
+    let human = r.cmd(env!("CARGO_BIN_EXE_siv"), &["run"]);
+    assert_eq!(human.status.code(), Some(1), "{human:?}");
+    assert!(
+        String::from_utf8_lossy(&human.stdout).contains("[previous]"),
+        "{human:?}"
+    );
+    let out = r.cmd(env!("CARGO_BIN_EXE_siv"), &["--format", "sarif", "run"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let sarif: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let result = &sarif["runs"][0]["results"][0];
+    assert_eq!(result["ruleId"], "code.preserve");
+    assert!(result["locations"][0].get("physicalLocation").is_none());
+    assert_eq!(
+        result["properties"]["siv.tupleSnapshots"],
+        serde_json::json!(["previous"])
+    );
+    assert_eq!(
+        result["properties"]["siv.previousLocation"],
+        serde_json::json!({"sourceFile":"src/app.fn","line":1})
+    );
 }
 
 #[test]
@@ -629,5 +655,43 @@ temporal rule code.ratchet on Code {{
             ]),
             "{report}"
         );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn staged_relative_solver_uses_the_index_without_running_an_unstaged_replacement() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new("staged-solver");
+    r.write(
+        "siv/runtime.toml",
+        &format!("{RUNTIME}\n[solver]\nbinary='./solver'\n"),
+    );
+    r.write("solver", "#!/bin/sh\nexec z3 \"$@\"\n");
+    fs::set_permissions(r.0.join("solver"), fs::Permissions::from_mode(0o755)).unwrap();
+    r.git(&["add", "siv/runtime.toml", "solver"]);
+    r.write("solver", "#!/bin/sh\nexit 9\n");
+    let report = r.run(&["--staged"], 0);
+    assert_eq!(report["l1"]["status"], "pass");
+    let local = r.run(&[], 3);
+    assert_eq!(local["l1"]["status"], "error");
+}
+
+#[test]
+fn l1_identity_distinguishes_snapshot_mode_even_for_the_same_assertion() {
+    let r = Repo::new("l1-identity");
+    let ordinary = &RULES[RULES.find("rule code.limit").unwrap()..];
+    r.write("siv/ruleset.siv", "ruleset app { use code.limit }");
+    for rule in [
+        ordinary.to_owned(),
+        format!("temporal {ordinary}"),
+        ordinary.to_owned(),
+    ] {
+        r.write("checks/rules.siv", &rule);
+        let first = r.run(&[], 0);
+        let second = r.run(&[], 0);
+        assert_eq!(first["l1"]["cache_hit"], false, "{first}");
+        assert_eq!(second["l1"]["cache_hit"], true, "{second}");
+        assert_eq!(second["projection_skipped"], false);
     }
 }

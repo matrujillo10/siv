@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 // Bump when changing the encoding, required probes, or the meaning of success,
 // even if the SIV release version stays the same.
-const ANALYSIS: &str = "runtime-l1-consistency-v1";
+const ANALYSIS: &str = "runtime-l1-consistency-v2";
 
 pub(crate) struct Entry {
     key: String,
@@ -31,7 +31,12 @@ impl Entry {
         let rules: Vec<_> = model
             .rules
             .iter()
-            .map(|r| (&r.name, &r.params, FormalRuleSemantics::from(r)))
+            .map(|r| {
+                // The temporal keyword enables a two-snapshot encoding even
+                // when this particular assertion mentions only current data.
+                let temporal = model.env.rules.get(&r.name).is_some_and(|s| s.temporal);
+                (&r.name, &r.params, temporal, FormalRuleSemantics::from(r))
+            })
             .collect();
         let inputs = serde_json::to_vec(&(
             ANALYSIS,

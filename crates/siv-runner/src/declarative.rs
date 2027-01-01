@@ -3,7 +3,8 @@ use rusqlite::Connection;
 use siv_ir::ast::{AggKind, ArithOp, PrimType};
 use siv_ir::ir::{CoreCmpOp, CoreFormula, CoreLit, CoreTerm, previous_base};
 use siv_ir::verdict::{
-    BackendVerdict, CoverageKind, ErrorDetail, ErrorKind, Finding, L2Tier, Regime, VerdictStatus,
+    BackendVerdict, CoverageKind, ErrorDetail, ErrorKind, Finding, L2Tier, Regime, SubjectSnapshot,
+    VerdictStatus,
 };
 use siv_lang::typecheck::Ty;
 use siv_solver::merger::{MergedModel, MergedRule};
@@ -435,6 +436,24 @@ fn run_violation_query(
     sql: &str,
     limit: Option<&siv_ir::ast::BaselineLimit>,
 ) -> rusqlite::Result<ViolationRows> {
+    let mut tuple_snapshots = Vec::new();
+    if rule
+        .for_vars
+        .iter()
+        .any(|(_, ty)| previous_base(ty).is_some())
+    {
+        tuple_snapshots = rule
+            .for_vars
+            .iter()
+            .map(|(_, ty)| {
+                if previous_base(ty).is_some() {
+                    SubjectSnapshot::Previous
+                } else {
+                    SubjectSnapshot::Current
+                }
+            })
+            .collect();
+    }
     let mut stmt = conn.prepare(sql)?;
     let arity = rule.for_vars.len().max(1);
     let measurement = global_comparison(rule);
@@ -507,6 +526,7 @@ fn run_violation_query(
             } else {
                 ids
             },
+            tuple_snapshots: tuple_snapshots.clone(),
             fingerprint: String::new(),
             message,
             source_file,

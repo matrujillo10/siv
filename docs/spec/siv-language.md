@@ -123,6 +123,7 @@ temporal rule code.ratchet on Code {
 - `added(f)` abbreviates `not exists(previous.f)`. `deleted(f)` abbreviates `not exists(f)`. To forbid deletions, use `temporal prohibition rule` with `for f: previous.Function when deleted(f)`.
 - Quantifiers and aggregates accept a previous domain. For instance, `sum(previous.f.complexity for f: previous.Function)` reads every previous function, including deletions. Historical scalar values use the `previous.` prefix. Relations describe the current model.
 - Project exceptions and baselines cannot target temporal rules. Explicit baseline requests are refused and bulk freeze skips these rules. A persistent exemption for one increase could hide another increase or become unused in the next comparison. This applies to both fingerprints and predicates.
+- The first top-level subject determines the finding’s file and line. If any subject comes from the previous snapshot, JSON includes `tuple_snapshots` alongside `tuple` in declaration order. For example, `["previous", "current"]` identifies a historical location. Human output marks it `[previous]`. SARIF reports that entity as a logical location with `siv.previousLocation` evidence instead of annotating the current checkout.
 - The solver checks the current policy once over both snapshots. Its scope bounds the union of logical identities. One pair consumes one slot. An addition and a deletion consume two slots, even if they share a name.
 
 ### Cross-Layer Arithmetic & Multi-Metamodel Rules

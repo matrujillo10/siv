@@ -266,11 +266,13 @@ siv --format json run --profile
 Compare a cold run, a second run in the same worktree and a run after one edit. Use a release binary. Measure CLI startup and output separately when budgeting hook latency.
 
 The `--jobs N` limit (a positive integer) covers extraction and L1 together.
-Full batches always use the entire limit for extraction. On a consistency
+In ordinary projects, full batches use the entire limit for extraction. On a consistency
 cache miss, Z3 can use a spare slot in the last batch. With three extractors
 and two jobs, the first two extractors can run together, then the third
 can run alongside Z3. With two extractors and two jobs, the solver runs
 after extraction.
+Temporal producers write two stores and execute serially within a batch.
+Consecutive ordinary producers in a mixed project remain eligible for parallel execution.
 With one job extraction and L1 never overlap. The solver only reads the
 logical model. If extraction fails, SIV waits for the solver to finish,
 reports the extraction error and discards any new solver result.
@@ -349,7 +351,7 @@ against = "origin/main"
 
 The CLI overrides the configured revision. Both forms require a unique merge base. Use a local branch, remote-tracking ref or commit ID available in the checkout. In CI fetch both histories and check out the candidate head. Comparing the target branch with itself cannot detect a regression in a PR. A missing revision, absent common ancestor or ambiguous merge base stops verification. Use `--against` with a temporal producer. Verifier governance has a separate contract and uses an exact protected revision.
 
-A pre-commit hook can use `siv run --staged` even for ordinary projects. This reads the entire staged project, including rules, exceptions, baselines and runtime settings. Stage all local dependencies. The index and the reference use Git's stored bytes. Working-tree comparisons preserve local bytes and apply Git's built-in text and ident checkout conversions to the base. For a selected input with a custom filter or `working-tree-encoding`, use a staged comparison. SIV never launches a checkout filter to build the base.
+A pre-commit hook can use `siv run --staged` even for ordinary projects. This reads the entire staged project, including rules, exceptions, baselines and runtime settings. Stage all local dependencies. For a repository-local solver wrapper, set `binary` in `[solver]` to an explicit relative path such as `./tools/solver`. A staged run uses that file from the index. A bare `z3` uses PATH. The index and the reference use Git's stored bytes. Working-tree comparisons preserve local bytes and apply Git's built-in text and ident checkout conversions to the base. For a selected input with a custom filter or `working-tree-encoding`, use a staged comparison. SIV never launches a checkout filter to build the base.
 
 The JSON report includes `snapshots.base_commit` for paired runs, `snapshots.staged_tree` for index runs, and `snapshots.previous_targets` with previous file counts per temporal producer. Current counts are in `extractors`.
 
@@ -381,11 +383,11 @@ solver. If a custom wrapper depends on other inputs, use `--no-cache`.
 | `siv run --invalidate-cache` | No | Yes | Yes |
 | `siv run --invalidate-cache --no-cache` | No | Yes | No |
 
-All four modes load manual input. A complete verification hit can skip binding and evaluation. Bypass uses a temporary store so `siv facts --stats` still describes persisted facts. SIV checks for legacy manual scopes even when bypassing the cache. Invalidation clears automatic facts and L1 success only after preflight and collision checks, before starting extractors. A later failure can leave the cache empty or partly repopulated. Governance already uses isolated stores and rejects `--invalidate-cache`.
+All four modes load manual input and apply current project policy. Ordinary runs can reuse sufficient [evidence](#profiling-an-ordinary-run) when automatic results are available. Bypass uses a temporary store so `siv facts --stats` still describes persisted facts. SIV checks for legacy manual scopes even when bypassing the cache. Invalidation clears automatic facts, verification results and L1 success only after preflight and collision checks, before starting extractors. A later failure can leave the cache empty or partly repopulated. Governance already uses isolated stores and rejects `--invalidate-cache`.
 
 If SIV cannot decode a stored payload, it stops before evaluating rules. Rebuild automatic data with `siv run --invalidate-cache`. Restore damaged manual data from the original JSONL with `siv ingest`, using the same producer and scope. An unreadable database can contain legacy manual scopes. If SIV cannot inspect those scopes, back up both databases and restore the damaged store before retrying, even with `--no-cache`. An external index still needs to be regenerated after source changes.
 
-For local temporal producers, a hit requires the same selected inputs and content on **both** sides. A changed base can force extraction even when you have no local edits. Two branches with identical relevant inputs can share work. Previous facts and correspondence metadata are private to the paired cache. Only current facts appear in `siv facts --stats`. SIV validates both models and evaluates the current rules again on a hit. Use `--profile` to inspect `cache_hits`, `scopes_extracted` and `scopes_removed`.
+For local temporal producers, a hit requires the same selected inputs and content on **both** sides. A changed base can force extraction even when you have no local edits. Two branches with identical relevant inputs can share work. Previous facts and correspondence metadata are private to the paired cache. Only current facts appear in `siv facts --stats`. SIV validates both models and evaluates every rule again on a hit, including ordinary rules in a mixed run. A successful L1 check can still be reused. In `--explain` output, `previous.complexity` on a witness denotes its earlier value, even across a rename. Use `--profile` to inspect `cache_hits`, `scopes_extracted` and `scopes_removed`.
 
 A damaged paired entry stops extraction. Rebuild it with `siv run --invalidate-cache` or clear its producer with `siv cache clear --extractor <package-name>`. Both commands discard cached history for the affected entries. The Git index and extractor certification always use disposable snapshots.
 

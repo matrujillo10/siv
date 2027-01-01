@@ -1507,6 +1507,7 @@ mod tests {
             rule: "r".into(),
             entity_id: entity.into(),
             tuple: tuple.iter().map(|s| s.to_string()).collect(),
+            tuple_snapshots: Vec::new(),
             fingerprint: String::new(),
             message: String::new(),
             source_file: "f.sql".into(),

@@ -562,6 +562,7 @@ pub(crate) fn run_loaded_project(
             (!no_cache && !comparable).then_some(&store),
             opts,
             subprocess_tmp.as_deref(),
+            staged,
         )
     });
     if l1_plan.is_some() {
@@ -1052,8 +1053,23 @@ fn prepare_l1(
     cache: Option<&FactStore>,
     opts: &EvaluationOptions,
     scratch: Option<&Path>,
+    staged: bool,
 ) -> L1Plan {
     let mut binary = solver.binary.clone();
+    let path = Path::new(&binary);
+    // A repo-relative wrapper is part of the staged verifier. Preserve PATH
+    // lookup for a plain executable name and explicit external absolute paths.
+    if staged && path.is_relative() && path.parent().is_some_and(|p| !p.as_os_str().is_empty()) {
+        let staged_path = opts.verification_root.join(path);
+        let Some(pinned) = staged_path.to_str() else {
+            return L1Plan::Ready(L1Report {
+                status: L1State::Error,
+                reason: Some("staged L1 solver path cannot be represented in UTF-8".into()),
+                ..L1Report::default()
+            });
+        };
+        binary = pinned.into();
+    }
     if let Some(scratch) = scratch {
         let environment = FormalEnvironment {
             verification_root: &opts.verification_root,

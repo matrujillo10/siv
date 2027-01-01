@@ -261,6 +261,14 @@ pub struct BaselineReading {
     pub frozen: Option<i64>,
 }
 
+/// Snapshot of one top-level quantified subject.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubjectSnapshot {
+    Current,
+    Previous,
+}
+
 /// Actionable violation finding emitted by a Back-end.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
@@ -273,6 +281,10 @@ pub struct Finding {
     /// (the fingerprint then falls back to `[entity_id]`; a tuple is never invented).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tuple: Vec<String>,
+    /// One side per tuple element if any subject is historical. The first
+    /// side owns source_file and line. Omitted for all-current tuples.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tuple_snapshots: Vec<SubjectSnapshot>,
     /// `sha256:<hex>` violation fingerprint (ADR-013), stamped by the host before applying tolerances. Empty only on findings that have not been through the host yet.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fingerprint: String,
@@ -281,6 +293,12 @@ pub struct Finding {
     pub message: String,
     pub source_file: String,
     pub line: usize,
+}
+
+impl Finding {
+    pub fn previous_location(&self) -> bool {
+        self.tuple_snapshots.first() == Some(&SubjectSnapshot::Previous)
+    }
 }
 
 /// One recorded violation of a baseline file `siv/baselines/<rule>.json` (ADR-013 §2).
