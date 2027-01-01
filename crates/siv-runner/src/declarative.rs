@@ -189,7 +189,8 @@ pub fn eval_declarative_rule(
     rule: &MergedRule,
     summary: &str,
 ) -> Result<BackendVerdict> {
-    let mut evaluation = eval_declarative_evidence(conn, model, rule, summary)?;
+    let mut evaluation =
+        eval_declarative_evidence(conn, model, rule, summary, &mut Default::default())?;
     let mut matches = evaluation.matched.into_iter();
     evaluation.raw.findings.retain(|_| {
         matches
@@ -216,6 +217,7 @@ pub(crate) fn eval_declarative_evidence(
     model: &MergedModel,
     rule: &MergedRule,
     summary: &str,
+    timing: &mut crate::profile::Breakdown,
 ) -> Result<DeclarativeEvaluation> {
     register_checked_arithmetic(conn)?;
     let mut ctx = SqlCtx::new(model, "", "");
@@ -228,16 +230,29 @@ pub(crate) fn eval_declarative_evidence(
         let domain = ctx.raw_domain(rule)?;
         Some(format!("SELECT EXISTS ({})", domain.select("1", None)))
     };
+    timing.mark("lower");
     ctx.prepare(conn)?;
+    timing.mark("prepare_graph");
 
     let queries = || -> rusqlite::Result<_> {
-        let results = run_rule_queries(conn, rule, summary, &sql, coverage.as_deref())?;
-        let raw_domain_nonempty = raw_domain_check
-            .as_deref()
-            .map_or(Ok(false), |sql| conn.query_row(sql, [], |row| row.get(0)))?;
-        Ok((results, raw_domain_nonempty))
+        let results = run_violation_query(conn, rule, summary, &sql);
+        timing.mark("violations");
+        let (findings, matched) = results?;
+        let mut entities_evaluated = None;
+        if let Some(query) = coverage {
+            let count = conn.query_row(&query, [], read_count);
+            timing.mark("coverage");
+            entities_evaluated = Some(count?);
+        }
+        let mut raw_domain_nonempty = false;
+        if let Some(query) = raw_domain_check {
+            let present = conn.query_row(&query, [], |row| row.get(0));
+            timing.mark("exception_domain");
+            raw_domain_nonempty = present?;
+        }
+        Ok((findings, matched, entities_evaluated, raw_domain_nonempty))
     };
-    let ((mut findings, matched, entities_evaluated), raw_domain_nonempty) = match queries() {
+    let (mut findings, matched, entities_evaluated, raw_domain_nonempty) = match queries() {
         Ok(r) => r,
         Err(e) => {
             return match overflow_detail(&e) {
@@ -253,6 +268,7 @@ pub(crate) fn eval_declarative_evidence(
     };
     if !findings.is_empty() {
         append_cycle_witnesses(conn, rule, &mut findings)?;
+        timing.mark("witnesses");
     }
 
     let status = if findings.is_empty() {
@@ -280,16 +296,15 @@ pub(crate) fn eval_declarative_evidence(
     })
 }
 
-type RuleQueryResult = (Vec<Finding>, Vec<Vec<usize>>, Option<usize>);
+type ViolationRows = (Vec<Finding>, Vec<Vec<usize>>);
 
-/// Runs both queries. Each matching condition is selected independently for each raw violation.
-fn run_rule_queries(
+/// Each matching condition is selected independently for each raw violation.
+fn run_violation_query(
     conn: &Connection,
     rule: &MergedRule,
     summary: &str,
     sql: &str,
-    coverage: Option<&str>,
-) -> rusqlite::Result<RuleQueryResult> {
+) -> rusqlite::Result<ViolationRows> {
     let mut stmt = conn.prepare(sql)?;
     let arity = rule.for_vars.len().max(1);
     let rows = stmt.query_map([], |row| {
@@ -339,11 +354,7 @@ fn run_rule_queries(
         exceptions.push(matched);
     }
 
-    let entities_evaluated = match coverage {
-        Some(query) => Some(conn.query_row(query, [], read_count)?),
-        None => None,
-    };
-    Ok((findings, exceptions, entities_evaluated))
+    Ok((findings, exceptions))
 }
 
 /// SQLite returns COUNT(*) as a signed 64-bit integer.

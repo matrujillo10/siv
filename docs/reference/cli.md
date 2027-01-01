@@ -61,16 +61,24 @@ The default output stays unchanged. With `--profile`, the human report lists all
 | `extractors[].git_fingerprints` | Matched files whose cache key used a clean Git blob ID. A first run can reuse Git fingerprints while still extracting every file. |
 | `hit_rate` | Hits divided by hits plus extracted scopes, or `null` for no active scopes. A directory can cover many files with one scope. |
 | `rules[]` | Name, elapsed time, reported subject count (possibly unknown), findings after exemptions and baselines, and timings for each backend that ran. Backend times are included in rule time. |
+| `binding_ms` | Reads of raw entities and relations, creation of empty tables and indexes, entity projection, relation resolution and writes, attribute writes and validation, and commit. SQLite maintains each index during writes, so `schema_and_indexes` measures DDL only. |
+| `rules[].sql_ms` | SQL generation, graph preparation, fetching violations (including decoding findings), coverage, and any exception-domain or witness work. Missing phases did not run. |
+| `solver_queries[]` | With `--l1`, each incremental probe from pushing its frame through the satisfiability reply. Includes kind, subject and result. Encoding, startup, unsat-core retrieval and teardown contribute to the overall L1 stage. The human report lists the ten slowest probes. |
+
+These breakdowns are included in the corresponding stage and backend durations. Adding them to `stages` would count work twice. Teardown and instrumentation can leave a remainder. Query times reflect the order in which the engine executed them, including any first-use costs.
 
 A failing run that produces a Guarantee Report includes timings for completed work. A fatal error before report construction retains the ordinary error response. Profiling reuses extraction and coverage counters and does not persist measurements.
 
-To benchmark end-to-end CLI latency in a temporary Git worktree, run the following from the repository root. The benchmark compares reports and prints median and p95 latency for warm runs, one unstaged edit, one staged edit and cold SIV starts. Each build has its own worktree and cache. Git staging happens outside the timed interval. Add `--compare path/to/siv` to include a compatible reference build with its SQL companion alongside it.
+To benchmark end-to-end CLI latency in a temporary Git worktree, run the following from the repository root. The benchmark checks report equivalence and prints median and p95 latency for warm runs, one unstaged edit, one staged edit, three edited files, a change in rule order and cold SIV starts. The edits change JSON whitespace so the facts should remain identical. It prints warm profiles in both rule orders to expose first-use costs. Each build has its own worktree and cache. Git staging happens outside the timed interval. Add `--compare path/to/siv` to include a compatible reference build with its SQL companion alongside it.
 
 ```sh
 cargo build --release --locked -p siv-cli -p siv-extract-sql
 python3 crates/siv-cli/benches/worktree.py --files 1000 --runs 25
 python3 crates/siv-cli/benches/worktree.py --files 5000 --padding 4096 --runs 11
+python3 crates/siv-cli/benches/worktree.py --files 1000 --runs 11 --memory --l1
 ```
+
+`--memory` samples the process tree in a separate run per scenario on Linux. Summed RSS can count shared pages more than once and miss short peaks between samples. `--l1` adds a separate warm solver profile and compares it to an unprofiled L1 run. Record the fixture revision along with the reported binary hashes, workload, Z3 version and scope when comparing builds. These synthetic measurements exercise the golden set and make no claim about other project sizes.
 
 ## Worktree fingerprints
 

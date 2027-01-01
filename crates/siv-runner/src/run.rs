@@ -25,7 +25,8 @@ use siv_ir::verdict::{
 use siv_lang::TypeEnv;
 use siv_pkg::{LoadedBackend, LoadedProject, PkgError, load_project};
 use siv_solver::{
-    FindingSeverity, MergedModel, SolverConfig, VerificationLevel, analyze_model, merge_l1_project,
+    FindingSeverity, MergedModel, SolverConfig, VerificationLevel,
+    analyzer::analyze_model_with_profile, merge_l1_project,
 };
 use siv_store::{
     ExtractorPreflight, ExtractorSchema, FactStore, execute_prepared_extractor,
@@ -112,6 +113,7 @@ fn run_project_inner(
     profile: bool,
 ) -> Result<(GuaranteeReport, BaselineState), RunProjectError> {
     let mut timings = Timings::new();
+    timings.detailed = profile;
     let project_root = opts.project_root.as_path();
     let project = load_project(project_root).map_err(|err| {
         let exit_code = match &err {
@@ -345,11 +347,13 @@ pub(crate) fn run_loaded_project(
     .map_err(RunProjectError::error)?;
 
     timings.stage("model_merge");
+    timings.binding.start(timings.detailed);
     let proj = project_binder(
         &mut store,
         &project.type_env,
         &project.resolved_binder,
         comparable,
+        &mut timings.binding,
     )
     .map_err(RunProjectError::error)?;
     let mut evidence = RunEvidence::default();
@@ -393,8 +397,15 @@ pub(crate) fn run_loaded_project(
             continue;
         }
         let start = Instant::now();
-        let raw = eval_declarative_evidence(store.connection(), &merged, rule, &meta.summary)
-            .map_err(RunProjectError::error)?;
+        timer.sql.start(timings.detailed);
+        let raw = eval_declarative_evidence(
+            store.connection(),
+            &merged,
+            rule,
+            &meta.summary,
+            &mut timer.sql,
+        )
+        .map_err(RunProjectError::error)?;
         timer.backends.push(start.elapsed());
         let (declarative, exemptions) = exceptions
             .declarative(
@@ -613,6 +624,7 @@ pub(crate) fn run_loaded_project(
         let l1 = run_l1(
             &merged,
             &project.runtime.solver,
+            timings.detailed.then_some(&mut timings.solver_queries),
             opts,
             subprocess_tmp.as_deref(),
         );
@@ -650,6 +662,7 @@ pub(crate) fn run_loaded_project(
 fn run_l1(
     merged: &MergedModel,
     solver: &siv_ir::manifest::SolverRuntimeConfig,
+    queries: Option<&mut Vec<siv_ir::profile::SolverQueryProfile>>,
     opts: &EvaluationOptions,
     scratch: Option<&Path>,
 ) -> L1Report {
@@ -677,7 +690,7 @@ fn run_l1(
         scope: solver.default_scope,
         timeout_ms: solver.timeout_ms,
     };
-    match analyze_model(merged, VerificationLevel::L1, &cfg) {
+    match analyze_model_with_profile(merged, VerificationLevel::L1, &cfg, queries) {
         Ok(analysis) => {
             let findings: Vec<L1Finding> = analysis
                 .findings

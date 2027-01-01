@@ -108,7 +108,7 @@ pub fn project_binder_to_sqlite(
     env: &TypeEnv,
     binder: &ResolvedBinder,
 ) -> Result<ProjectionResult> {
-    project_binder(store, env, binder, false)
+    project_binder(store, env, binder, false, &mut Default::default())
 }
 
 pub(crate) fn project_binder(
@@ -116,9 +116,12 @@ pub(crate) fn project_binder(
     env: &TypeEnv,
     binder: &ResolvedBinder,
     comparable: bool,
+    timing: &mut crate::profile::Breakdown,
 ) -> Result<ProjectionResult> {
     let raw_entities = store.load_all_entities()?;
+    timing.mark("read_entities");
     let raw_relations = store.load_all_relations()?;
+    timing.mark("read_relations");
 
     let conn = store.connection_mut();
     let schema = if comparable { "main" } else { "temp" };
@@ -169,6 +172,8 @@ pub(crate) fn project_binder(
         CREATE INDEX {schema}.idx_mm_rels_rev ON mm_rels (canonical_rel, to_id, from_id);
         "#
     ))?;
+
+    timing.mark("schema_and_indexes");
 
     // Every filter must be inside the filter language: fail loudly before touching any entity.
     for b in &binder.bindings {
@@ -380,6 +385,8 @@ pub(crate) fn project_binder(
             }
         }
     }
+
+    timing.mark("entities");
 
     // 4. Pre-resolve relation bindings (both cross-metamodel and raw-extractor -> metamodel, ADR-012)
     let mut implications: HashMap<String, Vec<siv_lang::typecheck::RelationInfo>> = HashMap::new();
@@ -633,6 +640,8 @@ pub(crate) fn project_binder(
         }
     }
 
+    timing.mark("resolve_relations");
+
     // 5b. Project validated per-edge tuples into `mm_rels` (every edge already satisfies both
     // receiver and parameter type membership by construction in Pass 5a).
     let mut insert_relation =
@@ -646,6 +655,8 @@ pub(crate) fn project_binder(
     }
 
     let unbound_relations = unbound_relation_diagnostics(env, binder, unbound);
+
+    timing.mark("write_relations");
 
     // 6. Store attributes, now that relations have finished adding types, and validate them:
     // strict presence & type checks grouped by `(root_type, field)` with bounded examples.
@@ -750,6 +761,7 @@ pub(crate) fn project_binder(
     }
     let data_quality_errors: Vec<DataQualityGroup> = dq_groups.into_values().collect();
 
+    timing.mark("attributes_and_validation");
     drop((
         insert_entity,
         insert_member,
@@ -758,6 +770,7 @@ pub(crate) fn project_binder(
         insert_attr,
     ));
     tx.commit()?;
+    timing.mark("commit");
     Ok(ProjectionResult {
         projected_entities,
         projected_relations,

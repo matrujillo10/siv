@@ -6,8 +6,10 @@ use crate::smt::{
 use crate::z3::{SatStatus, SolverConfig, Z3Session};
 use serde::{Deserialize, Serialize};
 use siv_ir::ast::{PrimType, ScenarioDecl};
+use siv_ir::profile::SolverQueryProfile;
 use siv_lang::typecheck::Ty;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
@@ -96,6 +98,17 @@ pub fn analyze_model(
     model: &MergedModel,
     level: VerificationLevel,
     cfg: &SolverConfig,
+) -> Result<AnalysisReport> {
+    analyze_model_with_profile(model, level, cfg, None)
+}
+
+/// Like [analyze_model], with optional timing from the start of each incremental
+/// frame through its satisfiability response. Never replay a query for profiling.
+pub fn analyze_model_with_profile(
+    model: &MergedModel,
+    level: VerificationLevel,
+    cfg: &SolverConfig,
+    mut queries: Option<&mut Vec<SolverQueryProfile>>,
 ) -> Result<AnalysisReport> {
     cfg.validate()?;
     let mut enc = SmtEncoder::new(model, cfg.scope);
@@ -220,7 +233,29 @@ pub fn analyze_model(
         });
     }
 
+    let enabled = queries.is_some();
+    let mut check = |z3: &mut Z3Session, start: Option<Instant>, kind: &str, subject: &str| {
+        let result = z3.check_sat();
+        if let (Some(rows), Some(start)) = (queries.as_deref_mut(), start) {
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
+            rows.push(SolverQueryProfile {
+                kind: kind.to_owned(),
+                subject: subject.to_owned(),
+                result: match &result {
+                    Ok(SatStatus::Sat) => "sat",
+                    Ok(SatStatus::Unsat) => "unsat",
+                    Ok(SatStatus::Unknown) => "unknown",
+                    Err(_) => "error",
+                }
+                .to_owned(),
+                elapsed_ms,
+            });
+        }
+        result
+    };
+
     // Base frame with all rules asserted + all exceptions enabled
+    let start = enabled.then(Instant::now);
     z3.push()?;
     for (smt_name, _, smt_expr) in &encoded_rules {
         z3.send(&format!("(assert (! {smt_expr} :named {smt_name}))"))?;
@@ -232,7 +267,7 @@ pub fn analyze_model(
     }
 
     // --- Query 1: Global Satisfiability ---
-    match z3.check_sat()? {
+    match check(&mut z3, start, "global", "global")? {
         SatStatus::Unsat => {
             let core = z3
                 .get_unsat_core()?
@@ -279,9 +314,10 @@ pub fn analyze_model(
     // --- Query 3a: Dead Bound Classes (every bound class must be able to have >= 1 instance) ---
     for bc in &model.bound_classes {
         let any_instance: Vec<String> = (0..cfg.scope).map(|i| bc_sym(&bc.id, i)).collect();
+        let start = enabled.then(Instant::now);
         z3.push()?;
         z3.send(&format!("(assert {})", smt_or(&any_instance)))?;
-        match z3.check_sat()? {
+        match check(&mut z3, start, "bound_class", &bc.id)? {
             SatStatus::Unsat => {
                 let core = z3
                     .get_unsat_core()?
@@ -313,9 +349,10 @@ pub fn analyze_model(
 
     // --- Query 3a2: Non-Vacuity of Quantified Types (multi-contributor contradictions only) ---
     for (ty, probe_smt) in &type_probes {
+        let start = enabled.then(Instant::now);
         z3.push()?;
         z3.send(&format!("(assert {probe_smt})"))?;
-        match z3.check_sat()? {
+        match check(&mut z3, start, "quantified_type", ty)? {
             SatStatus::Unsat => {
                 let core: Vec<String> = z3
                     .get_unsat_core()?
@@ -351,9 +388,10 @@ pub fn analyze_model(
 
     // --- Query 3b: Dead Rule Antecedents (and BoundClass x When-Guard intersections) ---
     for probe in &antecedent_probes {
+        let start = enabled.then(Instant::now);
         z3.push()?;
         z3.send(&format!("(assert {})", probe.probe_smt))?;
-        match z3.check_sat()? {
+        match check(&mut z3, start, "antecedent", &probe.subject)? {
             SatStatus::Unsat => {
                 let core: Vec<String> = z3
                     .get_unsat_core()?
@@ -409,9 +447,10 @@ pub fn analyze_model(
 
     // --- Query 3c: Dead Exceptions (bound class + exception `when` guard must be satisfiable) ---
     for (exc_id, rule_name, probe_smt) in &exception_probes {
+        let start = enabled.then(Instant::now);
         z3.push()?;
         z3.send(&format!("(assert {probe_smt})"))?;
-        match z3.check_sat()? {
+        match check(&mut z3, start, "exception", exc_id)? {
             SatStatus::Unsat => {
                 let core: Vec<String> = z3
                     .get_unsat_core()?
@@ -458,6 +497,7 @@ pub fn analyze_model(
         .any(|f| matches!(f.severity, FindingSeverity::Fail | FindingSeverity::Error));
     if !has_conflicts && encoded_rules.len() >= 2 {
         for i in 0..encoded_rules.len() {
+            let start = enabled.then(Instant::now);
             z3.push()?;
             // Enable all exceptions
             for idx in 0..model.exceptions.len() {
@@ -471,7 +511,7 @@ pub fn analyze_model(
             }
             // Assert (not rule_i)
             z3.send(&format!("(assert (not {}))", encoded_rules[i].2))?;
-            match z3.check_sat()? {
+            match check(&mut z3, start, "redundancy", &encoded_rules[i].1)? {
                 SatStatus::Unsat => {
                     findings.push(AnalysisFinding {
                         kind: FindingKind::RedundantRule,

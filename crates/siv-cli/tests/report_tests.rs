@@ -1313,6 +1313,26 @@ fn profile_is_opt_in_and_preserves_the_failing_report() {
         actual["verdicts"][0]["findings"].as_array().unwrap().len()
     );
     assert!(profile["rules"][0]["backends"][0]["elapsed_ms"].is_number());
+    assert!(profile.get("solver_queries").is_none());
+    let binding = &profile["binding_ms"];
+    for phase in [
+        "read_entities",
+        "read_relations",
+        "schema_and_indexes",
+        "entities",
+        "resolve_relations",
+        "write_relations",
+        "attributes_and_validation",
+        "commit",
+    ] {
+        assert!(binding[phase].is_number(), "{phase}: {binding}");
+    }
+    assert_within(binding, &profile["stages"]["binding"]);
+    let sql = &profile["rules"][0]["sql_ms"];
+    for phase in ["lower", "prepare_graph", "violations", "coverage"] {
+        assert!(sql[phase].is_number(), "{phase}: {sql}");
+    }
+    assert_within(sql, &profile["rules"][0]["backends"][0]["elapsed_ms"]);
     let sum: f64 = profile["stages"]
         .as_object()
         .unwrap()
@@ -1328,11 +1348,11 @@ fn profile_is_opt_in_and_preserves_the_failing_report() {
     let forced = stdout_json(&run(&proj, Some("json"), &["--profile", "--no-cache"]));
     assert_eq!(forced["profile"]["extractors"][0]["hit_rate"], 0.0);
     let human = run(&proj, None, &["--profile"]);
-    assert!(
-        String::from_utf8(human.stdout)
-            .unwrap()
-            .contains("Execution profile")
-    );
+    let text = String::from_utf8(human.stdout).unwrap();
+    assert!(text.contains("Execution profile"));
+    assert!(text.contains("schema_and_indexes"));
+    assert!(text.contains("Declarative SQL breakdown"));
+    assert!(!text.contains("Slowest solver queries"));
     assert_eq!(
         run(&proj, Some("sarif"), &["--profile"]).status.code(),
         Some(2)
@@ -1341,5 +1361,58 @@ fn profile_is_opt_in_and_preserves_the_failing_report() {
         run(&proj, None, &["--profile", "--govern"]).status.code(),
         Some(2)
     );
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+fn assert_within(parts: &Value, total: &Value) {
+    let sum: f64 = parts
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|v| v.as_f64().unwrap())
+        .sum();
+    assert!(
+        sum <= total.as_f64().unwrap() + 0.000001,
+        "{parts} exceed {total}"
+    );
+}
+
+#[test]
+fn profile_attributes_queries_to_their_rules_and_solver_probes() {
+    if !require_z3() {
+        return;
+    }
+    let (tmp, proj) = mix_project("profile_l1", &[("item:1", "x.py", 7, 1)], "");
+    let ordinary = run(&proj, Some("json"), &["--l1"]);
+    let detailed = run(&proj, Some("json"), &["--l1", "--profile"]);
+    assert_eq!(ordinary.status.code(), detailed.status.code());
+    let mut actual = stdout_json(&detailed);
+    let profile = actual.as_object_mut().unwrap().remove("profile").unwrap();
+    assert_eq!(actual, stdout_json(&ordinary));
+    let rules = profile["rules"].as_array().unwrap();
+    assert_eq!(rules.len(), 3);
+    for (r, v) in rules.iter().zip(actual["verdicts"].as_array().unwrap()) {
+        assert_eq!(r["rule"], v["rule"]);
+        if r["rule"] == "mix_pkg.heuristic" {
+            assert!(r.get("sql_ms").is_none());
+        } else {
+            assert!(r["sql_ms"]["violations"].is_number());
+            assert_within(&r["sql_ms"], &r["backends"][0]["elapsed_ms"]);
+        }
+    }
+    let probes = profile["solver_queries"].as_array().unwrap();
+    assert_eq!(probes[0]["kind"], "global");
+    assert_eq!(probes[0]["result"], "sat");
+    let subjects: Vec<_> = probes
+        .iter()
+        .filter(|p| p["kind"] == "redundancy")
+        .map(|p| p["subject"].as_str().unwrap())
+        .collect();
+    assert_eq!(subjects, ["mix_pkg.positive", "mix_pkg.next_positive"]);
+    let probe_ms: f64 = probes
+        .iter()
+        .map(|p| p["elapsed_ms"].as_f64().unwrap())
+        .sum();
+    assert!(probe_ms <= profile["stages"]["l1"].as_f64().unwrap() + 0.000001);
     std::fs::remove_dir_all(tmp).unwrap();
 }
