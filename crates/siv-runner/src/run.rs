@@ -183,8 +183,17 @@ fn run_project_inner(
         ));
     }
     let roots = if paired::configured(&project) {
-        let against=opts.against.as_deref().or_else(||project.runtime.temporal.as_ref().map(|cfg|cfg.against.as_str()))
-            .ok_or_else(|| RunProjectError::at("snapshot","temporal extraction requires --against <revision> or [temporal] against in siv/runtime.toml"))?;
+        let default = project
+            .runtime
+            .temporal
+            .as_ref()
+            .map(|cfg| cfg.against.as_str());
+        let against = opts.against.as_deref().or(default).ok_or_else(|| {
+            RunProjectError::at(
+                "snapshot",
+                "temporal extraction requires --against <revision> or [temporal] against in siv/runtime.toml",
+            )
+        })?;
         Some(
             if let Some(candidate) = staged.take() {
                 candidate.compare(against)
@@ -206,11 +215,15 @@ fn run_project_inner(
     let mut evaluation = EvaluationOptions::new(project_root, project_root);
     evaluation.allow_stale = opts.allow_stale;
     evaluation.l1 = opts.l1;
+    let input = match &roots {
+        Some(roots) => Input::Temporal(roots),
+        None if opts.staged => Input::Staged,
+        None => Input::Local,
+    };
     let (mut report, baseline, _, _) = run_loaded_project(
         &project,
         &evaluation,
-        None,
-        roots.as_ref(),
+        input,
         opts.no_cache || opts.staged || roots.is_some(),
         opts.invalidate_cache,
         &mut timings,
@@ -227,16 +240,28 @@ fn run_project_inner(
     Ok((report, baseline))
 }
 
+pub(crate) enum Input<'a> {
+    Local,
+    Staged,
+    Temporal(&'a TemporalSnapshot),
+    Governance(&'a Path),
+}
+
 pub(crate) fn run_loaded_project(
     project: &LoadedProject,
     opts: &EvaluationOptions,
-    scratch: Option<&Path>,
-    roots: Option<&TemporalSnapshot>,
+    input: Input<'_>,
     no_cache: bool,
     invalidate_cache: bool,
     timings: &mut Timings,
 ) -> Result<(GuaranteeReport, BaselineState, MergedModel, RunEvidence), RunProjectError> {
     let project_root = opts.verification_root.as_path();
+    let (scratch, roots, staged) = match input {
+        Input::Local => (None, None, false),
+        Input::Staged => (None, None, true),
+        Input::Temporal(roots) => (None, Some(roots), roots.candidate_tree().is_some()),
+        Input::Governance(path) => (Some(path), None, false),
+    };
     let comparable = scratch.is_some();
     if comparable && paired::configured(project) {
         return Err(RunProjectError::at(
@@ -367,6 +392,7 @@ pub(crate) fn run_loaded_project(
         .map_err(|e| RunProjectError::at("store_open", e))?;
     let mut store = match scratch {
         Some(dir) => FactStore::open(&evaluation_db_path(dir)),
+        None if staged => FactStore::open_temporary(),
         None if no_cache && !invalidate_cache => FactStore::open_uncached_project(project_root),
         None => FactStore::open_project(project_root),
     }

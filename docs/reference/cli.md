@@ -231,6 +231,34 @@ python3 crates/siv-cli/benches/worktree.py --files 1000 --runs 11 --memory --l1
 
 `--memory` samples the process tree in a separate run per scenario on Linux. Summed RSS can count shared pages more than once and miss short peaks between samples. `--l1` adds a separate warm solver profile and compares it to an unprofiled L1 run. Record the fixture revision along with the reported binary hashes, workload, Z3 version and scope when comparing builds. These synthetic measurements exercise the golden set and make no claim about other project sizes.
 
+## Comparing source snapshots
+
+A [temporal producer](extractor-contract.md#temporal-inputs) receives two sets of files. The project loads one verifier from the candidate. Its rules, extractor code, bindings and schema apply to both sides. Ordinary rules evaluate the candidate only.
+
+Choose the revision in `siv/runtime.toml` with this illustrative fragment.
+
+```toml
+[temporal]
+against = "origin/main"
+```
+
+| Run | Candidate | Previous snapshot |
+| --- | --- | --- |
+| `siv run` | Working tree | Merge base of HEAD and configured revision |
+| `siv run --staged` | Complete Git index | Same as above |
+| `siv run --against HEAD` | Working tree | HEAD |
+| `siv run --staged --against origin/main` | Complete Git index | Merge base of HEAD and `origin/main` |
+
+The CLI overrides the configured revision. Both forms require a unique merge base. Use a local branch, remote-tracking ref or commit ID available in the checkout. In CI fetch both histories and check out the candidate head. Comparing the target branch with itself cannot detect a regression in a PR. A missing revision, absent common ancestor or ambiguous merge base stops verification. Use `--against` with a temporal producer. Verifier governance has a separate contract and uses an exact protected revision.
+
+A pre-commit hook can use `siv run --staged` even for ordinary projects. This reads the entire staged project, including rules, exceptions, baselines and runtime settings. Stage all local dependencies. The index and the reference use Git's stored bytes. Working-tree comparisons preserve local bytes and apply Git's built-in text and ident checkout conversions to the base. For a selected input with a custom filter or `working-tree-encoding`, use a staged comparison. SIV never launches a checkout filter to build the base.
+
+The JSON report includes `snapshots.base_commit` for paired runs, `snapshots.staged_tree` for index runs, and `snapshots.previous_targets` with previous file counts per temporal producer. Current counts are in `extractors`.
+
+- Staged runs use a fresh store and reject manual ingestion configuration and `--invalidate-cache`. Local temporal runs use disposable extraction stores and retain local manual inputs for ordinary domains.
+- Temporal rules cannot take exceptions or baselines. Ordinary rules in the same project keep their usual behavior.
+- The current governance evaluator cannot replay temporal extraction. Keep `--govern` separate from staged or temporal runs.
+
 ## Worktree fingerprints
 
 An ordinary `siv run` hashes the files on disk, including edits made after `git add`. Git helps discover tracked files. Staging a file without changing its contents leaves its fingerprint unchanged. Edits to line endings invalidate the cache even when Git normalizes them.

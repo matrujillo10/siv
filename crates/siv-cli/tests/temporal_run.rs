@@ -339,3 +339,61 @@ fn unsupported_modes_cannot_fall_back_to_a_normal_run() {
     let err = r.run(&["--staged"], 3);
     assert!(err["message"].as_str().unwrap().contains("manual"), "{err}");
 }
+
+#[test]
+fn staged_ordinary_rules_use_the_index_without_ingest_or_cache_state() {
+    let r = Repo::new("ordinary");
+    r.write(
+        "checks/rules.siv",
+        &RULES[RULES.find("rule code.limit").unwrap()..],
+    );
+    r.write("siv/ruleset.siv", "ruleset app { use code.limit }");
+    r.write("audit/siv.extractor.toml", "[package]\nname='audit'\nversion='1.0.0'\n[extractor]\ndependencies=[]\ncache_scope='per_target'\ncommand=['python3','-I','-B','extract.py']\nfile_patterns=['*.fn']\n");
+    r.write(
+        "audit/extract.py",
+        r#"
+import json,pathlib,sys
+target,=json.load(sys.stdin)["targets"]
+path,=target["files"]
+name,value,*_=pathlib.Path(path).read_text().split()
+print(json.dumps({"kind":"entity","type":"raw.Function","id":name,
+           "attrs":{"complexity":int(value)},"source_file":path,"line":1}))
+"#,
+    );
+    r.write("siv/runtime.toml", "[extractors.audit]\ntargets=['src']\n");
+    r.write("src/app.fn", "original 16\n");
+    // Even an accidentally tracked store is outside staged verification.
+    r.write(".siv/cache/facts.db", "invalid");
+    r.write(".siv/data/ingest.db", "invalid");
+    r.git(&["add", "-f", "siv", "src", "checks", "audit", ".siv"]);
+    let tree = r.git(&["write-tree"]);
+    r.write("src/app.fn", "original 12\n");
+    let report = r.run(&["--staged"], 1);
+    assert_eq!(verdict(&report, "code.limit")["status"], "FAIL");
+    assert_eq!(report["snapshots"]["staged_tree"], tree);
+    assert!(report["snapshots"]["base_commit"].is_null());
+    assert_eq!(
+        r.run(&["--staged", "--against", "HEAD"], 3)["phase"],
+        "arguments"
+    );
+}
+
+#[test]
+fn invalid_previous_facts_fail_before_evaluation_even_when_candidate_is_valid() {
+    let r = Repo::new("previous-schema");
+    r.write("src/app.fn", "new 12 original\n");
+    r.write(
+        "audit/extract.py",
+        &EXTRACT.replace(
+            "seen[name]=value",
+            "seen[name]=value; result['fact']['attrs'].clear()",
+        ),
+    );
+    let err = r.run(&[], 3);
+    assert_eq!(err["phase"], "extraction");
+    assert!(
+        err["message"].as_str().unwrap().contains("complexity"),
+        "{err}"
+    );
+    assert!(err.get("verdicts").is_none());
+}

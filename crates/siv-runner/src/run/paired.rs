@@ -47,11 +47,9 @@ impl Plan<'_> {
         previous: Option<&mut Previous>,
         no_cache: bool,
     ) -> siv_store::Result<ExtractorRunStats> {
-        let Self::Both(mut plan) = self else {
-            let Self::Current(plan) = self else {
-                unreachable!()
-            };
-            return execute_prepared_extractor(plan, current, no_cache);
+        let mut plan = match self {
+            Self::Current(plan) => return execute_prepared_extractor(plan, current, no_cache),
+            Self::Both(plan) => plan,
         };
         let prior = previous.expect("paired extraction requires a previous store");
         let pkg = &project.extractors[name].manifest.package;
@@ -102,7 +100,7 @@ pub(super) struct Previous {
 impl Previous {
     pub(super) fn new(roots: &TemporalSnapshot) -> siv_store::Result<Self> {
         Ok(Self {
-            store: FactStore::open_in_memory()?,
+            store: FactStore::open_temporary()?,
             pairs: BTreeMap::new(),
             report: SnapshotReport {
                 base_commit: Some(roots.base_commit().to_owned()),

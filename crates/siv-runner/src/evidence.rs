@@ -72,8 +72,7 @@ pub fn evaluate_project(
     let (report, baseline_state, model, evidence) = run_loaded_project(
         project,
         &options,
-        Some(&scratch.0),
-        None,
+        crate::run::Input::Governance(&scratch.0),
         true,
         false,
         &mut crate::profile::Timings::new(),

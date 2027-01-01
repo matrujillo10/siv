@@ -78,11 +78,11 @@ The consuming project owns the policy in `siv/governance.siv`. Use the [governan
 
 ## `v1.x` — Incremental Extensions
 
-### Temporal extraction and rules (planned)
+### Temporal extraction and rules
 
-A temporal extractor will compare two file sets per target, identify corresponding entities and report which ones changed. A temporal rule could then check a function’s complexity against its previous value even after a rename. The Git snapshot helper in `siv-store` is the first step. No temporal CLI flag or rule syntax is available yet.
+A [temporal extractor](reference/extractor-contract.md#temporal-inputs) compares two file sets per target, identifies corresponding entities and reports which ones changed. A [temporal rule](spec/siv-language.md#temporal-rules) can then check a function’s complexity against its previous value even after a rename.
 
-For a PR-level comparison, the reference side is the unique merge base of HEAD and a supplied revision. A future project default and a caller-supplied revision will use this same calculation. A missing revision, shallow history that omits the base or multiple merge bases must block the comparison. The candidate is either the working tree or the complete staged tree, including verifier inputs. Each materialized root retains its own tracked inventory. Staged comparisons use raw stored bytes on both sides. Local comparisons preserve working-tree bytes and apply built-in Git text and ident conversion to the reference.
+For a PR-level comparison, the reference side is the unique merge base of HEAD and a supplied revision. The [project default and CLI override](reference/cli.md#comparing-source-snapshots) use this same calculation. A missing revision, shallow history that omits the base or multiple merge bases must block the comparison. The candidate is either the working tree or the complete staged tree, including verifier inputs. Each materialized root retains its own tracked inventory. Staged comparisons use raw stored bytes on both sides. Local comparisons preserve working-tree bytes and apply built-in Git text and ident conversion to the reference.
 
 Governance answers a separate question about changes to the verifier. Its explicit `siv govern --against` still selects the exact protected revision. Governance compares two verifiers against one candidate. Temporal extraction needs two source trees for one producer, including a possible uncommitted index. The two paths keep distinct revision selection and checkout requirements.
 
