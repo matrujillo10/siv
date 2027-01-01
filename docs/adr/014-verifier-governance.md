@@ -333,14 +333,14 @@ siv init --ci github
 siv run
 siv run --govern --against origin/main
 siv govern
-siv govern evaluate --against "$BASE_SHA" --l1 --report governance-report.json
+siv govern evaluate --against "$BASE_SHA" --report governance-report.json
 
 siv govern authorize governance-report.json \
   --provider github --repository acme/payments --pr 42 \
   --mode enforce --format markdown --report governance-result.json
 ```
 
-- `siv govern` aliases `siv govern evaluate`. Evaluation supports `--project`, `--against`, `--no-cache` and `--report`. Select `--l1` in the protected workflow to check consistency during candidate execution. `siv run --govern` always checks candidate consistency. Comparisons use isolated stores and cannot reuse a local L1 result. L1 requires Z3. It can show local requirements without credentials. `siv run --govern` still reports and enforces ordinary validation failures.
+- `siv govern` aliases `siv govern evaluate`. Evaluation supports `--project`, `--against`, `--no-cache` and `--report`. Candidate consistency is mandatory in the protected workflow and in `siv run --govern`. The historical `--l1` argument on `govern evaluate` is accepted for deployed workflows. A passing evaluation produced without consistency checks cannot authorize a change or supply approval evidence. Regenerate it with the current verifier. The reference verifier only supplies comparison evidence. Comparisons use isolated stores and cannot reuse a local L1 result. L1 requires Z3. It can show local requirements without credentials. `siv run --govern` still reports and enforces ordinary validation failures.
 - `authorize` requires the evaluation report. Resolve provider, repository and PR independently from trusted CI context or explicit arguments. Never infer them solely from the report. Verify live base and head SHAs. Missing context or a mismatch prevents authorization and requires corrected context or fresh evaluation.
 - Both governance commands support `--format human|json|markdown` with `human` by default. `--report <path>` writes JSON independently of console format. Keep machine-readable output free of progress logs. SARIF stays with `siv run`.
 - Only `authorize` takes `--mode audit|enforce`. Default to `enforce`. Audit preserves the actual decision in the report.

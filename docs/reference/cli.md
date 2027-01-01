@@ -55,7 +55,7 @@ For a single known finding, use a named exception with the full fingerprint from
 
 ### Migrating verification scripts
 
-This source build requires Z3 for `siv run`, `siv run --govern`, `siv baseline freeze` and `siv baseline prune`. Install it on the local and CI paths or set `[solver].binary` in `siv/runtime.toml`. Remove the former `--l1` flag from `siv run`. Passing it now returns usage error 2. Keep `siv govern evaluate --l1` when a standalone comparison must include consistency checks. A logical contradiction blocks verification even if no current facts match the conflicting rules.
+This source build requires Z3 for `siv run`, `siv run --govern`, `siv govern evaluate`, `siv baseline freeze` and `siv baseline prune`. Install it on the local and CI paths or set `[solver].binary` in `siv/runtime.toml`. Remove the former `--l1` flag from `siv run`. Passing it now returns usage error 2. Existing protected workflows may still pass `--l1` to `siv govern evaluate`. It has no effect because consistency is mandatory. A logical contradiction blocks verification even if no current facts match the conflicting rules.
 
 The human report marks reused L1 evidence with `(cached)`. JSON exposes `l1.cache_hit` and SARIF exposes `runs[0].properties.siv.l1.cacheHit`. They are available without `--profile`. To require a fresh solver pass, run `siv run --no-cache` and check that L1 passed with the flag false.
 
@@ -326,15 +326,15 @@ Use a source build that includes `siv govern`. The packaged 0.1.1 CLI predates g
 
 `siv init` creates the project policy in `siv/governance.siv`. In a Git checkout, run `siv govern --against origin/main` to see which changes require approval. Both verifiers inspect the same candidate code. Use `siv run --govern` to include this check in local validation. Ordinary `siv run` skips governance.
 
-`siv run --govern` always requires L1 on the candidate. Standalone `siv govern evaluate` keeps the explicit `--l1` option. Both forms use isolated comparison stores.
+Both `siv run --govern` and `siv govern evaluate` require L1 on the candidate. Regenerate earlier evaluation reports that skipped L1 before authorization. Both forms use isolated comparison stores.
 
-For CI, `siv init --ci github` installs two optional workflow templates. Keep approval credentials in the authorization workflow. Add any required validation flags directly to the protected evaluation command. The following example requires L1 consistency. Install Z3 in the evaluation job first.
+For CI, `siv init --ci github` installs two optional workflow templates. Keep approval credentials in the authorization workflow. The evaluation template installs Z3. Add any extractor dependencies the two snapshots require before running the protected command.
 
 ```sh
-siv govern evaluate --l1 --report governance-report.json
+siv govern evaluate --report governance-report.json
 ```
 
-Both flags are optional and work with `siv govern` and `siv run --govern` too. A separate run can give a different verdict. Only the checks selected during evaluation contribute to the application verdict used for authorization.
+The legacy `--l1` flag is accepted for compatibility. A separate application run can give a different verdict. Authorization checks the candidate result recorded during evaluation.
 
 - `siv govern evaluate --report governance-report.json` records both the governance comparison and the application exit code from the same candidate run. Exit 0 means the report was produced. Check `validation_options` and `validation_exit_code` even when the comparison status is `PASSED`.
 - `siv govern authorize governance-report.json` checks that application verdict, the live PR and its approvals. A vote cannot override a failing application. Regenerate reports missing the options or verdict. In the default enforcement mode, only `PASSED` exits 0. Pending or denied requests exit 1, incomplete evidence exits 2 and technical errors exit 3.
