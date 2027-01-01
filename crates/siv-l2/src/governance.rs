@@ -131,10 +131,21 @@ pub fn replay_ruleset_scenarios_for_active_in(
 
 fn original_scenarios(root: &Path) -> Result<Vec<(String, ScenarioDecl)>> {
     let mut out = Vec::new();
-    for (category, file) in scenario_files(siv_pkg::loader::ScenarioSuite::load(root)?)? {
-        for decl in file.declarations {
-            if let Declaration::Scenario(sc) = decl {
-                out.push((category.to_string(), sc));
+    for (category, suite) in siv_pkg::loader::ScenarioSuite::load_original(root)? {
+        let files = if category == "scenarios" {
+            scenario_files(suite)?
+        } else {
+            suite
+                .files
+                .into_iter()
+                .map(|entry| entry.parse())
+                .collect::<std::result::Result<_, _>>()?
+        };
+        for file in files {
+            for decl in file.declarations {
+                if let Declaration::Scenario(sc) = decl {
+                    out.push((category.into(), sc));
+                }
             }
         }
     }
@@ -223,9 +234,8 @@ fn replay_cases(
                 });
             }
         };
-        let (expected, authored) = expectations(sc, category, &env, active_rules);
+        let (expected, authored) = expectations(sc, &env, active_rules);
         let mut evidence = Vec::new();
-        let mut rule_expectations = BTreeMap::new();
         for rule in &merged.rules {
             if active_rules.is_some_and(|active| !active.contains(&rule.name)) {
                 continue;
@@ -233,12 +243,7 @@ fn replay_cases(
             let summary = summaries.get(&rule.name).map(String::as_str).unwrap_or("");
             let bv =
                 eval_single_rule_on_facts(&env, &merged, rule, summary, &facts, &empty_binder())?;
-            rule_expectations.insert(rule.name.clone(), bv.status);
-            let expected = if category != "scenarios" {
-                Some(bv.status)
-            } else {
-                authored.get(&rule.name).copied()
-            };
+            let expected = authored.get(&rule.name).copied();
             evidence.push(make_evidence(&bv, expected));
         }
         for backend in &verifier.backends {
@@ -251,20 +256,14 @@ fn replay_cases(
             if matches!(backend.manifest.execution, BackendExecution::Declarative) {
                 continue;
             }
-            let rule = merged
-                .rules
-                .iter()
-                .find(|r| r.name == backend.manifest.rule);
-            let opaque = opaque_metamodels.get(&backend.manifest.rule);
-            let subject = match (rule, opaque) {
-                (Some(r), _) => RuleSubject::Formal(r),
-                (None, Some(mms)) => RuleSubject::Opaque {
-                    name: &backend.manifest.rule,
-                    metamodels: mms,
-                },
-                (None, None) => continue,
+            let Some(metamodels) = opaque_metamodels.get(&backend.manifest.rule) else {
+                continue;
             };
-            let params = rule.map(|r| r.params.clone()).unwrap_or_default();
+            let subject = RuleSubject::Opaque {
+                name: &backend.manifest.rule,
+                metamodels,
+            };
+            let params = BTreeMap::new();
             let bv = if formal_environment.is_some() {
                 run_custom_backend_on_facts_in(
                     &env,
@@ -278,11 +277,7 @@ fn replay_cases(
             } else {
                 run_custom_backend_on_facts(&env, backend, subject, &params, &facts)?
             };
-            let expected = if category != "scenarios" {
-                rule_expectations.get(&backend.manifest.rule).copied()
-            } else {
-                authored.get(&backend.manifest.rule).copied()
-            };
+            let expected = authored.get(&backend.manifest.rule).copied();
             evidence.push(make_evidence(&bv, expected));
         }
         evidence.sort_by(|a, b| (&a.rule, &a.backend).cmp(&(&b.rule, &b.backend)));
@@ -299,11 +294,15 @@ fn replay_cases(
         } else {
             VerdictStatus::Pass
         };
+        // Bare failures in protected legacy buckets only promised a package failure.
+        // Attribute protection from observed fingerprints, never an invented rule assertion.
+        let legacy_fail = category != "scenarios" && matches!(sc.expect, ScenarioExpect::Fail);
         let passed = actual == expected
-            && matches_rules(
-                &authored,
-                evidence.iter().map(|e| (e.rule.as_str(), e.actual)),
-            );
+            && (legacy_fail
+                || matches_rules(
+                    &authored,
+                    evidence.iter().map(|e| (e.rule.as_str(), e.actual)),
+                ));
         scenarios.push(ScenarioReplay {
             identity: sc.name.clone(),
             category: category.clone(),

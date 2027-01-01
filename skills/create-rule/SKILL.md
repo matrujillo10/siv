@@ -78,8 +78,10 @@ Write scenarios in `l2/scenarios/*.siv`. Use `expect pass` for a clean
 model or list explicit outcomes, for example
 `expect { arch.controller_imports: fail }`. The same input may legitimately
 violate multiple rules. Name every expected failure and add a passing example
-for each rule. An unlisted violation blocks the suite. A legacy package-wide
-`expect fail` cannot identify a failing rule in a multi-rule package.
+for each rule. An unlisted violation blocks the suite. When migrating, move
+every case, including authored mutants, to the shared directory. Remove
+the retired directories and replace every bare `expect fail` with a map,
+even for a single rule. Re-run the full certification.
 For ordinary subject rules, include a passing scenario that exercises the
 guard. Check that Z3 exercised it in a passing world too.
 For prohibitions, show a passing scenario with zero matches and a failing

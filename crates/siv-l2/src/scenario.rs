@@ -9,31 +9,25 @@ use siv_pkg::loader::ScenarioSuite;
 use std::collections::{BTreeMap, HashMap};
 
 /// Share discovery and migration checks between certification and protected replay.
-pub(crate) fn scenario_files(suite: ScenarioSuite) -> Result<Vec<(&'static str, SivFile)>> {
+pub(crate) fn scenario_files(suite: ScenarioSuite) -> Result<Vec<SivFile>> {
     let mut files = Vec::new();
     for entry in suite.files {
-        let bucket = entry.bucket;
         let file = entry.parse()?;
         for declaration in &file.declarations {
             let Declaration::Scenario(sc) = declaration else {
                 continue;
             };
-            let message = match (&sc.expect, bucket) {
-                (ScenarioExpect::Fail, "scenarios") => {
-                    "name the failing rules with 'expect { rule.name: fail }' in l2/scenarios/"
+            if matches!(sc.expect, ScenarioExpect::Fail) {
+                return Err(siv_lang::LangError::Type {
+                    span: sc.span.clone(),
+                    message:
+                        "name the failing rules with 'expect { rule.name: fail }' in l2/scenarios/"
+                            .into(),
                 }
-                (ScenarioExpect::Rules(_), "positive" | "negative" | "mutants") => {
-                    "put scenarios with per-rule expectations in l2/scenarios/"
-                }
-                _ => continue,
-            };
-            return Err(siv_lang::LangError::Type {
-                span: sc.span.clone(),
-                message: message.into(),
+                .into());
             }
-            .into());
         }
-        files.push((bucket, file));
+        files.push(file);
     }
     Ok(files)
 }
@@ -41,7 +35,6 @@ pub(crate) fn scenario_files(suite: ScenarioSuite) -> Result<Vec<(&'static str, 
 /// Named expectations constrain each backend independently of the package verdict.
 pub(crate) fn expectations(
     sc: &ScenarioDecl,
-    category: &str,
     env: &TypeEnv,
     active_rules: Option<&std::collections::BTreeSet<String>>,
 ) -> (VerdictStatus, BTreeMap<String, VerdictStatus>) {
@@ -49,7 +42,7 @@ pub(crate) fn expectations(
     let mut rules = BTreeMap::new();
     let mut package = VerdictStatus::Pass;
     match &sc.expect {
-        ScenarioExpect::Pass if category == "scenarios" => {
+        ScenarioExpect::Pass => {
             rules.extend(
                 env.rules
                     .keys()
@@ -57,7 +50,6 @@ pub(crate) fn expectations(
                     .map(|name| (name.clone(), VerdictStatus::Pass)),
             );
         }
-        ScenarioExpect::Pass => (),
         ScenarioExpect::Fail => package = VerdictStatus::Fail,
         ScenarioExpect::Rules(items) => {
             for (name, status) in items {
@@ -83,9 +75,6 @@ pub(crate) fn matches_rules<'a>(
     expected: &BTreeMap<String, VerdictStatus>,
     observed: impl Iterator<Item = (&'a str, VerdictStatus)>,
 ) -> bool {
-    if expected.is_empty() {
-        return true;
-    }
     let mut pending = expected
         .keys()
         .map(String::as_str)

@@ -1,0 +1,3 @@
+scenario foreign_service on Layers expect { arch.controller_imports: fail } {
+  Dependency dep { layer: "controller", target: "service", same_module: false }
+}
