@@ -27,8 +27,10 @@ impl TemporalSnapshot {
             ));
         }
         let project = project.canonicalize()?;
-        let repo =
-            PathBuf::from(query(&project, &["rev-parse", "--show-toplevel"])?).canonicalize()?;
+        let repo = git_path(checked(
+            command(&project).args(["rev-parse", "--show-toplevel"]),
+        )?)?
+        .canonicalize()?;
         let relative = project.strip_prefix(&repo).map_err(Error::other)?;
         let head = commit(&repo, "HEAD")?;
         let reference = commit(&repo, against)?;
@@ -44,55 +46,58 @@ impl TemporalSnapshot {
         // A shared clone may silently fall back to copying only reachable objects
         // for a shallow source, losing the index's uncommitted blobs. Instead,
         // write trees to a private object database that reads the original objects.
-        let scratch_repo = scratch.0.join("repository");
         let format = query(&repo, &["rev-parse", "--show-object-format"])?;
-        checked(
-            command(&repo)
-                .args([
-                    "init",
-                    "--quiet",
-                    "--template=",
-                    &format!("--object-format={format}"),
-                    "--",
-                ])
-                .arg(&scratch_repo),
-        )?;
-        let git_dir = scratch_repo.join(".git");
-        let objects = query(
-            &repo,
-            &[
-                "rev-parse",
-                "--path-format=absolute",
-                "--git-path",
-                "objects",
-            ],
-        )?;
-        if objects.contains(['\n', '\r']) {
+        let objects = git_path(checked(command(&repo).args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "objects",
+        ]))?)?;
+        let objects = objects.as_os_str().as_encoded_bytes();
+        if objects.contains(&b'\n') || objects.contains(&b'\r') {
             return Err(Error::other("Git object directory contains a line break"));
         }
-        fs::write(
-            git_dir.join("objects/info/alternates"),
-            format!("{objects}\n"),
-        )?;
-        fs::create_dir_all(git_dir.join("info"))?;
-        // The highest priority attributes disable *all* checkout byte rewriting,
-        // including repository filters, even for files marked export-ignore.
-        fs::write(
-            git_dir.join("info/attributes"),
-            b"* -text -crlf -eol -ident -filter -working-tree-encoding\n",
-        )?;
+        // A private index per side preserves tracked-but-ignored files for the
+        // normal discovery path, including when the project is a subdirectory.
+        let init = |name: &str| -> io::Result<PathBuf> {
+            let root = scratch.0.join(name);
+            checked(
+                command(&repo)
+                    .args([
+                        "init",
+                        "--quiet",
+                        "--template=",
+                        &format!("--object-format={format}"),
+                        "--",
+                    ])
+                    .arg(&root),
+            )?;
+            let git_dir = root.join(".git");
+            fs::write(
+                git_dir.join("objects/info/alternates"),
+                [objects, b"\n"].concat(),
+            )?;
+            fs::create_dir_all(git_dir.join("info"))?;
+            // Override checkout byte rewriting and export-only filters.
+            fs::write(
+                git_dir.join("info/attributes"),
+                b"* -text -crlf -eol -ident -filter -working-tree-encoding\n",
+            )?;
+            Ok(root)
+        };
 
         let index_tree = if staged {
-            copy_index(&repo, &git_dir)?;
+            let scratch_repo = init("candidate")?;
+            copy_index(&repo, &scratch_repo.join(".git"))?;
             // Reject unmerged entries and exclude intent-to-add placeholders. Read
             // the pinned tree back so skip-worktree bits cannot hide staged files.
             let tree = query(&scratch_repo, &["write-tree"])?;
-            materialize(&scratch_repo, &tree, "candidate", relative)?;
+            materialize(&scratch_repo, &tree, relative)?;
             Some(tree)
         } else {
             None
         };
-        materialize(&scratch_repo, &base, "previous", relative)?;
+        materialize(&init("previous")?, &base, relative)?;
         let previous = project_path(&scratch.0.join("previous"), relative)?;
         let candidate = if staged {
             project_path(&scratch.0.join("candidate"), relative)?
@@ -158,6 +163,8 @@ fn command(root: &Path) -> Command {
             "core.fsmonitor=false",
             "-c",
             "core.autocrlf=false",
+            "-c",
+            "core.symlinks=true",
         ]);
     cmd
 }
@@ -172,6 +179,25 @@ fn checked(cmd: &mut Command) -> io::Result<Vec<u8>> {
         )));
     }
     Ok(output.stdout)
+}
+
+/// Git prints a native path with one trailing newline. Strip the separator
+/// without trimming whitespace or replacing bytes in a repository name.
+fn git_path(mut bytes: Vec<u8>) -> io::Result<PathBuf> {
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Ok(std::ffi::OsString::from_vec(bytes).into())
+    }
+    #[cfg(not(unix))]
+    {
+        String::from_utf8(bytes)
+            .map(PathBuf::from)
+            .map_err(Error::other)
+    }
 }
 
 fn query(root: &Path, args: &[&str]) -> io::Result<String> {
@@ -198,10 +224,46 @@ fn commit(repo: &Path, revision: &str) -> io::Result<String> {
 }
 
 fn copy_index(repo: &Path, destination: &Path) -> io::Result<()> {
-    let index = query(repo, &["rev-parse", "--git-path", "index"])?;
-    fs::copy(repo.join(index), destination.join("index"))?;
-    let shared = query(repo, &["rev-parse", "--shared-index-path"])?;
-    if !shared.is_empty() {
+    // Git hooks for a partial commit use a temporary index. Honor it only
+    // for its own worktree, even when another worktree shares the object DB.
+    let git_dir = git_path(checked(
+        command(repo).args(["rev-parse", "--absolute-git-dir"]),
+    )?)?;
+    let mut index = git_dir.join("index");
+    if let Some(hook_index) = std::env::var_os("GIT_INDEX_FILE") {
+        let cwd = std::env::current_dir()?;
+        let mut caller = command(&cwd);
+        for key in ["GIT_DIR", "GIT_WORK_TREE"] {
+            if let Some(value) = std::env::var_os(key) {
+                caller.env(key, value);
+            }
+        }
+        let owner = caller.args(["rev-parse", "--absolute-git-dir"]).output()?;
+        if owner.status.success() {
+            let owner = git_path(owner.stdout)?;
+            if owner.canonicalize()? == git_dir.canonicalize()? {
+                // Resolve relative hook paths before changing directory to the repo.
+                index = cwd.join(hook_index);
+            }
+        } else if cwd.starts_with(repo) {
+            return Err(Error::other(
+                "cannot identify the worktree for GIT_INDEX_FILE",
+            ));
+        }
+    }
+    fs::copy(&index, destination.join("index"))?;
+    copy_shared_index(repo, destination)
+}
+
+fn copy_shared_index(repo: &Path, destination: &Path) -> io::Result<()> {
+    // Query the copied index against the source object store. The live
+    // index may already refer to another shared-index generation.
+    let shared = git_path(checked(
+        command(repo)
+            .env("GIT_INDEX_FILE", destination.join("index"))
+            .args(["rev-parse", "--shared-index-path"]),
+    )?)?;
+    if !shared.as_os_str().is_empty() {
         let source = repo.join(shared);
         let name = source
             .file_name()
@@ -211,7 +273,7 @@ fn copy_index(repo: &Path, destination: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn materialize(scratch_repo: &Path, tree: &str, name: &str, project: &Path) -> io::Result<()> {
+fn materialize(scratch_repo: &Path, tree: &str, project: &Path) -> io::Result<()> {
     checked(command(scratch_repo).args(["read-tree", "--reset", tree]))?;
     // A gitlink has no blob in this repository. Treating it as an empty
     // directory would silently erase a subtree from the comparison.
@@ -230,13 +292,10 @@ fn materialize(scratch_repo: &Path, tree: &str, name: &str, project: &Path) -> i
             String::from_utf8_lossy(entry)
         )));
     }
-    let destination = scratch_repo.with_file_name(name);
-    fs::create_dir(&destination)?;
     checked(command(scratch_repo).args([
         "checkout-index",
         "--all",
         "--ignore-skip-worktree-bits",
-        &format!("--prefix=../{name}/"),
     ]))?;
     Ok(())
 }
@@ -275,4 +334,30 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn pinned_split_index_survives_a_live_index_replacement() {
+    let root = Scratch::create(Path::new("repo")).unwrap();
+    let repo = root.0.join("repo");
+    fs::create_dir(&repo).unwrap();
+    checked(command(&repo).args(["init", "--quiet", "--template="])).unwrap();
+    fs::write(repo.join("a"), "file").unwrap();
+    checked(command(&repo).args(["add", "a"])).unwrap();
+    checked(command(&repo).args(["update-index", "--split-index"])).unwrap();
+    let linked = query(&repo, &["rev-parse", "--shared-index-path"]).unwrap();
+    assert!(!linked.is_empty());
+    fs::copy(repo.join(".git/index"), root.0.join("index")).unwrap();
+    checked(command(&repo).args(["update-index", "--no-split-index"])).unwrap();
+    assert!(
+        query(&repo, &["rev-parse", "--shared-index-path"])
+            .unwrap()
+            .is_empty()
+    );
+    copy_shared_index(&repo, &root.0).unwrap();
+    let filename = Path::new(&linked).file_name().unwrap();
+    assert_eq!(
+        fs::read(root.0.join(filename)).unwrap(),
+        fs::read(repo.join(&linked)).unwrap()
+    );
 }
