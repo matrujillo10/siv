@@ -925,7 +925,7 @@ fn cli_invalid_source_contract_aborts_even_for_inactive_target_model() {
     );
     let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     // The source contract applies even when no active rule reads this type.
-    assert_eq!(parsed["status"], "ERROR", "{parsed}");
+    assert_eq!(parsed["status"], "aborted", "{parsed}");
     assert_eq!(parsed["exit_code"], 3);
     assert!(parsed.get("verdicts").is_none());
     for part in ["timeout_ms", "Int", "gateway.json"] {
