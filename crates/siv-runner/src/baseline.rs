@@ -217,6 +217,15 @@ pub fn stamp_fingerprints(
 // Baseline files
 // ---------------------------------------------------------------------------------------------
 
+/// Optional evidence for a measured rule. Top-level fields are reserved
+/// by the format, whereas entries have always allowed arbitrary metadata.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrozenMeasurements {
+    pub field: String,
+    pub values: BTreeMap<String, i64>,
+}
+
 /// `siv/baselines/<rule>.json` (ADR-013 §2): entries sorted by fingerprint.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -224,6 +233,8 @@ pub struct BaselineFile {
     pub schema_version: u32,
     pub rule: String,
     pub params_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen: Option<FrozenMeasurements>,
     pub entries: Vec<BaselineEntry>,
 }
 
@@ -234,6 +245,7 @@ impl BaselineFile {
             schema_version: BASELINE_SCHEMA_VERSION,
             rule: rule.to_string(),
             params_hash: params_hash.to_string(),
+            frozen: None,
             entries,
         }
     }
@@ -265,17 +277,14 @@ impl BaselineFile {
     /// Changing the field requires a new grant. A retained field's original
     /// reading is immutable even when a project allows new grants.
     pub(crate) fn check_frozen(&self, previous: &Self) -> Result<(), BaselineError> {
-        let old: BTreeMap<_, _> = previous
-            .entries
-            .iter()
-            .map(|item| (previous.canonical_fingerprint(item), item))
-            .collect();
-        for entry in &self.entries {
-            let id = self.canonical_fingerprint(entry);
-            if let Some(prior) = old.get(&id)
-                && frozen_field(prior) == frozen_field(entry)
-                && prior.extra.get("frozen") != entry.extra.get("frozen")
-            {
+        let (Some(current), Some(old)) = (&self.frozen, &previous.frozen) else {
+            return Ok(());
+        };
+        if current.field != old.field {
+            return Ok(());
+        }
+        for (id, reading) in &current.values {
+            if old.values.get(id).is_some_and(|prior| prior != reading) {
                 return Err(BaselineError::Invalid {
                     path: format!("{BASELINE_DIR}/{}.json", self.rule),
                     message: format!(
@@ -285,6 +294,10 @@ impl BaselineFile {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn frozen_field(&self) -> Option<&str> {
+        self.frozen.as_ref().map(|m| m.field.as_str())
     }
 
     /// Parses and validates one baseline file (`schema_version` 1 or 2). `expected_rule` is the
@@ -310,6 +323,13 @@ impl BaselineFile {
                     "missing or non-integer `schema_version` (expected {LEGACY_BASELINE_SCHEMA_VERSION} or {BASELINE_SCHEMA_VERSION})"
                 )));
             }
+        }
+        if let Some(frozen) = value.get("frozen")
+            && (!frozen.is_object() || value["schema_version"] != BASELINE_SCHEMA_VERSION)
+        {
+            return Err(invalid(
+                "`frozen` requires a schema_version 2 measurement object".into(),
+            ));
         }
         let file: BaselineFile =
             serde_json::from_value(value).map_err(|e| invalid(e.to_string()))?;
@@ -344,16 +364,6 @@ impl BaselineFile {
         let mut seen_canonical = HashSet::new();
         let mut legacy_scheme: Option<LegacyV1Scheme> = None;
         for entry in &file.entries {
-            if let Some(frozen) = entry.extra.get("frozen")
-                && !frozen.as_object().is_some_and(|fields| {
-                    fields.len() == 1 && fields.iter().all(|(k, v)| !k.is_empty() && v.is_i64())
-                })
-            {
-                return Err(invalid(format!(
-                    "entry {} requires one frozen integer",
-                    entry.fingerprint
-                )));
-            }
             if !is_sha256_spelling(&entry.fingerprint) {
                 return Err(invalid(format!(
                     "fingerprint '{}' is not of the form sha256:<64 hex digits>",
@@ -410,19 +420,18 @@ impl BaselineFile {
                 )));
             }
         }
+        if let Some(frozen) = &file.frozen
+            && (frozen.field.is_empty()
+                || frozen.values.len() != seen.len()
+                || frozen.values.keys().any(|id| !seen.contains(id.as_str())))
+        {
+            return Err(invalid(
+                "`frozen` requires a field and one frozen integer for each entry fingerprint"
+                    .into(),
+            ));
+        }
         Ok(file)
     }
-}
-
-/// BaselineFile::parse validates the shape before reading this key.
-pub(crate) fn frozen_field(entry: &BaselineEntry) -> Option<&str> {
-    entry
-        .extra
-        .get("frozen")?
-        .as_object()?
-        .keys()
-        .next()
-        .map(String::as_str)
 }
 
 fn is_sha256_spelling(s: &str) -> bool {
@@ -602,21 +611,16 @@ impl BaselineState {
             }
             if let Some(file) = self.files.get(name) {
                 let measurement = self.required_measurements.get(name);
-                for item in &file.entries {
-                    if measurement.map(|m| m.key.as_str()) != frozen_field(item) {
-                        let need = measurement
-                            .map(|m| {
-                                format!("one frozen integer for '{}' (key '{}')", m.path, m.key)
-                            })
-                            .unwrap_or_else(|| "no frozen values".into());
-                        return Err(BaselineError::Invalid {
-                            path: format!("{BASELINE_DIR}/{name}.json"),
-                            message: format!(
-                                "entry {} requires {need}. Restore the matching evidence or remove the entry",
-                                item.fingerprint
-                            ),
-                        });
-                    }
+                if measurement.map(|m| m.key.as_str()) != file.frozen_field() {
+                    let need = measurement
+                        .map(|m| format!("one frozen integer for '{}' (key '{}')", m.path, m.key))
+                        .unwrap_or_else(|| "no frozen values".into());
+                    return Err(BaselineError::Invalid {
+                        path: format!("{BASELINE_DIR}/{name}.json"),
+                        message: format!(
+                            "rule '{name}' requires {need}. Restore the matching evidence or remove this baseline"
+                        ),
+                    });
                 }
             }
         }
@@ -712,17 +716,20 @@ pub(crate) struct RuleBaseline<'a> {
 
 impl RuleBaseline<'_> {
     fn ceiling(&self, id: &str) -> Option<i64> {
-        let key = &self.measurement?.key;
-        self.by_id.get(id)?.extra.get("frozen")?.get(key)?.as_i64()
+        let frozen = self.file.frozen.as_ref()?;
+        if frozen.field != self.measurement?.key {
+            return None;
+        }
+        frozen.values.get(id).copied()
     }
 
     /// A recorded identity alone may still block when the measured value rose.
     pub(crate) fn accepts(&self, id: &str, f: &Finding) -> bool {
-        let Some(item) = self.by_id.get(id) else {
+        if !self.by_id.contains_key(id) {
             return false;
-        };
+        }
         match (&f.evidence.baseline, self.measurement) {
-            (None, None) => !item.extra.contains_key("frozen"),
+            (None, None) => self.file.frozen.is_none(),
             (Some(current), Some(m)) if current.field == m.path => self
                 .ceiling(id)
                 .is_some_and(|limit| current.current <= limit),
@@ -923,14 +930,7 @@ pub fn describe_entry(e: &BaselineEntry) -> String {
     }
 }
 
-fn new_entry(f: &Finding, measurement: Option<&Measurement>) -> BaselineEntry {
-    let mut extra = BTreeMap::new();
-    if let (Some(reading), Some(m)) = (&f.evidence.baseline, measurement) {
-        extra.insert(
-            "frozen".into(),
-            serde_json::json!({(m.key.as_str()):reading.current}),
-        );
-    }
+fn new_entry(f: &Finding) -> BaselineEntry {
     BaselineEntry {
         fingerprint: f.fingerprint.clone(),
         tuple: violation_ids(f),
@@ -941,7 +941,7 @@ fn new_entry(f: &Finding, measurement: Option<&Measurement>) -> BaselineEntry {
                 format!("{}:{}", f.source_file, f.line)
             }
         }),
-        extra,
+        extra: BTreeMap::new(),
     }
 }
 
@@ -1030,6 +1030,8 @@ pub fn plan_baseline(
             .chain(&verdict.findings)
             .map(|f| f.fingerprint.as_str())
             .collect();
+        let mut frozen = existing.and_then(|old| old.frozen.clone());
+        let measurement = state.required_measurements.get(&rule);
         let mut kept = Vec::new();
         let mut removed = Vec::new();
         if let Some(old) = existing {
@@ -1042,6 +1044,9 @@ pub fn plan_baseline(
                     upgraded.fingerprint = canonical_fp;
                     kept.push(upgraded);
                 } else {
+                    if let Some(limits) = &mut frozen {
+                        limits.values.remove(&canonical_fp);
+                    }
                     removed.push(e.clone());
                 }
             }
@@ -1052,21 +1057,26 @@ pub fn plan_baseline(
             let mut seen: HashSet<_> = kept.iter().map(|e| e.fingerprint.as_str()).collect();
             for f in &verdict.findings {
                 if seen.insert(f.fingerprint.as_str()) {
-                    let measurement = state.required_measurements.get(&rule);
-                    if let Some(m) = measurement
-                        && f.evidence.baseline.as_ref().map(|b| &b.field) != Some(&m.path)
-                    {
-                        let field = &m.path;
-                        refused.push((
-                            rule.clone(),
-                            format!(
-                                "cannot freeze {} without a measurement for '{field}'",
-                                f.fingerprint
-                            ),
-                        ));
-                        break;
+                    if let Some(m) = measurement {
+                        let Some(reading) =
+                            f.evidence.baseline.as_ref().filter(|r| r.field == m.path)
+                        else {
+                            refused.push((
+                                rule.clone(),
+                                format!(
+                                    "cannot freeze {} without a measurement for '{}'",
+                                    f.fingerprint, m.path
+                                ),
+                            ));
+                            break;
+                        };
+                        let limits = frozen.get_or_insert_with(|| FrozenMeasurements {
+                            field: m.key.clone(),
+                            values: BTreeMap::new(),
+                        });
+                        limits.values.insert(f.fingerprint.clone(), reading.current);
                     }
-                    added.push(new_entry(f, measurement));
+                    added.push(new_entry(f));
                 }
             }
             added.sort_by(|a, b| a.fingerprint.cmp(&b.fingerprint));
@@ -1092,7 +1102,8 @@ pub fn plan_baseline(
                 None,
             )
         } else {
-            let file = BaselineFile::new(&rule, current_hash, entries);
+            let mut file = BaselineFile::new(&rule, current_hash, entries);
+            file.frozen = frozen;
             let unchanged = existing.is_some_and(|old| old.render() == file.render());
             (
                 if unchanged {
@@ -1477,18 +1488,18 @@ pub fn check_against(
         }
         let old = BaselineFile::parse(&shown.stdout_lossy(), rule, &format!("{git_ref}:{rel}"))?;
         file.check_frozen(&old)?;
-        let old_grants: BTreeMap<_, _> = old
+        let old_grants: HashSet<_> = old
             .entries
             .iter()
-            .map(|e| (old.canonical_fingerprint(e), frozen_field(e)))
+            .map(|e| old.canonical_fingerprint(e))
             .collect();
         let mut added = Vec::new();
         let mut reconfigured = Vec::new();
         for entry in &file.entries {
-            match old_grants.get(&file.canonical_fingerprint(entry)) {
-                None => added.push(entry.clone()),
-                Some(field) if *field != frozen_field(entry) => reconfigured.push(entry.clone()),
-                _ => {}
+            if !old_grants.contains(&file.canonical_fingerprint(entry)) {
+                added.push(entry.clone());
+            } else if old.frozen_field() != file.frozen_field() {
+                reconfigured.push(entry.clone());
             }
         }
         if !added.is_empty() || !reconfigured.is_empty() {
@@ -2151,11 +2162,11 @@ mod tests {
     fn new_entry_omits_line_zero_from_source_hint() {
         let mut f = finding("a", &["a"]);
         f.line = 0;
-        assert_eq!(new_entry(&f, None).source_hint.as_deref(), Some("f.sql"));
+        assert_eq!(new_entry(&f).source_hint.as_deref(), Some("f.sql"));
         f.line = 7;
-        assert_eq!(new_entry(&f, None).source_hint.as_deref(), Some("f.sql:7"));
+        assert_eq!(new_entry(&f).source_hint.as_deref(), Some("f.sql:7"));
         f.source_file.clear();
-        assert_eq!(new_entry(&f, None).source_hint, None);
+        assert_eq!(new_entry(&f).source_hint, None);
     }
 
     #[test]
@@ -2206,6 +2217,7 @@ mod tests {
             schema_version: LEGACY_BASELINE_SCHEMA_VERSION,
             rule: "r".to_string(),
             params_hash: old_ph.clone(),
+            frozen: None,
             entries: legacy_entries,
         };
         legacy_file
@@ -2348,6 +2360,7 @@ mod tests {
                 "tuple": ["kept"],
                 "source_hint": "db/a.sql:4",
                 "owner": "billing",
+                "frozen": "2025-Q1",
                 "reason": "legacy table",
                 "meta": {"ticket": "ENG-42", "priority": 2}
             }),
@@ -2439,6 +2452,8 @@ mod tests {
         assert_eq!(file.entries[0].tuple, vec!["kept"]);
         assert_eq!(file.entries[0].source_hint.as_deref(), Some("db/a.sql:4"));
         assert_eq!(file.entries[0].extra.get("owner"), Some(&json!("billing")));
+        assert_eq!(file.entries[0].extra.get("frozen"), Some(&json!("2025-Q1")));
+        assert!(file.frozen.is_none());
         assert_eq!(
             file.entries[0].extra.get("reason"),
             Some(&json!("legacy table"))

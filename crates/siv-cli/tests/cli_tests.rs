@@ -3042,6 +3042,14 @@ fn frozen_ceiling_measurement_is_a_rule_input_even_when_the_assertion_does_not_c
     }
 }
 
+fn assert_frozen(file: &serde_json::Value, field: &str, value: i64) {
+    let id = file["entries"][0]["fingerprint"].as_str().unwrap();
+    assert_eq!(
+        file["frozen"],
+        serde_json::json!({"field":field,"values":{(id):value}})
+    );
+}
+
 #[test]
 fn frozen_ceiling_does_not_move_on_an_improvement_an_overrun_or_allow_grow() {
     let fx = ceiling_fixture("ceiling");
@@ -3050,7 +3058,7 @@ fn frozen_ceiling_does_not_move_on_an_improvement_an_overrun_or_allow_grow() {
     let (code, out, err) = fx.cmd(&["baseline", "freeze"]);
     assert_eq!(code, Some(0), "{out} {err}");
     let first = fx.baseline("base.min");
-    assert_eq!(first["entries"][0]["frozen"], serde_json::json!({"0.v":15}));
+    assert_frozen(&first, "0.v", 15);
     for (value, code, expected) in [(15, 0, "BASELINED"), (12, 0, "BASELINED"), (16, 1, "FAIL")] {
         set_value(value);
         for flags in [&[][..], &["--no-cache"][..]] {
@@ -3096,6 +3104,9 @@ fn frozen_ceiling_does_not_move_on_an_improvement_an_overrun_or_allow_grow() {
     let v = verdict_of(&report, "base.min");
     assert_eq!(v["findings"][0]["entity_id"], "a");
     assert_eq!(v["baselined_findings"][0]["entity_id"], "b");
+    set_value(16);
+    assert_eq!(fx.cmd(&["baseline", "prune"]).0, Some(0));
+    assert_eq!(fx.baseline("base.min"), first);
     set_value(10);
     assert_eq!(fx.cmd(&["baseline", "prune"]).0, Some(0));
     assert!(!fx.baseline_path("base.min").exists());
@@ -3140,7 +3151,8 @@ fn frozen_ceiling_validates_input_and_rejects_edits_against_a_revision() {
     git(&fx.proj, &["add", "siv/baselines"]);
     git(&fx.proj, &["commit", "-q", "-m", "record"]);
     let mut edited = old.clone();
-    edited["entries"][0]["frozen"]["0.v"] = 17.into();
+    let id = old["entries"][0]["fingerprint"].as_str().unwrap();
+    edited["frozen"]["values"][id] = 17.into();
     let path = fx.baseline_path("base.min");
     std::fs::write(&path, edited.to_string()).unwrap();
     let (code, out, err) = fx.cmd(&["baseline", "check", "--against", "HEAD"]);
@@ -3149,26 +3161,38 @@ fn frozen_ceiling_validates_input_and_rejects_edits_against_a_revision() {
         format!("{out} {err}").contains("frozen evidence changed"),
         "{out} {err}"
     );
+    // An arbitrary entry annotation cannot change a ceiling or substitute for it.
+    edited = old.clone();
+    edited["entries"][0]["frozen"] = serde_json::json!({"0.v":99});
+    std::fs::write(&path, edited.to_string()).unwrap();
+    assert_eq!(
+        fx.cmd(&["baseline", "check", "--against", "HEAD"]).0,
+        Some(0)
+    );
+    fx.ingest(&[("a", 16, 0, "src/a", 1)]);
+    assert_eq!(fx.run(&[]).0, Some(1));
     for bad in [
-        serde_json::json!({"0.g":15}),
-        serde_json::json!({"0.v":15.5}),
+        serde_json::json!({"field":"0.g","values":{(id):15}}),
+        serde_json::json!({"field":"0.v","values":{(id):15.5}}),
+        serde_json::json!({"field":"0.v","values":{}}),
+        serde_json::json!({"field":"0.v","values":{"missing":15}}),
+        serde_json::json!({"field":"0.v","values":{(id):15,"extra":17}}),
+        serde_json::json!({"field":"0.v","values":{(id):15},"unknown":true}),
         serde_json::Value::Null,
     ] {
-        edited["entries"][0]["frozen"] = bad;
+        edited["frozen"] = bad;
         std::fs::write(&path, edited.to_string()).unwrap();
         let (code, out, err) = fx.run(&[]);
-        assert_eq!(code, Some(3), "{out} {err}");
-        assert!(
-            format!("{out} {err}").contains("one frozen integer"),
-            "{out} {err}"
-        );
+        assert_eq!(code, Some(3), "{edited}: {out} {err}");
     }
-    edited["entries"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("frozen");
+    edited.as_object_mut().unwrap().remove("frozen");
     std::fs::write(&path, edited.to_string()).unwrap();
-    assert_eq!(fx.run(&[]).0, Some(3));
+    let (code, out, err) = fx.run(&[]);
+    assert_eq!(code, Some(3));
+    assert!(
+        format!("{out} {err}").contains("one frozen integer"),
+        "{out} {err}"
+    );
 }
 
 #[test]
@@ -3227,10 +3251,7 @@ regime = "exact_static"
     std::fs::remove_file(manifest).unwrap();
     let (code, out, err) = fx.cmd(&["baseline", "freeze"]);
     assert_eq!(code, Some(0), "{out} {err}");
-    assert_eq!(
-        fx.baseline("base.min")["entries"][0]["frozen"],
-        serde_json::json!({"0.v": 15})
-    );
+    assert_frozen(&fx.baseline("base.min"), "0.v", 15);
 }
 
 #[test]
@@ -3249,7 +3270,7 @@ fn frozen_ceiling_tracks_the_specified_tuple_member_and_respects_exceptions() {
     assert_eq!(code, Some(0), "{out} {err}");
     let first = fx.baseline("base.pair");
     let entry = &first["entries"][0];
-    assert_eq!(entry["frozen"], serde_json::json!({"1.v":15}));
+    assert_frozen(&first, "1.v", 15);
     let measured = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
         &path,
