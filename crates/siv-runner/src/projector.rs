@@ -1033,9 +1033,8 @@ fn binding_decision(
 /// checker enforces it at compile time). A filter that does not is an error here, never a silent
 /// `false`.
 ///
-/// Arithmetic is exact over `i64`: an overflowing `+`, `-` or scalar `*` is
-/// [`RunnerError::Filter`] ([`FilterError::IntegerOverflow`]), never a panic, a wrap or a guessed
-/// truth value.
+/// Return [`RunnerError::Filter`] ([`FilterError::IntegerOverflow`]) only
+/// when checked arithmetic leaves the filter undecided for this entity.
 pub fn eval_attr_filter(
     env: &TypeEnv,
     expr: &Expr,
@@ -1072,24 +1071,54 @@ fn eval_filter(
     attrs: &BTreeMap<String, serde_json::Value>,
 ) -> std::result::Result<bool, FilterError> {
     Ok(match &expr.kind {
-        ExprKind::Or(a, b) => eval_filter(env, a, attrs)? || eval_filter(env, b, attrs)?,
-        ExprKind::And(a, b) => eval_filter(env, a, attrs)? && eval_filter(env, b, attrs)?,
+        ExprKind::Or(a, b) | ExprKind::And(a, b) => {
+            let decisive = matches!(expr.kind, ExprKind::Or(..));
+            return match eval_filter(env, a, attrs) {
+                Ok(v) if v == decisive => Ok(v),
+                Ok(_) => eval_filter(env, b, attrs),
+                Err(err) => match eval_filter(env, b, attrs) {
+                    Ok(v) if v == decisive => Ok(v),
+                    _ => Err(err),
+                },
+            };
+        }
         ExprKind::Not(a) => !eval_filter(env, a, attrs)?,
         ExprKind::Literal(Literal::Bool(b)) => *b,
         ExprKind::Has { field, .. } => attrs.get(field).is_some_and(|v| !v.is_null()),
         ExprKind::CmpChain { first, rest } => {
-            let mut prev_expr = first.as_ref();
-            let mut prev = eval_attr_val(env, first, attrs)?;
+            // A comparison chain is a conjunction of adjacent links.
+            // Preserve undecided links until a false link settles the chain.
+            let mut pending = None;
+            let mut eval = |term: &Expr| match eval_attr_val(env, term, attrs) {
+                Ok(value) => Some(value),
+                Err(err) => {
+                    pending.get_or_insert(err);
+                    None
+                }
+            };
+            let mut last_expr = first.as_ref();
+            let mut last = eval(first);
             for (op, rhs) in rest {
-                let rv = eval_attr_val(env, rhs, attrs)?;
+                let prev_expr = last_expr;
+                let left = last;
+                last_expr = rhs;
+                last = eval(rhs);
+                let bool_link = matches!(op, CmpOp::Eq | CmpOp::Ne)
+                    && (is_bool_formula(prev_expr) || is_bool_formula(rhs));
+                // Missing operands settle ordinary comparisons even when
+                // the other side is still undecided.
+                if !bool_link && (matches!(left, Some(None)) || matches!(last, Some(None))) {
+                    return Ok(false);
+                }
+                let (Some(prev), Some(rv)) = (left, last.as_ref()) else {
+                    continue;
+                };
                 // `==` / `!=` with a boolean formula on either side compares two Bool values, and
                 // an absent Bool attribute is `false` there (as in rules: `b` is `b == true`, and
                 // comparisons over an absent attribute are false), so `has(x) == b` is total.
                 // The coercion is local to this link: the next link sees `rhs`'s own value, as in
                 // the pairwise expansion `a == b and b == c`.
-                let (l, r) = if matches!(op, CmpOp::Eq | CmpOp::Ne)
-                    && (is_bool_formula(prev_expr) || is_bool_formula(rhs))
-                {
+                let (l, r) = if bool_link {
                     (
                         prev.clone().or(Some(AttrVal::Bool(false))),
                         rv.clone().or(Some(AttrVal::Bool(false))),
@@ -1114,8 +1143,9 @@ fn eval_filter(
                 if !ok {
                     return Ok(false);
                 }
-                prev = rv;
-                prev_expr = rhs;
+            }
+            if let Some(err) = pending {
+                return Err(err);
             }
             true
         }
@@ -1197,10 +1227,12 @@ fn eval_attr_val(
             items.map(AttrVal::List)
         }
         ExprKind::Arith { op, left, right } => {
-            let (Some(AttrVal::Int(a)), Some(AttrVal::Int(b))) = (
-                eval_attr_val(env, left, attrs)?,
-                eval_attr_val(env, right, attrs)?,
-            ) else {
+            let left = eval_attr_val(env, left, attrs);
+            let right = eval_attr_val(env, right, attrs);
+            if matches!(left, Ok(None)) || matches!(right, Ok(None)) {
+                return Ok(None);
+            }
+            let (Some(AttrVal::Int(a)), Some(AttrVal::Int(b))) = (left?, right?) else {
                 return Ok(None);
             };
             let exact = match op {

@@ -9,6 +9,7 @@ use siv_lang::typecheck::Ty;
 use siv_solver::merger::{MergedModel, MergedRule};
 use std::collections::{BTreeMap, HashMap};
 
+mod deferred;
 mod graph;
 
 /// `Finding::entity_id` of a violation of a rule without top-level `for` variables (a global
@@ -136,7 +137,7 @@ pub fn register_checked_arithmetic(conn: &Connection) -> Result<()> {
 
 /// `Some(detail)` when `e` is an integer-overflow failure (ours, or SQLite's own, which reports the
 /// bare message `integer overflow`).
-fn overflow_detail(e: &rusqlite::Error) -> Option<String> {
+pub(crate) fn overflow_detail(e: &rusqlite::Error) -> Option<String> {
     let rusqlite::Error::SqliteFailure(_, Some(msg)) = e else {
         return None;
     };
@@ -150,9 +151,8 @@ fn overflow_detail(e: &rusqlite::Error) -> Option<String> {
     })
 }
 
-/// The `ERROR` verdict for a rule whose evaluation needed an out-of-range intermediate result.
-/// `siv` evaluates arithmetic exactly over `i64`; when that is impossible the verdict is unknown,
-/// and an unknown verdict is `ERROR`, never `PASS`/`FAIL`.
+/// Report overflow only when the retry cannot determine a required result.
+/// A decisive witness or counterexample can make the overflowing row irrelevant.
 fn overflow_verdict(rule: &MergedRule, detail: &str) -> BackendVerdict {
     let backend_id = format!("declarative:{}", rule.name);
     BackendVerdict {
@@ -169,7 +169,7 @@ fn overflow_verdict(rule: &MergedRule, detail: &str) -> BackendVerdict {
             elapsed_ms: 0,
             timeout_ms: 0,
             stderr_excerpt: format!(
-                "rule '{}': integer overflow: {detail}; Int arithmetic is exact over i64, so the verdict cannot be decided",
+                "rule '{}': integer overflow left a required decision unresolved after retry. First overflow observed in the initial query (possibly masked on retry): {detail}",
                 rule.name
             ),
         }),
@@ -182,16 +182,38 @@ fn overflow_verdict(rule: &MergedRule, detail: &str) -> BackendVerdict {
 /// Evaluates a formal `.siv` rule directly over the projected SQLite `TEMP` tables
 /// (ADR-005 Declarative Back-end — L2-exact by construction).
 ///
-/// `Int` arithmetic is exact over `i64`: if any `+`, `-`, scalar `*` or `sum` needs a value
-/// outside `i64`, the verdict is `ERROR` (`ErrorKind::IntegerOverflow`), never `PASS`/`FAIL`.
+/// Arithmetic is checked over `i64`. On overflow, retry with three-valued
+/// predicates. Only an unresolved required decision yields
+/// `ErrorKind::IntegerOverflow` (ADR-005 amendment 8, ADR-010 amendment 6).
 pub fn eval_declarative_rule(
     conn: &Connection,
     model: &MergedModel,
     rule: &MergedRule,
     summary: &str,
 ) -> Result<BackendVerdict> {
-    let mut evaluation =
+    let evaluation =
         eval_declarative_evidence(conn, model, rule, summary, &mut Default::default())?;
+    Ok(apply_scope_exceptions(evaluation))
+}
+
+/// Force the recovery plan on ordinary facts in the CLI conformance matrix.
+/// This dev-only entry point leaves production evaluation unchanged.
+#[cfg(feature = "test-sql-plans")]
+#[doc(hidden)]
+pub fn eval_deferred_for_test(
+    conn: &Connection,
+    model: &MergedModel,
+    rule: &MergedRule,
+    summary: &str,
+) -> Result<BackendVerdict> {
+    deferred::register(conn)?;
+    let mut ctx = SqlCtx::new(model, "", "matrix_");
+    ctx.deferred = true;
+    let evaluation = query_rule(conn, &mut ctx, rule, summary, &mut Default::default(), true)?;
+    Ok(apply_scope_exceptions(evaluation))
+}
+
+fn apply_scope_exceptions(mut evaluation: DeclarativeEvaluation) -> BackendVerdict {
     let mut matches = evaluation.matched.into_iter();
     evaluation.raw.findings.retain(|_| {
         matches
@@ -202,7 +224,7 @@ pub fn eval_declarative_rule(
     if evaluation.raw.status == VerdictStatus::Fail && evaluation.raw.findings.is_empty() {
         evaluation.raw.status = VerdictStatus::Pass;
     }
-    Ok(evaluation.raw)
+    evaluation.raw
 }
 
 /// The unfiltered declarative findings, and the matching scope exceptions for each finding.
@@ -223,8 +245,39 @@ pub(crate) fn eval_declarative_evidence(
     register_checked_arithmetic(conn)?;
     let mut ctx = SqlCtx::new(model, "", "");
 
+    // Keep the normal short-circuit queries. Only an arithmetic error
+    // triggers a retry, on the same snapshot and prepared graph tables.
+    // Never mix partial findings or exception matches from two attempts.
+    let detail = match query_rule(conn, &mut ctx, rule, summary, timing, true) {
+        Err(RunnerError::Sqlite(e)) => match overflow_detail(&e) {
+            Some(detail) => detail,
+            None => return Err(e.into()),
+        },
+        other => return other,
+    };
+    deferred::register(conn)?;
+    ctx.deferred = true;
+    match query_rule(conn, &mut ctx, rule, summary, timing, false) {
+        Err(RunnerError::Sqlite(e)) if overflow_detail(&e).is_some() => Ok(DeclarativeEvaluation {
+            raw: overflow_verdict(rule, &detail),
+            matched: Vec::new(),
+            raw_domain_nonempty: false,
+            enumerable_domain: !rule.for_vars.is_empty(),
+        }),
+        other => other,
+    }
+}
+
+fn query_rule(
+    conn: &Connection,
+    ctx: &mut SqlCtx<'_>,
+    rule: &MergedRule,
+    summary: &str,
+    timing: &mut crate::profile::Breakdown,
+    prepare_graph: bool,
+) -> Result<DeclarativeEvaluation> {
     let sql = ctx.build_violation_query(rule)?;
-    let (coverage_kind, coverage) = ctx.build_coverage_query(rule)?;
+    let (mut coverage_kind, coverage) = ctx.build_coverage_query(rule)?;
     let raw_domain_check = if rule.exception_indices.is_empty() {
         None
     } else {
@@ -232,41 +285,37 @@ pub(crate) fn eval_declarative_evidence(
         Some(format!("SELECT EXISTS ({})", domain.select("1", None)))
     };
     timing.mark("lower");
-    ctx.prepare(conn)?;
-    timing.mark("prepare_graph");
+    if prepare_graph {
+        ctx.prepare(conn)?;
+        timing.mark("prepare_graph");
+    }
 
-    let queries = || -> rusqlite::Result<_> {
-        let results = run_violation_query(conn, rule, summary, &sql);
-        timing.mark("violations");
-        let (findings, matched) = results?;
-        let mut entities_evaluated = None;
-        if let Some(query) = coverage {
-            let count = conn.query_row(&query, [], read_count);
-            timing.mark("coverage");
-            entities_evaluated = Some(count?);
-        }
-        let mut raw_domain_nonempty = false;
-        if let Some(query) = raw_domain_check {
-            let present = conn.query_row(&query, [], |row| row.get(0));
-            timing.mark("exception_domain");
-            raw_domain_nonempty = present?;
-        }
-        Ok((findings, matched, entities_evaluated, raw_domain_nonempty))
-    };
-    let (mut findings, matched, entities_evaluated, raw_domain_nonempty) = match queries() {
-        Ok(r) => r,
-        Err(e) => {
-            return match overflow_detail(&e) {
-                Some(detail) => Ok(DeclarativeEvaluation {
-                    raw: overflow_verdict(rule, &detail),
-                    matched: Vec::new(),
-                    raw_domain_nonempty: false,
-                    enumerable_domain: !rule.for_vars.is_empty(),
-                }),
-                None => Err(e.into()),
-            };
-        }
-    };
+    let results = run_violation_query(conn, rule, summary, &sql);
+    timing.mark("violations");
+    let (mut findings, matched) = results?;
+    let mut entities_evaluated = None;
+    if let Some(query) = coverage {
+        let count = conn.query_row(&query, [], read_count);
+        timing.mark("coverage");
+        // The complete tally may require evidence beyond the verdict, e.g.
+        // additional existential witnesses. A partial count is misleading.
+        // Keep exception-domain checks conclusive for stale-exception policy.
+        entities_evaluated = match count {
+            Err(e)
+                if ctx.deferred && raw_domain_check.is_none() && overflow_detail(&e).is_some() =>
+            {
+                coverage_kind = CoverageKind::Unknown;
+                None
+            }
+            other => Some(other?),
+        };
+    }
+    let mut raw_domain_nonempty = false;
+    if let Some(query) = raw_domain_check {
+        let present = conn.query_row(&query, [], |row| row.get(0));
+        timing.mark("exception_domain");
+        raw_domain_nonempty = present?;
+    }
     if !findings.is_empty() {
         append_cycle_witnesses(conn, rule, &mut findings)?;
         timing.mark("witnesses");
@@ -389,6 +438,7 @@ struct SqlCtx<'a> {
     /// values (exception `when` guards re-type the target variable); `reaches` then seeds from
     /// every node instead of from the members of the source variable's type.
     seed_all_depth: usize,
+    deferred: bool,
 }
 
 /// Loads the edges of relation `rel` and returns the graph over them.
@@ -548,8 +598,13 @@ pub(crate) fn coverage_domain(
     rule: &MergedRule,
     schema: &'static str,
     prefix: &'static str,
+    deferred: bool,
 ) -> Result<CoverageDomain> {
     let mut ctx = SqlCtx::new(model, schema, prefix);
+    if deferred {
+        deferred::register(conn)?;
+        ctx.deferred = true;
+    }
     let domain = ctx.raw_domain(rule)?;
     ctx.prepare(conn)?;
     Ok(domain)
@@ -572,6 +627,7 @@ impl<'a> SqlCtx<'a> {
             cyc_tables: BTreeMap::new(),
             prep: Vec::new(),
             seed_all_depth: 0,
+            deferred: false,
         }
     }
 
@@ -623,6 +679,17 @@ impl<'a> SqlCtx<'a> {
         Ok(domain)
     }
 
+    // SQL UNKNOWN may propagate inside a formula, never across a decision
+    // boundary (verdict, exception, subject selection or exact tally).
+    fn decision(&self, predicate: &str) -> String {
+        let fallback = if self.deferred {
+            "siv_undecided()"
+        } else {
+            "0"
+        };
+        format!("COALESCE(({predicate}), {fallback})")
+    }
+
     fn add_when_guard(
         &mut self,
         rule: &MergedRule,
@@ -632,7 +699,9 @@ impl<'a> SqlCtx<'a> {
     ) -> Result<()> {
         if let Some(when) = &rule.when_guard {
             let sql = self.lower_formula(when, var_cols, var_types)?;
-            domain.conditions.push(format!("COALESCE(({sql}), 0) != 0"));
+            domain
+                .conditions
+                .push(format!("{} != 0", self.decision(&sql)));
         }
         Ok(())
     }
@@ -672,8 +741,8 @@ impl<'a> SqlCtx<'a> {
                 // Only evaluate the guard on members of its binding. The guard is typechecked
                 // against this binding, and an arithmetic function in it can fail.
                 conditions.push(format!(
-                    "CASE WHEN {bc_check} THEN (COALESCE(({}), 0) != 0) ELSE 0 END",
-                    guard?
+                    "CASE WHEN {bc_check} THEN ({} != 0) ELSE 0 END",
+                    self.decision(&guard?)
                 ));
             } else {
                 conditions.push(bc_check);
@@ -707,7 +776,7 @@ impl<'a> SqlCtx<'a> {
             let predicate = self.lower_formula(inner, &cols, &types)?;
             domain
                 .conditions
-                .push(format!("COALESCE(({predicate}), 0) != 0"));
+                .push(format!("{} != 0", self.decision(&predicate)));
             let kind = if vars.len() == 1 {
                 CoverageKind::Witnesses
             } else {
@@ -767,13 +836,23 @@ impl<'a> SqlCtx<'a> {
                 .into_iter()
                 .map(|condition| format!("({condition})")),
         );
-        let filter = format!("COALESCE(({inner_sql}), 0) = 0");
+        let filter = format!("{} = 0", self.decision(&inner_sql));
         let mut sql = domain.select(&selected.join(", "), Some(filter));
         if !domain.ids.is_empty() {
             let ordinals: Vec<_> = (1..=domain.ids.len()).map(|i| i.to_string()).collect();
             sql.push_str(&format!(" ORDER BY {}", ordinals.join(", ")));
         }
         Ok(sql)
+    }
+
+    fn existential(&self, domain: &str, predicate: &str) -> String {
+        if self.deferred {
+            // A single witness decides the result. Without one, IN
+            // preserves UNKNOWN if a candidate predicate is undecidable.
+            format!("(1 IN (SELECT ({predicate}) FROM {domain}))")
+        } else {
+            format!("EXISTS (SELECT 1 FROM {domain} AND ({predicate}))")
+        }
     }
 
     fn lower_formula(
@@ -787,7 +866,7 @@ impl<'a> SqlCtx<'a> {
             CoreFormula::BoolLit(b) => Ok(if *b { "1=1" } else { "1=0" }.to_string()),
             CoreFormula::Not(inner) => {
                 let s = self.lower_formula(inner, var_cols, var_types)?;
-                Ok(format!("(COALESCE(({s}), 0) = 0)"))
+                Ok(format!("(NOT ({s}))"))
             }
             CoreFormula::And(parts) => {
                 if parts.is_empty() {
@@ -812,9 +891,7 @@ impl<'a> SqlCtx<'a> {
             CoreFormula::Implies(a, b) => {
                 let sa = self.lower_formula(a, var_cols, var_types)?;
                 let sb = self.lower_formula(b, var_cols, var_types)?;
-                Ok(format!(
-                    "((COALESCE(({sa}), 0) = 0) OR (COALESCE(({sb}), 0) != 0))"
-                ))
+                Ok(format!("((NOT ({sa})) OR ({sb}))"))
             }
             CoreFormula::Exists { var, ty, body } => {
                 let alias = self.fresh("ex");
@@ -850,20 +927,24 @@ impl<'a> SqlCtx<'a> {
                     } else {
                         rest.join(" AND ")
                     };
-                    return Ok(format!(
-                        "EXISTS (SELECT 1 FROM {schema}mm_rels {ra} CROSS JOIN {schema}mm_members {alias} \
+                    // A missing edge makes the conjunction false even if
+                    // another term is unknown. Both plans can use the index.
+                    let domain = format!(
+                        "{schema}mm_rels {ra} CROSS JOIN {schema}mm_members {alias} \
                          ON {alias}.canonical_type = {} AND {alias}.entity_id = {ra}.{new_side} \
-                         WHERE {ra}.canonical_rel = {} AND {ra}.{bound_side} = {} AND ({rest}))",
+                         WHERE {ra}.canonical_rel = {} AND {ra}.{bound_side} = {}",
                         sql_str(ty),
                         sql_str(&drv.rel),
                         drv.bound_col
-                    ));
+                    );
+                    return Ok(self.existential(&domain, &rest));
                 }
                 let bsql = self.lower_formula(body, &next_cols, &next_types)?;
-                Ok(format!(
-                    "EXISTS (SELECT 1 FROM {schema}mm_members {alias} WHERE {alias}.canonical_type = {} AND ({bsql}))",
+                let domain = format!(
+                    "{schema}mm_members {alias} WHERE {alias}.canonical_type = {}",
                     sql_str(ty)
-                ))
+                );
+                Ok(self.existential(&domain, &bsql))
             }
             CoreFormula::Forall { var, ty, body } => {
                 let alias = self.fresh("fa");
@@ -872,10 +953,17 @@ impl<'a> SqlCtx<'a> {
                 next_cols.insert(var.clone(), format!("{alias}.entity_id"));
                 next_types.insert(var.clone(), ty.clone());
                 let bsql = self.lower_formula(body, &next_cols, &next_types)?;
-                Ok(format!(
-                    "NOT EXISTS (SELECT 1 FROM {schema}mm_members {alias} WHERE {alias}.canonical_type = {} AND (COALESCE(({bsql}), 0) = 0))",
+                let domain = format!(
+                    "{schema}mm_members {alias} WHERE {alias}.canonical_type = {}",
                     sql_str(ty)
-                ))
+                );
+                if self.deferred {
+                    Ok(format!("(0 NOT IN (SELECT ({bsql}) FROM {domain}))"))
+                } else {
+                    Ok(format!(
+                        "NOT EXISTS (SELECT 1 FROM {domain} AND (COALESCE(({bsql}), 0) = 0))"
+                    ))
+                }
             }
             CoreFormula::Rel {
                 name,
@@ -974,7 +1062,22 @@ impl<'a> SqlCtx<'a> {
                 };
                 // Strict bivalued semantics: any comparison touching an absent optional field (NULL)
                 // evaluates to false (0) rather than propagating SQL NULL into NOT/FORALL.
-                Ok(format!("(COALESCE(({raw_cmp}), 0) != 0)"))
+                // Adding a term must explicitly decide whether it can carry
+                // the overflow marker into a deferred comparison.
+                let fallible = |term: &CoreTerm| match term {
+                    CoreTerm::Arith { .. }
+                    | CoreTerm::Scale { .. }
+                    | CoreTerm::Count { .. }
+                    | CoreTerm::Aggregate { .. } => true,
+                    CoreTerm::Literal(_) | CoreTerm::Attr { .. } | CoreTerm::Var(_) => false,
+                };
+                if self.deferred && (fallible(left) || fallible(right)) {
+                    // Only integer terms can produce the marker. Each operand
+                    // occurs once, even for filters inside nested aggregates.
+                    Ok(format!("siv_try_cmp('{sql_op}', ({sl}), ({sr}))"))
+                } else {
+                    Ok(format!("(COALESCE(({raw_cmp}), 0) != 0)"))
+                }
             }
         }
     }
@@ -1014,15 +1117,22 @@ impl<'a> SqlCtx<'a> {
                 let sr = self.lower_term(right, var_cols, var_types)?;
                 // Checked `i64` arithmetic (see `register_checked_arithmetic`): a bare `+`/`-`
                 // would silently promote an overflowing result to REAL.
-                let func = match op {
-                    ArithOp::Add => "siv_add",
-                    ArithOp::Sub => "siv_sub",
+                let func = match (op, self.deferred) {
+                    (ArithOp::Add, false) => "siv_add",
+                    (ArithOp::Sub, false) => "siv_sub",
+                    (ArithOp::Add, true) => "siv_try_add",
+                    (ArithOp::Sub, true) => "siv_try_sub",
                 };
                 Ok(format!("{func}(({sl}), ({sr}))"))
             }
             CoreTerm::Scale { coeff, term } => {
                 let st = self.lower_term(term, var_cols, var_types)?;
-                Ok(format!("siv_mul({coeff}, ({st}))"))
+                let mul = if self.deferred {
+                    "siv_try_mul"
+                } else {
+                    "siv_mul"
+                };
+                Ok(format!("{mul}({coeff}, ({st}))"))
             }
             CoreTerm::Count { var, ty, filter } => {
                 let alias = self.fresh("cnt");
@@ -1030,6 +1140,17 @@ impl<'a> SqlCtx<'a> {
                 let mut next_types = var_types.clone();
                 next_cols.insert(var.clone(), format!("{alias}.entity_id"));
                 next_types.insert(var.clone(), ty.clone());
+                if self.deferred
+                    && let Some(filter) = filter
+                {
+                    let predicate = self.lower_formula(filter, &next_cols, &next_types)?;
+                    // Without an inner column SQLite can bind the aggregate
+                    // to an enclosing query when the filter only uses outer vars.
+                    return Ok(format!(
+                        "(SELECT siv_try_sum({alias}.entity_id IS NOT NULL, ({predicate})) FROM {schema}mm_members {alias} WHERE {alias}.canonical_type = {})",
+                        sql_str(ty)
+                    ));
+                }
                 let extra = match filter {
                     Some(f) => {
                         format!(" AND ({})", self.lower_formula(f, &next_cols, &next_types)?)
@@ -1054,6 +1175,25 @@ impl<'a> SqlCtx<'a> {
                 next_cols.insert(var.clone(), format!("{alias}.entity_id"));
                 next_types.insert(var.clone(), ty.clone());
                 let val_sql = self.lower_term(value, &next_cols, &next_types)?;
+                // Anchor even a constant or outer-only value to the inner
+                // group. Projected member IDs are always non-null.
+                let val_sql =
+                    format!("CASE WHEN {alias}.entity_id IS NOT NULL THEN ({val_sql}) END");
+                if self.deferred {
+                    let predicate = match filter {
+                        Some(f) => self.lower_formula(f, &next_cols, &next_types)?,
+                        None => "1".to_owned(),
+                    };
+                    let aggregate = match kind {
+                        AggKind::Sum => "siv_try_sum",
+                        AggKind::Min => "siv_try_min",
+                        AggKind::Max => "siv_try_max",
+                    };
+                    return Ok(format!(
+                        "(SELECT {aggregate}(({val_sql}), ({predicate})) FROM {schema}mm_members {alias} WHERE {alias}.canonical_type = {})",
+                        sql_str(ty)
+                    ));
+                }
                 let extra = match filter {
                     Some(f) => {
                         format!(" AND ({})", self.lower_formula(f, &next_cols, &next_types)?)
@@ -1271,6 +1411,10 @@ mod tests {
 
     /// The violation SQL the declarative back-end generates for `invariant` over a small metamodel.
     fn violation_sql(invariant: &str) -> String {
+        violation_sql_mode(invariant, false)
+    }
+
+    fn violation_sql_mode(invariant: &str, deferred: bool) -> String {
         let src = format!(
             "metamodel M {{\n  entity N {{ w: Int }}\n  subset S of N\n  relation N.calls(N)\n}}\n\
              rule m.r on M {{\n  summary \"s\"\n  docs \"d\"\n  invariant {{ {invariant} }}\n}}\n"
@@ -1279,7 +1423,18 @@ mod tests {
         let env = siv_lang::typecheck_files(std::slice::from_ref(&file)).unwrap();
         let merged = siv_solver::merge_l0_package(&env, &[file]).unwrap();
         let mut ctx = SqlCtx::new(&merged, "", "");
+        ctx.deferred = deferred;
         ctx.build_violation_query(&merged.rules[0]).unwrap()
+    }
+
+    #[test]
+    fn deferred_comparisons_emit_each_nested_aggregate_once() {
+        let sql = violation_sql_mode(
+            "assert count(x: N where count(y: N where y.w + 1 > x.w) > 0) > 0",
+            true,
+        );
+        assert_eq!(sql.matches("siv_try_sum(").count(), 2, "{sql}");
+        assert_eq!(sql.matches("siv_try_add(").count(), 1, "{sql}");
     }
 
     #[test]
@@ -1290,6 +1445,13 @@ mod tests {
             "for a: S assert exists b: N where b.calls(a)",
             "for a: S assert exists b: N where (a.calls(b) and b.w > 1 and b.calls(a))",
         ] {
+            let retry = violation_sql_mode(inv, true);
+            assert!(
+                retry.contains("1 IN (SELECT")
+                    && retry.contains("FROM mm_rels rd_")
+                    && retry.contains("CROSS JOIN mm_members ex_"),
+                "{inv}: {retry}"
+            );
             let sql = violation_sql(inv);
             assert!(
                 sql.contains("EXISTS (SELECT 1 FROM mm_rels rd_")

@@ -57,8 +57,8 @@
 //! * Fact values of `Int` attributes are `i64`; anything else is a data-quality `ERROR`
 //!   (`projection_rejects_non_i64_int_facts`). Z3 therefore bounds every `Int` attribute symbol to
 //!   `[i64::MIN, i64::MAX]` (no world the runner can never see).
-//! * The runner evaluates arithmetic (`+`, `-`, scalar `*`, `sum`) exactly over `i64`. When an
-//!   exact result does not fit, the SQL back-end answers `ERROR` (`ErrorKind::IntegerOverflow`)
+//! * The runner evaluates arithmetic (`+`, `-`, scalar `*`, `sum`) exactly over `i64`. When a required
+//!   result remains outside that range, the SQL back-end answers `ERROR` (`ErrorKind::IntegerOverflow`)
 //!   and a binder filter fails the entity with a data-quality `ERROR`; neither ever yields a
 //!   REAL-coerced comparison, a panic or a wrap.
 //! * Z3 keeps intermediate arithmetic unbounded, so for the same world it answers with the
@@ -410,6 +410,20 @@ fn try_sql(c: &Compiled, jsonl: &str) -> Result<bool, String> {
     let rule = &c.merged.rules[0];
     let verdict = eval_declarative_rule(store.connection(), &c.merged, rule, "s")
         .map_err(|e| e.to_string())?;
+    if verdict.status != VerdictStatus::Error {
+        let retry = siv_runner::declarative::eval_deferred_for_test(
+            store.connection(),
+            &c.merged,
+            rule,
+            "s",
+        )
+        .expect("the deferred plan must decide every conclusive matrix case");
+        assert_eq!(
+            verdict, retry,
+            "SQL plan disagreement: {:?} on {jsonl}",
+            rule.formula
+        );
+    }
     match verdict.status {
         VerdictStatus::Error => Err(verdict
             .error
@@ -3151,4 +3165,214 @@ fn matrix_tables_are_well_formed() {
             }
         }
     }
+}
+
+// A single graph can visit the overflowing row before or after a decisive
+// witness. Neither insertion order nor the selected SQLite plan is policy.
+#[test]
+fn overflow_only_blocks_when_the_formula_is_undecided() {
+    use siv_ir::verdict::CoverageKind;
+    for (bad, good) in [("a", "z"), ("z", "a")] {
+        for reverse in [false, true] {
+            for (inv, outcome) in [
+                (
+                    "for u: U when u.n + 1 > 0 assert u.n > 0",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "for u: U when u.n + 1 > 0 assert u.n < 0",
+                    VerdictStatus::Error,
+                ),
+                (
+                    "assert exists u: U where ((u.n + 1 < 0) or u.n == 2)",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "assert forall u: U where (u.n + 1 > 0 and u.n != 2)",
+                    VerdictStatus::Fail,
+                ),
+                (
+                    "assert exists u: U where (u.n + 1 > 0 and u.n != 2)",
+                    VerdictStatus::Error,
+                ),
+                (
+                    "assert exists u: U where (u.n + 1 > 0 or u.n > 0)",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "assert sum(u.n for u: U) > 0 or count(x: U where x.n + 1 > 0) == 1",
+                    VerdictStatus::Error,
+                ),
+                (
+                    "for x: U when (exists u: U where u.n + 1 > 0) assert x.n > 10",
+                    VerdictStatus::Fail,
+                ),
+                ("assert exists u: U where u.n + 1 > 0", VerdictStatus::Pass),
+                ("assert forall u: U where u.n + 1 < 0", VerdictStatus::Fail),
+                (
+                    "assert not (exists u: U where u.n + 1 > 0)",
+                    VerdictStatus::Fail,
+                ),
+                (
+                    "for x: U assert exists u: U where u.n + 1 > 0",
+                    VerdictStatus::Pass,
+                ),
+                ("assert exists u: U where u.n + 1 < 0", VerdictStatus::Error),
+                ("assert forall u: U where u.n + 1 > 0", VerdictStatus::Error),
+                (
+                    "assert exists u: U where 2 * u.n - 1 > 0",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "assert exists u: U where (u.n + 1 > 0 and u.n < 0)",
+                    VerdictStatus::Fail,
+                ),
+                (
+                    "assert forall u: U where (u.n + 1 < 0 or u.n > 0)",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "assert forall u: U where (u.n + 1 > 0 implies u.n > 0)",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "assert sum(u.n for u: U) > 0 or count(x: U) == 2",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "assert count(u: U where u.n + 1 > 0) == 1",
+                    VerdictStatus::Error,
+                ),
+                ("assert max(u.n + 1 for u: U) == 3", VerdictStatus::Error),
+                ("assert min(u.n + 1 for u: U) == 3", VerdictStatus::Error),
+                (
+                    "for u: U when u.n < 5 assert u.n + 1 == 3",
+                    VerdictStatus::Pass,
+                ),
+                (
+                    "for u: U when u.n > 5 assert u.n + 1 > 0",
+                    VerdictStatus::Error,
+                ),
+            ] {
+                let compiled = compile_rule(inv);
+                let mut store =
+                    load_facts(&facts_jsonl(&[u(bad, i64::MAX), u(good, 2)], "M", false));
+                let (binder, _) = resolve_binder("binder none { }");
+                project_binder_to_sqlite(&mut store, &compiled.env, &binder).unwrap();
+                let conn = store.connection();
+                if reverse {
+                    conn.execute_batch("CREATE INDEX by_type_desc ON mm_members(canonical_type, entity_id DESC); PRAGMA reverse_unordered_selects=ON;").unwrap();
+                }
+                let verdict =
+                    eval_declarative_rule(conn, &compiled.merged, &compiled.merged.rules[0], "s")
+                        .unwrap();
+                assert_eq!(
+                    verdict.status, outcome,
+                    "{inv} {bad} reverse={reverse}: {verdict:?}"
+                );
+                if outcome == VerdictStatus::Error {
+                    assert_eq!(
+                        verdict.error.unwrap().kind,
+                        siv_ir::verdict::ErrorKind::IntegerOverflow
+                    );
+                } else if inv == "assert exists u: U where u.n + 1 > 0" {
+                    assert_eq!(verdict.coverage_kind, CoverageKind::Unknown);
+                    assert_eq!(verdict.entities_evaluated, None);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn absent_optional_is_false_even_during_overflow_recovery() {
+    let world = [u("a", i64::MAX), tf("b", &[])];
+    for (condition, expected) in [
+        ("not (exists t: T where t.f == 0)", Ok(true)),
+        ("exists t: T where t.f != 0", Err(())),
+    ] {
+        let inv = format!("assert (exists u: U where u.n + 1 > 0) or ({condition})");
+        let actual = try_sql(&compile_rule(&inv), &facts_jsonl(&world, "M", false));
+        assert_eq!(
+            actual.as_ref().copied().map_err(|_| ()),
+            expected,
+            "{inv}: {actual:?}"
+        );
+    }
+}
+
+#[test]
+fn outer_only_aggregate_arguments_still_reduce_the_inner_rows() {
+    let one = facts_jsonl(&[u("a", i64::MAX), tf("b", &[])], "M", false);
+    let two = facts_jsonl(&[u("a", i64::MAX), tf("b", &[]), tf("c", &[])], "M", false);
+    let empty = facts_jsonl(&[u("a", i64::MAX)], "M", false);
+    for body in [
+        "count(t: T where u.n > 0)",
+        "sum(u.n - 9223372036854775806 for t: T)",
+    ] {
+        for guard in ["", "(u.n + 1 > 0) or "] {
+            for (data, count) in [(&empty, 0), (&one, 1), (&two, 2)] {
+                let inv = format!("for u: U assert {guard}{body} == {count}");
+                assert_eq!(try_sql(&compile_rule(&inv), data), Ok(true), "{inv}");
+            }
+        }
+    }
+}
+
+#[test]
+fn decisive_links_agree_across_rules_and_filters_after_overflow() {
+    let world = [tf("t1", &[("f", Int(i64::MAX))])];
+    let data = facts_jsonl(&world, "M", false);
+    for (cond, got) in [
+        ("f + 1 > 0 or f > 0", true),
+        ("f > 0 or f + 1 > 0", true),
+        ("f + 1 > 0 and f < 0", false),
+        ("f < 0 and f + 1 > 0", false),
+        ("f + 1 < f < 0", false),
+    ] {
+        let inv = format!("for t: T assert {}", cond.replace('f', "t.f"));
+        assert_eq!(try_sql(&compile_rule(&inv), &data), Ok(got), "{inv}");
+        assert_eq!(
+            run_filter(FilterForm::BindWhere, cond, &world).contains("t1"),
+            got,
+            "{cond}"
+        );
+        assert_eq!(
+            run_filter(FilterForm::OverrideExclude, cond, &world).contains("t1"),
+            !got,
+            "{cond}"
+        );
+    }
+}
+
+#[test]
+fn absent_optional_settles_comparisons_with_an_overflowing_sibling() {
+    let world = [tf("t1", &[("f", Int(i64::MAX))])];
+    let data = facts_jsonl(&world, "M", false);
+    for cmp in [
+        "g + (f + 1) > 0",
+        "(f + 1) - g > 0",
+        "g != f + 1",
+        "f + 1 == g",
+        "g < f + 1",
+        "f + 1 >= g",
+    ] {
+        for (cond, expected) in [(cmp.to_string(), false), (format!("not ({cmp})"), true)] {
+            let scoped = cond.replace('f', "t.f").replace('g', "t.g");
+            let inv = format!("for t: T assert {scoped}");
+            assert_eq!(try_sql(&compile_rule(&inv), &data), Ok(expected), "{inv}");
+            assert_eq!(
+                run_filter(FilterForm::BindWhere, &cond, &world).contains("t1"),
+                expected,
+                "{cond}"
+            );
+            assert_eq!(
+                run_filter(FilterForm::OverrideExclude, &cond, &world).contains("t1"),
+                !expected,
+                "{cond}"
+            );
+        }
+    }
+    let inv = "assert sum(t.g for t: T where t.f + 1 > 0) == 0";
+    assert_eq!(try_sql(&compile_rule(inv), &data), Ok(true), "{inv}");
 }
