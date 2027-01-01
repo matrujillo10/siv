@@ -250,7 +250,6 @@ fn a_forbidden_edge_resolves_across_per_file_outputs() {
 }
 
 #[test]
-#[ignore = "ADR-010 planned producer validation requires schemas for extracted and ingested facts"]
 fn omitting_the_only_binding_of_a_required_relation_is_an_error() {
     let root = cross_file_project("missing_binding");
     assert_eq!(strict_run(&root).status.code(), Some(1));
@@ -259,14 +258,28 @@ fn omitting_the_only_binding_of_a_required_relation_is_an_error() {
         "binder b { bind w: toy.W as M.W bind c: toy.C as M.C }\n",
     )
     .unwrap();
-    let out = strict_run(&root);
+    for out in [
+        strict_run(&root),
+        run(&root, Some("json")),
+        Command::new(siv_bin())
+            .arg("--project")
+            .arg(&root)
+            .args(["verify", "--strict"])
+            .output()
+            .unwrap(),
+    ] {
+        assert_eq!(out.status.code(), Some(3), "{out:?}");
+        let message = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            message.contains("M.W.has_cc") && message.contains("m.no_cc"),
+            "{out:?}"
+        );
+    }
     let _ = fs::remove_dir_all(root);
-    assert_eq!(out.status.code(), Some(3), "{out:?}");
-    assert!(
-        String::from_utf8_lossy(&out.stdout).contains("M.W.has_cc")
-            || String::from_utf8_lossy(&out.stderr).contains("M.W.has_cc"),
-        "{out:?}"
-    );
 }
 
 #[test]
@@ -327,6 +340,12 @@ targets = ["more"]
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         let doc = json(&out);
         let verdict = &doc["verdicts"][0];
+        let selected = if id == "1" { "left-side" } else { "right" };
+        assert_eq!(
+            verdict["extractors"],
+            serde_json::json!([selected]),
+            "{doc}"
+        );
         assert_eq!(verdict["entities_evaluated"], 1, "{doc}");
         assert_eq!(verdict["findings"].as_array().unwrap().len(), 1);
         assert_eq!(
@@ -335,5 +354,90 @@ targets = ["more"]
         );
         assert_eq!(doc["unbound_relations"][0]["facts"], 1);
     }
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn supply_follows_subsets_and_seeded_relation_cycles_even_with_no_edges() {
+    let root = cross_file_project("supply_cycle");
+    let model = "metamodel M {
+      entity W { name: String }
+      subset Special of W
+      entity C { name: String }
+      relation W.has_cc(C)
+      relation W.intermediate(C)
+    }";
+    fs::write(root.join("pkg/demo/metamodel.siv"), model).unwrap();
+    let binder = "binder b {
+      bind w: toy.W as M.Special
+      bind c: toy.C as M.C
+      bind relation M.W.intermediate as M.W.has_cc
+      bind relation M.W.has_cc as M.W.intermediate
+      bind relation toy.W.has_c as M.W.intermediate
+    }";
+    fs::write(root.join("siv/binder.siv"), binder).unwrap();
+    let out = run(&root, Some("json"));
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+
+    // The producer still declares the relation. It just emits no edge today.
+    let path = root.join("data/a.txt");
+    let contents = fs::read_to_string(&path).unwrap();
+    fs::write(path, format!("{}\n", contents.lines().next().unwrap())).unwrap();
+    let out = run(&root, Some("json"));
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(json(&out)["verdicts"][0]["status"], "PASS");
+
+    // Two model implications do not supply each other without a producer.
+    fs::write(
+        root.join("siv/binder.siv"),
+        binder.replace("bind relation toy.W.has_c as M.W.intermediate", ""),
+    )
+    .unwrap();
+    let out = run(&root, Some("json"));
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(
+        json(&out)["message"]
+            .as_str()
+            .unwrap()
+            .contains("M.W.has_cc"),
+        "{out:?}"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn an_aggregate_requires_its_own_subset_and_accepts_empty_declared_ingest() {
+    let root = project("supply_aggregate", "toy.W.has_c");
+    let model = "metamodel M { entity W { name: String } subset Special of W }";
+    fs::write(root.join("pkg/demo/metamodel.siv"), model).unwrap();
+    fs::write(
+        root.join("pkg/demo/rules/r.siv"),
+        r#"rule m.has_cc on M {
+      summary "No special instances"
+      docs "./r.md"
+      invariant { assert count(w: Special) == 0 }
+    }"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("siv/binder.siv"),
+        "binder b { bind w: toy.W as M.W }",
+    )
+    .unwrap();
+    let out = run(&root, Some("json"));
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let doc = json(&out);
+    assert!(
+        doc["message"].as_str().unwrap().contains("M.Special"),
+        "{doc}"
+    );
+    assert!(doc.get("verdicts").is_none(), "{doc}");
+
+    // A declared manual source can directly populate the canonical subset.
+    // Its presence is sufficient without any rows in the ingest store.
+    fs::create_dir(root.join("siv/ingest")).unwrap();
+    fs::write(root.join("siv/ingest/manual.siv"), model).unwrap();
+    let out = run(&root, Some("json"));
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
     let _ = fs::remove_dir_all(root);
 }
