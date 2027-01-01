@@ -38,7 +38,9 @@ siv binder --resolved
 {{code:bash}}
 siv test policy --rule arch.queries_in_db
 siv test policy
+siv test --integration
 {{/code}}
+<p>The last command reads the <a href="repo:examples/python-layers/siv/integration">source fixtures</a>. It runs extraction, binding and rule evaluation from scratch for each case. The violating case checks exactly which call was reported. An incorrect binder filter can hide the service query even if the package test passes.</p>
 <p>With Z3 installed, run <code>siv certify policy</code> to check the full package. Only certification can update custom backend certificates. See the <a href="cli-reference.html#test-a-rule-and-certify-its-package">command migration guide</a>.</p>
 <h2 id="verifier-governance">Governance and approvals</h2>
 <p>The SQL finding disappeared. Did the service start calling <code>find_user()</code>, or did someone change the rule to allow SQL in services? SIV evaluates the protected and proposed verifiers against the same proposed application. A fix makes both verifiers pass. A weaker rule can make only the proposed verifier pass.</p>

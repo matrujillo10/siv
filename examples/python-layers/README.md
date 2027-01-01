@@ -16,6 +16,14 @@ Run both versions and additional boundary cases in a temporary copy without edit
 python3 examples/python-layers/test_example.py
 ```
 
+## Check the binding from source
+
+With a current source build, run `siv --project examples/python-layers test --integration`.
+The [compliant case](siv/integration/database-query.toml) keeps the query in the database layer.
+The [violating case](siv/integration/inline-query.toml) also issues one in a service. It checks
+the identity of the offending call. Changing the binding to select only database-layer calls
+makes this test fail even though the rule and extractor each work independently.
+
 ## Scope
 
 The extractor reports method calls named execute, executemany, executescript, query, fetch, fetchrow and fetchval. It reports absolute imports from app, requests, httpx and aiohttp. Relative imports stop extraction in this sample. An unrelated method can match. Unlisted APIs, indirect calls, re-exports and dynamically loaded modules may be missed. Identifiers use source order within each file and may change after edits.

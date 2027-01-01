@@ -32,7 +32,7 @@ pub use declarative::{eval_declarative_rule, register_checked_arithmetic};
 pub use error::{Result, RunnerError};
 pub use evidence::{
     BackendComparison, EvaluationOptions, EvaluationRun, EvidenceState, IdentityDelta, IdentitySet,
-    RunComparison, compare_evaluations, evaluate_project,
+    RunComparison, compare_evaluations, evaluate_fixture, evaluate_project,
 };
 pub use formal::run_formal_backend;
 pub use projector::{

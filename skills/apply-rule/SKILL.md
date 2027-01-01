@@ -88,6 +88,12 @@ siv facts --stats
 siv binder --resolved
 ```
 
+Run `siv test --integration` when the consumer has `siv/integration/*.toml` cases.
+For a new binding, include an offending and a compliant input. Pin the expected
+violating tuple when identities matter. The [controller example](../discover-rules/references/controller-imports.md)
+checks a source fixture against an intentionally empty binding.
+These tests evaluate the raw policy without applying project exceptions or baselines.
+
 Test a direct violation, an indirect one, a similar safe case and an
 unresolved path in isolated fixtures. Check the expected rule and line,
 actual bound inputs and visible coverage gaps. Compare expected subjects

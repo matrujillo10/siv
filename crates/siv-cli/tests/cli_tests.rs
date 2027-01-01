@@ -5391,3 +5391,118 @@ done
     assert_eq!(artifact_files(&tmp), [unrelated]);
     std::fs::remove_dir_all(tmp).unwrap();
 }
+
+#[test]
+fn integration_cases_observe_real_binding_and_exact_subjects_in_isolation() {
+    use std::fs;
+    let tmp = std::env::temp_dir().join(format!("siv_integration_cases_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    copy_tree(&repo_root().join("examples/python-layers"), &tmp);
+    let cases = tmp.join("siv/integration");
+    let run = |code: i32| {
+        let out = Command::new(siv_bin())
+            .arg("--project")
+            .arg(&tmp)
+            .args(["--format", "json", "test", "--integration"])
+            .output()
+            .unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(code), "{doc}");
+        doc
+    };
+    // These project inputs must neither leak into cases nor be overwritten.
+    fs::write(tmp.join("app/users/service.py"), "broken syntax (").unwrap();
+    fs::create_dir_all(tmp.join("siv/baselines")).unwrap();
+    fs::write(tmp.join("siv/baselines/arch.queries_in_db.json"), "invalid").unwrap();
+    fs::write(tmp.join("siv/exceptions.siv"),
+        r#"exceptions project { except arch.queries_in_db for queries when layer == "service" because "legacy call" }"#).unwrap();
+    let doc = run(0);
+    assert_eq!(doc["cases"][0]["case"], "database-query.toml");
+    assert_eq!(doc["cases"][1]["case"], "inline-query.toml");
+    assert_eq!(doc["cases"].as_array().unwrap().len(), 2);
+    assert!(!tmp.join(".siv").exists());
+    assert!(!doc.to_string().contains("certified"));
+
+    let binder = tmp.join("siv/binder.siv");
+    let original = fs::read_to_string(&binder).unwrap();
+    fs::write(
+        &binder,
+        original.replace("py.Query as", "py.Query where layer == \"db\" as"),
+    )
+    .unwrap();
+    let doc = run(1);
+    assert_eq!(doc["cases"][0]["exit_code"], 0);
+    let m = &doc["cases"][1]["mismatches"][0];
+    assert_eq!(m["rule"], "arch.queries_in_db");
+    assert_eq!(m["expected_status"], "FAIL");
+    assert_eq!(m["observed_status"], "PASS");
+    assert_eq!(m["missing"][0][0], "app/users/service.py:Query:execute:1");
+    fs::write(&binder, original).unwrap();
+
+    let bad = cases.join("inline-query.toml");
+    let input = fs::read_to_string(&bad).unwrap();
+    fs::write(
+        &bad,
+        input.replace("service.py:Query", "db/lookup.py:Query"),
+    )
+    .unwrap();
+    let doc = run(1);
+    let m = &doc["cases"][1]["mismatches"][0];
+    assert_eq!(m["expected_status"], "FAIL");
+    assert_eq!(m["observed_status"], "FAIL");
+    assert_eq!(m["missing"][0][0], "app/users/db/lookup.py:Query:execute:1");
+    assert_eq!(
+        m["unexpected"][0][0],
+        "app/users/service.py:Query:execute:1"
+    );
+    assert!(
+        doc.to_string()
+            .contains("app/users/service.py:Query:execute:1")
+    );
+
+    fs::write(
+        &bad,
+        input.replace(
+            "def lookup(db):",
+            "from app.other.db import table\ndef lookup(db):",
+        ),
+    )
+    .unwrap();
+    let doc = run(1);
+    let m = &doc["cases"][1]["mismatches"][0];
+    assert_eq!(m["rule"], "arch.module_imports");
+    assert_eq!(m["expected_status"], "PASS");
+    assert_eq!(m["observed_status"], "FAIL");
+    assert_eq!(m["unexpected"].as_array().unwrap().len(), 1);
+    fs::write(&bad, input.replace("arch.queries_in_db", "arch.typo")).unwrap();
+    assert!(run(3).to_string().contains("not active"));
+    fs::write(&bad, input.replace("app/users/service.py", "../escape.py")).unwrap();
+    assert!(run(3).to_string().contains("invalid fixture file path"));
+    fs::write(&bad, input.replace("def lookup(db):", "def lookup(:")).unwrap();
+    let doc = run(3);
+    assert_eq!(doc["cases"][0]["exit_code"], 0);
+    let error = &doc["cases"][1]["errors"][0];
+    assert_eq!(error["phase"], "extraction", "{doc}");
+    assert_eq!(error["exit_code"], 3);
+    assert_eq!(error["extractors"][0]["extractor"], "python-access");
+    assert!(error["extractors"][0]["message"].is_string());
+    assert_eq!(doc["cases"][1]["mismatches"], serde_json::json!([]));
+    assert_eq!(doc["cases"][1]["exit_code"], 3);
+    assert_eq!(
+        fs::read_to_string(tmp.join("app/users/service.py")).unwrap(),
+        "broken syntax ("
+    );
+    assert!(!tmp.join(".siv").exists());
+
+    for arg in ["--rule=arch.module_imports", "policy"] {
+        let output = Command::new(siv_bin())
+            .args(["test", "--integration", arg])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+    }
+    fs::remove_dir_all(&cases).unwrap();
+    fs::create_dir(&cases).unwrap();
+    assert!(run(3).to_string().contains("no integration cases"));
+    fs::remove_dir_all(tmp).unwrap();
+}

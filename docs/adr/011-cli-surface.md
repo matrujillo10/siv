@@ -105,3 +105,9 @@ siv certify [package]                    # Certifies rulesets (L0 + scenarios + 
    intentionally break scripts at upgrade time. Retiring the spellings together
    gives users and agents one command per operation, including a clear choice
    about whether to change certification state.
+8. **Consumer tests.** `siv test --integration` runs each source fixture in
+   isolation with the project's producers, real binder and active rules.
+   The command cannot select a package or rule. Every unexpected failure
+   blocks the case. Missing inputs or inconclusive checks are errors.
+   Order cases by file name and prefer exit 3 over mismatch exit 1.
+   Running the suite never writes a certificate.

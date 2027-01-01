@@ -1,0 +1,12 @@
+[files]
+"app/users/service.py" = """
+def lookup(db):
+    return db.execute("SELECT 1")
+"""
+"app/users/db/lookup.py" = """
+def find(db):
+    return db.execute("SELECT 2")
+"""
+
+[expect]
+"arch.queries_in_db" = { fail = [["app/users/service.py:Query:execute:1"]] }

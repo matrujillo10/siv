@@ -97,7 +97,7 @@ impl RunProjectError {
         Self::at("project_loading", message)
     }
 
-    fn error(message: impl ToString) -> Self {
+    pub(crate) fn error(message: impl ToString) -> Self {
         Self::at("evaluation", message)
     }
 
@@ -165,7 +165,7 @@ fn run_project_inner(
     let (mut report, baseline, _, _) = run_loaded_project(
         &project,
         &evaluation,
-        None,
+        RunSource::Project,
         opts.no_cache,
         opts.invalidate_cache,
         &mut timings,
@@ -176,26 +176,49 @@ fn run_project_inner(
     Ok((report, baseline))
 }
 
+/// Only ordinary runs can touch the persistent Fact Store. Governance compares
+/// actual policy effects. Integration tests evaluate raw rules on isolated inputs.
+#[derive(Clone, Copy)]
+pub(crate) enum RunSource<'a> {
+    Project,
+    Comparison(&'a Path),
+    Fixture(&'a Path),
+}
+
 pub(crate) fn run_loaded_project(
     project: &LoadedProject,
     opts: &EvaluationOptions,
-    scratch: Option<&Path>,
+    source: RunSource<'_>,
     no_cache: bool,
     invalidate_cache: bool,
     timings: &mut Timings,
 ) -> Result<(GuaranteeReport, BaselineState, MergedModel, RunEvidence), RunProjectError> {
     let jobs = opts.jobs;
     let project_root = opts.verification_root.as_path();
-    let comparable = scratch.is_some();
+    let scratch = match source {
+        RunSource::Project => None,
+        RunSource::Comparison(dir) | RunSource::Fixture(dir) => Some(dir),
+    };
+    let comparable = matches!(source, RunSource::Comparison(_));
+    let fixture = matches!(source, RunSource::Fixture(_));
+    let project_exceptions = if fixture {
+        None
+    } else {
+        project.exceptions.as_ref()
+    };
     let subprocess_tmp = scratch.map(|path| path.join("tmp"));
     if let Some(path) = &subprocess_tmp {
         std::fs::create_dir(path).map_err(RunProjectError::loading_error)?;
     }
 
     // Committed baselines (ADR-013): invalid or unknown-schema files fail before any extractor runs.
-    let mut baseline_state = BaselineState {
-        files: load_baselines(project_root).map_err(RunProjectError::loading_error)?,
-        ..BaselineState::default()
+    let mut baseline_state = if fixture {
+        BaselineState::default()
+    } else {
+        BaselineState {
+            files: load_baselines(project_root).map_err(RunProjectError::loading_error)?,
+            ..BaselineState::default()
+        }
     };
 
     // Fail closed on misconfigured extractors between siv/deps.toml and siv/runtime.toml (ADR-009 / ADR-012)
@@ -237,7 +260,7 @@ pub(crate) fn run_loaded_project(
     let mut hashing = Duration::ZERO;
     let mut prepared_extractors = Vec::new();
     let mut failures = Vec::new();
-    let mut ordinary = (!comparable && !project.runtime.extractors.is_empty())
+    let mut ordinary = (scratch.is_none() && !project.runtime.extractors.is_empty())
         .then(|| ExtractorPreflight::new(project_root, no_cache));
     for (ext_name, ext_pkg) in &project.extractors {
         if let Some(rt_cfg) = project.runtime.extractors.get(ext_name) {
@@ -403,7 +426,7 @@ pub(crate) fn run_loaded_project(
         &all_opaques,
         project.ruleset.as_ref(),
         &project.resolved_binder,
-        project.exceptions.as_ref(),
+        project_exceptions,
     )
     .map_err(|err| RunProjectError::at("model_merge", err))
     .and_then(|model| {
@@ -566,7 +589,7 @@ pub(crate) fn run_loaded_project(
         projection
     };
     let mut evidence = RunEvidence::default();
-    let mut exceptions = Exceptions::new(&merged, project.exceptions.as_ref());
+    let mut exceptions = Exceptions::new(&merged, project_exceptions);
     if comparable {
         RunEvidence::initialize(store.connection(), &baseline_state)
             .map_err(RunProjectError::error)?;

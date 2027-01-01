@@ -52,6 +52,7 @@ For a single known finding, use a named exception with the full fingerprint from
 | `siv emit-rules --check` | Check whether the generated rule documentation is current. |
 | `siv check --strict` | Check rule consistency with Z3 and treat warnings as blocking. |
 | `siv test [PACKAGE] [--rule NAME]` | Run author examples or extractor fixtures. A fully qualified rule name selects a single rule in a ruleset. |
+| `siv test --integration` | Exercise consumer source fixtures against the project’s extractors, binder and active rules. |
 | `siv certify [PACKAGE]` | Certify an entire ruleset or extractor package. |
 
 ### Migrating verification scripts
@@ -109,6 +110,44 @@ coverage and determinism checks with either command.
   the project root. Neither command evaluates the consumer's source files.
 
 Use the [baseline commands](baselines.md) to track known violations separately from new ones.
+
+### Test a project from source files
+
+Run `siv --project examples/python-layers test --integration` with a source build.
+Each `siv/integration/*.toml` describes a separate source tree. For example,
+the [inline query fixture](../../examples/python-layers/siv/integration/inline-query.toml)
+makes the same call in two places and expects only the service call to violate the rule.
+
+- `[files]` maps project-relative paths to inline UTF-8 text or the bytes of a
+  sibling fixture file. For example, `"app/index.scip" = { from = "shop.bin" }`
+  reads `siv/integration/shop.bin`. Use forward slashes in destination paths.
+  The `from` name must be a single regular file beside the TOML document.
+  Directories and symlinks are rejected. Pick a suffix excluded by your real
+  extraction patterns to keep test data out of production facts.
+- Include inputs for all required targets. Adding a target requires updating
+  cases that omit it. The same binary fixture can serve multiple cases.
+  This catches mistakes in the complete configuration, including a missing
+  second target when the first one still selects files. Every case needs
+  at least one selected file. Use `siv test PACKAGE` for isolated unit tests.
+- `[expect]` maps fully qualified rule names to `"pass"`, `"fail"` or
+  `{ fail = [["source-id", "destination-id"]] }`. The last form checks the exact
+  set of violating tuples. ID order follows the rule's `for` variables. A global
+  finding has an empty tuple. A backend with a single ID uses a one-element tuple.
+- Name at least one active rule. An unexpected violation of any other rule
+  also fails the case. Test a known violation alongside a compliant example
+  to detect filters that accidentally remove all subjects.
+- Each case runs in a fresh directory and Fact Store. It uses the project’s
+  real extractor configuration and trust checks, bindings and rule parameters.
+  No manual facts, baseline entries or project waivers apply to these fixtures.
+  Review extractor code before execution. A temporary directory isolates inputs
+  and provides no OS sandbox.
+- `--format json` reports cases in file-name order. Each case lists `errors`
+  with the phase, underlying exit code, message and extractor diagnostics,
+  including `timeout_key` when available. Each item in `mismatches` names the
+  rule, expected and observed statuses, and the `missing` and `unexpected`
+  subject tuples. A mismatch exits 1. Invalid
+  input, a missing suite, an inactive rule expectation or an inconclusive check
+  exits 3 even if a different case mismatches. No certificates change.
 
 ## 2. Output formats (`--format`)
 
@@ -432,6 +471,6 @@ siv emit-rules [OPTIONS]
 siv ingest [OPTIONS] <SOURCE>
   --extractor <EXTRACTOR> --scope <SCOPE>
 siv test [OPTIONS] [PACKAGE]
-  --rule <RULE>
+  --integration --rule <RULE>
 siv certify [OPTIONS] [PACKAGE]
 ```
