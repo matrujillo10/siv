@@ -10,7 +10,6 @@ This roadmap tracks planned technical milestones for `siv`. The sections below d
 **Status:** done. CI, verifier honesty and strict projection landed in PRs #1–#5; the clean `v1` surface, binder import fixes, the mandatory `done` record, blocking `NO_EVIDENCE` for opaque rules and real L2 tiers landed in the follow-up that closes this milestone.
 
 - **CI & Test Hygiene:** GitHub Actions workflow (`cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` with `SIV_REQUIRE_Z3=1`, `.wat` WASM test fixtures requiring no `wasm32-wasip1` target, Python SDK `unittest` + vendorized SDK parity check).
-- **Typed predicate arguments:** Accept scalar values and require explicit `has()` guards before optional reads in logical expressions.
 - **Language Safety:** Stop subset-cycle hangs, prevent rule parameters from capturing bound variables or leaking into inlined predicates, turn silent lowering fallbacks into hard errors, and reject relation arity $\neq 1$ until n-ary relations are supported.
 - **L0/L1 Solver Honesty:** Non-vacuity probes for every rule and quantified entity/subset type, `unknown` reported as `Inconclusive` (exit code `3`), span-free structural exception matching with no silent fallback plus `except <rule> for <binding_name>`, and runtime usage checks for exceptions independent of solver queries.
 - **Strict Projection, Optional Fields (`field?: Type`), & Cache Integrity:**
@@ -65,6 +64,13 @@ The consuming project owns the policy in `siv/governance.siv`. Use the [governan
 - Check entity IDs and deterministic fixture replay. Compare observed coverage and violation identities by rule and backend.
 - Protect policy changes, weakening, new exceptions and baseline growth. Exception dates are informational.
 - Keep automatic dependency installation, multi-ecosystem inventories and enforced WASI dependency isolation for later work.
+
+---
+
+## Language changes after the initial v1 milestones
+
+- **Optional reads (breaking).** The proposed advisory `has()` lint for v1.x became a type error. Authors must say whether a missing attribute excludes a subject or violates its rule. [ADR-002 amendment 11](adr/002-frontend-binder-language.md) explains the two guard forms and the [language reference](spec/siv-language.md#typed-predicate-parameters) describes the upgrade.
+- **Typed predicate arguments.** A predicate can check a value shared across unrelated entity types. For example, one HTTP method policy can apply to both an outgoing request and a retry record. Optional arguments follow the same presence checks as direct reads.
 
 ---
 
