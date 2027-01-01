@@ -41,12 +41,11 @@ pub struct LoadedPreset {
 /// Where a package comes from, for the extractor `trusted` boundary (ADR-012 amendment 3).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum PackageOrigin {
-    /// Project-local (`siv/extractors/`), a `path` dependency inside the project root, or bundled
-    /// in such a package: trusted by default.
+    /// The package and its manifest resolve inside the project and outside its Git cache,
+    /// with no external origin inherited from a dependency or enclosing ruleset.
     #[default]
     InRepo,
-    /// A `git` dependency, a `path` dependency resolving outside the project root, or bundled in
-    /// one of those: running its code requires `trusted = true` in `siv/runtime.toml`.
+    /// Running code from this package requires `trusted = true` in `siv/runtime.toml`.
     External {
         /// Human-readable provenance used in error messages.
         description: String,
@@ -151,7 +150,8 @@ pub fn load_project_with_cache(
     for (dep_name, spec) in &deps.rulesets {
         let pkg_dir = resolve_dep_path(cache_root, &siv_dir, dep_name, spec)?;
         let mut loaded = load_ruleset_package(&pkg_dir)?;
-        loaded.origin = package_origin(project_root, dep_name, spec, &pkg_dir);
+        loaded.origin =
+            package_origin(project_root, dep_name, spec, &pkg_dir, PackageKind::Ruleset)?;
         rulesets.insert(dep_name.clone(), loaded);
     }
 
@@ -168,23 +168,34 @@ pub fn load_project_with_cache(
     for (dep_name, spec) in &deps.extractors {
         let pkg_dir = resolve_dep_path(cache_root, &siv_dir, dep_name, spec)?;
         let mut loaded = load_extractor_package(&pkg_dir)?;
-        loaded.origin = package_origin(project_root, dep_name, spec, &pkg_dir);
+        loaded.origin = package_origin(
+            project_root,
+            dep_name,
+            spec,
+            &pkg_dir,
+            PackageKind::Extractor,
+        )?;
         extractors.insert(dep_name.clone(), loaded);
     }
 
     // Register bundled extractors from imported rulesets as `<ruleset>/<extractor>` (opt-in via runtime.toml, ADR-012)
-    for (rs_name, rs) in &rulesets {
-        for (ext_key, ext) in &rs.bundled_extractors {
+    for (rs_name, rs) in &mut rulesets {
+        for (ext_key, ext) in &mut rs.bundled_extractors {
             let scoped_key = format!("{rs_name}/{ext_key}");
-            extractors.entry(scoped_key).or_insert_with(|| {
-                let mut bundled = ext.clone();
-                if let PackageOrigin::External { description } = &rs.origin {
-                    bundled.origin = PackageOrigin::External {
-                        description: format!("bundled in ruleset '{rs_name}', a {description}"),
-                    };
-                }
-                bundled
-            });
+            // An external ruleset can choose which code it bundles, even when a
+            // particular extractor resolves inside the consumer's project.
+            ext.origin = match &rs.origin {
+                PackageOrigin::External { description } => PackageOrigin::External {
+                    description: format!("bundled in ruleset '{rs_name}', a {description}"),
+                },
+                PackageOrigin::InRepo => path_origin(
+                    project_root,
+                    &ext.root,
+                    PackageKind::Extractor,
+                    &format!("bundled extractor '{scoped_key}'"),
+                )?,
+            };
+            extractors.entry(scoped_key).or_insert_with(|| ext.clone());
         }
     }
 
@@ -205,7 +216,7 @@ pub fn load_project_with_cache(
                 .join(PackageKind::Extractor.manifest_filename())
                 .is_file()
             {
-                let loaded = load_extractor_package(&sub)?;
+                let mut loaded = load_extractor_package(&sub)?;
                 let key = sub
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -217,6 +228,12 @@ pub fn load_project_with_cache(
                         local_path: sub,
                     });
                 }
+                loaded.origin = path_origin(
+                    project_root,
+                    &sub,
+                    PackageKind::Extractor,
+                    &format!("discovered extractor '{key}'"),
+                )?;
                 extractors.insert(key, loaded);
             }
         }
@@ -780,45 +797,68 @@ fn contain_within_dir(base_dir: &Path, rel: &str) -> Result<PathBuf> {
     Ok(joined)
 }
 
-/// Classifies a dependency for the `trusted` boundary: `git` dependencies and `path` dependencies
-/// whose canonical location is outside the project root (or inside `.siv/git-cache`) are external.
 fn package_origin(
     project_root: &Path,
     dep_name: &str,
     spec: &DepSpec,
     pkg_dir: &Path,
-) -> PackageOrigin {
+    kind: PackageKind,
+) -> Result<PackageOrigin> {
     if let Some(url) = &spec.git {
-        return PackageOrigin::External {
+        return Ok(PackageOrigin::External {
             description: format!("git dependency '{dep_name}' ({url})"),
-        };
+        });
     }
-    let root = project_root
-        .canonicalize()
-        .unwrap_or_else(|_| project_root.to_path_buf());
-    let pkg = pkg_dir
-        .canonicalize()
-        .unwrap_or_else(|_| pkg_dir.to_path_buf());
-    let git_cache_raw = root.join(".siv/git-cache");
-    let git_cache = git_cache_raw.canonicalize().unwrap_or(git_cache_raw);
-    if pkg.starts_with(&git_cache) {
-        return PackageOrigin::External {
-            description: format!(
-                "path dependency '{dep_name}' ('{}', inside .siv/git-cache)",
-                pkg.display()
-            ),
-        };
-    }
-    if pkg.starts_with(&root) {
-        PackageOrigin::InRepo
-    } else {
-        PackageOrigin::External {
-            description: format!(
-                "path dependency '{dep_name}' ('{}', outside the project root)",
-                pkg.display()
-            ),
+    path_origin(
+        project_root,
+        pkg_dir,
+        kind,
+        &format!("path dependency '{dep_name}'"),
+    )
+}
+
+/// Discovery is a naming convention, not proof of location. A symlink can
+/// redirect the package directory or just the manifest that selects its command.
+fn path_origin(
+    project_root: &Path,
+    pkg_dir: &Path,
+    kind: PackageKind,
+    source: &str,
+) -> Result<PackageOrigin> {
+    let resolve = |path: &Path| {
+        path.canonicalize().map_err(|source| PkgError::Io {
+            path: path.to_path_buf(),
+            source,
+        })
+    };
+    let root = resolve(project_root)?;
+    let cache_path = root.join(".siv/git-cache");
+    let cache = match cache_path.canonicalize() {
+        Ok(path) => path,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => cache_path,
+        Err(source) => {
+            return Err(PkgError::Io {
+                path: cache_path,
+                source,
+            });
         }
+    };
+    for path in [
+        resolve(pkg_dir)?,
+        resolve(&pkg_dir.join(kind.manifest_filename()))?,
+    ] {
+        let reason = if path.starts_with(&cache) {
+            "inside .siv/git-cache"
+        } else if !path.starts_with(&root) {
+            "outside the project root"
+        } else {
+            continue;
+        };
+        return Ok(PackageOrigin::External {
+            description: format!("{source} ('{}', {reason})", path.display()),
+        });
     }
+    Ok(PackageOrigin::InRepo)
 }
 
 impl LoadedProject {
@@ -1124,6 +1164,9 @@ fn unsupported_in_v1(path: &Path, feature: &str, hint: &str) -> PkgError {
 
 /// `siv/deps.toml`: rejects `[templates]` and registry (`version`) dependencies (both v2).
 fn reject_unsupported_dep_keys(path: &Path, table: &toml::Table) -> Result<()> {
+    if table.contains_key("solver") {
+        return Err(PkgError::MisplacedSolver(path.to_path_buf()));
+    }
     if table.contains_key("templates") {
         return Err(unsupported_in_v1(
             path,

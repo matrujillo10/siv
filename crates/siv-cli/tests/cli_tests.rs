@@ -1814,6 +1814,88 @@ fn cli_integer_overflow_is_a_per_rule_error_with_exit_3() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+#[cfg(unix)]
+#[test]
+fn locally_discovered_external_extractor_requires_consent_before_execution() {
+    use std::{fs, os::unix::fs::symlink};
+    let tmp = std::env::temp_dir().join(format!("siv_discovered_trust_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let project = tmp.join("project");
+    let package = tmp.join("shared");
+    fs::create_dir_all(project.join("siv/extractors")).unwrap();
+    fs::create_dir_all(project.join("src")).unwrap();
+    fs::create_dir_all(&package).unwrap();
+    fs::write(project.join("src/example.txt"), "one").unwrap();
+    fs::write(
+        package.join("siv.extractor.toml"),
+        r#"[package]
+name = "example"
+version = "0.1.0"
+[extractor]
+dependencies = []
+schema = "schema.siv"
+cache_scope = "per_file"
+file_patterns = ["**/*.txt"]
+command = ["python3", "extract.py"]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        package.join("schema.siv"),
+        "metamodel Demo { entity Item { name: String } }",
+    )
+    .unwrap();
+    fs::write(package.join("extract.py"), r#"from pathlib import Path
+import sys
+sys.stdin.read()
+Path(__file__).with_name("ran").touch()
+print('{"kind":"header","schema_version":1}')
+print('{"kind":"entity","id":"one","type":"Demo.Item","attrs":{"name":"one"},"source_file":"src/example.txt","line":1}')
+"#).unwrap();
+    symlink(&package, project.join("siv/extractors/link")).unwrap();
+    let marker = package.join("ran");
+    let invoke = |cmd| {
+        Command::new(siv_bin())
+            .arg("--project")
+            .arg(&project)
+            .arg(cmd)
+            .output()
+            .unwrap()
+    };
+    assert!(invoke("init").status.success());
+
+    let runtime = project.join("siv/runtime.toml");
+    let config = "[extractors.link]\ntargets = ['src']\n";
+    fs::write(&runtime, config).unwrap();
+    if require_z3() {
+        let checked = invoke("verify");
+        assert!(checked.status.success(), "{checked:?}");
+    }
+    let refused = invoke("run");
+    assert_eq!(refused.status.code(), Some(3), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    for needle in [
+        "outside the project root",
+        "[extractors.link]",
+        "trusted = true",
+    ] {
+        assert!(stderr.contains(needle), "{stderr}");
+    }
+    assert!(!marker.exists());
+    assert!(!project.join(".siv/cache/facts.db").exists());
+
+    fs::write(&runtime, "").unwrap();
+    let disabled = invoke("run");
+    assert!(disabled.status.success(), "{disabled:?}");
+    assert!(!marker.exists());
+
+    fs::write(&runtime, format!("{config}trusted = true\n")).unwrap();
+    let approved = invoke("run");
+    assert!(approved.status.success(), "{approved:?}");
+    assert!(marker.is_file());
+    let _ = fs::remove_dir_all(tmp);
+}
+
 /// ADR-012 amendment 3: an extractor from an external package never runs without `trusted = true`,
 /// while the very same package vendored inside the repository does.
 #[test]

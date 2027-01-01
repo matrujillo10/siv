@@ -12,9 +12,17 @@ The host provides the project root, cache scope, matched files and configured op
 
 ## 2. Distribution and trust
 
-Review the executable and its dependencies before enabling an extractor. Git dependencies and path dependencies outside the project repository require explicit trust in the corresponding `[extractors.<name>]` section of `siv/runtime.toml`. This also applies to extractors bundled in external rulesets.
+Configure each standalone extractor declared in `siv/deps.toml` under the same alias in `siv/runtime.toml`. A missing runtime table blocks `siv run`. Locally discovered and bundled packages remain inactive until their runtime table is present.
 
-The setting `trusted = true` authorizes local code execution. The process can access files with the invoking user's permissions. Limit inherited environment variables and configure time and memory limits.
+| Source | Runtime table example |
+| --- | --- |
+| Standalone dependency named `db` | `[extractors.db]` |
+| Directory `siv/extractors/search` | `[extractors.search]` |
+| Extractor `sql` bundled in ruleset `checks` | `[extractors."checks/sql"]` |
+
+Review the command and its dependencies before setting `trusted = true` in that table. This setting is required for Git packages, packages whose directory or manifest resolves outside the project or into `.siv/git-cache`, and extractors bundled in external rulesets. Linking an external package under `siv/extractors/` keeps it external. You can use `siv verify` to analyze the rules without launching extractors.
+
+When upgrading, review previously active symlinks. If a linked package resolves externally, explicitly authorize its alias or vendor the reviewed package inside the project. The setting `trusted = true` authorizes local code execution. The process can access files with the invoking user's permissions. Limit inherited environment variables and configure time and memory limits.
 
 ## 3. Testing and certification
 

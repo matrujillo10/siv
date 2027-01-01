@@ -231,8 +231,8 @@ fn default_extractor_timeout_ms() -> u64 {
 pub struct ExtractorRuntimeConfig {
     #[serde(default)]
     pub targets: Vec<String>,
-    /// Required (`true`) for **external** extractors (git dependencies, `path` dependencies
-    /// outside the project root, and extractors bundled in such rulesets); ADR-012 amendment 3.
+    /// Required for Git packages, packages resolving outside the project or into its
+    /// Git cache, and extractors bundled by external rulesets (ADR-012 amendment 3).
     #[serde(default)]
     pub trusted: bool,
     #[serde(default = "default_extractor_timeout_ms")]
