@@ -5,7 +5,7 @@ use crate::declarative::{
     CoverageDomain, coverage_domain, overflow_detail, read_count, register_checked_arithmetic,
 };
 use crate::error::{Result, RunnerError};
-use crate::run::{RunProjectError, run_loaded_project};
+use crate::run::{RunProjectError, RunSource, run_loaded_project};
 use rusqlite::{Connection, params};
 use serde::Serialize;
 use siv_ir::verdict::{BackendVerdict, Finding, GuaranteeReport};
@@ -72,7 +72,7 @@ pub fn evaluate_project(
     let (report, baseline_state, model, evidence) = run_loaded_project(
         project,
         &options,
-        Some(&scratch.0),
+        RunSource::Comparison(&scratch.0),
         true,
         false,
         &mut crate::profile::Timings::new(),
@@ -84,6 +84,76 @@ pub fn evaluate_project(
         evidence,
         scratch,
     })
+}
+
+/// Run an end-to-end source fixture through the project's extractor configuration,
+/// bindings and rules. No ordinary facts, waivers or persistent stores participate.
+pub fn evaluate_fixture(
+    project: &LoadedProject,
+    files: &BTreeMap<String, String>,
+) -> std::result::Result<GuaranteeReport, RunProjectError> {
+    use std::io::Write;
+    let scratch =
+        ScratchDirectory::new(&std::env::temp_dir()).map_err(RunProjectError::loading_error)?;
+    let system = scratch.0.join("source");
+    fs::create_dir(&system).map_err(RunProjectError::loading_error)?;
+    for (key, text) in files {
+        // Keep fixture names portable. No symlinks or pre-existing files can be
+        // supplied by the fixture. Reject path aliases before invoking any code.
+        if key.contains(['\\', ':'])
+            || key
+                .split('/')
+                .any(|part| matches!(part, "" | "." | ".." | ".git" | ".siv"))
+        {
+            return Err(RunProjectError::loading_error(format!(
+                "invalid fixture file path {key:?}. Use a project-relative file name with / separators"
+            )));
+        }
+        let path = system.join(key);
+        let write = || -> io::Result<()> {
+            fs::create_dir_all(path.parent().expect("fixture path has a parent"))?;
+            fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&path)?
+                .write_all(text.as_bytes())
+        };
+        write().map_err(|err| {
+            RunProjectError::loading_error(format!("cannot write fixture file {key:?}: {err}"))
+        })?;
+    }
+    let options = EvaluationOptions::new(canonical_root(&project.root)?, system);
+    let (report, state, _, _) = run_loaded_project(
+        project,
+        &options,
+        RunSource::Fixture(&scratch.0),
+        true,
+        false,
+        &mut crate::profile::Timings::new(),
+    )?;
+    // Use precisely the same conclusive backend evidence as the runtime. A
+    // matching violation cannot conceal a failure of a second backend.
+    let mut invalid = Vec::new();
+    for verdict in &report.verdicts {
+        if !state.conclusive.contains(&verdict.rule) || !verdict.errors.is_empty() {
+            invalid.push(format!(
+                "{}: inconclusive {} {:?}",
+                verdict.rule, verdict.status, verdict.errors
+            ));
+        }
+    }
+    for missing in &report.data_quality_unattributed {
+        invalid.push(format!("unattributed projection error: {missing:?}"));
+    }
+    for issue in &report.unclassified {
+        if issue.policy == siv_ir::ast::UnclassifiedPolicy::Fail {
+            invalid.push(format!("unclassified entity '{}'", issue.entity_id));
+        }
+    }
+    if !invalid.is_empty() {
+        return Err(RunProjectError::error(invalid.join("\n")));
+    }
+    Ok(report)
 }
 
 fn canonical_root(root: &Path) -> std::result::Result<PathBuf, RunProjectError> {

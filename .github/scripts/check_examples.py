@@ -103,7 +103,7 @@ def controllers(root):
     create, = blocks("skills/create-rule/SKILL.md", "bash")
     for commands in [certify, create]:
         verify(shell(root, commands), "TEST PASS", "rule='arch.controller_imports'", "L2 CERTIFIED")
-    deps, runtime = blocks(example, "toml")
+    deps, runtime, fixture = blocks(example, "toml")
     binder, ruleset, empty = blocks(example, "text")
     config = root / "siv"
     (config / "deps.toml").write_text(deps)
@@ -123,7 +123,10 @@ def controllers(root):
         verdict, = report(root, code=1)["verdicts"]
         verify(json.dumps(verdict["findings"]), str(controller.relative_to(root)))
         controller.write_text(original)
+    put(config / "integration/controller.toml", fixture)
+    verify(run(root, "siv", "test", "--integration"), "INTEGRATION PASS")
     binding.write_text(binder.replace("bind imports: py.Dependency as Layers.Dependency", empty.strip()))
+    verify(run(root, "siv", "test", "--integration", code=1), "expected FAIL, observed PASS")
     verdict, = report(root)["verdicts"]
     if verdict["entities_evaluated"] != 0:
         raise ValueError("The empty binding should select zero subjects")

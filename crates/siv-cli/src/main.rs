@@ -23,6 +23,7 @@ mod baseline_cmd;
 mod doctor;
 mod emit_rules;
 mod govern;
+mod integration;
 mod report;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -177,6 +178,9 @@ enum Command {
 
     /// Run author scenarios or extractor fixtures without writing or revoking certificates
     Test {
+        /// Test the project's source fixtures in siv/integration/ against its extractors, binder and rules
+        #[arg(long, conflicts_with_all = ["path", "rule"])]
+        integration: bool,
         /// Package directory (defaults to the project root)
         #[arg(value_name = "PACKAGE")]
         path: Option<PathBuf>,
@@ -326,7 +330,10 @@ fn dispatch(cli: Cli) -> ExitCode {
             extractor,
             scope,
         } => cmd_ingest(&cli.project, format, &source, &extractor, scope.as_deref()),
-        Command::Test { path, rule } => cmd_test(
+        Command::Test {
+            integration: true, ..
+        } => integration::run(&cli.project, format),
+        Command::Test { path, rule, .. } => cmd_test(
             path.as_deref().unwrap_or(&cli.project),
             rule.as_deref(),
             format,

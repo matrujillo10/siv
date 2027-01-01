@@ -63,6 +63,7 @@ jobs:
         run: |
           target/debug/siv test examples/python-layers/policy --rule arch.queries_in_db
           target/debug/siv test examples/python-layers/policy
+          target/debug/siv --project examples/python-layers test --integration
           target/debug/siv certify examples/python-layers/policy
 
       - name: Check the generated CLI reference
