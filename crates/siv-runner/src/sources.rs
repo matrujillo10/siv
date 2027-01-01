@@ -44,8 +44,12 @@ impl<'a> Sources<'a> {
         Ok(sources)
     }
 
+    pub(crate) fn is_manual(&self, id: &str, scope: &str) -> bool {
+        self.scopes.get(id).is_some_and(|keys| keys.contains(scope))
+    }
+
     fn schema(&self, id: &str, scope: &str) -> Result<&ExtractorSchema> {
-        let manual = self.scopes.get(id).is_some_and(|keys| keys.contains(scope));
+        let manual = self.is_manual(id, scope);
         let map = if manual {
             &self.manual
         } else {
@@ -79,7 +83,7 @@ impl<'a> Sources<'a> {
     pub(crate) fn check_relations(
         &self,
         entities: &[RawEntity],
-        relations: &[RawRelation],
+        relations: &mut [RawRelation],
     ) -> Result<()> {
         if relations.is_empty() {
             return Ok(());
@@ -97,7 +101,8 @@ impl<'a> Sources<'a> {
             .collect();
         for r in relations {
             let mut failure = None;
-            self.schema(&r.extractor_id, &r.scope_key)?.check_relation(
+            let schema = self.schema(&r.extractor_id, &r.scope_key)?;
+            schema.check_relation(
                 &r.name,
                 &r.from_id,
                 &r.to_ids,
@@ -113,6 +118,11 @@ impl<'a> Sources<'a> {
             );
             if let Some(error) = failure {
                 return Err(error);
+            }
+            if let Some(canonical) = schema.canonical_relation(&r.name)
+                && canonical != r.name
+            {
+                r.name = canonical.to_owned();
             }
         }
         Ok(())

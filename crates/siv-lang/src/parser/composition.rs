@@ -102,11 +102,29 @@ impl Parser {
         }))
     }
 
+    fn parse_binding_source(&mut self, parts: usize) -> Result<QualIdent> {
+        if !matches!(self.peek().kind, TokenKind::StringLit(_)) {
+            return self.parse_qual_ident();
+        }
+        let (alias, span) = self.expect_string()?;
+        self.expect(&TokenKind::Dot, "'.'")?;
+        let mut source = self.parse_qual_ident()?;
+        if alias.is_empty() || source.parts.len() != parts {
+            return Err(LangError::Parse {
+                span,
+                message: "a producer qualifier requires a nonempty alias followed by the canonical source name".into(),
+            });
+        }
+        source.parts.insert(0, alias);
+        source.span = span.merge(&source.span);
+        Ok(source)
+    }
+
     fn parse_binder_bind(&mut self) -> Result<BinderItem> {
         let bstart = self.advance().span;
         if self.at_kw("relation") && !matches!(self.peek_at(1).kind, TokenKind::Colon) {
             self.advance(); // 'relation'
-            let source_relation = self.parse_qual_ident()?;
+            let source_relation = self.parse_binding_source(3)?;
             self.expect_kw("as")?;
             let mut targets = vec![self.parse_qual_ident()?];
             while self.eat(&TokenKind::Comma) {
@@ -130,7 +148,7 @@ impl Parser {
         } else {
             None
         };
-        let source_type = self.parse_qual_ident()?;
+        let source_type = self.parse_binding_source(2)?;
         let filter = if self.eat_kw("where") {
             Some(self.parse_expr()?)
         } else {
@@ -153,7 +171,7 @@ impl Parser {
 
     fn parse_binder_unclassified(&mut self) -> Result<BinderItem> {
         let ustart = self.advance().span;
-        let source_type = self.parse_qual_ident()?;
+        let source_type = self.parse_binding_source(2)?;
         self.expect(&TokenKind::FatArrow, "'=>'")?;
         let (pol_str, pend) = self.expect_ident()?;
         let policy = match pol_str.as_str() {

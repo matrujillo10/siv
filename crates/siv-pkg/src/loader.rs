@@ -81,6 +81,7 @@ pub struct LoadedProject {
     pub exceptions: Option<ExceptionsDecl>,
     pub governance: Option<GovernanceDecl>,
     pub resolved_binder: ResolvedBinder,
+    pub binding_sources: crate::BindingSources,
     pub type_env: TypeEnv,
 }
 
@@ -365,7 +366,16 @@ pub fn load_project_with_cache(
     }
 
     let ingest_schemas = load_ingest_schemas(project_root)?;
+    let binding_sources = crate::BindingSources::resolve(
+        &resolved_binder,
+        &type_env,
+        &deps,
+        &runtime,
+        &extractors,
+        &ingest_schemas,
+    )?;
     Ok(LoadedProject {
+        binding_sources,
         ingest_schemas,
         root: project_root.to_path_buf(),
         deps,

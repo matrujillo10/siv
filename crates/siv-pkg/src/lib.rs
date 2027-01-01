@@ -1,4 +1,6 @@
 pub mod binder;
+mod binding_sources;
+pub use binding_sources::{BindingSources, BoundSource};
 pub mod error;
 pub mod loader;
 

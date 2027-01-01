@@ -1,0 +1,243 @@
+//! Resolve raw selectors against each active producer independently. A project's
+//! rule vocabulary describes projection targets, not the names a producer emits.
+
+use crate::{LoadedExtractor, Result};
+use siv_ir::Span;
+use siv_ir::ast::{Expr, ExprKind};
+use siv_ir::ir::ResolvedBinder;
+use siv_ir::manifest::{DepsManifest, RuntimeManifest};
+use siv_lang::{LangError, TypeEnv};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoundSource {
+    pub alias: String,
+    pub extractor_id: String,
+    pub manual: bool,
+    /// Canonical name inside this producer's schema, without the alias.
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BindingSources {
+    /// Keys are the flattened selectors, including unclassified policies.
+    pub entities: BTreeMap<String, BoundSource>,
+    /// Only raw inputs. Implications between model relations have no producer qualifier.
+    pub relations: BTreeMap<String, BoundSource>,
+}
+
+struct Producer<'a> {
+    alias: &'a str,
+    id: &'a str,
+    manual: bool,
+    schema: &'a TypeEnv,
+}
+
+fn invalid(span: &Span, message: String) -> LangError {
+    LangError::Type {
+        span: span.clone(),
+        message,
+    }
+}
+
+impl BindingSources {
+    pub(crate) fn resolve(
+        binder: &ResolvedBinder,
+        model: &TypeEnv,
+        deps: &DepsManifest,
+        runtime: &RuntimeManifest,
+        extractors: &BTreeMap<String, LoadedExtractor>,
+        manual: &BTreeMap<String, Arc<TypeEnv>>,
+    ) -> Result<Self> {
+        let producers: Vec<_> = extractors
+            .iter()
+            .filter(|(alias, _)| {
+                deps.extractors.contains_key(*alias) || runtime.extractors.contains_key(*alias)
+            })
+            .map(|(alias, ext)| Producer {
+                alias,
+                id: &ext.manifest.package.name,
+                manual: false,
+                schema: &ext.schema,
+            })
+            .chain(manual.iter().map(|(id, schema)| Producer {
+                alias: id,
+                id,
+                manual: true,
+                schema,
+            }))
+            .collect();
+        let mut sources = Self::default();
+        for binding in &binder.bindings {
+            let (source, schema) =
+                resolve(&producers, &binding.source_type, &binding.defined_in, false)?;
+            for filter in binding
+                .filter
+                .iter()
+                .chain(binding.exclusions.iter().map(|x| &x.exclude_where))
+            {
+                check_fields(model, schema, &source, filter)?;
+            }
+            sources.entities.insert(binding.source_type.clone(), source);
+        }
+        for policy in &binder.unclassified_policies {
+            let (source, _) = resolve(&producers, &policy.source_type, &policy.defined_in, false)?;
+            sources.entities.insert(policy.source_type.clone(), source);
+        }
+        for binding in &binder.relation_bindings {
+            let name = &binding.source_relation;
+            let mut declared = model
+                .metamodels
+                .values()
+                .flat_map(|m| &m.relations)
+                .filter(|r| r.matches_name(name));
+            if declared.next().is_some() {
+                if declared.next().is_some() {
+                    return Err(invalid(&binding.defined_in,
+                        format!("ambiguous model relation '{name}', qualify as Metamodel.Receiver.relation")).into());
+                }
+                continue;
+            }
+            let (source, _) = resolve(&producers, name, &binding.defined_in, true)?;
+            sources.relations.insert(name.clone(), source);
+        }
+        Ok(sources)
+    }
+}
+
+// A producer prefix always precedes a fully qualified source. Splitting from
+// the right lets a quoted alias contain dots (for example "api.v2".raw.Item).
+fn resolve<'a>(
+    producers: &[Producer<'a>],
+    selector: &str,
+    span: &Span,
+    relation: bool,
+) -> Result<(BoundSource, &'a TypeEnv)> {
+    let kind = if relation { "relation" } else { "entity" };
+    let split = selector
+        .rmatch_indices('.')
+        .nth(if relation { 2 } else { 1 });
+    let (alias, raw) = split.map_or((None, selector), |(i, _)| {
+        (Some(&selector[..i]), &selector[i + 1..])
+    });
+    let mut matches = Vec::new();
+    let mut examples = Vec::new();
+    for producer in producers {
+        if alias.is_some_and(|a| a != producer.alias) {
+            continue;
+        }
+        let mut consider = |name: &str| {
+            if examples.len() < 6 {
+                examples.push(format!("{:?}.{name}", producer.alias));
+            }
+            if name == raw
+                || (alias.is_none()
+                    && name
+                        .strip_suffix(raw)
+                        .is_some_and(|prefix| prefix.ends_with('.')))
+            {
+                matches.push((
+                    BoundSource {
+                        alias: producer.alias.to_owned(),
+                        extractor_id: producer.id.to_owned(),
+                        manual: producer.manual,
+                        name: name.to_owned(),
+                    },
+                    producer.schema,
+                ));
+            }
+        };
+        if relation {
+            for rel in producer
+                .schema
+                .metamodels
+                .values()
+                .flat_map(|m| &m.relations)
+            {
+                consider(&rel.canonical);
+            }
+        } else {
+            for name in producer.schema.entity_fields.keys() {
+                consider(name);
+            }
+        }
+    }
+    match matches.len() {
+        1 => Ok(matches.pop().unwrap()),
+        0 => {
+            let hint = if examples.is_empty() {
+                "check the active extractor aliases in siv/runtime.toml and schemas in siv/ingest/"
+                    .to_owned()
+            } else {
+                format!("declared sources include {}", examples.join(", "))
+            };
+            Err(invalid(span, format!("unknown {kind} source '{selector}': {hint}")).into())
+        }
+        _ => {
+            let options = matches
+                .iter()
+                .map(|(s, _)| format!("{:?}.{}", s.alias, s.name))
+                .collect::<Vec<_>>();
+            let hint = if options[0] == options[1] {
+                "rename one of the overlapping extractor and ingest aliases".to_owned()
+            } else {
+                format!(
+                    "qualify the producer and canonical name: {}",
+                    options.join(", ")
+                )
+            };
+            Err(invalid(
+                span,
+                format!("ambiguous {kind} source '{selector}': {hint}"),
+            )
+            .into())
+        }
+    }
+}
+
+// Shape and enum references have already been checked by siv-lang. The raw
+// field set belongs exclusively to the producer, even when a target has more fields.
+fn check_fields(
+    model: &TypeEnv,
+    schema: &TypeEnv,
+    source: &BoundSource,
+    expr: &Expr,
+) -> Result<()> {
+    let visit = |e| check_fields(model, schema, source, e);
+    match &expr.kind {
+        ExprKind::Or(a, b)
+        | ExprKind::And(a, b)
+        | ExprKind::Arith {
+            left: a, right: b, ..
+        } => {
+            visit(a)?;
+            visit(b)?;
+        }
+        ExprKind::Not(a) | ExprKind::Scale { expr: a, .. } => visit(a)?,
+        ExprKind::CmpChain { first, rest } => {
+            visit(first)?;
+            for (_, e) in rest {
+                visit(e)?;
+            }
+        }
+        ExprKind::FieldAccess { target, .. } if model.has_enum_named(&[], target) => {}
+        ExprKind::Var(field)
+        | ExprKind::FieldAccess { field, .. }
+        | ExprKind::Has { field, .. } => {
+            if schema.field_info(&source.name, field).is_none() {
+                let fields = schema.entity_fields[&source.name]
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(invalid(&expr.span, format!(
+                    "unknown attribute '{field}' on '{}' from producer '{}'. Declared attributes: {fields}",
+                    source.name, source.alias
+                )).into());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}

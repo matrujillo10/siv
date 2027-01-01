@@ -99,50 +99,23 @@ fn sarif_notifications(doc: &Value) -> Vec<Value> {
 }
 
 #[test]
-fn a_short_spelling_of_a_bound_relation_is_reported_in_human_json_and_sarif() {
+fn a_unique_short_relation_is_canonicalized_in_its_own_producer() {
     let root = project("short", "W.has_c");
-
-    // The rule fails because the fact bound to nothing: that is the exit code, not the warning.
     let out = run(&root, None);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(out.status.code(), Some(1), "{stdout}");
-    assert!(stdout.contains("[FAIL] m.has_cc"), "{stdout}");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("UNBOUND RELATION"));
     assert!(
-        stdout.contains(
-            "[UNBOUND RELATION] 'W.has_c' (1 fact(s), first at data/a.txt:7) reached no relation or `bind relation` source; did you mean 'toy.W.has_c'?"
-        ),
-        "{stdout}"
+        json(&run(&root, Some("json")))
+            .get("unbound_relations")
+            .is_none()
     );
-
-    let doc = json(&run(&root, Some("json")));
-    assert_eq!(
-        doc["unbound_relations"],
-        serde_json::json!([{
-            "relation": "W.has_c",
-            "facts": 1,
-            "source_file": "data/a.txt",
-            "line": 7,
-            "suggestion": "toy.W.has_c"
-        }])
-    );
-
-    let out = run(&root, Some("sarif"));
-    assert_eq!(out.status.code(), Some(1));
-    let notes: Vec<Value> = sarif_notifications(&json(&out))
-        .into_iter()
-        .filter(|n| n["properties"]["kind"] == "unbound_relation")
-        .collect();
-    assert_eq!(notes.len(), 1, "{notes:?}");
-    assert_eq!(notes[0]["level"], "warning");
-    assert_eq!(notes[0]["properties"]["relation"], "W.has_c");
-    assert_eq!(notes[0]["properties"]["facts"], 1);
+    let notes = sarif_notifications(&json(&run(&root, Some("sarif"))));
     assert!(
-        notes[0]["message"]["text"]
-            .as_str()
-            .unwrap()
-            .contains("did you mean 'toy.W.has_c'?")
+        notes
+            .iter()
+            .all(|n| n["properties"]["kind"] != "unbound_relation")
     );
-    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -294,4 +267,73 @@ fn omitting_the_only_binding_of_a_required_relation_is_an_error() {
             || String::from_utf8_lossy(&out.stderr).contains("M.W.has_cc"),
         "{out:?}"
     );
+}
+
+#[test]
+fn qualified_entity_and_relation_bindings_only_read_the_selected_producer() {
+    let root = cross_file_project("qualified_producers");
+    let extra = root.join("second");
+    fs::create_dir(&extra).unwrap();
+    for file in ["siv.extractor.toml", "schema.siv", "emit.py"] {
+        fs::copy(root.join("ex").join(file), extra.join(file)).unwrap();
+    }
+    let manifest = extra.join("siv.extractor.toml");
+    let package = fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("name = \"toy\"", "name = \"extra\"");
+    fs::write(manifest, package).unwrap();
+    fs::create_dir(root.join("more")).unwrap();
+    for f in ["a.txt", "b.txt"] {
+        let contents = fs::read_to_string(root.join("data").join(f))
+            .unwrap()
+            .replace("w1", "w2")
+            .replace("c1", "c2")
+            .replace("data/", "more/");
+        fs::write(root.join("more").join(f), contents).unwrap();
+    }
+    fs::write(
+        root.join("siv/deps.toml"),
+        r#"[rulesets]
+demo = {path = "../pkg/demo"}
+[extractors]
+"left-side" = {path = "../ex"}
+right = {path = "../second"}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("siv/runtime.toml"),
+        r#"[extractors.left-side]
+targets = ["data"]
+[extractors.right]
+targets = ["more"]
+"#,
+    )
+    .unwrap();
+
+    for (producer, id) in [(r#""left-side""#, "1"), ("right", "2")] {
+        fs::write(
+            root.join("siv/binder.siv"),
+            format!(
+                r#"binder b {{
+  bind w: {producer}.toy.W as M.W
+  bind c: {producer}.toy.C as M.C
+  bind relation {producer}.toy.W.has_c as M.W.has_cc
+}}"#
+            ),
+        )
+        .unwrap();
+        let out = strict_run(&root);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let doc = json(&out);
+        let verdict = &doc["verdicts"][0];
+        assert_eq!(verdict["entities_evaluated"], 1, "{doc}");
+        assert_eq!(verdict["findings"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            verdict["findings"][0]["tuple"],
+            serde_json::json!([format!("w{id}"), format!("c{id}")])
+        );
+        assert_eq!(doc["unbound_relations"][0]["facts"], 1);
+    }
+    let _ = fs::remove_dir_all(root);
 }

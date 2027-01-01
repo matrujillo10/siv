@@ -309,7 +309,7 @@ pub fn merge_l1_project(
         // and not part of the rule metamodels, so it implies no L1 constraint.
         let src_info = match env.resolve_relation_by_qual(&src_qi) {
             Ok(info) => info,
-            Err(e) if env.metamodels.contains_key(&src_qi.parts[0]) => {
+            Err(e) if src_qi.parts.len() <= 3 && env.metamodels.contains_key(&src_qi.parts[0]) => {
                 return Err(SolverError::MergeError(format!(
                     "relation binding source '{}' names metamodel '{}' but does not resolve to a declared relation ({e})",
                     rb.source_relation, src_qi.parts[0]
