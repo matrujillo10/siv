@@ -1,72 +1,29 @@
-# Optional timeout checker
+# Opaque timeout checker
 
-The golden set runs the declarative `timeout_chain.ordered` rule with SQLite.
-With Z3, `certify` checks its two scenarios and the SMT/SQL agreement.
-The default tier is `declarative_exact`. No WASM module or active backend
-manifest is shipped in this directory.
+The golden set ships `timeout_chain.ordered` as a declarative rule with two
+scenarios. SIV runs its SQL implementation and compares the results on
+synthesized worlds with Z3. The rule has tier `declarative_exact`.
 
-Earlier copies with an active checker ran two implementations by default.
-The new default drops that comparison. Its `declarative_exact` tier describes
-the remaining implementation. Neither mode can check a chain missing a link.
-With no matching chains this rule passes with a count of zero. Test both a valid chain and a violating chain to exercise the comparison.
+This directory contains the source for an independent WASI example and an
+inert manifest template. SIV rejects attaching a second implementation to a
+declarative rule. The CI check creates a disposable copy and changes the
+declaration to `opaque rule` there. The checker reads the projected model as
+JSON and emits JSON Lines ending with a `done` record. It must pass the valid
+scenario and flag the inverted timeouts to earn the `empirical` tier.
+Neither implementation detects chains missing a link.
 
-## Try the second implementation
-
-Work in a disposable copy of the source tree. Build the host CLI from the
-repository root first. Use the host toolchain for SIV itself. The standalone
-checker has its own Cargo workspace and lockfile. Its build needs a Rust
-toolchain with `wasm32-wasip1` already installed and the locked crates
-available offline. The example below uses a preinstalled rustup toolchain
-named `stable` for this one build. Choose an installed toolchain with that
-target if yours has a different name. Pin the actual version in your build
-records. These instructions do not promise byte-identical output.
-
-From the root of a fresh copy, run this block in a POSIX shell.
-
-```sh
-(
-  set -eu
-  pkg=examples/golden-set/packages/timeout-chain
-  dir="$pkg/backends/wasm-timeout-checker"
-  out=$(mktemp -d)
-  test ! -e "$dir/backend.toml"
-  test ! -e "$dir/checker.wasm"
-  cargo +stable build --frozen --release --target wasm32-wasip1 \
-    --manifest-path "$dir/Cargo.toml" --target-dir "$out"
-  module="$out/wasm32-wasip1/release/wasm-timeout-checker.wasm"
-  test -s "$module"
-  cp "$module" "$dir/checker.wasm"
-  cp "$dir/backend.template.toml" "$dir/backend.toml"
-  ./target/debug/siv --project "$out" certify "$pkg"
-)
-```
-
-Copy the manifest last. SIV discovers `backend.toml` automatically. An active
-manifest with a missing module causes an error. The template alone is inert.
-
-Check for two passing scenarios, `wasm-timeout-checker`, `tier=differential`
-and zero false positives, false negatives and errors. Certification belongs
-to the project passed to `--project`. For the golden set itself, repeat
-`certify` with `--project examples/golden-set/project` in the disposable copy.
-An enabled checker starts as `uncertified` there until its own certification.
-Recheck after changing the module. Discard the disposable copy after use.
-
-The optional module reads JSON from stdin and emits JSON Lines, ending with
-one `done` record. Keep generated files outside source distributions, including
-archives made by walking the filesystem. Review the applicable notices before
-redistributing any build.
-
-## Repeat the CI check locally
+## Repeat the CI check
 
 Build `siv` and `siv-extract-sql` first. With both on `PATH`, Python 3, Z3,
-the WASI target and the locked crates available, run this from a clean root.
+the `wasm32-wasip1` Rust target and the locked crates cached, run this from
+the repository root.
 
 ```sh
 CARGO_NET_OFFLINE=true python3 .github/scripts/check_timeout_wasm.py
 ```
 
-The check builds the guest in a temporary directory and tests both modes.
-It also activates a broken template there to verify that SIV rejects it.
-The normal workflow requests `wasm32-wasip1` for Rust 1.95.0 on Linux.
-A fresh runner needs access to the locked crates or a populated Cargo cache.
-The check leaves the checkout in declarative mode.
+The script tests the declarative rule, rejects malformed and misdirected
+manifests, then certifies and exercises the opaque variant. The variant
+starts uncertified even with the same rule name and scenarios. Both runs
+test equal timeouts and missing links. The script keeps generated files and
+the temporary project outside the checkout.

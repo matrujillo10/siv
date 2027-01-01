@@ -52,6 +52,11 @@ parameters, relations, subsets and graph predicates.
   population. Use `exists t: Test where ...` when the witness must satisfy
   a condition. For a configurable ratio, put the `Int` parameter on the
   left of `*`, as in `count(t: Test) <= limit * count(j: Job)`.
+- **Shared scalar checks** — Use positional `String`, `Int` and `Bool`
+  arguments, such as `predicate read(m: String) = m in ["GET", "HEAD"]`.
+  For an optional attribute, choose `when has(r.method)` to limit the
+  population or `assert has(r.method) and read(r.method)` to require the
+  field. Include an absent-field case that distinguishes those policies.
 - **Quantifier scope** — Group each compound body, as in
   `exists t: Test where (t.enabled and t.passes)`. To combine the
   result with a separate condition, use
@@ -73,8 +78,10 @@ Write scenarios in `l2/scenarios/*.siv`. Use `expect pass` for a clean
 model or list explicit outcomes, for example
 `expect { arch.controller_imports: fail }`. The same input may legitimately
 violate multiple rules. Name every expected failure and add a passing example
-for each rule. An unlisted violation blocks the suite. A legacy package-wide
-`expect fail` cannot identify a failing rule in a multi-rule package.
+for each rule. An unlisted violation blocks the suite. When migrating, move
+every case, including authored mutants, to the shared directory. Remove
+the retired directories and replace every bare `expect fail` with a map,
+even for a single rule. Re-run the full certification.
 For ordinary subject rules, include a passing scenario that exercises the
 guard. Check that Z3 exercised it in a passing world too.
 For prohibitions, show a passing scenario with zero matches and a failing

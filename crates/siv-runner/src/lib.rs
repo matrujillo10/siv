@@ -12,6 +12,7 @@ mod profile;
 pub mod projector;
 mod reuse;
 pub mod run;
+pub mod temporal;
 mod tolerances;
 pub mod wasm;
 

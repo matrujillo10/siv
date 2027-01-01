@@ -47,6 +47,6 @@ rule m.optional_bool on M {
   docs "d.md"
   invariant {
     for t: Table
-    assert t.archived or not has(t.archived)
+    assert (has(t.archived) and t.archived) or not has(t.archived)
   }
 }

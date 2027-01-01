@@ -124,6 +124,9 @@ enum Command {
         /// Evaluate governance and block on outstanding approvals as well as validation failures.
         #[arg(long)]
         govern: bool,
+        /// Evaluate the complete Git index, including verifier configuration.
+        #[arg(long, conflicts_with_all=["govern","invalidate_cache"])]
+        staged: bool,
         /// Clear automatic extraction and L1 caches after preflight. Repopulate unless --no-cache is also set.
         #[arg(long, conflicts_with = "govern")]
         invalidate_cache: bool,
@@ -274,6 +277,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             r#static: _,
             evaluation,
             govern,
+            staged,
             invalidate_cache,
             jobs,
             allow_stale,
@@ -308,6 +312,8 @@ fn dispatch(cli: Cli) -> ExitCode {
                 RunOptions {
                     project_root: cli.project,
                     no_cache: evaluation.no_cache,
+                    staged,
+                    against: evaluation.against,
                     invalidate_cache,
                     jobs,
                     allow_stale,
@@ -1218,8 +1224,23 @@ fn cmd_test(pkg_dir: &Path, rule: Option<&str>, format: OutputFormat) -> ExitCod
                     for warning in &report.warnings {
                         println!("  [WARN] {warning}");
                     }
-                    for reason in &report.failures {
+                    for reason in &report.missing_expectations {
                         println!("  [FAIL] {reason}");
+                    }
+                    for name in &report.opaque_without_backend {
+                        println!("  [FAIL] opaque rule '{name}' has no executable backend");
+                    }
+                    for backend in report.backends.iter().filter(|b| !b.passed) {
+                        println!(
+                            "  [FAIL] {}: {} failed comparisons, {} technical errors, {} tests",
+                            backend.backend_id,
+                            backend.scenarios_failed,
+                            backend.technical_errors,
+                            backend.scenarios_run
+                        );
+                        for d in &backend.discrepancies {
+                            println!("  [FAIL] {}: {}", d.source, d.detail);
+                        }
                     }
                     print_scenarios(&report.scenarios);
                 }
@@ -1433,22 +1454,18 @@ fn print_l2_ruleset_report(report: &L2Report, format: OutputFormat) {
             for b in &report.backends {
                 let tag = if b.certified { "PASS" } else { "FAIL" };
                 println!(
-                    "  [backend {tag}] {} (rule={}, tier={}, scenarios={}/{}, diff_worlds={}, FP={}, FN={}, ERR={})",
+                    "  [backend {tag}] {} (rule={}, tier={}, scenarios={}/{}, FP={}, FN={}, ERR={})",
                     b.backend_id,
                     b.rule,
                     b.tier,
                     b.scenarios_run.saturating_sub(b.scenarios_failed),
                     b.scenarios_run,
-                    b.differential_worlds_tested,
                     b.false_positives,
                     b.false_negatives,
                     b.technical_errors
                 );
-                if b.tier == siv_ir::verdict::L2Tier::Uncertified
-                    && b.scenarios_run == 0
-                    && b.differential_worlds_tested == 0
-                {
-                    println!("    [NO_EVIDENCE] no applicable scenarios or differential worlds");
+                if b.tier == siv_ir::verdict::L2Tier::Uncertified && b.scenarios_run == 0 {
+                    println!("    [NO_EVIDENCE] no applicable scenarios");
                 }
                 if b.scenarios_skipped > 0 {
                     println!(
@@ -1488,12 +1505,12 @@ fn print_l2_ruleset_report(report: &L2Report, format: OutputFormat) {
 fn print_extractor_report(report: &ExtractorL2Report, format: OutputFormat, certifying: bool) {
     match format {
         OutputFormat::Json => {
-            let mut json = serde_json::to_value(report).unwrap();
-            if !certifying {
-                json.as_object_mut().unwrap().remove("certified");
-                json["passed"] = report.certified.into();
-            }
-            println!("{}", serde_json::to_string_pretty(&json).unwrap());
+            let json = if certifying {
+                serde_json::to_string_pretty(report)
+            } else {
+                serde_json::to_string_pretty(&report.as_test_report())
+            };
+            println!("{}", json.unwrap());
         }
         OutputFormat::Human => {
             let status = match (certifying, report.certified) {

@@ -89,6 +89,7 @@ pub struct MetamodelInfo {
 pub struct RuleSignature {
     pub name: String,
     pub is_opaque: bool,
+    pub temporal: bool,
     pub params: Vec<ParamDecl>,
     pub metamodels: Vec<String>,
 }

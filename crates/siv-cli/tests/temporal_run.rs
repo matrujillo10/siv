@@ -1,0 +1,633 @@
+//! Real Git repositories, candidate policy, producer subprocesses and SQLite.
+//! The miniature uses one source row per function and an explicit predecessor ID.
+use serde_json::Value;
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+};
+
+const RUNTIME: &str = "[temporal]\nagainst='main'\n[extractors.audit]\ntargets=['src']\n";
+const RULES: &str = r#"
+temporal rule code.ratchet on Code {
+  summary "No regression"
+  docs "ratchet.md"
+  invariant { for f: Function when exists(previous.f) assert f.complexity <= 10 or f.complexity <= previous.f.complexity }
+}
+temporal rule code.preserve on Code {
+  summary "Keep the API"
+  docs "api.md"
+  invariant { for f: previous.Function assert not deleted(f) }
+}
+rule code.limit on Code {
+  summary "Regular candidate rule"
+  docs "limit.md"
+  invariant { for f: Function assert f.complexity <= 15 }
+}
+"#;
+const EXTRACT: &str = r#"
+import json,pathlib,sys
+target,=json.load(sys.stdin)["targets"]
+seen={}
+for snapshot,side in [("previous",target["previous"]),("current",target)]:
+ for path in side["files"]:
+  for line,row in enumerate(pathlib.Path(path).read_text().splitlines(),1):
+   name,value,*old=row.split()
+   result={"snapshot":snapshot,"fact":{"kind":"entity","type":"raw.Function","id":name,
+           "attrs":{"complexity":int(value)},"source_file":path,"line":line}}
+   if snapshot=="previous": seen[name]=value
+   elif old: result["pair"]={"previous_id":old[0],"modified":seen.get(old[0])!=value}
+   print(json.dumps(result))
+"#;
+
+struct Repo(PathBuf);
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+impl Repo {
+    fn new(label: &str) -> Self {
+        let r = Self(std::env::temp_dir().join(format!("siv-t01-{label}-{}", std::process::id())));
+        fs::create_dir(&r.0).unwrap();
+        r.git(&["init", "-q", "-b", "main"]);
+        r.write(
+            "siv/deps.toml",
+            "[rulesets]\nchecks={path='../checks'}\n[extractors]\naudit={path='../audit'}\n",
+        );
+        r.write("siv/runtime.toml", RUNTIME);
+        r.write(
+            "siv/binder.siv",
+            "binder app { bind raw.Function as Code.Function }",
+        );
+        r.write(
+            "siv/ruleset.siv",
+            "ruleset app { use code.ratchet use code.preserve use code.limit }",
+        );
+        r.write("checks/siv.ruleset.toml","[package]\nname='checks'\nversion='1.0.0'\n[ruleset]\nmetamodel='model.siv'\nrules=['rules.siv']\n");
+        r.write(
+            "checks/model.siv",
+            "metamodel Code {entity Function {complexity: Int}}",
+        );
+        r.write("checks/rules.siv", RULES);
+        r.write("audit/siv.extractor.toml","[package]\nname='audit'\nversion='1.0.0'\n[extractor]\ntemporal=true\ndependencies=[]\ncache_scope='per_target'\ncommand=['python3','-I','-B','extract.py']\nfile_patterns=['*.fn']\n");
+        r.write(
+            "audit/schema.siv",
+            "metamodel raw {entity Function {complexity: Int}}",
+        );
+        r.write("audit/extract.py", EXTRACT);
+        r.write("src/app.fn", "original 15 original\n");
+        r.git(&["add", "."]);
+        r.git(&["commit", "-qm", "reference"]);
+        r.git(&["switch", "-qc", "topic"]);
+        r
+    }
+    fn write(&self, path: &str, body: &str) {
+        let p = self.0.join(path);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap()
+    }
+    fn cmd(&self, binary: &str, args: &[&str]) -> Output {
+        self.local(Command::new(binary).args(args))
+    }
+    fn local(&self, cmd: &mut Command) -> Output {
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("GIT_") {
+                cmd.env_remove(key);
+            }
+        }
+        // Each fixture is a local repository. An outer CI pull request has
+        // unrelated parent SHAs and must never select the PR governance path.
+        cmd.current_dir(&self.0)
+            .env_remove("GITHUB_EVENT_NAME")
+            .env_remove("GITHUB_EVENT_PATH")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_TOKEN")
+            .output()
+            .unwrap()
+    }
+    fn git(&self, args: &[&str]) -> String {
+        let out = self.cmd(
+            "git",
+            &[
+                &[
+                    "-c",
+                    "user.name=SIV",
+                    "-c",
+                    "user.email=ci@example.org",
+                    "-c",
+                    "commit.gpgSign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ][..],
+                args,
+            ]
+            .concat(),
+        );
+        assert!(out.status.success(), "{args:?} {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+    fn run(&self, args: &[&str], code: i32) -> Value {
+        let out = self.cmd(
+            env!("CARGO_BIN_EXE_siv"),
+            &[&["--format", "json", "run"][..], args].concat(),
+        );
+        assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+}
+fn verdict<'a>(report: &'a Value, rule: &str) -> &'a Value {
+    report["verdicts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["rule"] == rule)
+        .unwrap()
+}
+
+#[test]
+fn staged_index_pins_all_verifier_inputs_and_uses_the_same_pr_base_as_local() {
+    let r = Repo::new("staged");
+    let reference = r.git(&["rev-parse", "main"]);
+    r.write("src/app.fn", "original 12 original\n");
+    r.git(&["commit", "-qam", "first improvement"]);
+    // The target advances independently. Both explicit and configured forms
+    // compare to the common ancestor, preserving the PR's net improvement.
+    r.git(&["switch", "-q", "main"]);
+    r.write("src/app.fn", "original 11 original\n");
+    r.git(&["commit", "-qam", "upstream improvement"]);
+    r.git(&["switch", "-q", "topic"]);
+    r.write("src/app.fn", "renamed 14 original\n");
+    r.git(&["add", "src/app.fn"]);
+    let tree = r.git(&["write-tree"]);
+    r.write("src/app.fn", "renamed 16 original\n");
+    let local = r.run(&["--profile"], 1);
+    let before = fs::read(r.0.join(".siv/cache/facts.db")).unwrap();
+    assert_eq!(local["snapshots"]["base_commit"], reference);
+    assert_eq!(verdict(&local, "code.ratchet")["status"], "FAIL");
+    assert_eq!(verdict(&local, "code.limit")["status"], "FAIL");
+    assert_eq!(verdict(&local, "code.preserve")["status"], "PASS");
+    // Neither the candidate inputs nor its policy, settings or extractor can
+    // leak from the working tree.
+    for path in [
+        "siv/runtime.toml",
+        "siv/ruleset.siv",
+        "siv/binder.siv",
+        "siv/exceptions.siv",
+        "siv/baselines/code.limit.json",
+        "checks/rules.siv",
+        "audit/extract.py",
+        "audit/schema.siv",
+    ] {
+        r.write(path, "broken");
+    }
+    for args in [
+        &["--staged"][..],
+        &["--staged", "--against", "main"],
+        &["--staged", "--against", &reference],
+    ] {
+        let report = r.run(args, 0);
+        assert_eq!(report["snapshots"]["staged_tree"], tree);
+        assert_eq!(report["snapshots"]["base_commit"], reference);
+        assert_eq!(
+            report["snapshots"]["previous_targets"]["audit"][0]["matched_files"],
+            1
+        );
+        assert_eq!(report["total_invariants"], 3);
+    }
+    let head = r.run(&["--staged", "--against", "HEAD"], 1);
+    assert_eq!(verdict(&head, "code.ratchet")["status"], "FAIL");
+    assert_eq!(verdict(&head, "code.limit")["status"], "PASS");
+    assert_eq!(tree, r.git(&["write-tree"]));
+    assert_eq!(before, fs::read(r.0.join(".siv/cache/facts.db")).unwrap());
+}
+
+#[test]
+fn missing_context_and_malformed_pair_abort_without_verdict() {
+    let r = Repo::new("missing");
+    r.write("siv/runtime.toml", "[extractors.audit]\ntargets=['src']\n");
+    for args in [&[][..], &["--against", "unknown-ref"]] {
+        let report = r.run(args, 3);
+        assert_eq!(report["phase"], "snapshot");
+        assert!(report.get("verdicts").is_none());
+    }
+    r.run(&["--against", "HEAD", "--no-cache"], 0);
+    r.write("src/app.fn", "renamed 11 missing\n");
+    let err = r.run(&["--against", "HEAD", "--no-cache"], 3);
+    assert_eq!(err["phase"], "extraction");
+    assert!(err["message"].as_str().unwrap().contains("missing"));
+    assert!(!r.0.join(".siv/cache/facts.db").exists());
+}
+
+#[test]
+fn paired_raw_identity_can_change_subset_but_cannot_cross_projected_roots() {
+    let r = Repo::new("root-identity");
+    r.write("src/app.fn", "renamed 11 original\n");
+    // The producer knows both inputs as raw.Function. The candidate binder is
+    // applied independently, so its where clauses can change model membership.
+    r.write("checks/model.siv",
+        "metamodel Code { entity Function {complexity: Int} subset Simple of Function subset Complex of Function }");
+    r.write(
+        "siv/binder.siv",
+        "binder app {
+        bind raw.Function as Code.Function
+        bind simple: raw.Function where complexity == 11 as Code.Simple
+        bind complex: raw.Function where complexity == 15 as Code.Complex
+    }",
+    );
+    let valid = r.run(&[], 0);
+    assert_eq!(verdict(&valid, "code.preserve")["status"], "PASS");
+
+    r.write(
+        "checks/model.siv",
+        "metamodel Code { entity Function {complexity: Int} entity Other {complexity: Int} }",
+    );
+    r.write(
+        "siv/binder.siv",
+        "binder app {
+        bind simple: raw.Function where complexity == 11 as Code.Function
+        bind complex: raw.Function where complexity == 15 as Code.Other
+    }",
+    );
+    let err = r.run(&[], 3);
+    assert_eq!(err["phase"], "binding", "{err}");
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap()
+            .contains("different base types"),
+        "{err}"
+    );
+    assert!(err.get("verdicts").is_none());
+}
+
+#[test]
+fn deletion_and_reused_id_do_not_confer_membership_on_the_current_side() {
+    let r = Repo::new("deletion");
+    r.git(&["rm", "-q", "src/app.fn"]);
+    let report = r.run(&["--staged"], 1);
+    assert_eq!(verdict(&report, "code.preserve")["status"], "FAIL");
+    assert_eq!(verdict(&report, "code.limit")["status"], "PASS");
+    assert_eq!(report["extractors"][0]["entities"], 0);
+    r.write("src/app.fn", "original 12\n");
+    let report = r.run(&[], 1);
+    assert_eq!(verdict(&report, "code.preserve")["status"], "FAIL");
+    assert_eq!(verdict(&report, "code.ratchet")["status"], "PASS");
+    assert_eq!(report["extractors"][0]["entities"], 1);
+}
+
+#[test]
+fn temporal_debt_and_waivers_are_refused_while_ordinary_baselines_still_work() {
+    let r = Repo::new("debt");
+    r.write("src/app.fn", "renamed 16 original\n");
+    let freeze = |rule: &str| {
+        r.cmd(
+            env!("CARGO_BIN_EXE_siv"),
+            &["baseline", "freeze", "--rule", rule],
+        )
+    };
+    let denied = freeze("code.ratchet");
+    assert_eq!(denied.status.code(), Some(3), "{denied:?}");
+    assert!(!r.0.join("siv/baselines/code.ratchet.json").exists());
+    let allowed = freeze("code.limit");
+    assert!(allowed.status.success(), "{allowed:?}");
+    let report = r.run(&[], 1);
+    assert_eq!(verdict(&report, "code.limit")["status"], "BASELINED");
+    assert_eq!(verdict(&report, "code.ratchet")["status"], "FAIL");
+    r.git(&["add", "src", "siv/baselines"]);
+    fs::remove_file(r.0.join("siv/baselines/code.limit.json")).unwrap();
+    let staged = r.run(&["--staged"], 1);
+    assert_eq!(verdict(&staged, "code.limit")["status"], "BASELINED");
+    assert_eq!(verdict(&r.run(&[], 1), "code.limit")["status"], "FAIL");
+    r.write("siv/exceptions.siv",r#"exceptions app {
+  except legacy on code.ratchet fingerprint "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" because "test"
+}"#);
+    let err = r.run(&[], 3);
+    assert!(
+        err["message"].as_str().unwrap().contains("temporal rule"),
+        "{err}"
+    );
+}
+
+#[test]
+fn ordinary_domains_can_coexist_without_implicitly_creating_temporal_additions() {
+    let r = Repo::new("mixed");
+    r.write("siv/deps.toml","[rulesets]\nchecks={path='../checks'}\n[extractors]\naudit={path='../audit'}\npresent={path='../present'}\n");
+    r.write(
+        "siv/runtime.toml",
+        &format!("{RUNTIME}\n[extractors.present]\ntargets=['settings']\n"),
+    );
+    r.write("present/siv.extractor.toml","[package]\nname='present'\nversion='1.0.0'\n[extractor]\ndependencies=[]\ncache_scope='per_file'\ncommand=['python3','-I','-B','report.py']\nfile_patterns=['**/*.conf']\n");
+    r.write(
+        "present/schema.siv",
+        "metamodel data { entity Setting { complexity: Int } }",
+    );
+    r.write("present/report.py",r#"
+import json,sys
+target,=json.load(sys.stdin)['targets']
+print(json.dumps({"kind":"entity","type":"data.Setting","id":"setting","attrs":{"complexity":18},"source_file":target["path"]}))
+"#);
+    r.write("settings/a.conf", "18");
+    r.write(
+        "checks/model.siv",
+        "metamodel Code {entity Function {complexity: Int} entity Setting {complexity: Int}}",
+    );
+    r.write(
+        "siv/binder.siv",
+        "binder app { bind raw.Function as Code.Function bind data.Setting as Code.Setting }",
+    );
+    r.write("checks/rules.siv",&format!("{RULES}\nrule code.config on Code {{ summary \"Setting\" docs \"setting.md\" invariant {{ for s: Setting assert s.complexity < 18 }} }}"));
+    r.write(
+        "siv/ruleset.siv",
+        "ruleset app { use code.ratchet use code.preserve use code.config }",
+    );
+    let report = r.run(&[], 1);
+    assert_eq!(verdict(&report, "code.ratchet")["status"], "PASS");
+    assert_eq!(verdict(&report, "code.config")["status"], "FAIL");
+    r.write("siv/ruleset.siv", "ruleset app { use code.ratchet }");
+    for bindings in [
+        "bind raw.Function as Code.Function bind data.Setting as Code.Function",
+        "bind data.Setting as Code.Function",
+    ] {
+        r.write("siv/binder.siv", &format!("binder app {{ {bindings} }}"));
+        let err = r.run(&[], 3);
+        assert!(
+            err["message"]
+                .as_str()
+                .unwrap()
+                .contains("temporal producers"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn unsupported_modes_cannot_fall_back_to_a_normal_run() {
+    let r = Repo::new("unsupported");
+    for flag in ["--govern", "--invalidate-cache"] {
+        let out = r.cmd(env!("CARGO_BIN_EXE_siv"), &["run", "--staged", flag]);
+        assert!(!out.status.success(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--staged"));
+    }
+    let out = r.local(
+        Command::new(env!("CARGO_BIN_EXE_siv"))
+            .env("GITHUB_EVENT_NAME", "pull_request")
+            .env("GITHUB_EVENT_PATH", "outer-ci-event.json")
+            .args(["run", "--govern", "--against", "HEAD"]),
+    );
+    assert!(!out.status.success(), "{out:?}");
+    let text = format!(
+        "{} {}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(text.contains("temporal"), "{text}");
+    r.write(
+        "siv/runtime.toml",
+        &format!("{RUNTIME}\n[ingest.local]\nschema='manual.siv'\n"),
+    );
+    r.write(
+        "manual.siv",
+        "metamodel manual { entity Setting { value: Int } }",
+    );
+    r.git(&["add", "siv/runtime.toml", "manual.siv"]);
+    let err = r.run(&["--staged"], 3);
+    assert!(err["message"].as_str().unwrap().contains("manual"), "{err}");
+}
+
+#[test]
+fn staged_ordinary_rules_use_the_index_without_ingest_or_cache_state() {
+    let r = Repo::new("ordinary");
+    r.write(
+        "checks/rules.siv",
+        &RULES[RULES.find("rule code.limit").unwrap()..],
+    );
+    r.write("siv/ruleset.siv", "ruleset app { use code.limit }");
+    r.write("audit/siv.extractor.toml", "[package]\nname='audit'\nversion='1.0.0'\n[extractor]\ndependencies=[]\ncache_scope='per_target'\ncommand=['python3','-I','-B','extract.py']\nfile_patterns=['*.fn']\n");
+    r.write(
+        "audit/extract.py",
+        r#"
+import json,pathlib,sys
+target,=json.load(sys.stdin)["targets"]
+path,=target["files"]
+name,value,*_=pathlib.Path(path).read_text().split()
+print(json.dumps({"kind":"entity","type":"raw.Function","id":name,
+           "attrs":{"complexity":int(value)},"source_file":path,"line":1}))
+"#,
+    );
+    r.write("siv/runtime.toml", "[extractors.audit]\ntargets=['src']\n");
+    r.write("src/app.fn", "original 16\n");
+    // Even an accidentally tracked store is outside staged verification.
+    r.write(".siv/cache/facts.db", "invalid");
+    r.write(".siv/data/ingest.db", "invalid");
+    r.git(&["add", "-f", "siv", "src", "checks", "audit", ".siv"]);
+    let tree = r.git(&["write-tree"]);
+    r.write("src/app.fn", "original 12\n");
+    let report = r.run(&["--staged"], 1);
+    assert_eq!(verdict(&report, "code.limit")["status"], "FAIL");
+    assert_eq!(report["snapshots"]["staged_tree"], tree);
+    assert!(report["snapshots"]["base_commit"].is_null());
+    assert_eq!(
+        r.run(&["--staged", "--against", "HEAD"], 3)["phase"],
+        "arguments"
+    );
+}
+
+#[test]
+fn invalid_previous_facts_fail_before_evaluation_even_when_candidate_is_valid() {
+    let r = Repo::new("previous-schema");
+    r.write("src/app.fn", "new 12 original\n");
+    r.write(
+        "audit/extract.py",
+        &EXTRACT.replace(
+            "seen[name]=value",
+            "seen[name]=value; result['fact']['attrs'].clear()",
+        ),
+    );
+    let err = r.run(&[], 3);
+    assert_eq!(err["phase"], "extraction");
+    assert!(
+        err["message"].as_str().unwrap().contains("complexity"),
+        "{err}"
+    );
+    assert!(err.get("verdicts").is_none());
+}
+
+#[test]
+fn repeated_shared_nodes_produce_one_temporal_correspondence() {
+    let r = Repo::new("shared-node");
+    r.write(
+        "siv/runtime.toml",
+        &RUNTIME.replace("['src']", "['src','lib']"),
+    );
+    r.write(
+        "audit/extract.py",
+        &EXTRACT.replace("\"source_file\":path", "\"source_file\":\"\""),
+    );
+    r.write("lib/module.fn", "original 15 original\n");
+    r.git(&["add", "."]);
+    r.git(&["commit", "-qm", "two scopes share an identity"]);
+    for path in ["src/app.fn", "lib/module.fn"] {
+        r.write(path, "renamed 13 original\n");
+    }
+    let report = r.run(&["--against", "HEAD"], 0);
+    assert_eq!(verdict(&report, "code.preserve")["status"], "PASS");
+    r.write("lib/module.fn", "renamed 13\n");
+    let err = r.run(&["--against", "HEAD"], 3);
+    assert_eq!(err["phase"], "extraction");
+    assert!(
+        err["message"].as_str().unwrap().contains("across targets"),
+        "{err}"
+    );
+}
+
+#[test]
+fn cache_revalidates_both_file_sets_and_never_reuses_a_verdict() {
+    let r = Repo::new("paired-cache");
+    r.write("src/app.fn", "original 12 original\n");
+    r.git(&["commit", "-qam", "lower limit on topic"]);
+    r.write("src/app.fn", "original 14 original\n");
+    let run = |args: &[&str], code, hits| {
+        let report = r.run(&[&["--profile"][..], args].concat(), code);
+        let profile = &report["profile"]["extractors"][0];
+        assert_eq!(profile["cache_hits"], hits, "{profile}");
+        assert_eq!(profile["scopes_extracted"], 1 - hits, "{profile}");
+        report["verdicts"].clone()
+    };
+    let cold = run(&[], 0, 0);
+    assert_eq!(cold, run(&[], 0, 1));
+    // Candidate bytes unchanged, only the reference changed.
+    let against_head = run(&["--against", "HEAD"], 1, 0);
+    assert_eq!(against_head, run(&["--against", "HEAD"], 1, 1));
+    assert_eq!(
+        against_head,
+        run(&["--against", "HEAD", "--no-cache"], 1, 0)
+    );
+    assert_eq!(cold, run(&["--no-cache"], 0, 0));
+    assert_eq!(against_head, run(&["--against", "HEAD"], 1, 1));
+    r.write("src/app.fn", "original 11 original\n");
+    run(&["--against", "HEAD"], 0, 0);
+    run(&["--against", "HEAD"], 0, 1);
+    // Keep facts, change the rule. The new violation must still surface.
+    r.write("checks/rules.siv", &RULES.replace("<= 15", "<= 10"));
+    let changed = run(&["--against", "HEAD"], 1, 1);
+    assert_eq!(
+        changed,
+        run(&["--against", "HEAD", "--invalidate-cache"], 1, 0)
+    );
+    assert_eq!(changed, run(&["--against", "HEAD"], 1, 1));
+    run(
+        &["--against", "HEAD", "--invalidate-cache", "--no-cache"],
+        1,
+        0,
+    );
+    run(&["--against", "HEAD"], 1, 0);
+    run(&["--against", "HEAD"], 1, 1);
+    for args in [
+        &["cache", "clear", "--extractor", "audit"][..],
+        &["cache", "clear"],
+    ] {
+        let cleared = r.cmd(env!("CARGO_BIN_EXE_siv"), args);
+        assert!(cleared.status.success(), "{cleared:?}");
+        run(&["--against", "HEAD"], 1, 0);
+        run(&["--against", "HEAD"], 1, 1);
+    }
+}
+
+#[test]
+fn cached_previous_model_is_bound_and_validated_again() {
+    let r = Repo::new("paired-dangling");
+    r.write(
+        "audit/schema.siv",
+        "metamodel raw { entity Function { complexity: Int } relation Function.calls(Function) }",
+    );
+    r.write(
+        "checks/model.siv",
+        "metamodel Code { entity Function { complexity: Int } relation Function.calls(Function) }",
+    );
+    r.write("siv/binder.siv","binder app { bind raw.Function as Code.Function bind relation raw.Function.calls as Code.Function.calls }");
+    r.write("audit/extract.py",&format!(r#"{EXTRACT}
+print(json.dumps({{"snapshot":"previous","fact":{{"kind":"relation","name":"raw.Function.calls","from":"original","to":"gone"}}}}))
+"#));
+    for _ in 0..2 {
+        let report = r.run(&[], 3);
+        assert_eq!(report["phase"], "binding", "{report}");
+        assert!(
+            report["message"]
+                .as_str()
+                .unwrap()
+                .contains("previous snapshot"),
+            "{report}"
+        );
+        assert!(report.get("verdicts").is_none());
+    }
+}
+
+#[test]
+fn invalid_extractor_output_has_a_named_fixture_report_for_test_and_certify() {
+    let r = Repo::new("fixture-report");
+    r.write(
+        "audit/l2/fixtures/rename/input/current/app.fn",
+        "renamed 10 absent\n",
+    );
+    r.write(
+        "audit/l2/fixtures/rename/input/previous/app.fn",
+        "original 15\n",
+    );
+    r.write("audit/l2/fixtures/rename/expected.facts.jsonl", "");
+    for (command, status) in [("test", "passed"), ("certify", "certified")] {
+        let out = r.cmd(
+            env!("CARGO_BIN_EXE_siv"),
+            &["--format", "json", command, "audit"],
+        );
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report[status], false);
+        let fixture = &report["fixtures"][0];
+        assert_eq!(fixture["size"], "rename");
+        assert_eq!(fixture["passed"], false);
+        assert!(
+            fixture["detail"].as_str().unwrap().contains("absent"),
+            "{report}"
+        );
+    }
+}
+
+#[test]
+fn temporal_explanation_resolves_witness_values_via_pairs_in_both_directions() {
+    let r = Repo::new("explain");
+    r.write("src/app.fn", "renamed 16 original\noriginal 3\n");
+    r.write("siv/ruleset.siv", "ruleset app { use code.ratchet }");
+    for (domain, guard, witness) in [
+        ("previous.Function", "exists(h)", "original"),
+        ("Function", "exists(previous.h)", "renamed"),
+    ] {
+        r.write("checks/rules.siv", &format!(r#"
+temporal rule code.ratchet on Code {{
+  summary "No regression"
+  docs "ratchet.md"
+  invariant {{ for f: Function when f.complexity > 10 forbid exists h: {domain} where ({guard} and h.complexity > previous.h.complexity) }}
+}}
+"#));
+        let plain = r.run(&["--jobs", "1"], 1);
+        let report = r.run(&["--profile", "--jobs", "2", "--explain"], 1);
+        let findings = &verdict(&report, "code.ratchet")["findings"];
+        assert_eq!(
+            findings[0]["fingerprint"],
+            verdict(&plain, "code.ratchet")["findings"][0]["fingerprint"]
+        );
+        assert_eq!(report["profile"]["extractors"][0]["cache_hits"], 1);
+        assert_eq!(report["projection_skipped"], false);
+        assert_eq!(
+            verdict(&report, "code.ratchet")["backends"][0]["cache_hit"],
+            false
+        );
+        assert_eq!(
+            findings[0]["evidence"]["quantifiers"][0]["matches"],
+            serde_json::json!([
+                {"entity_id": witness, "values":{"previous.complexity":15, "complexity":16}}
+            ]),
+            "{report}"
+        );
+    }
+}

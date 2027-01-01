@@ -227,7 +227,7 @@ impl Trace<'_, '_> {
             *self.remaining -= 1;
             let id: String = row.get(0)?;
             let mut witness = QuantifierMatch {
-                values: self.values(&id, &fields)?,
+                values: self.values(&id, super::previous_base(ty).is_some(), &fields)?,
                 entity_id: id,
                 nested: Vec::new(),
             };
@@ -244,27 +244,49 @@ impl Trace<'_, '_> {
     fn values(
         &self,
         id: &str,
-        fields: &BTreeSet<&str>,
+        previous_domain: bool,
+        fields: &BTreeSet<(bool, &str)>,
     ) -> Result<BTreeMap<String, serde_json::Value>> {
         let mut values = BTreeMap::new();
-        if fields.is_empty() {
-            return Ok(values);
-        }
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT attr_name, val_text, val_int, val_bool FROM mm_attrs WHERE entity_id = ?1",
-        )?;
-        let mut rows = stmt.query([id])?;
-        while let Some(row) = rows.next()? {
-            let name: String = row.get(0)?;
-            if fields.contains(name.as_str()) {
-                let value = if let Some(b) = row.get::<_, Option<bool>>(3)? {
-                    b.into()
-                } else if let Some(i) = row.get::<_, Option<i64>>(2)? {
-                    i.into()
-                } else {
-                    serde_json::Value::from(row.get::<_, Option<String>>(1)?)
-                };
-                values.insert(name, value);
+        // IDs are scoped to a snapshot. A reused ID on the other side need
+        // not identify the same entity. Use only the declared correspondence.
+        for previous in [false, true] {
+            if !fields.iter().any(|(side, _)| *side == previous) {
+                continue;
+            }
+            let table = if previous {
+                "mm_previous_attrs"
+            } else {
+                "mm_attrs"
+            };
+            let key = match (previous_domain, previous) {
+                (true, false) => "(SELECT current_id FROM mm_temporal_pairs WHERE previous_id=?1)",
+                (false, true) => "(SELECT previous_id FROM mm_temporal_pairs WHERE current_id=?1)",
+                _ => "?1",
+            };
+            let mut stmt = self.conn.prepare_cached(&format!(
+                "SELECT attr_name, val_text, val_int, val_bool FROM {table} WHERE entity_id = {key}"
+            ))?;
+            let mut rows = stmt.query([id])?;
+            while let Some(row) = rows.next()? {
+                let name: String = row.get(0)?;
+                if fields.contains(&(previous, name.as_str())) {
+                    let value = if let Some(b) = row.get::<_, Option<bool>>(3)? {
+                        b.into()
+                    } else if let Some(i) = row.get::<_, Option<i64>>(2)? {
+                        i.into()
+                    } else {
+                        serde_json::Value::from(row.get::<_, Option<String>>(1)?)
+                    };
+                    values.insert(
+                        if previous {
+                            format!("previous.{name}")
+                        } else {
+                            name
+                        },
+                        value,
+                    );
+                }
             }
         }
         Ok(values)
@@ -273,11 +295,14 @@ impl Trace<'_, '_> {
 
 // Do not disclose unrelated attributes, including those read only by
 // has(), or by another entity of the same type.
-fn compared_fields<'a>(f: &'a F, name: &str, fields: &mut BTreeSet<&'a str>) {
-    fn term<'a>(t: &'a T, name: &str, fields: &mut BTreeSet<&'a str>) {
+fn compared_fields<'a>(f: &'a F, name: &str, fields: &mut BTreeSet<(bool, &'a str)>) {
+    fn term<'a>(t: &'a T, name: &str, fields: &mut BTreeSet<(bool, &'a str)>) {
         match t {
             T::Attr { var, field } if var == name => {
-                fields.insert(field);
+                fields.insert((false, field));
+            }
+            T::PreviousAttr { var, field } if var == name => {
+                fields.insert((true, field));
             }
             T::Arith { left, right, .. } => {
                 term(left, name, fields);

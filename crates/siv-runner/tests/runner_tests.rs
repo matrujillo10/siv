@@ -509,15 +509,21 @@ metamodel M {
 }
 "#;
     let cases = [
-        ("for t: T assert t.x > 0", VerdictStatus::Fail),
-        ("for t: T assert t.x != 0", VerdictStatus::Fail),
-        ("for t: T assert not (t.x == 0)", VerdictStatus::Pass),
-        ("for t: T forbid t.x <= 0", VerdictStatus::Pass),
+        ("for t: T assert has(t.x) and t.x > 0", VerdictStatus::Fail),
+        ("for t: T assert has(t.x) and t.x != 0", VerdictStatus::Fail),
         (
-            "for t: T assert forall c: C where t.x < c.y",
+            "for t: T assert not (has(t.x) and t.x == 0)",
+            VerdictStatus::Pass,
+        ),
+        ("for t: T forbid has(t.x) and t.x <= 0", VerdictStatus::Pass),
+        (
+            "for t: T assert forall c: C where (has(t.x) and t.x < c.y)",
             VerdictStatus::Fail,
         ),
-        ("assert forall t: T where t.x > 0", VerdictStatus::Fail),
+        (
+            "assert forall t: T where (has(t.x) and t.x > 0)",
+            VerdictStatus::Fail,
+        ),
     ];
 
     // Verify identically for BOTH omitted attribute and explicit JSON `null`
@@ -2441,7 +2447,7 @@ fn enum_attribute_equality_holds_across_spellings_in_rules_and_filters() {
 rule m.eq on M {
   summary "s"
   docs "d"
-  invariant { for t: T assert t.e == t.e2 }
+  invariant { for t: T assert has(t.e) and has(t.e2) and t.e == t.e2 }
 }
 "#;
     let file = siv_lang::parse_file("r.siv", &format!("{FILTER_MM}\n{rule_src}")).unwrap();

@@ -66,6 +66,8 @@ Use a source build from this checkout. Migrate scripts from `siv verify` to
 `siv check` and from `siv test-l2` to `siv certify`. Both old spellings are
 retired. `check` analyzes the rules themselves. Use `run` to evaluate a
 project’s facts and `test` for quick feedback without changing certificates.
+The human summary of `check` now labels the exception count `exceptions_checked=`.
+Use `--format json` for automation.
 From the repository root, run the following commands with Z3 installed.
 
 ```bash
@@ -77,21 +79,31 @@ siv certify examples/python-layers/policy
 The first command checks two scenarios. One allows SQL in the database
 layer and one rejects SQL in a service. The second also checks the import
 rule, including a third scenario for a cross-module import. The last command
-runs the full suite, package consistency, redundancy and differential checks.
+runs the full suite, package consistency, redundancy and internal SMT/SQL checks.
 An opaque-only ruleset needs author examples and an executable backend.
 It skips the declarative solver. Extractor packages run fixture, schema,
 coverage and determinism checks with either command.
 
 - `test` does not run Z3 or issue, revoke or refresh certificates. Its JSON
   uses `passed`. A ruleset test with no applicable scenarios fails.
+  Inspect `missing_expectations`, `opaque_without_backend` and `backends`
+  for failure details. Each backend reports scenario counts, technical
+  errors, structured discrepancies and its own `passed` flag. Extractor
+  tests report `fixtures`, `selected_files`, schema and coverage results.
+  Test results never claim a certification tier or an artifact key.
 - `--rule` typechecks the whole package, executes only the selected rule
-  and runs shared cases that name it or say `expect pass`. A legacy
-  package-wide `expect fail` in a multi-rule package cannot identify a
-  failing rule. A focused run skips those cases with a warning.
+  and runs shared cases that name it or say `expect pass`.
+- Write ruleset cases in `l2/scenarios/*.siv`. Name every expected failure,
+  e.g. `expect { arch.controller_imports: fail }`. Move all cases out of
+  `l2/positive/`, `l2/negative/` and `l2/mutants/`. Keep each regression,
+  including mutants. Replace bare `expect fail` with the named failures and
+  remove the retired directories before testing or
+  certifying. See the [scenario syntax](../spec/siv-language.md).
 - `certify` accepts no rule selector. Its JSON uses `certified`.
   The consumer selected by `--project` supplies solver scope and per-query
-  timeout, and stores custom backend artifacts under `.siv/cache/l2/`.
-  Changing an expectation invalidates the previous tier. Re-run certification
+  timeout, and stores opaque backend artifacts under `.siv/cache/l2/`.
+  Previous certificate formats are invalid. Changing an expectation
+  invalidates the previous tier. Re-run certification
   in each consumer that needs it.
 - The positional path selects the package. If omitted, both commands use
   the project root. Neither command evaluates the consumer's source files.
@@ -276,6 +288,34 @@ python3 crates/siv-cli/benches/worktree.py --files 1000 --runs 11 --memory --l1
 
 `--memory` samples the process tree in a separate run per scenario on Linux. Summed RSS can count shared pages more than once and miss short peaks between samples. `--l1` asks the benchmark to profile an additional uncached run with individual solver queries and compare it to the ordinary report. Record the fixture revision along with the reported binary hashes, workload, Z3 version and scope when comparing builds. These synthetic measurements exercise the golden set and make no claim about other project sizes.
 
+## Comparing source snapshots
+
+A [temporal producer](extractor-contract.md#temporal-inputs) receives two sets of files. The project loads one verifier from the candidate. Its rules, extractor code, bindings and schema apply to both sides. Ordinary rules evaluate the candidate only.
+
+Choose the revision in `siv/runtime.toml` with this illustrative fragment.
+
+```toml
+[temporal]
+against = "origin/main"
+```
+
+| Run | Candidate | Previous snapshot |
+| --- | --- | --- |
+| `siv run` | Working tree | Merge base of HEAD and configured revision |
+| `siv run --staged` | Complete Git index | Same as above |
+| `siv run --against HEAD` | Working tree | HEAD |
+| `siv run --staged --against origin/main` | Complete Git index | Merge base of HEAD and `origin/main` |
+
+The CLI overrides the configured revision. Both forms require a unique merge base. Use a local branch, remote-tracking ref or commit ID available in the checkout. In CI fetch both histories and check out the candidate head. Comparing the target branch with itself cannot detect a regression in a PR. A missing revision, absent common ancestor or ambiguous merge base stops verification. Use `--against` with a temporal producer. Verifier governance has a separate contract and uses an exact protected revision.
+
+A pre-commit hook can use `siv run --staged` even for ordinary projects. This reads the entire staged project, including rules, exceptions, baselines and runtime settings. Stage all local dependencies. The index and the reference use Git's stored bytes. Working-tree comparisons preserve local bytes and apply Git's built-in text and ident checkout conversions to the base. For a selected input with a custom filter or `working-tree-encoding`, use a staged comparison. SIV never launches a checkout filter to build the base.
+
+The JSON report includes `snapshots.base_commit` for paired runs, `snapshots.staged_tree` for index runs, and `snapshots.previous_targets` with previous file counts per temporal producer. Current counts are in `extractors`.
+
+- Staged runs use a fresh store and reject manual ingestion configuration and `--invalidate-cache`. Local temporal runs follow the [extraction cache controls](#extraction-cache-controls) and retain local manual inputs for ordinary domains.
+- Temporal rules cannot take exceptions or baselines. Ordinary rules in the same project keep their usual behavior.
+- The current governance evaluator cannot replay temporal extraction. Keep `--govern` separate from staged or temporal runs.
+
 ## Worktree fingerprints
 
 An ordinary `siv run` hashes the files on disk, including edits made after `git add`. Git helps discover tracked files. Staging a file without changing its contents leaves its fingerprint unchanged. Edits to line endings invalidate the cache even when Git normalizes them.
@@ -303,6 +343,10 @@ solver. If a custom wrapper depends on other inputs, use `--no-cache`.
 All four modes load manual input and run binding and evaluation. Bypass uses a temporary store so `siv facts --stats` still describes persisted facts. SIV checks for legacy manual scopes even when bypassing the cache. Invalidation clears automatic facts and L1 success only after preflight and collision checks, before starting extractors. A later failure can leave the cache empty or partly repopulated. Governance already uses isolated stores and rejects `--invalidate-cache`.
 
 If SIV cannot decode a stored payload, it stops before evaluating rules. Rebuild automatic data with `siv run --invalidate-cache`. Restore damaged manual data from the original JSONL with `siv ingest`, using the same producer and scope. An unreadable database can contain legacy manual scopes. If SIV cannot inspect those scopes, back up both databases and restore the damaged store before retrying, even with `--no-cache`. An external index still needs to be regenerated after source changes.
+
+For local temporal producers, a hit requires the same selected inputs and content on **both** sides. A changed base can force extraction even when you have no local edits. Two branches with identical relevant inputs can share work. Previous facts and correspondence metadata are private to the paired cache. Only current facts appear in `siv facts --stats`. SIV validates both models and evaluates the current rules again on a hit. Use `--profile` to inspect `cache_hits`, `scopes_extracted` and `scopes_removed`.
+
+A damaged paired entry stops extraction. Rebuild it with `siv run --invalidate-cache` or clear its producer with `siv cache clear --extractor <package-name>`. Both commands discard cached history for the affected entries. The Git index and extractor certification always use disposable snapshots.
 
 ## Manual inputs and cache lifetime
 
@@ -342,6 +386,8 @@ The last two commands preserve the manual inventory. Re-ingesting the same extra
 ## Verifier governance
 
 Use a source build that includes `siv govern`. The packaged 0.1.1 CLI predates governance. Before comparing revisions, update the [extractor manifests](extractor-contract.md) on both sides.
+
+**Upgrade order for governed projects.** If an executable `backend.toml` targets a declarative rule, remove the extra manifest or move the distinct check to its own opaque rule first. Remove the retired `error_direction` field. Every backend must satisfy both passing and failing expectations. Review and merge the manifest migration under the previous SIV version, including any required approvals. Upgrade the binary once the protected base also meets the new contract. The new loader rejects retired manifests on either side of the comparison. Re-certify opaque replacements with passing and failing scenarios.
 
 `siv init` creates the project policy in `siv/governance.siv`. In a Git checkout, run `siv govern --against origin/main` to see which changes require approval. Both verifiers inspect the same candidate code. Use `siv run --govern` to include this check in local validation. Ordinary `siv run` skips governance.
 
@@ -396,7 +442,7 @@ siv binder [OPTIONS]
 siv check [OPTIONS]
   --strict --scope <SCOPE> --can-exist <CAN_EXIST>
 siv run [OPTIONS]
-  --static --against <AGAINST> --report <REPORT> --reference-path <REFERENCE_PATH> --proposed-path <PROPOSED_PATH> --no-cache --govern --invalidate-cache --jobs <JOBS> --allow-stale --include-baselined --explain --profile
+  --static --against <AGAINST> --report <REPORT> --reference-path <REFERENCE_PATH> --proposed-path <PROPOSED_PATH> --no-cache --govern --staged --invalidate-cache --jobs <JOBS> --allow-stale --include-baselined --explain --profile
 siv baseline [OPTIONS] <COMMAND>
 siv baseline freeze [OPTIONS]
   --rule <RULE> --allow-grow --jobs <JOBS>

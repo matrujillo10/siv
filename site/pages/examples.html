@@ -75,12 +75,12 @@ python3 examples/governance/compare.py ./target/debug/siv
 <article class="ex" id="timeouts">
   <div class="ex-text"><h3>Timeout chain</h3>
   <p>Timeouts must grow from worker to gateway to ingress. Two packaged scenarios test the rule itself, without an extractor.</p>
-  <dl><dt>Needs</dt><dd>Z3 on your <code>PATH</code></dd><dt>Expect</dt><dd>Two <code>[scenario PASS]</code> lines. The second passes because the rule rejects inverted timeouts.</dd></dl>
+  <dl><dt>Needs</dt><dd>Z3 on your <code>PATH</code></dd><dt>Expect</dt><dd>Two <code>[scenario PASS]</code> lines. The <code>inverted_timeouts</code> scenario passes when the rule rejects that configuration.</dd></dl>
 {{code:bash}}
 ./target/debug/siv --project "$(mktemp -d)" certify examples/golden-set/packages/timeout-chain
 {{/code}}
   <p class="links"><a href="repo:examples/golden-set/packages/timeout-chain/rules/ordered.siv">Rule</a><a href="repo:examples/golden-set/packages/timeout-chain/l2">Scenarios</a></p></div>
-  <div class="ex-code">{{file:examples/golden-set/packages/timeout-chain/l2/negative/inverted_timeouts.siv}}</div>
+  <div class="ex-code">{{file:examples/golden-set/packages/timeout-chain/l2/scenarios/inverted_timeouts.siv}}</div>
 </article>
 
 <article class="ex" id="golden-set">

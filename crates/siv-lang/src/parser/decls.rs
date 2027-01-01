@@ -193,6 +193,7 @@ impl Parser {
 
     pub(super) fn parse_rule(&mut self) -> Result<RuleDecl> {
         let start = self.peek().span.clone();
+        let temporal = self.eat_kw("temporal");
         let prohibition = self.eat_kw("prohibition");
         self.expect_kw("rule")?;
         let name = self.parse_qual_ident()?;
@@ -271,6 +272,7 @@ impl Parser {
         let span = start.merge(&end);
 
         Ok(RuleDecl {
+            temporal,
             name,
             params,
             metamodels,

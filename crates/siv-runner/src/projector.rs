@@ -138,6 +138,7 @@ pub(crate) fn project_binder(
     timing.mark("read_relations");
 
     let conn = store.connection_mut();
+    crate::temporal::clear_pairs(conn)?;
     let schema = if comparable { "main" } else { "temp" };
     // Projected tables are rebuilt every run. Keep one B-tree per primary key
     // instead of maintaining a second copy indexed by an unused SQLite rowid.

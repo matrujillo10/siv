@@ -18,9 +18,9 @@ use std::{
 
 #[derive(Debug, Args, Default)]
 pub struct RunArgs {
-    /// Protected Git revision. Defaults to the merge base with the default branch.
+    /// Temporal run target (merge base), or exact protected revision with governance.
     #[arg(long)]
-    against: Option<String>,
+    pub against: Option<String>,
     /// Persist the portable JSON evaluation report.
     #[arg(long)]
     report: Option<PathBuf>,
@@ -403,10 +403,7 @@ fn render(fmt: CliFormat, data: &Value, phase: &str, status: &str, validation: O
 
 impl RunArgs {
     pub fn governance_only(&self) -> bool {
-        self.against.is_some()
-            || self.report.is_some()
-            || self.reference_path.is_some()
-            || self.proposed_path.is_some()
+        self.report.is_some() || self.reference_path.is_some() || self.proposed_path.is_some()
     }
 }
 
