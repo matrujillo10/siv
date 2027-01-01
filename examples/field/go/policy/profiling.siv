@@ -1,0 +1,10 @@
+rule router.profiling_boundary on Dependencies {
+  summary "Keep profiling imports out of the core router"
+  docs "./profiling.md"
+
+  invariant {
+    for i: Import
+    when i.owner != "middleware"
+    forbid (i.path == "net/http/pprof" or i.path == "expvar")
+  }
+}

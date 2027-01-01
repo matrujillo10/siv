@@ -1,0 +1,3 @@
+ruleset app {
+  use packages.declare_runtime_loads
+}

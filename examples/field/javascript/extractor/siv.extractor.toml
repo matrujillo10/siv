@@ -1,0 +1,17 @@
+[package]
+name = "commonjs"
+version = "0.1.0"
+description = "Static CommonJS require sites and package manifest facts"
+license = "Apache-2.0"
+
+[extractor]
+dependencies = []
+schema = "schema.siv"
+command = ["node", "extract.cjs"]
+cache_scope = "per_target"
+file_patterns = ["package.json", "index.js", "lib/**/*.js"]
+blind_spots = [
+  "One package per project. Reads package.json, index.js and lib/**/*.js only.",
+  "Recognizes direct calls to require with a string literal. No aliases, templates, computed arguments, ESM or scope resolution.",
+  "Ignores relative paths, absolute paths, package import maps and Node built-ins. A literal load in unreachable code still counts."
+]

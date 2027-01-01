@@ -1,0 +1,1 @@
+Importing `net/http/pprof` or `expvar` registers handlers on the default HTTP mux during package initialization. Keep these imports in the optional middleware package so applications importing only the router avoid this side effect.

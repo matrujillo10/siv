@@ -1,0 +1,3 @@
+scenario default_mux on Dependencies expect fail {
+  Import profiling { owner: "router", path: "expvar" }
+}

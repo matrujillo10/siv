@@ -1,7 +1,7 @@
 <main id="main" class="listing" tabindex="-1">
 <header class="page-head"><h1>Examples</h1>
 <p>For prebuilt tools and bundled examples, see <a href="../index.html#quickstart">Install SIV</a>. Use a matching source checkout and review local extractors before running commands from its root. Some examples contain intentional violations. For commands using <code>target/debug</code>, <a href="../docs/tutorial.html#1-build-the-cli">build the CLI</a> first.</p>
-<nav aria-label="Examples on this page" class="jump"><a href="#layers">Database boundaries</a><a href="#governance">Governance</a><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
+<nav aria-label="Examples on this page" class="jump"><a href="#layers">Database boundaries</a><a href="#field">Open source projects</a><a href="#governance">Governance</a><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
 
 <h2 class="chapter">Application architecture</h2>
 <article class="ex" id="layers">
@@ -24,6 +24,18 @@ python3 examples/governance/compare.py ./target/debug/siv
   <p>The script works in a temporary Git repository without contacting GitHub.</p>
   <p class="links"><a href="../docs/cli.html#verifier-governance">Read the results</a><a href="repo:examples/governance">Example files</a></p></div>
   <div class="ex-code">{{file:examples/governance/governance.siv|Protected policy in siv/governance.siv}}</div>
+</article>
+
+<article class="ex" id="field">
+  <div class="ex-text"><h3>Test a rule on a real codebase</h3>
+  <p>Start with a local fixture or use a pinned upstream revision. Change one detail in a temporary copy and see which finding appears.</p>
+  <dl>
+    <dt><a href="repo:examples/field/go/README.md">chi · Go</a></dt><dd>Keep imports that register profiling handlers out of the core router.</dd>
+    <dt><a href="repo:examples/field/javascript/README.md">Express · JavaScript</a></dt><dd>Check each runtime package load against production dependencies.</dd>
+    <dt><a href="repo:examples/field/python/README.md">Starlette · Python</a></dt><dd>Catch a middleware wrapper that swaps receive and send.</dd>
+  </dl>
+  <p class="links"><a href="repo:examples/field/README.md">Run the three examples</a></p></div>
+  <div class="ex-code">{{file:examples/field/javascript/policy/rules/declare_runtime_loads.siv}}</div>
 </article>
 <h2 class="chapter">Transaction safety</h2>
 <article class="ex" id="checkout">

@@ -1,0 +1,5 @@
+[rulesets]
+profiling-boundary = { path = "../policy" }
+
+[extractors]
+go-imports = { path = "../extractor" }
