@@ -1358,7 +1358,7 @@ fn missing_governance_dependency_identifies_snapshot_alias_and_configured_path()
     for side in ["base", "candidate"] {
         let r = Repo::new(side);
         r.package();
-        let bad = "[rulesets]\\nsecurity = {path='../missing-pkg'}\\n";
+        let bad = "[rulesets]\nsecurity = {path='../missing-pkg'}\n";
         if side == "base" {
             r.file("siv/deps.toml", bad);
         }
@@ -1371,7 +1371,7 @@ fn missing_governance_dependency_identifies_snapshot_alias_and_configured_path()
         let v = r.evaluate();
         assert_eq!(v["complete"], false, "{v}");
         let msg = v["diagnostics"].to_string();
-        for key in [side, "security", "../missing-pkg"] {
+        for key in [side, "security", "../missing-pkg", "cannot be resolved"] {
             assert!(msg.contains(key), "{msg}");
         }
     }
