@@ -257,30 +257,31 @@ pub(crate) fn project_binder(
     }
 
     // Detect cross-extractor entity ID collisions before projecting so distinct entities never silently merge
-    let mut seen_entity_owner: HashMap<&str, (&str, &str)> =
-        HashMap::with_capacity(raw_entities.len());
-    for raw in &raw_entities {
-        if let Some((prev_ext, prev_ty)) = seen_entity_owner.get(raw.id.as_str())
-            && *prev_ext != raw.extractor_id.as_str()
-        {
-            return Err(RunnerError::EntityIdCollision(format!(
-                "entity ID '{}' was emitted by both extractor '{}' ({}) and extractor '{}' ({}); prefix entity IDs with a unique namespace per extractor",
-                raw.id, prev_ext, prev_ty, raw.extractor_id, raw.fact_type
-            )));
+    let mut entity_index = HashMap::with_capacity(raw_entities.len());
+    for (index, raw) in raw_entities.iter().enumerate() {
+        if let Some(previous) = entity_index.insert(raw.id.as_str(), index) {
+            let prev = &raw_entities[previous];
+            if prev.extractor_id != raw.extractor_id {
+                return Err(RunnerError::EntityIdCollision(format!(
+                    "entity ID '{}' was emitted by both extractor '{}' ({}) and extractor '{}' ({}); prefix entity IDs with a unique namespace per extractor",
+                    raw.id, prev.extractor_id, prev.fact_type, raw.extractor_id, raw.fact_type
+                )));
+            }
         }
-        seen_entity_owner.insert(
-            raw.id.as_str(),
-            (raw.extractor_id.as_str(), raw.fact_type.as_str()),
-        );
     }
 
-    // Map `entity_id -> set of canonical types` for relation resolution
-    let mut entity_types: HashMap<String, HashSet<String>> = HashMap::new();
-    let mut classified_ids: HashSet<&str> = HashSet::new();
+    // One slot per raw entity, including those with no memberships. Reuse
+    // the collision index for endpoint lookup and traverse slots in raw order
+    // for both classification and validation, without copying entity ids.
+    #[derive(Clone, Default)]
+    struct Membership<'a> {
+        types: Vec<&'a str>,
+        classified: bool,
+    }
+    let mut memberships = vec![Membership::default(); raw_entities.len()];
     // Only consulted when no other binding supplies the required membership.
     let mut exclusions: HashMap<&str, HashSet<&str>> = HashMap::new();
     let tx = conn.transaction()?;
-    let mut projected_entities = 0usize;
     let mut filter_errors: Vec<FilterEvalFailure> = Vec::new();
 
     let mut insert_entity =
@@ -289,9 +290,8 @@ pub(crate) fn project_binder(
         tx.prepare("INSERT OR IGNORE INTO mm_members (canonical_type, entity_id) VALUES (?1, ?2)")?;
     let mut insert_class =
         tx.prepare("INSERT OR IGNORE INTO mm_bound_classes (bc_id, entity_id) VALUES (?1, ?2)")?;
-    for raw in &raw_entities {
+    for (raw, membership) in raw_entities.iter().zip(&mut memberships) {
         insert_entity.execute(params![raw.id, raw.source_file, raw.line as i64])?;
-        projected_entities += 1;
 
         // 1. Direct canonical or unambiguous short entity/subset name.
         if let Some(Some(canon)) = direct_types.get(raw.fact_type.as_str()) {
@@ -300,9 +300,9 @@ pub(crate) fn project_binder(
                 env,
                 canon,
                 &raw.id,
-                &mut entity_types,
+                &mut membership.types,
             )?;
-            classified_ids.insert(&raw.id);
+            membership.classified = true;
         }
 
         // 2. Preserve declaration order within each source type. Only a matching
@@ -333,7 +333,7 @@ pub(crate) fn project_binder(
                     // data-quality error on the binding's targets (-> `ERROR` on the affected
                     // rules) and is not projected through this binding. It still counts as
                     // classified so the failure is not echoed as an `unclassified` finding.
-                    classified_ids.insert(&raw.id);
+                    membership.classified = true;
                     filter_errors.push(FilterEvalFailure {
                         bc_id: bc_id.clone(),
                         targets: if targets.is_empty() {
@@ -351,7 +351,7 @@ pub(crate) fn project_binder(
             }
 
             // Matching a binding (even if explicitly excluded by an override) counts as classified
-            classified_ids.insert(&raw.id);
+            membership.classified = true;
             if excluded {
                 exclusions
                     .entry(&raw.id)
@@ -367,7 +367,7 @@ pub(crate) fn project_binder(
                     env,
                     t,
                     &raw.id,
-                    &mut entity_types,
+                    &mut membership.types,
                 )?;
             }
         }
@@ -381,9 +381,9 @@ pub(crate) fn project_binder(
         }
         let producer = entity_source(&pol.source_type);
         let source = producer.map_or(pol.source_type.as_str(), |p| p.name.as_str());
-        for raw in &raw_entities {
+        for (raw, membership) in raw_entities.iter().zip(&memberships) {
             if raw.fact_type == source
-                && !classified_ids.contains(raw.id.as_str())
+                && !membership.classified
                 && producer.is_none_or(|p| {
                     p.extractor_id == raw.extractor_id
                         && p.manual == is_manual(&raw.extractor_id, &raw.scope_key)
@@ -446,6 +446,11 @@ pub(crate) fn project_binder(
     let mut sources = Vec::with_capacity(raw_relations.len());
     let mut errors = RelationErrors::default();
     let mut unbound: BTreeMap<&str, (usize, &str, usize)> = BTreeMap::new();
+    let types_by_id = |id: &str| {
+        entity_index
+            .get(id)
+            .map(|&i| memberships[i].types.as_slice())
+    };
     for rel in &raw_relations {
         // Fully qualified producer and model names need no receiver lookup.
         let source = if project.is_some()
@@ -454,7 +459,12 @@ pub(crate) fn project_binder(
         {
             rel.name.as_str()
         } else {
-            match resolve_raw_relation_name(env, &rel.name, &rel.from_id, &entity_types) {
+            match resolve_raw_relation_name(
+                env,
+                &rel.name,
+                &rel.from_id,
+                types_by_id(&rel.from_id).unwrap_or_default(),
+            ) {
                 Ok(name) => name.unwrap_or(&rel.name),
                 Err(err) => {
                     errors.add(rel, "ambiguous source", err.to_string());
@@ -509,7 +519,7 @@ pub(crate) fn project_binder(
         // relations projected into the model require model membership.
         let mut check = |id: &str, from: bool| {
             let role = if from { "from" } else { "to" };
-            let types = entity_types.get(id);
+            let types = types_by_id(id);
             let mut mismatches = Vec::new();
             for info in plan.iter() {
                 // Binary relation arity is checked by the type checker.
@@ -518,13 +528,13 @@ pub(crate) fn project_binder(
                 } else {
                     &info.params[0]
                 };
-                if !types.is_some_and(|ts| ts.contains(expected)) {
+                if types.is_none_or(|ts| ts.binary_search(&expected.as_str()).is_err()) {
                     mismatches.push((expected.as_str(), info.canonical.as_str()));
                 }
             }
             let reason = if id.trim().is_empty() {
                 "empty id"
-            } else if !seen_entity_owner.contains_key(id) {
+            } else if types.is_none() {
                 "missing"
             } else if !mismatches.is_empty() {
                 if exclusions.get(id).is_some_and(|targets| {
@@ -541,12 +551,7 @@ pub(crate) fn project_binder(
             } else {
                 return;
             };
-            let actual = types
-                .into_iter()
-                .flatten()
-                .map(String::as_str)
-                .collect::<BTreeSet<_>>();
-            let actual = actual.into_iter().collect::<Vec<_>>().join(", ");
+            let actual = types.unwrap_or_default().join(", ");
             let actual = if actual.is_empty() {
                 "no membership"
             } else {
@@ -597,15 +602,11 @@ pub(crate) fn project_binder(
         "INSERT INTO mm_attrs (entity_id, attr_name, val_text, val_int, val_bool)
          VALUES (?1, ?2, ?3, ?4, ?5)",
     )?;
-    let mut enum_fields_cache: HashMap<Vec<String>, EnumFields> = HashMap::new();
+    let mut enum_fields_cache: HashMap<Vec<&str>, EnumFields> = HashMap::new();
     let mut dq_groups: BTreeMap<(String, String), DataQualityGroup> = BTreeMap::new();
-    for raw in &raw_entities {
-        let mut sorted_types: Vec<String> = entity_types
-            .get(&raw.id)
-            .map(|types| types.iter().cloned().collect())
-            .unwrap_or_default();
-        sorted_types.sort();
-        let enum_fields = match enum_fields_cache.get(&sorted_types) {
+    for (raw, membership) in raw_entities.iter().zip(&memberships) {
+        let sorted_types = &membership.types;
+        let enum_fields = match enum_fields_cache.get(sorted_types) {
             Some(fields) => fields,
             None => enum_fields_cache
                 .entry(sorted_types.clone())
@@ -615,15 +616,15 @@ pub(crate) fn project_binder(
             let (val_text, val_int, val_bool) = json_to_sql_cols(val);
             insert_attr.execute(params![raw.id, attr_name, val_text, val_int, val_bool])?;
         }
-        let conflicts = enum_view_conflicts(env, &sorted_types, enum_fields, &raw.attrs);
+        let conflicts = enum_view_conflicts(env, sorted_types, enum_fields, &raw.attrs);
         let mut checked_fields: HashSet<(&str, &str)> = HashSet::new();
-        for canon_ty in &sorted_types {
+        for &canon_ty in sorted_types {
             let root_ty = env
                 .root_entity
-                .get(canon_ty.as_str())
+                .get(canon_ty)
                 .map(String::as_str)
-                .unwrap_or(canon_ty.as_str());
-            let Some(declared_fields) = env.entity_fields.get(canon_ty.as_str()) else {
+                .unwrap_or(canon_ty);
+            let Some(declared_fields) = env.entity_fields.get(canon_ty) else {
                 continue;
             };
             for (fname, finfo) in declared_fields {
@@ -705,7 +706,7 @@ pub(crate) fn project_binder(
     tx.commit()?;
     timing.mark("commit");
     Ok(ProjectionResult {
-        projected_entities,
+        projected_entities: raw_entities.len(),
         projected_relations,
         unclassified,
         unbound_relations,
@@ -795,20 +796,22 @@ impl<'a> RelationErrors<'a> {
     }
 }
 
-fn insert_member_with_ancestors(
+fn insert_member_with_ancestors<'a>(
     insert_member: &mut rusqlite::Statement<'_>,
-    env: &TypeEnv,
-    canonical_ty: &str,
+    env: &'a TypeEnv,
+    canonical_ty: &'a str,
     entity_id: &str,
-    entity_types: &mut HashMap<String, HashSet<String>>,
+    types: &mut Vec<&'a str>,
 ) -> Result<()> {
-    let types = entity_types.entry(entity_id.to_string()).or_default();
     let mut cur = Some(canonical_ty);
     while let Some(ty) = cur {
-        if !types.insert(ty.to_string()) {
+        // Memberships are usually a root and a few subsets. Keep borrowed
+        // names sorted once for endpoint checks, diagnostics and enum views.
+        let Err(position) = types.binary_search(&ty) else {
             // An earlier insertion already recorded this type and every ancestor.
             break;
-        }
+        };
+        types.insert(position, ty);
         insert_member.execute(params![ty, entity_id])?;
         cur = env.subset_parent.get(ty).map(String::as_str);
     }
@@ -819,9 +822,8 @@ fn resolve_raw_relation_name<'a>(
     env: &'a TypeEnv,
     raw_name: &str,
     from_id: &str,
-    entity_types: &HashMap<String, HashSet<String>>,
+    from_tys: &[&str],
 ) -> Result<Option<&'a str>> {
-    let from_tys = entity_types.get(from_id);
     let mut candidates = Vec::new();
     for rel in env.metamodels.values().flat_map(|mm| &mm.relations) {
         if rel.canonical == raw_name {
@@ -830,7 +832,7 @@ fn resolve_raw_relation_name<'a>(
         // Receiver membership disambiguates short names. An incompatible
         // receiver must still be diagnosed for a uniquely named relation.
         if rel.matches_name(raw_name) {
-            let compatible = from_tys.is_some_and(|types| types.contains(&rel.receiver));
+            let compatible = from_tys.binary_search(&rel.receiver.as_str()).is_ok();
             candidates.push((rel.canonical.as_str(), compatible));
         }
     }
@@ -849,11 +851,11 @@ fn resolve_raw_relation_name<'a>(
 /// types the entity may belong to.
 type EnumFields = BTreeMap<String, Vec<String>>;
 
-fn enum_fields_of(env: &TypeEnv, types: &[String]) -> EnumFields {
+fn enum_fields_of(env: &TypeEnv, types: &[impl AsRef<str>]) -> EnumFields {
     let mut out: EnumFields = BTreeMap::new();
     let mut non_enum: BTreeSet<String> = BTreeSet::new();
     for ty in types {
-        let Some(fields) = env.entity_fields.get(ty) else {
+        let Some(fields) = env.entity_fields.get(ty.as_ref()) else {
             continue;
         };
         for (name, info) in fields {
@@ -880,13 +882,13 @@ fn enum_fields_of(env: &TypeEnv, types: &[String]) -> EnumFields {
 /// keeping either form would silently change the result of the other type's rules.
 fn enum_view_conflicts(
     env: &TypeEnv,
-    types: &[String],
+    types: &[&str],
     enum_fields: &EnumFields,
     attrs: &BTreeMap<String, serde_json::Value>,
 ) -> BTreeSet<String> {
     types
         .iter()
-        .filter_map(|ty| env.entity_fields.get(ty))
+        .filter_map(|&ty| env.entity_fields.get(ty))
         .flatten()
         .filter(|(name, info)| {
             let Ty::Enum(canon) = &info.ty else {
