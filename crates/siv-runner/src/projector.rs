@@ -182,8 +182,6 @@ pub(crate) fn project_binder(
             from_id TEXT NOT NULL,
             to_id TEXT NOT NULL
         );
-        CREATE INDEX {schema}.idx_mm_rels_lookup ON mm_rels (canonical_rel, from_id, to_id);
-        CREATE INDEX {schema}.idx_mm_rels_rev ON mm_rels (canonical_rel, to_id, from_id);
         "#
     ))?;
 
@@ -592,6 +590,17 @@ pub(crate) fn project_binder(
         }
     }
 
+    drop(insert_relation);
+    // No reads of mm_rels occur during assembly. Let SQLite sort each
+    // index once instead of maintaining two B-trees for every inserted edge.
+    // Both indexes must exist before the projection transaction commits.
+    tx.execute_batch(&format!(
+        r#"
+        CREATE INDEX {schema}.idx_mm_rels_lookup ON mm_rels (canonical_rel, from_id, to_id);
+        CREATE INDEX {schema}.idx_mm_rels_rev ON mm_rels (canonical_rel, to_id, from_id);
+        "#
+    ))?;
+
     let unbound_relations = unbound_relation_diagnostics(env, binder, unbound);
 
     timing.mark("write_relations");
@@ -696,13 +705,7 @@ pub(crate) fn project_binder(
     let data_quality_errors: Vec<DataQualityGroup> = dq_groups.into_values().collect();
 
     timing.mark("attributes_and_validation");
-    drop((
-        insert_entity,
-        insert_member,
-        insert_class,
-        insert_relation,
-        insert_attr,
-    ));
+    drop((insert_entity, insert_member, insert_class, insert_attr));
     tx.commit()?;
     timing.mark("commit");
     Ok(ProjectionResult {

@@ -1104,6 +1104,23 @@ rule net.chain on Net {
     let projection = project_binder_to_sqlite(&mut store, &env, &binder).unwrap();
     assert_eq!(projection.projected_relations, 1);
     assert_eq!(projection.projected_entities, 2);
+
+    // A retry after a failed projection and a subsequent complete rebuild
+    // must both publish the same relation through both covering indexes.
+    for pass in 0..2 {
+        if pass == 1 {
+            project_binder_to_sqlite(&mut store, &env, &binder).unwrap();
+        }
+        for index in ["idx_mm_rels_lookup", "idx_mm_rels_rev"] {
+            let count: i64 = store.connection().query_row(
+                &format!("SELECT COUNT(*) FROM mm_rels INDEXED BY {index}
+                WHERE canonical_rel='Net.Gateway.fronts' AND from_id='gw1' AND to_id='ghost-worker'"),
+                [],
+                |row| row.get(0),
+            ).unwrap();
+            assert_eq!(count, 1, "{index} after rebuild {pass}");
+        }
+    }
 }
 
 #[test]
