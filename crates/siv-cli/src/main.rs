@@ -127,6 +127,9 @@ enum Command {
         /// Clear automatic extraction and L1 caches after preflight. Repopulate unless --no-cache is also set.
         #[arg(long, conflicts_with = "govern")]
         invalidate_cache: bool,
+        /// Limit concurrent extractors (default: available parallelism, capped at 2).
+        #[arg(long, conflicts_with = "govern")]
+        jobs: Option<std::num::NonZeroUsize>,
         /// Do not fail a rule because its baseline has stale entries (ADR-013)
         #[arg(long)]
         allow_stale: bool,
@@ -269,6 +272,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             evaluation,
             govern,
             invalidate_cache,
+            jobs,
             allow_stale,
             include_baselined,
             profile,
@@ -295,6 +299,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                     project_root: cli.project,
                     no_cache: evaluation.no_cache,
                     invalidate_cache,
+                    jobs,
                     allow_stale,
                 },
                 cli.format,

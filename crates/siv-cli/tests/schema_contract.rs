@@ -248,6 +248,82 @@ fn agent_guide_tracks_producer_changes_without_a_binder_edit() {
 }
 
 #[test]
+fn extractor_batches_overlap_but_are_bounded_and_preserve_reports() {
+    let p = Project::new("concurrent-jobs");
+    p.automatic();
+    p.write("siv/extractors/jobs/schema.siv", SCHEMA);
+    let mut runtime = "[extractors.jobs]\ntargets=['data']\n".to_owned();
+    for name in ["second", "third"] {
+        runtime.push_str(&format!("[extractors.{name}]\ntargets=['data']\n"));
+        p.write(
+            &format!("siv/extractors/{name}/siv.extractor.toml"),
+            &format!(
+                "[package]\nname='{name}'\nversion='1.0.0'\n[extractor]\ndependencies=[]\ncache_scope='per_file'\nfile_patterns=['**/*.jsonl']\ncommand=['python3','emit.py']\n"
+            ),
+        );
+        p.write(
+            &format!("siv/extractors/{name}/schema.siv"),
+            &format!("metamodel {name} {{ entity Task {{}} }}"),
+        );
+    }
+    p.write("siv/runtime.toml", &runtime);
+    // Synchronize on files rather than asserting a latency bound. The first
+    // two programs must be alive together. The third starts in the next batch.
+    for name in ["jobs", "second", "third"] {
+        p.write(
+            &format!("siv/extractors/{name}/emit.py"),
+            r#"from pathlib import Path
+import sys, time
+sys.stdin.read()
+name = Path(__file__).parent.name
+if Path('barrier').exists():
+    Path(name + '.start').touch(exist_ok=False)
+    if name == 'third':
+        if not all(Path(i + '.done').exists() for i in ['jobs', 'second']):
+            sys.exit('third extractor started before the first batch was collected')
+    else:
+        peer = 'jobs' if name == 'second' else 'second'
+        deadline = time.monotonic() + 10
+        while not Path(peer + '.start').exists():
+            if time.monotonic() > deadline:
+                sys.exit('no concurrent peer')
+            time.sleep(0.01)
+    Path(name + '.done').touch()
+if name == 'jobs':
+    print(Path('data/jobs.jsonl').read_text())
+"#,
+        );
+    }
+    let serial = p.cli(&["run", "--jobs", "1"], 1);
+    p.write("barrier", "");
+    let parallel = p.cli(&["run", "--jobs", "2", "--invalidate-cache"], 1);
+    assert_eq!(parallel, serial);
+    for name in ["jobs", "second", "third"] {
+        assert!(p.0.join(format!("{name}.done")).exists());
+    }
+    // A warm run with a different limit must not start any of these programs.
+    let mut warm = p.cli(&["run", "--jobs", "3", "--profile"], 1);
+    for stats in warm["profile"]["extractors"].as_array().unwrap() {
+        assert_eq!(stats["cache_hits"], 1);
+    }
+    warm.as_object_mut().unwrap().remove("profile");
+    assert_eq!(serial["l1"]["cache_hit"], false);
+    assert_eq!(warm["l1"]["cache_hit"], true);
+    warm["l1"]["cache_hit"] = Value::Bool(false);
+    assert_eq!(warm, serial);
+}
+
+#[test]
+fn zero_extractor_jobs_are_rejected_by_the_cli() {
+    let out = Command::new(env!("CARGO_BIN_EXE_siv"))
+        .args(["run", "--jobs", "0"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--jobs"));
+}
+
+#[test]
 fn independent_preflight_and_execution_failures_abort_before_projection() {
     let p = Project::new("failure-batch");
     p.automatic();
@@ -305,7 +381,12 @@ command=['python3','emit.py']
         "siv/runtime.toml",
         &runtime.replace("[extractors.slow]", "[extractors.slow]\ntimeout_ms=100"),
     );
-    for args in [&["run"][..], &["run", "--profile"], &["run", "--no-cache"]] {
+    for args in [
+        &["run"][..],
+        &["run", "--jobs", "1"],
+        &["run", "--jobs", "2", "--profile"],
+        &["run", "--no-cache"],
+    ] {
         let doc = p.cli(args, 3);
         check(&doc, "extraction");
         assert_eq!(
@@ -343,7 +424,7 @@ command=['python3','emit.py']
         "import sys\nsys.stdin.read()\n",
     );
     p.write("data/jobs.jsonl", VALID);
-    let partial = p.cli(&["run", "--invalidate-cache"], 3);
+    let partial = p.cli(&["run", "--jobs", "2", "--invalidate-cache"], 3);
     assert_eq!(partial["diagnostics"].as_array().unwrap().len(), 1);
     assert_eq!(partial["diagnostics"][0]["extractor"], "jobs");
     assert!(partial.get("verdicts").is_none());

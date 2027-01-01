@@ -545,26 +545,97 @@ fn execute(
     no_cache: bool,
     fixture: bool,
 ) -> Result<ExtractorRunStats> {
-    let PreparedExtractor {
-        program,
-        extractor_dir,
-        manifest,
-        runtime_cfg,
-        project_root,
-        verification_root,
-        env_policy,
-        cache_env,
-        scopes,
-        files,
-        targets,
-        hashing: _,
-        schema,
-    } = prepared;
-    let extractor_dir = extractor_dir.as_path();
-    let project_root = project_root.as_path();
+    let plan = plan_extraction(prepared, store, no_cache)?;
+    let output = capture(&plan.prepared)?;
+    commit(plan, output, store, fixture)
+}
+
+/// Execute independent extractors in bounded batches after the caller has
+/// checked all targets, permissions, scope collisions and package identities.
+/// Only subprocess I/O overlaps. A batch retains at most one bounded stdout
+/// per job and joins every worker before the caller parses or publishes rows.
+/// Results and atomic per-extractor writes follow input order. A shared store
+/// error stops further batches and writes, as in the serial path.
+pub fn execute_prepared_extractors(
+    prepared: Vec<PreparedExtractor>,
+    store: &mut FactStore,
+    no_cache: bool,
+    jobs: std::num::NonZeroUsize,
+) -> Vec<Result<(ExtractorRunStats, Duration)>> {
+    let mut results = Vec::with_capacity(prepared.len());
+    let mut pending = prepared.into_iter();
+    while pending.len() > 0 {
+        let mut batch = Vec::new();
+        for prepared in pending.by_ref().take(jobs.get()) {
+            let start = Instant::now();
+            let plan = plan_extraction(prepared, store, no_cache);
+            let stop = plan.as_ref().is_err_and(StoreError::is_store_wide);
+            batch.push((plan, start.elapsed()));
+            if stop {
+                break;
+            }
+        }
+        let outputs = std::thread::scope(|scope| {
+            let mut workers = Vec::new();
+            for (plan, _) in &batch {
+                // Keep the first job on this thread. A cache hit never
+                // occupies a worker. Failed thread creation falls back to
+                // serial execution before any process for that job starts.
+                let worker = match plan {
+                    Ok(plan) if !workers.is_empty() && !plan.prepared.scopes.is_empty() => {
+                        std::thread::Builder::new()
+                            .spawn_scoped(scope, || timed_capture(&plan.prepared))
+                            .ok()
+                    }
+                    _ => None,
+                };
+                workers.push(worker);
+            }
+            workers
+                .into_iter()
+                .zip(&batch)
+                .map(|(worker, (plan, _))| match worker {
+                    Some(handle) => Some(
+                        handle
+                            .join()
+                            .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                    ),
+                    None => plan.as_ref().ok().map(|p| timed_capture(&p.prepared)),
+                })
+                .collect::<Vec<_>>()
+        });
+        for ((plan, lookup), output) in batch.into_iter().zip(outputs) {
+            let result = plan.and_then(|plan| {
+                let (bytes, process) = output.expect("capture for each prepared plan");
+                let start = Instant::now();
+                let stats = commit(plan, bytes?, store, false)?;
+                Ok((stats, lookup + process + start.elapsed()))
+            });
+            let stop = result.as_ref().is_err_and(StoreError::is_store_wide);
+            results.push(result);
+            if stop {
+                return results;
+            }
+        }
+    }
+    results
+}
+
+struct ExtractionPlan {
+    prepared: PreparedExtractor,
+    active_keys: Vec<String>,
+    stats: ExtractorRunStats,
+}
+
+fn plan_extraction(
+    mut prepared: PreparedExtractor,
+    store: &FactStore,
+    no_cache: bool,
+) -> Result<ExtractionPlan> {
+    let manifest = &prepared.manifest;
     let extractor_id = &manifest.package.name;
     let extractor_ver = &manifest.package.version;
-
+    let scopes = &mut prepared.scopes;
     let active_keys: Vec<String> = scopes.iter().map(|(k, _, _, _)| k.clone()).collect();
     let active_key_refs: Vec<&str> = active_keys.iter().map(String::as_str).collect();
     store.check_automatic_manual_collisions(extractor_id, &active_key_refs)?;
@@ -588,36 +659,51 @@ fn execute(
     }
 
     let mut stats = ExtractorRunStats {
-        files,
-        targets,
-        cache_env,
+        files: prepared.files,
+        targets: std::mem::take(&mut prepared.targets),
+        cache_env: std::mem::take(&mut prepared.cache_env),
         scopes_removed,
         extractor_id: extractor_id.clone(),
         ..Default::default()
     };
-
-    let mut dirty: Vec<ScopeEntry> = Vec::new();
-    for (key, abs, hash, files) in scopes {
+    scopes.retain(|(key, _, hash, _)| {
         let overlaps_pruned = pruned_overlapping_dirs
             .iter()
-            .any(|pruned| scope_keys_overlap(&key, pruned));
-        if !no_cache && !overlaps_pruned && cached.get(&key).and_then(Option::as_ref) == Some(&hash)
-        {
-            stats.cache_hits += 1;
-        } else {
-            dirty.push((key, abs, hash, files));
-        }
-    }
+            .any(|pruned| scope_keys_overlap(key, pruned));
+        let hit =
+            !no_cache && !overlaps_pruned && cached.get(key).and_then(Option::as_ref) == Some(hash);
+        stats.cache_hits += usize::from(hit);
+        !hit
+    });
+    Ok(ExtractionPlan {
+        prepared,
+        active_keys,
+        stats,
+    })
+}
 
+fn timed_capture(prepared: &PreparedExtractor) -> (Result<Vec<u8>>, Duration) {
+    let start = Instant::now();
+    let bytes = capture(prepared);
+    (bytes, start.elapsed())
+}
+
+fn capture(prepared: &PreparedExtractor) -> Result<Vec<u8>> {
+    let PreparedExtractor {
+        program,
+        extractor_dir,
+        manifest,
+        runtime_cfg,
+        project_root,
+        verification_root,
+        env_policy,
+        scopes: dirty,
+        ..
+    } = prepared;
     if dirty.is_empty() {
-        // All active scopes are current and unambiguous. Only retired keys
-        // can require a transaction in this case.
-        if scopes_removed != 0 {
-            store.prune_missing_scopes(extractor_id, extractor_ver, &active_keys)?;
-        }
-        return Ok(stats);
+        return Ok(Vec::new());
     }
-
+    let extractor_id = &manifest.package.name;
     // Invoke external extractor subprocess with the JSON payload (v1, ADR-012 amendment 5) on
     // stdin and an enforced timeout.
     let input_payload = serde_json::json!({
@@ -644,10 +730,10 @@ fn execute(
     }
     let timeout_ms = runtime_cfg.timeout_ms.max(1);
     let spec = SubprocessSpec::new(program.path.as_os_str(), args)
-        .cwd(&verification_root)
+        .cwd(verification_root)
         .stdin(serde_json::to_vec(&input_payload).unwrap_or_default())
         .timeout(Duration::from_millis(timeout_ms))
-        .env(env_policy)
+        .env(env_policy.clone())
         .address_space_limit(AddressSpaceLimit::from_mb(runtime_cfg.memory_limit_mb));
     let max_stdout = spec.max_stdout_bytes;
 
@@ -690,9 +776,36 @@ fn execute(
             stderr: detail,
         });
     }
-    let stdout_bytes = output.stdout;
+    Ok(output.stdout)
+}
 
-    let (records, _) = parse_jsonl(Cursor::new(&stdout_bytes))?;
+fn commit(
+    plan: ExtractionPlan,
+    stdout_bytes: Vec<u8>,
+    store: &mut FactStore,
+    fixture: bool,
+) -> Result<ExtractorRunStats> {
+    let ExtractionPlan {
+        prepared,
+        active_keys,
+        mut stats,
+    } = plan;
+    let PreparedExtractor {
+        manifest,
+        project_root,
+        scopes: dirty,
+        schema,
+        ..
+    } = prepared;
+    let extractor_id = &manifest.package.name;
+    let extractor_ver = &manifest.package.version;
+    if dirty.is_empty() {
+        if stats.scopes_removed != 0 {
+            store.prune_missing_scopes(extractor_id, extractor_ver, &active_keys)?;
+        }
+        return Ok(stats);
+    }
+    let (records, _) = parse_jsonl(Cursor::new(stdout_bytes))?;
 
     if fixture {
         let mut seen = HashSet::new();

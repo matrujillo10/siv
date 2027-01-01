@@ -4631,3 +4631,48 @@ fn malformed_relation_reports_the_target_json_column() {
     }
     assert!(!msg.contains("--invalidate-cache"));
 }
+
+#[test]
+fn store_failure_joins_current_extractors_and_stops_later_writes_and_batches() {
+    let (ext, project, _) = host_fixture(
+        "shared-storage-failure",
+        r#"import json, pathlib, sys
+sys.stdin.read()
+name = sys.argv[1]
+print(json.dumps(dict(kind='entity', id=name, type='T', attrs={}, source_file='db/a.sql', line=1)))
+pathlib.Path(name + '.done').touch()
+"#,
+    );
+    let plans = ["first", "second", "third"]
+        .into_iter()
+        .map(|name| {
+            let mut manifest = host_manifest(name);
+            manifest.extractor.command.push(name.into());
+            siv_store::prepare_cli_extractor(&ext, &manifest, &host_rt(20_000), &project, false)
+                .unwrap()
+        })
+        .collect();
+    let mut store = FactStore::open_in_memory().unwrap();
+    store
+        .connection()
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_first BEFORE INSERT ON main.cache_entries
+         WHEN NEW.extractor_id='host-first'
+         BEGIN SELECT RAISE(ABORT, 'test storage failure'); END;",
+        )
+        .unwrap();
+    let results = siv_store::extractor::execute_prepared_extractors(
+        plans,
+        &mut store,
+        false,
+        std::num::NonZeroUsize::new(2).unwrap(),
+    );
+    assert_eq!(results.len(), 1);
+    let error = results[0].as_ref().unwrap_err();
+    assert!(error.is_store_wide() && error.to_string().contains("test storage failure"));
+    assert!(store.load_all_entities().unwrap().is_empty());
+    assert!(project.join("first.done").exists());
+    assert!(project.join("second.done").exists());
+    assert!(!project.join("third.done").exists());
+    let _ = std::fs::remove_dir_all(project.parent().unwrap());
+}

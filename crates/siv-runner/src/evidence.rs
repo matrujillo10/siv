@@ -75,6 +75,7 @@ pub fn evaluate_project(
         Some(&scratch.0),
         true,
         false,
+        std::num::NonZeroUsize::MIN,
         &mut crate::profile::Timings::new(),
     )?;
     Ok(EvaluationRun {

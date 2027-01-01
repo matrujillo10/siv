@@ -40,6 +40,7 @@ For a single known finding, use a named exception with the full fingerprint from
 | `siv init` | Create the initial project configuration. |
 | `siv doctor` | Inspect the local environment and extractor availability. |
 | `siv run` | Check composed consistency with Z3, evaluate configured rules against extracted facts and print a Guarantee Report. |
+| `siv run --jobs 1` | Run extractors serially. The automatic limit is the available CPU parallelism capped at two. |
 | `siv run --profile` | Include timings, scope reuse and fact counts in the Guarantee Report. |
 | `siv run --no-cache` | Re-extract without reading or storing automatic results. |
 | `siv run --invalidate-cache` | Clear automatic facts and cached L1 success after preflight, then repopulate them. |
@@ -194,6 +195,15 @@ siv --format json run --profile
 
 Compare a cold run, a second run in the same worktree and a run after one edit. Use a release binary. Measure CLI startup and output separately when budgeting hook latency.
 
+Independent extractors run in batches of at most `--jobs N` (a positive integer).
+SIV joins each batch before parsing outputs and committing each producer atomically
+in alias order. A failed producer blocks verification. Other successful producers can
+still refresh their caches. A shared storage error stops subsequent writes and batches.
+Use `--jobs 1` for memory-intensive extractors or programs sharing mutable resources.
+The limit controls extractor processes. It does not cap total memory or threads inside
+an extractor. Governance evaluation stays serial and `--jobs` conflicts with `--govern`.
+Extractor timings can overlap, so use the extraction stage for wall time.
+
 The default output stays unchanged. With `--profile`, the human report lists all extractors and the ten slowest rules. JSON adds an optional `profile` object to the existing report, including all rules. Timings use a monotonic clock and appear as decimal milliseconds in JSON. They have no effect on the verdict or exit code. The flag is unavailable with governance or SARIF.
 
 | Field | Interpretation |
@@ -345,7 +355,7 @@ siv binder [OPTIONS]
 siv check [OPTIONS]
   --strict --scope <SCOPE> --can-exist <CAN_EXIST>
 siv run [OPTIONS]
-  --static --against <AGAINST> --report <REPORT> --reference-path <REFERENCE_PATH> --proposed-path <PROPOSED_PATH> --no-cache --govern --invalidate-cache --allow-stale --include-baselined --profile
+  --static --against <AGAINST> --report <REPORT> --reference-path <REFERENCE_PATH> --proposed-path <PROPOSED_PATH> --no-cache --govern --invalidate-cache --jobs <JOBS> --allow-stale --include-baselined --profile
 siv baseline [OPTIONS] <COMMAND>
 siv baseline freeze [OPTIONS]
   --rule <RULE> --allow-grow

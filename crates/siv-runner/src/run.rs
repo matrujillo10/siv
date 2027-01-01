@@ -29,7 +29,7 @@ use siv_solver::{
     FindingSeverity, MergedModel, SolverConfig, analyzer::analyze_runtime_l1, merge_l1_project,
 };
 use siv_store::{
-    ExtractorPreflight, ExtractorSchema, FactStore, execute_prepared_extractor,
+    ExtractorPreflight, ExtractorSchema, FactStore, extractor::execute_prepared_extractors,
     prepare_cli_extractor_for_verifier,
 };
 use std::collections::{BTreeMap, HashSet};
@@ -46,6 +46,8 @@ pub struct RunOptions {
     pub no_cache: bool,
     /// Clear automatic facts after successful preflight, even when bypassing the cache.
     pub invalidate_cache: bool,
+    /// Maximum concurrent extractor processes. Auto uses at most two.
+    pub jobs: Option<std::num::NonZeroUsize>,
     /// Do not fail a rule because its baseline has stale entries (ADR-013). The entries are
     /// still listed in the report.
     pub allow_stale: bool,
@@ -57,6 +59,7 @@ impl RunOptions {
             project_root: project_root.into(),
             no_cache: false,
             invalidate_cache: false,
+            jobs: None,
             allow_stale: false,
         }
     }
@@ -156,6 +159,11 @@ fn run_project_inner(
         None,
         opts.no_cache,
         opts.invalidate_cache,
+        opts.jobs.unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .unwrap_or(std::num::NonZeroUsize::MIN)
+                .min(std::num::NonZeroUsize::new(2).unwrap())
+        }),
         &mut timings,
     )?;
     if profile {
@@ -170,6 +178,7 @@ pub(crate) fn run_loaded_project(
     scratch: Option<&Path>,
     no_cache: bool,
     invalidate_cache: bool,
+    jobs: std::num::NonZeroUsize,
     timings: &mut Timings,
 ) -> Result<(GuaranteeReport, BaselineState, MergedModel, RunEvidence), RunProjectError> {
     let project_root = opts.verification_root.as_path();
@@ -308,25 +317,21 @@ pub(crate) fn run_loaded_project(
     timings.stage("store_open");
     let mut selections = BTreeMap::new();
     let mut failures = Vec::new();
-    for (preflight, ext_name, _, prepared) in prepared_extractors {
-        let start = Instant::now();
-        let mut stats = match execute_prepared_extractor(prepared, &mut store, no_cache) {
+    let (aliases, plans): (Vec<_>, Vec<_>) = prepared_extractors
+        .into_iter()
+        .map(|(preflight, name, _, prepared)| ((preflight, name), prepared))
+        .unzip();
+    let results = execute_prepared_extractors(plans, &mut store, no_cache, jobs);
+    for ((preflight, ext_name), result) in aliases.into_iter().zip(results) {
+        let (mut stats, elapsed) = match result {
             Ok(stats) => stats,
             Err(err) => {
-                // A shared storage failure invalidates further writes. An individual
-                // producer failure leaves other extractors independent.
-                let shared = err.is_store_wide();
                 failures.push(extractor_diagnostic(ext_name, err));
-                if shared {
-                    break;
-                }
                 continue;
             }
         };
         selections.insert(ext_name, std::mem::take(&mut stats.targets));
-        timings
-            .extractors
-            .push((stats, preflight + start.elapsed()));
+        timings.extractors.push((stats, preflight + elapsed));
     }
 
     // Failed producers may still have rows from an earlier run. Never bind
