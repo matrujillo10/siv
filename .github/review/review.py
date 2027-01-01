@@ -14,6 +14,9 @@ LEVELS = ["low", "medium", "high"]
 LOW_RISK_LENSES = ["logic", "contracts"]
 ALL_LENSES = ["logic", "contracts", "soundness", "security"]
 MARKER = "<!-- claude-review -->"
+# Around each verified finding, so that later runs can tell it from the rest of what was posted.
+FINDING_START, FINDING_END = "<!-- claude-review-finding -->", "<!-- /claude-review-finding -->"
+FINDING_BLOCK = re.compile(rf"(?:`[^`\n]+`\n\n)?{FINDING_START}.*?{FINDING_END}", re.DOTALL)
 MAX_BODY = 60_000  # GitHub rejects bodies over 65536 characters
 
 DOC_PATH = re.compile(r"(^docs/|\.(md|svg|png|gif|webp)$)")
@@ -50,7 +53,7 @@ AGENTS = {
         verdict=enum("justified", "unclear", "not_justified"), problem=TEXT,
         evidence=array(TEXT, 5), scope=TEXT, questions=array(TEXT, 3))),
     "verify": ("opus", "high", ["verify"], obj(verdicts=array(
-        obj(id=TEXT, verdict=enum("confirmed", "rejected", "duplicate"),
+        obj(id=TEXT, verdict=enum("confirmed", "rejected", "duplicate", "already_posted"),
             severity=enum("important", "nit", "pre_existing"), reason=TEXT), 64))),
 }
 
@@ -61,6 +64,11 @@ def run(*command, stdin=None):
 
 def api(path):
     return json.loads(run("gh", "api", path))
+
+
+def api_list(path):
+    """Every item of a list endpoint, across all pages."""
+    return [item for page in json.loads(run("gh", "api", "--paginate", "--slurp", path)) for item in page]
 
 
 def output(**values):
@@ -103,6 +111,18 @@ def linked_issues(repo, number, text):
     return found
 
 
+def previous_findings(repo, number):
+    """The verified findings that earlier runs of this review posted, newest first."""
+    def ours(path):
+        return [item for item in api_list(f"repos/{repo}/pulls/{number}/{path}")
+                if item["user"] and item["user"]["login"] == "github-actions[bot]"]
+    found = [f"## {c['path']}:{c['line'] or c['original_line']}\n\n{c['body']}"
+             for c in ours("comments?per_page=100&sort=created&direction=desc") if FINDING_START in c["body"]]
+    for posted in reversed(ours("reviews?per_page=100")):
+        found += [f"## In a review body\n\n{block}" for block in FINDING_BLOCK.findall(posted["body"])]
+    return "\n\n".join(found)
+
+
 def changed_files(git, base, head):
     """Yield (status, old path, new path)."""
     fields = run(*git, "diff", "-M", "--name-status", "-z", base, head).split("\0")
@@ -142,6 +162,8 @@ def context(repo, number, base, head, tree):
         parts += [f"## Issue #{issue['number']} ({issue['state']}): {issue['title']}", issue["body"] or "(empty)"]
     CONTEXT.mkdir(exist_ok=True)
     (CONTEXT / "pr.md").write_text("\n\n".join(parts) + "\n")
+
+    (CONTEXT / "previous.md").write_text(previous_findings(repo, number) or "No earlier review.\n")
 
     rows, lines = ["status\tadded\tdeleted\tpath"], {}
     for status, old, new in changed_files(git, base, head):
@@ -218,11 +240,11 @@ ICONS = {"important": "🔴 Important", "nit": "🟡 Nit", "pre_existing": "🟣
 
 
 def finding_text(finding):
-    text = f"**{ICONS[finding['severity']]} · {clean(finding['title'])}**\n\n{clean(finding['explanation'])}\n\n" \
+    text = f"{FINDING_START}\n**{ICONS[finding['severity']]} · {clean(finding['title'])}**\n\n{clean(finding['explanation'])}\n\n" \
            f"**When it happens:** {clean(finding['scenario'])}"
     if finding.get("reason"):
         text += f"\n\n**Verified:** {clean(finding['reason'])}"
-    return text + f"\n\n<sub>{finding['reviewer']} reviewer</sub>"
+    return text + f"\n\n<sub>{finding['reviewer']} reviewer</sub>\n{FINDING_END}"
 
 
 def build_review(results, meta):
@@ -236,13 +258,15 @@ def build_review(results, meta):
     missing = [name for name in expected if load(results / f"{name}.json") is None]
 
     verdicts = {v["id"]: v for v in (load(results / "verify.json") or {"verdicts": []})["verdicts"]}
-    confirmed, unverified = [], []
+    confirmed, unverified, posted = [], [], []
     for finding in found:
         verdict = verdicts.get(finding["id"])
         if verdict is None:
             unverified.append(finding)
         elif verdict["verdict"] == "confirmed":
             confirmed.append({**finding, "severity": verdict["severity"], "reason": verdict["reason"]})
+        elif verdict["verdict"] == "already_posted":
+            posted.append(finding)
     confirmed.sort(key=lambda f: list(ICONS).index(f["severity"]))
 
     comments, loose = [], []
@@ -276,6 +300,9 @@ def build_review(results, meta):
         body += ["### Architecture", "Skipped because the change is low risk."]
 
     body += ["### Findings", f"{counts}. {len(found)} reported by the reviewers before verification."]
+    if posted:
+        body.append("**Already posted by an earlier review and still open**\n" + "\n".join(
+            f"- `{f['file']}:{f['line']}` {clean(f['title'])}" for f in posted))
     for finding in loose:
         body.append(f"`{finding['file']}:{finding['line']}`\n\n{finding_text(finding)}")
     if unverified:

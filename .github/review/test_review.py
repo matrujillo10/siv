@@ -54,6 +54,41 @@ class ReviewTest(unittest.TestCase):
             self.assertEqual(result["comments"], [])
             self.assertNotIn("a.rs", result["body"])
 
+    def test_already_posted_finding_is_counted_but_not_repeated(self):
+        self.complete(verify=self.verdict("already_posted"))
+        result, missing = review.build_review("results", META)
+        self.assertEqual((result["comments"], missing), ([], []))
+        self.assertIn("Already posted by an earlier review and still open**\n- `a.rs:2` t", result["body"])
+        self.assertNotIn("Not verified", result["body"])
+
+    def previous(self, comments, reviews):
+        with mock.patch.object(review, "run", side_effect=[json.dumps([[], comments]), json.dumps([reviews])]):
+            return review.previous_findings("o/r", 1)
+
+    def test_previous_findings_are_the_verified_ones_this_review_posted(self):
+        bot, person = {"login": "github-actions[bot]"}, {"login": "someone"}
+        self.complete(logic={"findings": [
+            {**FINDING, "title": "inline"}, {**FINDING, "title": "loose", "line": 99},
+            {**FINDING, "title": "unchecked", "line": 98}]},
+            verify={"verdicts": self.verdict("confirmed")["verdicts"] + self.verdict("confirmed", name="logic-2")["verdicts"]})
+        posted, _ = review.build_review("results", META)
+        self.assertIn("unchecked", posted["body"])
+        comment = {"path": "a.rs", "line": None, "original_line": 4, "body": posted["comments"][0]["body"]}
+        text = self.previous([{**comment, "user": bot}, {**comment, "user": person, "path": "b.rs"}],
+                             [{"user": bot, "body": posted["body"]}])
+        for present in ("a.rs:4", "inline", "`a.rs:99`", "loose"):
+            self.assertIn(present, text)
+        for absent in ("unchecked", "b.rs", "Automated review"):
+            self.assertNotIn(absent, text)
+        fallback = self.previous([], [{"user": bot, "body": review.inline_fallback(posted)["body"]}])
+        self.assertIn("`a.rs:2`", fallback)
+
+    def test_only_events_that_start_a_review_share_its_concurrency_group(self):
+        workflow = " ".join((review.HERE.parent / "workflows/claude-review.yml").read_text().split())
+        group = re.search(r"claude-review-\$\{\{ (.+?) && \(github\.event\.pull_request\.number", workflow).group(1)
+        job = re.search(r"if: >- github\.repository == 'matrujillo10/siv' && (.+?) runs-on:", workflow).group(1)
+        self.assertEqual(group, job)
+
     def test_finding_outside_the_diff_goes_to_the_body(self):
         self.complete(logic={"findings": [{**FINDING, "line": 99}]})
         result, _ = review.build_review("results", META)
@@ -131,7 +166,8 @@ class ReviewTest(unittest.TestCase):
         git("add", "."), git("commit", "-qm", "two, fixes #7")
         answers = {"repos/o/r/pulls/1": {"title": "T", "body": "see #1 and x/y#9", "user": {"login": "u"}},
                    "repos/o/r/issues/7": {"number": 7, "state": "open", "title": "Seven", "body": None}}
-        with mock.patch.object(review, "api", side_effect=answers.__getitem__):
+        with mock.patch.object(review, "api", side_effect=answers.__getitem__), \
+                mock.patch.object(review, "api_list", return_value=[]):
             review.context("o/r", 1, base, git("rev-parse", "HEAD"), "tree")
         meta = json.loads(Path("review-context/meta.json").read_text())
         self.assertEqual(meta["lines"], {"docs/ñ.md": list(range(12, 19))})
