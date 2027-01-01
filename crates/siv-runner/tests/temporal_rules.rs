@@ -109,6 +109,8 @@ fn previous_attributes_need_a_positive_existence_guard_on_the_same_variable() {
         "assert f.complexity <= previous.f.complexity",
         "when exists(f) assert f.complexity <= previous.f.complexity",
         "when modified(f) assert f.complexity <= previous.f.complexity",
+        "assert sum(previous.f.complexity for f: Function) >= 0",
+        "when exists(previous.f) assert sum(previous.f.complexity for f: Function) >= 0",
         "when not exists(previous.f) assert f.complexity <= previous.f.complexity",
         "assert exists(previous.f) or f.complexity <= previous.f.complexity",
         "when exists(previous.f) assert exists f: Function where f.complexity <= previous.f.complexity",
