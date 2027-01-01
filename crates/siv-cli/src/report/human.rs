@@ -454,14 +454,9 @@ fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict) 
             v.extractors.join(", ")
         );
     }
-    let docs_label = if !v.findings.is_empty()
-        && !v.docs.is_empty()
-        && std::path::Path::new(&v.docs).is_relative()
-        && url::Url::parse(&v.docs).is_err()
-    {
-        "docs relative to rule package"
-    } else {
-        "docs"
+    let docs_label = match &v.docs_package {
+        Some(package) if !v.findings.is_empty() => format!("docs relative to ruleset {package}"),
+        _ => "docs".into(),
     };
     for f in &v.findings {
         let _ = writeln!(
@@ -703,6 +698,7 @@ mod tests {
             rule: rule.into(),
             summary: String::new(),
             docs: "d.md".into(),
+            docs_package: None,
             status,
             blocking_no_evidence: false,
             regimes_run: Vec::new(),
@@ -759,14 +755,23 @@ mod tests {
 
     #[test]
     fn findings_identify_package_relative_repair_guides() {
-        for (guide, label) in [
-            ("./docs/fix.md", "docs relative to rule package"),
-            ("docs/fix.md", "docs relative to rule package"),
-            ("https://example.org/fix", "docs"),
-            ("file:///guides/fix", "docs"),
+        for (guide, package, label) in [
+            (
+                "./docs/fix.md",
+                Some("billing"),
+                "docs relative to ruleset billing",
+            ),
+            (
+                "docs/fix.md",
+                Some("access"),
+                "docs relative to ruleset access",
+            ),
+            ("docs/fix.md", None, "docs"), // Older reports may have no package.
+            ("https://example.org/fix", None, "docs"),
         ] {
             let mut v = verdict("a", VerdictStatus::Fail, Some(1));
             v.docs = guide.into();
+            v.docs_package = package.map(str::to_owned);
             v.findings.push(Finding {
                 rule: v.rule.clone(),
                 entity_id: "a".into(),

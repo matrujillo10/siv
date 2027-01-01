@@ -516,7 +516,7 @@ pub(crate) fn run_loaded_project(
     let mut all_opaques: Vec<OpaqueRuleDecl> = Vec::new();
     let mut meta_map: BTreeMap<String, InvariantMeta> = BTreeMap::new();
     let mut custom_backends: BTreeMap<String, Vec<ConfiguredBackend<'_>>> = BTreeMap::new();
-    for rs in project.rulesets.values() {
+    for (dependency, rs) in &project.rulesets {
         // Discover evidence once per package, only when a custom tier can be used.
         let evidence = std::cell::OnceCell::new();
         for lb in &rs.backends {
@@ -559,6 +559,8 @@ pub(crate) fn run_loaded_project(
                                 rule: name,
                                 summary: r.summary.clone(),
                                 docs: r.docs.clone(),
+                                docs_package: siv_pkg::package_doc_path(&r.docs)
+                                    .map(|_| dependency.clone()),
                                 opaque: false,
                             },
                         );
@@ -572,6 +574,8 @@ pub(crate) fn run_loaded_project(
                                 rule: name,
                                 summary: o.summary.clone(),
                                 docs: o.docs.clone(),
+                                docs_package: siv_pkg::package_doc_path(&o.docs)
+                                    .map(|_| dependency.clone()),
                                 opaque: true,
                             },
                         );
@@ -833,6 +837,7 @@ pub(crate) fn run_loaded_project(
             rule: rule.name.clone(),
             summary: String::new(),
             docs: String::new(),
+            docs_package: None,
             opaque: false,
         });
         if let Some(dq_bv) =

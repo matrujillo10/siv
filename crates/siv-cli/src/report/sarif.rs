@@ -924,6 +924,7 @@ mod tests {
             rule: rule.into(),
             summary: String::new(),
             docs: String::new(),
+            docs_package: None,
             status: VerdictStatus::Pass,
             blocking_no_evidence: false,
             regimes_run: Vec::new(),
@@ -990,6 +991,12 @@ mod tests {
             rule_descriptor(&v).help_uri.as_deref(),
             Some("https://example.org/a")
         );
+        // SARIF only accepts web help links. Other non-package references
+        // (for example mailto: and UNC paths) must also be omitted.
+        for docs in ["mailto:team@example.org", "urn:policy:fix", r"\\host\guide"] {
+            v.docs = docs.into();
+            assert!(rule_descriptor(&v).help_uri.is_none());
+        }
         assert!(!is_http_url("https://"));
         assert!(!is_http_url("javascript:alert(1)"));
     }

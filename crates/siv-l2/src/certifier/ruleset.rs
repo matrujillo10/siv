@@ -475,15 +475,8 @@ fn uncovered_rules(
     missing
 }
 
-/// Check only package paths. Exclude URLs, network paths and link fragments
-/// before touching the filesystem. Certification never fetches documentation.
 fn missing_local_docs(root: &Path, docs: &str) -> bool {
-    let path = docs.split(['#', '?']).next().unwrap_or_default();
-    !path.is_empty()
-        && !path.starts_with("//")
-        && !path.starts_with(r"\")
-        && !path.contains("://")
-        && !root.join(path).is_file()
+    siv_pkg::package_doc_path(docs).is_some_and(|path| !root.join(path).is_file())
 }
 
 /// One lowered author scenario, evaluated once against the whole package.

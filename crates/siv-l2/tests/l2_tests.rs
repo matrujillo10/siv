@@ -1924,6 +1924,18 @@ fn certification_warns_only_about_missing_local_rule_docs() {
     std::fs::write(tmp.join("docs/v.md"), "# Rule").unwrap();
     let report = certify_ruleset_package(&tmp, &cfg, 0).unwrap();
     assert!(report.warnings.is_empty() && report.certified);
+    let rule_path = tmp.join("rules/w.siv");
+    let text = std::fs::read_to_string(&rule_path).unwrap();
+    std::fs::write(
+        &rule_path,
+        text.replace(
+            "https://example.invalid/remote.md",
+            "mailto:team@example.org",
+        ),
+    )
+    .unwrap();
+    let report = certify_ruleset_package(&tmp, &cfg, 0).unwrap();
+    assert!(report.warnings.is_empty() && report.certified);
     std::fs::remove_dir_all(tmp).unwrap();
 }
 

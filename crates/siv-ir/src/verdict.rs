@@ -398,6 +398,10 @@ pub struct InvariantVerdict {
     pub rule: String,
     pub summary: String,
     pub docs: String,
+    /// Key under `[rulesets]` in `siv/deps.toml` for a package-relative guide.
+    /// Keep host-specific and staged checkout paths out of portable reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docs_package: Option<String>,
     pub status: VerdictStatus,
     pub blocking_no_evidence: bool,
     pub regimes_run: Vec<Regime>,

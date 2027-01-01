@@ -1298,6 +1298,87 @@ fn artifact_files(proj: &std::path::Path) -> Vec<PathBuf> {
 }
 
 #[test]
+fn findings_distinguish_identical_guide_names_in_different_packages() {
+    let tmp = std::env::temp_dir().join(format!("siv_guides_{}", std::process::id()));
+    let proj = tmp.join("project");
+    write_project(
+        &proj,
+        &tmp.join("left"),
+        "billing",
+        "use fees.floor\n  use api.limit",
+    );
+    for (package, mm, rule) in [("left", "M", "fees.floor"), ("right", "N", "api.limit")] {
+        let pkg = tmp.join(package);
+        std::fs::create_dir_all(pkg.join("docs")).unwrap();
+        std::fs::write(pkg.join("docs/fix.md"), rule).unwrap();
+        std::fs::write(
+            pkg.join("siv.ruleset.toml"),
+            format!(
+                r#"[package]
+name = "{package}"
+version = "0.1.0"
+[ruleset]
+metamodel = "model.siv"
+rules = ["policy.siv"]
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            pkg.join("model.siv"),
+            format!("metamodel {mm} {{ entity Item {{ v: Int }} }}"),
+        )
+        .unwrap();
+        std::fs::write(
+            pkg.join("policy.siv"),
+            format!(
+                r#"rule {rule} on {mm} {{
+          summary "Item below floor" docs "docs/fix.md#minimum"
+          invariant {{ for i: Item assert i.v >= 10 }}
+        }}"#
+            ),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        proj.join("siv/deps.toml"),
+        r#"[rulesets]
+billing = { path = "../../left" }
+access = { path = "../../right" }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("siv/binder.siv"),
+        "binder consumer { bind items: raw.Item as M.Item, N.Item }",
+    )
+    .unwrap();
+    ingest_item(&proj, &tmp, 1);
+    let (exit, json, _) = run_json(&proj);
+    assert_eq!(exit, Some(1), "{json}");
+    let human = Command::new(siv_bin())
+        .arg("--project")
+        .arg(&proj)
+        .args(["run", "--static"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&human.stdout);
+    assert_eq!(human.status.code(), Some(1), "{text}");
+    for (rule, key) in [("fees.floor", "billing"), ("api.limit", "access")] {
+        let v = verdict_of(&json, rule);
+        assert_eq!(v["docs"], "docs/fix.md#minimum");
+        assert_eq!(v["docs_package"], key);
+        assert!(
+            text.contains(&format!(
+                "(docs relative to ruleset {key}: docs/fix.md#minimum)"
+            )),
+            "{text}"
+        );
+    }
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
 fn typed_exception_preserves_other_findings_with_shared_first_entity() {
     let tmp = std::env::temp_dir().join(format!("siv_waiver_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
