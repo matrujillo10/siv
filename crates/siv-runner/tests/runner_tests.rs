@@ -2770,6 +2770,13 @@ fn duplicate_extractor_alias_fails_closed_without_mutating_or_pruning_fact_store
     assert_eq!(report.exit_code, ExitCode::Pass, "{report:#?}");
     assert_eq!(report.verdicts[0].entities_evaluated, Some(2));
 
+    // The independent manual producer supplies the model type directly.
+    std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
+    std::fs::write(
+        proj.join("siv/ingest/manual-ext.siv"),
+        "metamodel M { entity Item { v: Int } }",
+    )
+    .unwrap();
     // Add a manual scope too and snapshot exact store state before the bad config.
     let db_path = FactStore::default_db_path(&proj);
     let snapshot = {
@@ -2777,7 +2784,7 @@ fn duplicate_extractor_alias_fails_closed_without_mutating_or_pruning_fact_store
         ingest_jsonl(
             &mut store,
             Cursor::new(
-                r#"{"kind":"entity","id":"item:manual","type":"raw.Item","attrs":{"v":5},"source_file":"manual.txt","line":1}"#,
+                r#"{"kind":"entity","id":"item:manual","type":"M.Item","attrs":{"v":5},"source_file":"manual.txt","line":1}"#,
             ),
             "manual-ext",
             "manual.txt",

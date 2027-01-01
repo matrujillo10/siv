@@ -3,7 +3,7 @@
 
 use crate::{LoadedExtractor, PkgError, Result};
 use siv_ir::Span;
-use siv_ir::ast::{Expr, ExprKind};
+use siv_ir::ast::{CmpOp, Expr, ExprKind, Literal, PrimType};
 use siv_ir::ir::ResolvedBinder;
 use siv_ir::manifest::{DepsManifest, RuntimeManifest};
 use siv_lang::{LangError, TypeEnv};
@@ -236,29 +236,71 @@ fn check_fields(
     schema: &TypeEnv,
     source: &BoundSource,
     expr: &Expr,
-) -> Result<()> {
+) -> Result<PrimType> {
+    // The raw evaluator reads enum spellings as strings. The model's enum
+    // compatibility check still owns variant and nominal type resolution.
+    let literal = |lit: &Literal| match lit {
+        Literal::String(_) | Literal::EnumRef(_) => PrimType::String,
+        Literal::Int(_) => PrimType::Int,
+        Literal::Bool(_) => PrimType::Bool,
+    };
     let visit = |e| check_fields(model, schema, source, e);
-    match &expr.kind {
-        ExprKind::Or(a, b)
-        | ExprKind::And(a, b)
-        | ExprKind::Arith {
-            left: a, right: b, ..
-        } => {
+    let expect = |node: &Expr, actual: PrimType, expected: PrimType| -> Result<()> {
+        if actual != expected {
+            return Err(invalid(
+                &node.span,
+                format!(
+                    "filter on '{}' from producer '{}' expects {expected}, found {actual}",
+                    source.name, source.alias
+                ),
+            )
+            .into());
+        }
+        Ok(())
+    };
+    let ty = match &expr.kind {
+        ExprKind::Or(a, b) | ExprKind::And(a, b) => {
             visit(a)?;
             visit(b)?;
+            PrimType::Bool
         }
-        ExprKind::Not(a) | ExprKind::Scale { expr: a, .. } => visit(a)?,
+        ExprKind::Arith { left, right, .. } => {
+            expect(left, visit(left)?, PrimType::Int)?;
+            expect(right, visit(right)?, PrimType::Int)?;
+            PrimType::Int
+        }
+        ExprKind::Not(a) => {
+            visit(a)?;
+            PrimType::Bool
+        }
+        ExprKind::Scale { expr: a, .. } => {
+            expect(a, visit(a)?, PrimType::Int)?;
+            PrimType::Int
+        }
         ExprKind::CmpChain { first, rest } => {
-            visit(first)?;
-            for (_, e) in rest {
-                visit(e)?;
+            let mut prev = first.as_ref();
+            let mut lhs = visit(prev)?;
+            for (op, rhs) in rest {
+                let ty = visit(rhs)?;
+                if matches!(op, CmpOp::Lt | CmpOp::Le | CmpOp::Gt | CmpOp::Ge) {
+                    expect(prev, lhs, PrimType::Int)?;
+                }
+                expect(rhs, ty, lhs)?;
+                prev = rhs;
+                lhs = ty;
             }
+            PrimType::Bool
         }
-        ExprKind::FieldAccess { target, .. } if model.has_enum_named(&[], target) => {}
+        ExprKind::Literal(lit) => literal(lit),
+        // Shape validation guarantees a homogeneous, non-empty literal list.
+        ExprKind::List(items) if !items.is_empty() => literal(&items[0]),
+        ExprKind::FieldAccess { target, .. } if model.has_enum_named(&[], target) => {
+            PrimType::String
+        }
         ExprKind::Var(field)
         | ExprKind::FieldAccess { field, .. }
         | ExprKind::Has { field, .. } => {
-            if schema.field_info(&source.name, field).is_none() {
+            let Some(info) = schema.field_info(&source.name, field) else {
                 let fields = schema.entity_fields[&source.name]
                     .keys()
                     .cloned()
@@ -268,9 +310,23 @@ fn check_fields(
                     "unknown attribute '{field}' on '{}' from producer '{}'. Declared attributes: {fields}",
                     source.name, source.alias
                 )).into());
+            };
+            match &info.ty {
+                _ if matches!(expr.kind, ExprKind::Has { .. }) => PrimType::Bool,
+                siv_lang::typecheck::Ty::Prim(ty) => *ty,
+                siv_lang::typecheck::Ty::Enum(_) => PrimType::String,
+                _ => {
+                    return Err(invalid(
+                        &expr.span,
+                        format!("unsupported filter attribute '{field}'"),
+                    )
+                    .into());
+                }
             }
         }
-        _ => {}
-    }
-    Ok(())
+        _ => {
+            return Err(invalid(&expr.span, "unsupported producer filter expression".into()).into());
+        }
+    };
+    Ok(ty)
 }
