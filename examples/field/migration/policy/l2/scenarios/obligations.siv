@@ -1,0 +1,57 @@
+scenario bounded on Release expect pass {
+  Pool urgent { name: "fast", limit_s: 20, request_s: 30 }
+  Job resize { pool: "fast", timeout_s: 10, lease_s: 12 }
+  Component tile { key: "gallery/Tile" }
+  Test suite { key: "gallery/Tile" }
+  Story preview { key: "gallery/Tile" }
+  Step loop_step { kind: "loop" }
+  Step caller { kind: "function" }
+  Step db { kind: "read" }
+  caller.calls(db)
+  caller.calls(loop_step)
+}
+
+scenario equal_deadlines on Release expect {
+  release.pool: fail,
+  release.timeout: fail,
+  release.lease: fail
+} {
+  Pool urgent { name: "fast", limit_s: 20, request_s: 20 }
+  Pool other { name: "slow", limit_s: 45, request_s: 60 }
+  Job resize { pool: "fast", timeout_s: 20, lease_s: 20 }
+}
+
+scenario missing_pool on Release expect { release.timeout: fail } {
+  Job resize { pool: "missing", timeout_s: 4, lease_s: 5 }
+}
+
+scenario hidden_read on Release expect { release.batch_reads: fail } {
+  Step loop_step { kind: "loop" }
+  Step helper { kind: "function" }
+  Step db { kind: "read" }
+  loop_step.calls(helper)
+  helper.calls(db)
+}
+
+scenario same_name_elsewhere on Release expect { release.test: fail, release.story: fail } {
+  Component tile { key: "gallery/Tile" }
+  Test suite { key: "archive/Tile" }
+  Story preview { key: "gallery/Tile/index" }
+}
+
+scenario optional_album on Release expect pass {
+  Column ref { name: "album_id", nullable: true }
+  Link albums { ref_schema: "public", ref_table: "albums", ref_columns: "id" }
+  albums.covers(ref)
+}
+
+scenario missing_key on Release expect { release.album_reference: fail } {
+  Column ref { name: "album_id", nullable: true }
+}
+
+scenario unrelated_key on Release expect { release.album_reference: fail } {
+  Column ref { name: "album_id", nullable: false }
+  Column another { name: "other_id", nullable: true }
+  Link albums { ref_schema: "public", ref_table: "albums", ref_columns: "id" }
+  albums.covers(another)
+}

@@ -1,0 +1,5 @@
+[rulesets]
+gallery-changes = { path = "../policy" }
+
+[extractors]
+feature-files = { path = "../extractor" }

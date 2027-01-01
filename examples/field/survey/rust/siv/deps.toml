@@ -1,0 +1,5 @@
+[rulesets]
+workspace-lints = { path = "../policy" }
+
+[extractors]
+cargo-lints = { path = "../extractor" }

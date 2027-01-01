@@ -1,0 +1,3 @@
+ruleset reactor {
+  use build.no_cycles
+}

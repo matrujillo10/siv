@@ -1,0 +1,35 @@
+scenario coordinated on Changes expect pass {
+  previous {
+    Api old_api { feature: "prints", signatures: "print()", ignores: 1 }
+    Guide old_doc { feature: "prints", nonblank: true }
+  }
+  current {
+    Api api { feature: "prints", signatures: "print(size)", ignores: 1 }
+    Guide doc { feature: "prints", nonblank: true }
+  }
+  pair api with old_api modified true
+  pair doc with old_doc modified true
+}
+
+scenario wrong_guide on Changes expect { changes.guide: fail, changes.ignores: pass } {
+  previous { Api old_api { feature: "prints", signatures: "print()", ignores: 1 } }
+  current {
+    Api api { feature: "prints", signatures: "print(size)", ignores: 0 }
+    Guide other { feature: "albums", nonblank: true }
+  }
+  pair api with old_api modified true
+}
+
+scenario growth on Changes expect { changes.guide: pass, changes.ignores: fail } {
+  previous { Api old_api { feature: "prints", signatures: "print()", ignores: 1 } }
+  current { Api api { feature: "prints", signatures: "print()", ignores: 2 } }
+  pair api with old_api modified true
+}
+
+scenario new_feature on Changes expect { changes.guide: fail, changes.ignores: fail } {
+  previous {}
+  current {
+    Api api { feature: "prints", signatures: "print()", ignores: 1 }
+    Guide doc { feature: "prints", nonblank: false }
+  }
+}

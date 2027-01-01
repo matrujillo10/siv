@@ -1,0 +1,8 @@
+[workspace]
+members = ["lib/*"]
+[package]
+name = "cli"
+[build-dependencies]
+service = { path = "lib/service" }
+[dependencies]
+api = { path = "lib/api" }

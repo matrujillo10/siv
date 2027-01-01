@@ -1,0 +1,4 @@
+binder changes {
+  bind Files.Module as Changes.Api
+  bind Files.Markdown as Changes.Guide
+}

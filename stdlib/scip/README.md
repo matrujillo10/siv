@@ -15,8 +15,13 @@ symbol parser; nothing about the wire format or the symbol grammar is hand-writt
 
 ## Using it
 
+From the SIV repository root, build the CLI and its companion together.
+SIV requires a regular `siv-extract-scip` executable beside the physical
+`siv` binary. A symlink or another copy elsewhere on PATH will not work.
+
 ```bash
-cargo install --path stdlib/scip          # puts `siv-extract-scip` on PATH (the manifest's `command`)
+cargo build --locked --target-dir target -p siv-cli -p siv-extract-scip
+export PATH="$PWD/target/debug:$PATH"
 ```
 
 `siv/deps.toml`:

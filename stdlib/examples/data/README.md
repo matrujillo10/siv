@@ -4,10 +4,11 @@
 
 - [`stdlib/rulesets/data`](../../rulesets/data/README.md): the rules (`siv/ruleset.siv`; `data.rls_enabled` runs with `require_force: true`);
 - [`stdlib/presets/data`](../../presets/data/README.md): the binder preset (`siv/binder.siv` imports it and excludes `organizations`, `countries` and `legacy_import` from tenant scope, with a reason);
-- [`stdlib/sql`](../../sql/README.md): the extractor (`siv/runtime.toml`, `trusted = true` because it lives outside this project's root; `siv-extract-sql` must be on `PATH`).
+- [`stdlib/sql`](../../sql/README.md) provides the extractor. Review the external package before using the `trusted = true` setting in `siv/runtime.toml`. Build `siv-extract-sql` beside `siv`.
 
 ```bash
-cargo install --path stdlib/sql        # puts siv-extract-sql on PATH
+cargo build --locked --target-dir target -p siv-cli -p siv-extract-sql
+export PATH="$PWD/target/debug:$PATH"
 siv --project stdlib/examples/data check --strict
 siv --project stdlib/examples/data run --static
 ```

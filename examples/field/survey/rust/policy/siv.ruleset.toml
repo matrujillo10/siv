@@ -1,0 +1,12 @@
+[package]
+name = "workspace-lints"
+version = "0.1.0"
+description = "Make Cargo workspace lint inheritance explicit"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = ["rules/workspace_lints.siv"]
+
+[l2.params."cargo.workspace_lints"]
+allow_local = true

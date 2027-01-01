@@ -1,0 +1,4 @@
+[package]
+name = "tool"
+[dependencies]
+"wire".workspace = true

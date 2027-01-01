@@ -1,0 +1,6 @@
+[workspace]
+members = ["api"]
+[package]
+name = "client"
+[dependencies]
+api = { path = "api" }

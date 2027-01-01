@@ -1,0 +1,16 @@
+[package]
+name = "component-files"
+version = "0.1.0"
+description = "Classify component, test and story paths without executing a frontend build"
+license = "Apache-2.0"
+
+[extractor]
+schema = "schema.siv"
+dependencies = []
+cache_scope = "per_file"
+file_patterns = ["*.tsx"]
+command = ["python3", "-I", "-B", "extract.py"]
+blind_spots = [
+  "Every other .tsx file in the selected directory is treated as a component.",
+  "Only exact sibling .test.tsx and .stories.tsx paths count. File presence does not establish test discovery, behavior or story coverage."
+]

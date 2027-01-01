@@ -1,0 +1,5 @@
+[rulesets]
+npm-release = { path = "../policy" }
+
+[extractors]
+npm-manifests = { path = "../extractor" }

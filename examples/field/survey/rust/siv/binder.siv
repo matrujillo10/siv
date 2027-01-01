@@ -1,0 +1,3 @@
+binder workspace {
+  bind members: cargo.Package as Workspace.Member
+}

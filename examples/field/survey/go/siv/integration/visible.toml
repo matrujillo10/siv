@@ -1,0 +1,14 @@
+[files]
+"source/q_test.go" = """
+package queue
+import . "testing"
+func TestQueue(*T) {}
+"""
+"source/helpers.go" = """
+package queue
+import "testing"
+func TestingHelper(*testing.T) {}
+"""
+
+[expect]
+"go.test_files" = "pass"

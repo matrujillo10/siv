@@ -1,0 +1,8 @@
+{
+  "name": "@demo/helpers",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@demo/core": "workspace:*"
+  }
+}

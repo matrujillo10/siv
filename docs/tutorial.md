@@ -36,7 +36,7 @@ or access to S3. Install [Z3](https://github.com/Z3Prover/z3/releases) on your `
 
 ```bash
 python3 --version
-cargo build --locked -p siv-cli
+cargo build --locked -p siv-cli --target-dir target
 ./target/debug/siv --version
 ```
 
@@ -375,7 +375,7 @@ No `pip install` is required; build `siv-extract-sql` and put `target/debug` on 
 when running `siv run` on the Golden Set:
 
 ```bash
-cargo build --locked -p siv-cli -p siv-extract-sql
+cargo build --locked -p siv-cli -p siv-extract-sql --target-dir target
 PATH="$PWD/target/debug:$PATH" siv --project examples/golden-set/project run --static
 ```
 

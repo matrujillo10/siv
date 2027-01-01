@@ -1,0 +1,11 @@
+rule cargo.workspace_lints(allow_local: Bool = true) on Workspace {
+  summary "Choose whether each member inherits the workspace lint settings"
+  docs "./docs/workspace_lints.md"
+
+  invariant {
+    for m: Member
+    when m.workspace_lints
+    assert m.lint_table == LintTable.Inherited
+        or (allow_local and m.lint_table in [LintTable.Local, LintTable.Empty])
+  }
+}

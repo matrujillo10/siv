@@ -1,0 +1,5 @@
+[files]
+"source/queue.go" = "package queue"
+
+[expect]
+"go.test_files" = "pass"

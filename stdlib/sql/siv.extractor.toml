@@ -9,7 +9,7 @@ dependencies = []
 schema = "schema.siv"
 cache_scope = "per_target"
 file_patterns = ["**/*.sql"]
-# A Rust companion binary resolved on PATH (`cargo install --path stdlib/sql`).
+# SIV resolves this companion next to its own executable.
 command = ["siv-extract-sql"]
 blind_spots = [
     "Only statements sqlparser parses are replayed: a statement it cannot parse (for example pg_dump's COPY ... FROM stdin data, ALTER COLUMN SET STATISTICS, CREATE PUBLICATION) fails the extraction with file:line rather than being skipped",

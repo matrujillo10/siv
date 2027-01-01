@@ -1,0 +1,8 @@
+metamodel cargo {
+  entity Package {
+    name: String
+    path: String
+    workspace_lints: Bool
+    lint_table: String
+  }
+}

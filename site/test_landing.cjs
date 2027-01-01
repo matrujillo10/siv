@@ -46,12 +46,13 @@ assert(read("assets/site.css").includes("input:checked + label + .source-line { 
 assert.match(text,/<details class="solution">\s*<summary>/);
 const el=()=>({events:{},addEventListener(n,f){this.events[n]=f},setAttribute(n,v){this[n]=v}});
 async function run(hash){
- const slides=[...text.matchAll(/<article(?: id="([^"]+)")?>/g)].map(m=>({...el(),id:m[1],scrollIntoView(){this.scrolled=true}}));
+ const carousel=text.match(/<div id="idea-list"[\s\S]*?<\/section>/)[0];
+ const slides=[...carousel.matchAll(/<article(?: id="([^"]+)")?>/g)].map(m=>({...el(),id:m[1],scrollIntoView(){this.scrolled=true}}));
  const blocks=[...text.matchAll(/<div class="code" data-lang="bash"><pre [^>]*aria-label="([^"]+)"><code>([^<]+)<\/code>/g)].map(m=>({append(b){this.button=b},code:{textContent:m[2]},querySelector(n){return n==="pre"?{getAttribute:()=>m[1]}:this.code}}));
  assert.equal(slides.length,4);assert.equal(blocks.length,5);
  assert.match(blocks[0].code.textContent,/brew install matrujillo10\/tools\/siv/);
  assert.match(blocks[1].code.textContent,/sha256sum -c sivlang_0\.1\.1-1_amd64\.deb\.sha256 &amp;&amp;\s+sudo apt install \.\/sivlang_0\.1\.1-1_amd64\.deb/);
- assert.match(blocks[2].code.textContent,/cargo build --locked -p siv-cli/);
+ assert.match(blocks[2].code.textContent,/cargo build --locked -p siv-cli --target-dir target/);
  assert(text.includes('href="https://github.com/matrujillo10/siv/releases/tag/v0.1.1"'));
  const buttons=[el(),el()], span=el(), controls={...el(),hidden:true,querySelectorAll:()=>buttons,querySelector:()=>span};
  const ideas=el(), theme=el(), win=el(), location={hash}, timers=[];

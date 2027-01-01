@@ -1,0 +1,6 @@
+metamodel Build {
+  // One direct reference between two distinct projects in the same build.
+  // A -> B precedes B -> C, preserving both dependency declaration sites.
+  entity Dependency {}
+  relation Dependency.precedes(Dependency)
+}

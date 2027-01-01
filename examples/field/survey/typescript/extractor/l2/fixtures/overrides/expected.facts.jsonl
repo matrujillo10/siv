@@ -1,0 +1,5 @@
+{"kind":"entity","type":"npm.Manifest","id":"package.json","source_file":"package.json","line":1,"attrs":{"name":"tool","private":true}}
+{"kind":"entity","type":"npm.Dependency","id":"package.json#dependencies/parser","source_file":"package.json","line":8,"attrs":{"name":"parser","spec":"workspace:^","optional":true,"bundled":false}}
+{"kind":"relation","name":"npm.Manifest.declares","from":"package.json","to":"package.json#dependencies/parser","source_file":"package.json","line":8}
+{"kind":"entity","type":"npm.Dependency","id":"package.json#dependencies/shim","source_file":"package.json","line":9,"attrs":{"name":"shim","spec":"^2.0.0","optional":false,"bundled":true}}
+{"kind":"relation","name":"npm.Manifest.declares","from":"package.json","to":"package.json#dependencies/shim","source_file":"package.json","line":9}

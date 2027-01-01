@@ -1,0 +1,1 @@
+{"kind":"entity","type":"cargo.Package","id":"Cargo.toml","source_file":"Cargo.toml","line":1,"attrs":{"name":"store","workspace_lints":true,"lint_table":"Inherited","path":"Cargo.toml"}}

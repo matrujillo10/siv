@@ -1,0 +1,14 @@
+[package]
+name = "go-testing-functions"
+version = "0.1.0"
+
+[extractor]
+dependencies = []
+schema = "schema.siv"
+command = ["siv-go-testing-functions"]
+cache_scope = "per_file"
+file_patterns = ["**/*.go"]
+blind_spots = [
+  "Inspects direct testing imports and explicit *T, *B, *F or *M signatures. No type resolution, methods, subtests or examples.",
+  "Checks source names across build tags. Cannot establish compilation, selection by go test or execution.",
+]

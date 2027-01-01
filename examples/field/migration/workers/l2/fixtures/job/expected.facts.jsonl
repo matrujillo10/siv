@@ -1,0 +1,10 @@
+{"kind": "header", "schema_version": 1}
+{"kind": "entity", "type": "config.Pool", "id": "app/pools.toml#batch", "attrs": {"name": "batch", "limit_s": 60, "request_s": 90}, "source_file": "app/pools.toml", "line": 1}
+{"kind": "entity", "type": "py.Job", "id": "app/jobs/send.py", "attrs": {"pool": "batch", "timeout_s": 20, "lease_s": 30}, "source_file": "app/jobs/send.py", "line": 2}
+{"kind": "entity", "type": "py.Step", "id": "app/jobs/send.py#load", "attrs": {"kind": "function"}, "source_file": "app/jobs/send.py", "line": 6}
+{"kind": "entity", "type": "py.Step", "id": "app/jobs/send.py#run", "attrs": {"kind": "function"}, "source_file": "app/jobs/send.py", "line": 10}
+{"kind": "entity", "type": "py.Step", "id": "app/jobs/send.py#read:7:11", "attrs": {"kind": "read"}, "source_file": "app/jobs/send.py", "line": 7}
+{"kind": "relation", "name": "py.Step.calls", "from": "app/jobs/send.py#load", "to": "app/jobs/send.py#read:7:11", "source_file": "app/jobs/send.py", "line": 7}
+{"kind": "entity", "type": "py.Step", "id": "app/jobs/send.py#loop:11:4", "attrs": {"kind": "loop"}, "source_file": "app/jobs/send.py", "line": 11}
+{"kind": "relation", "name": "py.Step.calls", "from": "app/jobs/send.py#run", "to": "app/jobs/send.py#loop:11:4", "source_file": "app/jobs/send.py", "line": 11}
+{"kind": "relation", "name": "py.Step.calls", "from": "app/jobs/send.py#loop:11:4", "to": "app/jobs/send.py#load", "source_file": "app/jobs/send.py", "line": 12}

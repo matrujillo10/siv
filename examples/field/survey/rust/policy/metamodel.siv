@@ -1,0 +1,7 @@
+metamodel Workspace {
+  enum LintTable { Missing, Inherited, Local, Empty }
+  entity Member {
+    workspace_lints: Bool
+    lint_table: LintTable
+  }
+}

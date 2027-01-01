@@ -1,0 +1,17 @@
+[package]
+name = "worker-inputs"
+version = "0.1.0"
+description = "Literal job settings, pool configuration and same-module call edges"
+license = "Apache-2.0"
+
+[extractor]
+schema = "schema.siv"
+dependencies = []
+cache_scope = "per_file"
+file_patterns = ["app/jobs/**/*.py", "app/pools.toml"]
+command = ["python3", "-I", "-B", "extract.py"]
+blind_spots = [
+  "One job per Python file with three literal module settings. Only top-level functions and direct local calls by name.",
+  "Only for and async for bodies and direct db.fetch or db.fetch_many calls. No type resolution, aliases, shadowing, comprehensions, dynamic calls, nested functions or cross-module dispatch.",
+  "Reachability is syntactic. Dead code, batching inside a helper and actual query counts require additional evidence."
+]

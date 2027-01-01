@@ -1,0 +1,43 @@
+[files]
+# A stale copy would falsely satisfy the timeout join if the input selector were too broad.
+"app/jobs/other/pools.toml" = """
+[pools.small]
+limit_s = 80
+request_s = 90
+"""
+"app/schema/gallery.sql" = """
+CREATE TABLE albums (id BIGINT PRIMARY KEY);
+CREATE TABLE photos (id BIGINT PRIMARY KEY, album_id BIGINT, other_id BIGINT REFERENCES albums(id));
+"""
+"app/pools.toml" = """
+[pools.small]
+limit_s = 20
+request_s = 20
+[pools.other]
+limit_s = 80
+request_s = 90
+"""
+"app/jobs/sync.py" = """
+POOL = "small"
+TIMEOUT_S = 20
+LEASE_S = 18
+
+def lookup(db, key):
+    return db.fetch(key)
+
+def run(db, keys):
+    for key in keys:
+        yield lookup(db, key)
+"""
+"app/widgets/Tile.tsx" = "export function Tile() { return <aside /> }"
+"app/widgets/Tile/index.test.tsx" = "export {}"
+"app/widgets/archive/Tile.stories.tsx" = "export {}"
+
+[expect]
+"release.pool" = { fail = [["app/pools.toml#small"]] }
+"release.timeout" = { fail = [["app/jobs/sync.py"]] }
+"release.lease" = { fail = [["app/jobs/sync.py"]] }
+"release.batch_reads" = { fail = [["app/jobs/sync.py#loop:9:4", "app/jobs/sync.py#read:6:11"]] }
+"release.test" = { fail = [["app/widgets/Tile.tsx"]] }
+"release.story" = { fail = [["app/widgets/Tile.tsx"]] }
+"release.album_reference" = { fail = [["sql:public.photos.album_id"]] }

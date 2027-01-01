@@ -1,0 +1,3 @@
+metamodel ui {
+  entity File { key: String role: String }
+}

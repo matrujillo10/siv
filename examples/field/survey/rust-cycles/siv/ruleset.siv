@@ -1,0 +1,3 @@
+ruleset rust_paths {
+  use build.no_cycles
+}

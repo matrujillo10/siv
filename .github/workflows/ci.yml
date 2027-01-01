@@ -80,8 +80,7 @@ jobs:
           python3 .github/scripts/check_timeout_wasm.py
 
       - name: Certify the siv-stdlib packages (siv certify)
-        # The stdlib extractors resolve their `command` on PATH, so build the binaries and put
-        # target/debug first. certify writes artifacts: run it on copies, never inside the repo.
+        # Build companions beside the CLI. Certify disposable copies to keep artifacts local.
         # Also certifies every package under stdlib/rulesets/*.
         run: |
           cargo build --locked -p siv-cli -p siv-extract-sql -p siv-extract-k8s -p siv-extract-scip
@@ -125,7 +124,7 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Test local fixtures for the open source walkthroughs
+      - name: Test the migration and open source walkthroughs on local fixtures
         run: |
           export PATH="$PWD/target/debug:$PATH"
           python3 examples/field/go/run.py
@@ -134,6 +133,10 @@ jobs:
           python3 examples/field/python/run.py
           python3 examples/field/python-api/run.py
           python3 examples/field/python-complexity/run.py
+          python3 examples/field/migration/run.py
+          python3 examples/field/migration/changes/run.py
+          python3 examples/field/survey/run.py
+          python3 -m unittest discover -s examples/field/survey -v
 
       - name: Run Python SDK unit & parity tests
         run: python3 -m unittest discover -s sdk/python -p 'test_*.py' -v

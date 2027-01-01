@@ -1,0 +1,3 @@
+ruleset release {
+  use npm.workspace_links
+}

@@ -49,8 +49,8 @@ def tutorial(root, binary):
     clone, build, *steps = blocks(path, "bash")
     # The workflow already checked out and built the requested revision.
     verify(clone, "git clone --depth 1 https://github.com/matrujillo10/siv.git\ncd siv")
-    verify(build, "cargo build --locked -p siv-cli\n./target/debug/siv --version")
-    sql = "cargo build --locked -p siv-cli -p siv-extract-sql\n"
+    verify(build, "cargo build --locked -p siv-cli --target-dir target\n./target/debug/siv --version")
+    sql = "cargo build --locked -p siv-cli -p siv-extract-sql --target-dir target\n"
     verify(steps[-1], sql)
     steps[-1] = steps[-1].removeprefix(sql)
     # These commands demonstrate intentional violations. Check each exit, even
@@ -305,6 +305,20 @@ def extractor(root):
     print("Extractor authoring, certification and cache options passed")
 
 
+def survey(root):
+    # The tutorial has already copied the examples. Use only the two local
+    # blocks that exercise the CLI directly, leaving network replays opt-in.
+    _, start, stage, *_ = blocks("examples/field/survey/README.md", "bash")
+    setup, staged = stage.rstrip().rsplit("\n", 1)
+    verify(staged, 'siv --project "$work" run --staged')
+    result = shell(root, "\n".join((
+        start, setup, "rc=0", staged + " || rc=$?", 'test "$rc" = 1',
+        'git -C "$work" add source/test_cart.py', staged,
+    )))
+    verify(result, "tests.unique_names", "source/test_cart.py:8")
+    print("The staged duplicate test failed until the repair was staged")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -317,6 +331,7 @@ def main():
         os.environ.update(PATH=str(binary.parent) + os.pathsep + os.environ["PATH"],
                           TMPDIR=d, PYTHONDONTWRITEBYTECODE="1")
         tutorial(root, binary)
+        survey(root)
         controllers(root / "imports")
         extractor(root / "functions")
 

@@ -1,0 +1,41 @@
+[files]
+"source/pom.xml" = """
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>demo</groupId><artifactId>root</artifactId><version>1</version>
+  <packaging>pom</packaging>
+  <modules><module>app</module><module>api</module><module>impl</module></modules>
+</project>
+"""
+"source/app/pom.xml" = """
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>demo</groupId><artifactId>app</artifactId><version>1</version>
+  <dependencies>
+    <dependency><groupId>demo</groupId><artifactId>api</artifactId><version>1</version></dependency>
+  </dependencies>
+</project>
+"""
+"source/api/pom.xml" = """
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>demo</groupId><artifactId>api</artifactId><version>1</version>
+  <dependencies>
+    <dependency>
+      <groupId>demo</groupId><artifactId>impl</artifactId><version>1</version><scope>test</scope>
+    </dependency>
+  </dependencies>
+</project>
+"""
+"source/impl/pom.xml" = """
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>demo</groupId><artifactId>impl</artifactId><version>1</version>
+  <dependencies>
+    <dependency><groupId>demo</groupId><artifactId>api</artifactId><version>1</version></dependency>
+  </dependencies>
+</project>
+"""
+
+[expect]
+"build.no_cycles" = { fail = [["source/api/pom.xml#demo:impl"], ["source/impl/pom.xml#demo:api"]] }

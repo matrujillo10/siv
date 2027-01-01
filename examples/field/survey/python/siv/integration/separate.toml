@@ -1,0 +1,14 @@
+[files]
+"source/one.py" = """
+def test_save(): pass
+class Checks:
+    def test_save(self): pass
+class Checks(Checks):
+    def test_save(self): pass
+def testing_data(): pass
+def testing_data(): pass
+"""
+"source/two.py" = "async def test_save(): pass"
+
+[expect]
+"tests.unique_names" = "pass"

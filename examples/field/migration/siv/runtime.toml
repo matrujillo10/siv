@@ -1,0 +1,13 @@
+[extractors.worker-inputs]
+targets = ["app/jobs", "app/pools.toml"]
+
+[extractors.component-files]
+targets = ["app/widgets"]
+
+# Review the companion in stdlib/sql before running the example.
+[extractors.sql]
+targets = ["app/schema"]
+trusted = true
+
+[extractors.sql.options]
+dialect = "postgres"

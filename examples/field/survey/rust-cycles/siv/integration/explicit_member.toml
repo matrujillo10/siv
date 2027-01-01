@@ -1,0 +1,20 @@
+[files]
+"source/Cargo.toml" = """
+[workspace]
+members = ["crates/*", "crates/api"]
+exclude = ["crates/api"]
+"""
+"source/crates/api/Cargo.toml" = """
+\uFEFF[package]
+name = "api"
+[dependencies]
+cli = { path = "../cli" }
+"""
+"source/crates/cli/Cargo.toml" = """
+[package]
+name = "cli"
+[dependencies]
+api = { path = "../api" }
+"""
+[expect]
+"build.no_cycles" = { fail = [["source/crates/api/Cargo.toml#dependencies/cli"], ["source/crates/cli/Cargo.toml#dependencies/api"]] }

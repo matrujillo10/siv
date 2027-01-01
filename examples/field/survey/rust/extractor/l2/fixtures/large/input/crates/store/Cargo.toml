@@ -1,0 +1,5 @@
+[package]
+name = "store"
+
+[lints.clippy]
+dbg_macro = "deny"

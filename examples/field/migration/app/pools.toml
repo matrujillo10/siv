@@ -1,0 +1,7 @@
+[pools.images]
+limit_s = 30
+request_s = 40
+
+[pools.bulk]
+limit_s = 90
+request_s = 120

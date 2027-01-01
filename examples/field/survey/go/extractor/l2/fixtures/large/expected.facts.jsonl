@@ -1,0 +1,5 @@
+{"kind":"entity","type":"GoSource.TestingFunction","id":"range_test.go#TestRange","attrs":{"filename":"range_test.go","entry_name":true},"source_file":"range_test.go","line":5}
+{"kind":"entity","type":"GoSource.TestingFunction","id":"range_test.go#Benchmark9","attrs":{"filename":"range_test.go","entry_name":true},"source_file":"range_test.go","line":6}
+{"kind":"entity","type":"GoSource.TestingFunction","id":"range_test.go#Fuzz_1","attrs":{"filename":"range_test.go","entry_name":true},"source_file":"range_test.go","line":7}
+{"kind":"entity","type":"GoSource.TestingFunction","id":"range_test.go#TestMain","attrs":{"filename":"range_test.go","entry_name":true},"source_file":"range_test.go","line":8}
+{"kind":"entity","type":"GoSource.TestingFunction","id":"sub/range.go#TestRange","attrs":{"filename":"range.go","entry_name":true},"source_file":"sub/range.go","line":5}

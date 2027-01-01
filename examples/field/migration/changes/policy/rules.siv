@@ -1,0 +1,20 @@
+temporal rule changes.guide on Changes {
+  summary "Update the affected feature's guide when its public interface changes"
+  docs "contract.md"
+  invariant {
+    for a: Api
+    when added(a) or (exists(previous.a) and a.signatures != previous.a.signatures)
+    assert exists g: Guide where (
+      g.feature == a.feature and g.nonblank and (added(g) or modified(g))
+    )
+  }
+}
+
+temporal rule changes.ignores on Changes {
+  summary "Keep each API module's inline type ignores within its previous count"
+  docs "contract.md"
+  invariant {
+    for a: Api
+    assert a.ignores == 0 or (exists(previous.a) and a.ignores <= previous.a.ignores)
+  }
+}

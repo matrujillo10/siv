@@ -1,7 +1,7 @@
 <main id="main" class="listing" tabindex="-1">
 <header class="page-head"><h1>Examples</h1>
 <p>For prebuilt tools and bundled examples, see <a href="../index.html#quickstart">Install SIV</a>. Use a matching source checkout and review local extractors before running commands from its root. Some examples contain intentional violations. For commands using <code>target/debug</code>, put Z3 on your <code>PATH</code> and <a href="../docs/tutorial.html#1-build-the-cli">build the CLI</a> first.</p>
-<nav aria-label="Examples on this page" class="jump"><a href="#layers">Database boundaries</a><a href="#field">Open source projects</a><a href="#governance">Governance</a><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
+<nav aria-label="Examples on this page" class="jump"><a href="#layers">Database boundaries</a><a href="#migration">Migration study</a><a href="#survey">49 repositories</a><a href="#field">API and architecture checks</a><a href="#governance">Governance</a><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
 
 <h2 class="chapter">Application architecture</h2>
 <article class="ex" id="layers">
@@ -25,6 +25,68 @@ python3 examples/governance/compare.py ./target/debug/siv
   <p class="links"><a href="../docs/cli.html#verifier-governance">Read the results</a><a href="repo:examples/governance">Example files</a></p></div>
   <div class="ex-code">{{file:examples/governance/governance.siv|Protected policy in siv/governance.siv}}</div>
 </article>
+
+<h2 class="chapter">Field studies</h2>
+<article class="ex" id="migration">
+  <div class="ex-text">
+    <h3>What does it cost to move 45 checks?</h3>
+    <p>A team ran SIV alongside its existing gate in a private Python and TypeScript monorepo. The pilot covered 4,669 of 11,549 tracked files in the current tree, plus a comparison revision. Twenty-one extractors supplied 210 active rules.</p>
+    <p>The two gates agreed on 523 cases after input repairs, with 17 differences in how they reported the findings. On 82 further probes, they made 13 different decisions. For example, the old gate could read a setting inside a comment as live configuration.</p>
+    <dl>
+      <dt>Effort</dt><dd>52,389 added lines, including 34,039 lines of tests and fixtures. Extractor packages accounted for 59% of implementation lines.</dd>
+      <dt>Coverage</dt><dd>The pilot exercised 187 rules in the comparison cases. Separate probes triggered the remaining 23.</dd>
+      <dt>Full checks</dt><dd>Over four paired rounds with two workers, the old gate took a median of 135.47 seconds. SIV took 144.32 seconds with its cache bypassed. Its median sampled peak was 1,038 MiB, compared with 2,797 MiB for the old gate.</dd>
+    </dl>
+    <p class="links"><a href="repo:examples/field/migration/measurements.md">Timings and limits</a><a href="repo:examples/field/migration/controls.md">All 45 checks</a></p>
+  </div>
+  <div class="ex-code">
+    <h3>Run nine rules on a photo gallery</h3>
+    <p>The original inputs are private. The gallery demonstrates nine checks with new code and fixtures. Its timings and results are separate from the pilot measurements.</p>
+    <p>Change the deadline in a pool’s configuration and the unchanged Python job fails. Stage a bad edit and see why an unstaged fix cannot clear it.</p>
+    <p>Use Git, Python 3.12, Z3 and a <a href="repo:examples/field/migration/README.md">source build with the SQL companion</a>. Both drivers check expected failures in disposable Git repositories.</p>
+{{code:bash}}
+python3 examples/field/migration/run.py
+python3 examples/field/migration/changes/run.py
+{{/code}}
+    <p class="links"><a href="repo:examples/field/migration/policy/rules/deadlines.siv">Read the deadlines</a><a href="repo:examples/field/migration/changes/README.md">Compare snapshots</a></p>
+  </div>
+  <div>
+    <h3>What does another run cost?</h3>
+    <p>A repeat reused all 210 rule results. A one-line Python edit still reused 184, but the extractor rebuilt a graph spanning 1,248 files. Extraction alone took a median of 81 seconds.</p>
+    <p>Changing a rule reused all extracted facts. SIV checked the new logic, rebuilt the model and found one newly failing rule. For this project, the first performance question is which inputs really need to be read together.</p>
+  </div>
+  <figure class="pilot-times">
+    <figcaption>Median wall time in seconds</figcaption>
+    <ul>{{pilot_times}}</ul>
+    <p>Three runs per condition on a shared Linux host, including snapshot preparation. Each file edit added a newline. The pilot used two workers and a custom launcher that retained the cache. The built-in <code>--staged</code> mode starts with a fresh store.</p>
+  </figure>
+</article>
+<article class="ex" id="survey">
+  <div class="ex-text">
+    <h3>Five checks on 49 open source projects</h3>
+    <p>We marked one package private in a copy of TanStack Query. SIV identified six unchanged manifests that still listed it as a required dependency. We made one edit per trial and restored the original. These independent experiments make no claim of upstream adoption.</p>
+    <p>Use Python 3.12, Z3 and the <a href="repo:examples/field/README.md">source CLI</a>. The first command works offline. The other two read pinned GitHub archives.</p>
+{{code:bash}}
+python3 examples/field/survey/run.py python
+python3 examples/field/survey/run.py --repo TanStack/query
+python3 examples/field/survey/history.py dubbo
+{{/code}}
+    <p class="links"><a href="repo:examples/field/survey/README.md">Choose a rule</a><a href="repo:examples/field/survey/results.md">Results by repository</a></p>
+  </div>
+  <div class="ex-code">
+    {{file:examples/field/survey/java/policy/rules/no_cycles.siv|One rule for Maven and Cargo}}
+    <p>A dependency is on a cycle if following the build order leads back to that declaration. The <a href="repo:examples/field/survey/java/README.md">Maven example</a> includes test dependencies. The <a href="repo:examples/field/survey/rust-cycles/README.md">Cargo example</a> skips development dependencies that Cargo permits in cycles.</p>
+    <p>In <a href="repo:examples/field/survey/history.md">a real Apache Dubbo fix</a>, one dependency closed four loops. The same rule flagged eight declarations before the change and zero afterward. On Maven’s own build, the example saw no eligible dependencies because their versions were managed elsewhere.</p>
+  </div>
+</article>
+
+<section class="trials" aria-labelledby="observations">
+  <h3 id="observations">Compare the measured runs</h3>
+  <p>Each row shows the total files in one snapshot, the files selected and the number of subjects checked. <strong>Found</strong> counts existing findings. <strong>New</strong> counts the findings from one deliberate edit. Cargo and Ruff each appear twice.</p>
+  <p>Four Python findings involved duplicate test names. All 29 Rust lint findings came from examples the maintainers deliberately exempt. Check which files belong in scope before making a rule block CI.</p>
+  <p>Choose a repository to open the exact source tree. Times are median milliseconds over three rounds for a fresh project cache, an unchanged repeat and the edit. We excluded download and setup. <a href="repo:examples/field/survey/results.md">Check the method</a>.</p>
+  {{survey}}
+</section>
 
 <article class="ex" id="field">
   <div class="ex-text"><h3>Test a rule on a real codebase</h3>
@@ -104,7 +166,7 @@ python3 examples/governance/compare.py ./target/debug/siv
   <p>Replays the migrations of a small multi-tenant app, then checks tenant columns, row-level security, primary keys and foreign key indexes.</p>
   <dl><dt>Expect</dt><dd>Exit 1, seven intentional findings</dd></dl>
 {{code:bash}}
-cargo build --locked -p siv-cli -p siv-extract-sql
+cargo build --locked -p siv-cli -p siv-extract-sql --target-dir target
 PATH="$PWD/target/debug:$PATH" siv --project stdlib/examples/data run --static
 {{/code}}
   <p class="links"><a href="repo:stdlib/examples/data">Project and findings</a><a href="../docs/rules-data.html">Rules</a></p></div>
@@ -116,7 +178,7 @@ PATH="$PWD/target/debug:$PATH" siv --project stdlib/examples/data run --static
   <p>Checks two services, a node agent and a nightly job for privileges, pinned images, resources, probes and Service selectors. One privileged container has a reviewed exception.</p>
   <dl><dt>Expect</dt><dd>Exit 1, seven intentional findings</dd></dl>
 {{code:bash}}
-cargo build --locked -p siv-cli -p siv-extract-k8s
+cargo build --locked -p siv-cli -p siv-extract-k8s --target-dir target
 PATH="$PWD/target/debug:$PATH" siv --project stdlib/examples/infra run --static
 {{/code}}
   <p class="links"><a href="repo:stdlib/examples/infra">Project and findings</a><a href="../docs/rules-infra.html">Rules</a></p></div>
@@ -128,7 +190,7 @@ PATH="$PWD/target/debug:$PATH" siv --project stdlib/examples/infra run --static
   <p>The order service imports the SQL repository and an HTTP client directly. Compare permitted domain imports with dependencies that belong in adapters. The example uses a committed SCIP index.</p>
   <dl><dt>Expect</dt><dd>Exit 1, six findings across five rules</dd></dl>
 {{code:bash}}
-cargo build --locked -p siv-cli -p siv-extract-scip
+cargo build --locked -p siv-cli -p siv-extract-scip --target-dir target
 PATH="$PWD/target/debug:$PATH" siv --project stdlib/examples/code run --static
 {{/code}}
   <p class="links"><a href="repo:stdlib/examples/code">Project and findings</a><a href="../docs/rules-code.html#example">Layer boundaries</a><a href="../docs/rules-code.html#service-imports">Service imports</a></p></div>

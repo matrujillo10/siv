@@ -1,0 +1,17 @@
+[package]
+name = "npm-manifests"
+version = "0.1.0"
+description = "Observe package.json metadata and production dependency declarations"
+license = "Apache-2.0"
+
+[extractor]
+dependencies = []
+schema = "schema.siv"
+cache_scope = "per_file"
+file_patterns = ["package.json"]
+command = ["python3", "-I", "-B", "extract.py"]
+blind_spots = [
+  "Supply named package.json files from one workspace. Does not discover membership or resolve installed packages, overrides, aliases or semver.",
+  "Only dependencies entries are emitted, annotated for optionalDependencies overrides and explicitly bundled names. No dev, peer or optional-only entries.",
+  "No generated manifests, publishConfig rewrites, release scripts or registry checks."
+]

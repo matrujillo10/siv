@@ -1,0 +1,12 @@
+rule go.test_files on Discovery {
+  summary "Put Go test entry points in visible *_test.go files"
+  docs "files.md"
+
+  invariant {
+    for f: Function
+    when f.entry_name
+    assert ends_with(f.filename, "_test.go")
+      and not starts_with(f.filename, "_")
+      and not starts_with(f.filename, ".")
+  }
+}

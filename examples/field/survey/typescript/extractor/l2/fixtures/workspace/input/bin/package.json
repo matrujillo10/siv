@@ -1,0 +1,8 @@
+{
+  "dependencies":
+    {"@demo/util":
+      "workspace:~"},
+  "bundleDependencies": true,
+  "name": "bin",
+  "version": "3.0.0"
+}

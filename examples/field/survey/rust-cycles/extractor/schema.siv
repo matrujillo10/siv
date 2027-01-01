@@ -1,0 +1,9 @@
+metamodel cargo {
+  entity PathDependency {
+    owner: String
+    dependency: String
+    section: String
+    inherited: Bool
+  }
+  relation PathDependency.followed_by(PathDependency)
+}

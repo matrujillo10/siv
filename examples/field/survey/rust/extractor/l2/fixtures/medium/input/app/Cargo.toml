@@ -1,0 +1,4 @@
+﻿[package]
+name = "app"
+[package.metadata.lints]
+workspace = true

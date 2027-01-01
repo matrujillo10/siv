@@ -1,0 +1,9 @@
+{"kind":"entity","type":"cargo.PathDependency","id":"Cargo.toml#build-dependencies/service","source_file":"Cargo.toml","line":6,"attrs":{"owner":"cli","dependency":"service","section":"build-dependencies","inherited":false}}
+{"kind":"entity","type":"cargo.PathDependency","id":"Cargo.toml#dependencies/api","source_file":"Cargo.toml","line":8,"attrs":{"owner":"cli","dependency":"api","section":"dependencies","inherited":false}}
+{"kind":"entity","type":"cargo.PathDependency","id":"lib/api/Cargo.toml#dependencies/cli","source_file":"lib/api/Cargo.toml","line":4,"attrs":{"owner":"api","dependency":"cli","section":"dependencies","inherited":false}}
+{"kind":"entity","type":"cargo.PathDependency","id":"lib/service/Cargo.toml#dependencies/api","source_file":"lib/service/Cargo.toml","line":4,"attrs":{"owner":"service","dependency":"api","section":"dependencies","inherited":false}}
+{"kind":"relation","name":"cargo.PathDependency.followed_by","from":"Cargo.toml#build-dependencies/service","to":"lib/service/Cargo.toml#dependencies/api","source_file":"Cargo.toml","line":6}
+{"kind":"relation","name":"cargo.PathDependency.followed_by","from":"Cargo.toml#dependencies/api","to":"lib/api/Cargo.toml#dependencies/cli","source_file":"Cargo.toml","line":8}
+{"kind":"relation","name":"cargo.PathDependency.followed_by","from":"lib/api/Cargo.toml#dependencies/cli","to":"Cargo.toml#build-dependencies/service","source_file":"lib/api/Cargo.toml","line":4}
+{"kind":"relation","name":"cargo.PathDependency.followed_by","from":"lib/api/Cargo.toml#dependencies/cli","to":"Cargo.toml#dependencies/api","source_file":"lib/api/Cargo.toml","line":4}
+{"kind":"relation","name":"cargo.PathDependency.followed_by","from":"lib/service/Cargo.toml#dependencies/api","to":"lib/api/Cargo.toml#dependencies/cli","source_file":"lib/service/Cargo.toml","line":4}

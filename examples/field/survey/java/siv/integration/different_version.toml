@@ -1,0 +1,32 @@
+# The client uses API 2. Neither reference from API 2 points to this client.
+[files]
+"source/pom.xml" = """
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>demo</groupId><artifactId>root</artifactId><version>2</version>
+  <packaging>pom</packaging>
+  <modules><module>api</module><module>client</module></modules>
+</project>
+"""
+"source/api/pom.xml" = """
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>demo</groupId><artifactId>api</artifactId><version>2</version>
+  <dependencies>
+    <dependency><groupId>demo</groupId><artifactId>client</artifactId><version>1</version></dependency>
+    <dependency><groupId>other</groupId><artifactId>client</artifactId><version>2</version></dependency>
+  </dependencies>
+</project>
+"""
+"source/client/pom.xml" = """
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>demo</groupId><artifactId>client</artifactId><version>2</version>
+  <dependencies>
+    <dependency><groupId>demo</groupId><artifactId>api</artifactId><version>2</version></dependency>
+  </dependencies>
+</project>
+"""
+
+[expect]
+"build.no_cycles" = "pass"

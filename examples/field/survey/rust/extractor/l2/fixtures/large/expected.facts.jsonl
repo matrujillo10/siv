@@ -1,0 +1,3 @@
+{"kind":"entity","type":"cargo.Package","id":"Cargo.toml","source_file":"Cargo.toml","line":1,"attrs":{"name":"app","workspace_lints":true,"lint_table":"Inherited","path":"Cargo.toml"}}
+{"kind":"entity","type":"cargo.Package","id":"crates/helper/Cargo.toml","source_file":"crates/helper/Cargo.toml","line":1,"attrs":{"name":"helper","workspace_lints":true,"lint_table":"Empty","path":"crates/helper/Cargo.toml"}}
+{"kind":"entity","type":"cargo.Package","id":"crates/store/Cargo.toml","source_file":"crates/store/Cargo.toml","line":1,"attrs":{"name":"store","workspace_lints":true,"lint_table":"Local","path":"crates/store/Cargo.toml"}}

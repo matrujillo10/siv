@@ -1,0 +1,6 @@
+{"kind":"header","schema_version":1}
+{"kind": "entity", "type": "py.Function", "id": "cases.py:Checks.test_save:2", "attrs": {"name": "test_save"}, "source_file": "cases.py", "line": 2}
+{"kind": "entity", "type": "py.Function", "id": "cases.py:Checks.test_save:7", "attrs": {"name": "test_save"}, "source_file": "cases.py", "line": 7}
+{"kind": "relation", "name": "py.Function.redefines", "from": "cases.py:Checks.test_save:7", "to": "cases.py:Checks.test_save:2", "source_file": "cases.py", "line": 7}
+{"kind": "entity", "type": "py.Function", "id": "cases.py:Checks.test_save:10", "attrs": {"name": "test_save"}, "source_file": "cases.py", "line": 10}
+{"kind": "relation", "name": "py.Function.redefines", "from": "cases.py:Checks.test_save:10", "to": "cases.py:Checks.test_save:7", "source_file": "cases.py", "line": 10}

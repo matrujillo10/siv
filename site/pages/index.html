@@ -61,6 +61,23 @@
   <p>The source build checks whether your rules can hold together within a bounded model. It reuses a successful Z3 check while the logical inputs stay the same. <a href="docs/architecture.html#consistency-levels">Explore verification levels →</a></p>
 </section>
 
+<section class="band field-studies" aria-labelledby="field-title">
+  <span class="kicker">Field studies</span>
+  <h2 id="field-title">What can one edit break?</h2>
+  <div class="study-list">
+    <article>
+      <h3>Four cycles, one shared dependency</h3>
+      <p>We replayed a fix from Apache Dubbo. SIV flagged eight declarations on four build cycles before the change. Removing their shared dependency cleared all eight.</p>
+      <a href="examples/index.html#survey">Try five rules on 49 open source projects →</a>
+    </article>
+    <article>
+      <h3>What it cost to move 45 checks</h3>
+      <p>In a private pilot, full SIV runs took longer and used less memory. See the costs for an 11,549-file monorepo and try nine related rules on a public photo gallery.</p>
+      <a href="examples/index.html#migration">Read the migration study →</a>
+    </article>
+  </div>
+</section>
+
 <section class="challenge" aria-labelledby="h-hero">
   <span class="kicker">Transaction example</span>
   <h2 id="h-hero">Keep external I/O outside transactions.</h2>
@@ -237,7 +254,7 @@ sha256sum -c sivlang_0.1.1-1_amd64.deb.sha256 &&
     <ol class="steps">
       <li><h3>Build the CLI</h3>
 {{code:bash}}
-cargo build --locked -p siv-cli
+cargo build --locked -p siv-cli --target-dir target
 {{/code}}
         <p>Offline builds require a cached toolchain and dependencies.</p>
         <p>With Python 3.11+, run <code>./target/debug/siv run</code> at the repository root to check SIV’s own Cargo dependency graph. It checks for cycles, dependencies from <code>siv-ir</code> into the engines, and extractors missing their SDK dependency.</p></li>

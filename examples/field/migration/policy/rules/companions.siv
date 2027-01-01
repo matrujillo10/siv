@@ -1,0 +1,18 @@
+rule release.test on Release {
+  summary "Give each component a sibling test with the same name"
+  docs "./docs/companions.md"
+  allow baseline
+  invariant {
+    for c: Component
+    assert exists t: Test where t.key == c.key
+  }
+}
+
+rule release.story on Release {
+  summary "Give each component a sibling story with the same name"
+  docs "./docs/companions.md"
+  invariant {
+    for c: Component
+    assert exists s: Story where s.key == c.key
+  }
+}

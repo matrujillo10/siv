@@ -1,0 +1,17 @@
+[package]
+name = "cargo-lints"
+version = "0.1.0"
+description = "Observe Cargo workspace and package lint tables"
+license = "Apache-2.0"
+
+[extractor]
+dependencies = []
+schema = "schema.siv"
+cache_scope = "per_target"
+file_patterns = ["Cargo.toml"]
+command = ["python3", "-I", "-B", "extract.py"]
+blind_spots = [
+  "Root package and explicitly listed members only. No implicit path dependencies, nested workspaces, generated manifests or symlink resolution.",
+  "Matches relative member paths with * and ? within path segments and literal exclusions. Requires complete manifest inputs.",
+  "Reads lint tables at manifest granularity (line 1). Does not validate all Cargo fields, MSRV, lint levels, source attributes or compiler flags."
+]

@@ -1,0 +1,6 @@
+metamodel GoSource {
+  entity TestingFunction {
+    filename: String
+    entry_name: Bool
+  }
+}

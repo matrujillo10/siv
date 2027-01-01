@@ -1,0 +1,16 @@
+predicate publishable(p: Package) =
+  not p.private and has(p.version) and p.version != ""
+
+rule npm.workspace_links on Workspace {
+  summary "Resolve each required workspace shorthand to one publishable package"
+  docs "./docs/workspace_links.md"
+
+  invariant {
+    for d: Dependency
+    when d.spec in ["workspace:*", "workspace:^", "workspace:~"]
+      and not d.optional and not d.bundled
+      and (exists owner: Package where (owner.declares(d) and publishable(owner)))
+    assert count(p: Package where p.name == d.name) == 1
+      and exists target: Package where (target.name == d.name and publishable(target))
+  }
+}

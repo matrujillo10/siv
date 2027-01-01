@@ -7,21 +7,25 @@
     python3 site/build.py --allow-modified  also accept tracked files with unstaged edits
 
 What can be published is decided by an allowlist, and any doubt stops the build before dist changes:
-a repository file must be in Git's index, be under SOURCES, have a type in TYPES, not be a symbolic
-link or sit behind one, and match its indexed content. Files of the site itself are listed by name.
+a repository file must be in Git's index, be under SOURCES, have an allowed type, be a regular
+file without symlink traversal, and match its indexed content. FIELD_TYPES only applies to field
+examples. Files of the site itself are listed by name.
 
 Technical references come from the repository. Short guides are explicit HTML templates. Pages under
 site/pages are templates; `{{file:path}}` and `{{lines:path:a-b}}` quote real files, so a quoted
 rule can never drift from the one SIV runs.
 """
+import csv
 import hashlib
 import html
 import json
+import math
 import os
 import posixpath
 import re
 import shutil
 import stat
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -103,9 +107,11 @@ MENU = [(name, [(slug, label) for slug, label, _, _ in items]) for name, items i
 MENU[-1][1].append(("tutorial", TITLES["tutorial"]))
 CURATED = {src: f"docs/{slug}.html" for _, pages in DOCS for slug, _, src in pages}
 LANG = {".siv": "siv", ".py": "python", ".rs": "rust", ".toml": "toml", ".json": "json", ".jsonl": "json",
+        ".go": "go", ".xml": "xml", ".tsx": "tsx", ".csv": "csv",
         ".sql": "sql", ".yml": "yaml", ".yaml": "yaml", ".sh": "bash"}
 IMAGES = {".png", ".gif", ".svg", ".webp"}
-TYPES = set(LANG) | IMAGES | {".md", ".txt", ".lock", ".ts"}
+FIELD_TYPES = {".go", ".xml", ".tsx", ".csv"}
+TYPES = (set(LANG) - FIELD_TYPES) | IMAGES | {".md", ".txt", ".lock", ".ts"}
 SOURCES = (
     "README.md", "Cargo.toml", "rust-toolchain.toml", ".github/workflows/ci.yml", "crates/siv-cli/tests/cli_tests.rs",
     "docs/", "examples/", "sdk/python/",
@@ -123,6 +129,8 @@ MAX_SOURCE = 400_000
 # Exact search terms for individual destinations. Keep stable headings and
 # avoid matching "smt" (solver) against "smtp" (email).
 SEARCH_TERMS = {
+    "examples/index.html#migration": ["migration", "pilot", "case study", "monorepo", "benchmark", "cost"],
+    "examples/index.html#survey": ["open source", "survey", "python", "kubernetes", "cargo", "maven", "tanstack", "go", "typescript", "dubbo", "build cycles", "cpython"],
     "docs/architecture.html#l0": ["python", "intrinsic", "consistency", "policy", "check"],
     "docs/architecture.html#l1": ["python", "composed", "consistency", "binder", "scope", "check"],
     "docs/architecture.html#l2": ["python", "fidelity", "certification", "test", "certify", "fixture", "declarative_exact"],
@@ -234,11 +242,12 @@ class Sources:
             return not hidden and any(s.endswith("/") and f"{path}/".startswith(s) for s in SOURCES)
         if path in SOURCES:
             return path in self.blobs
+        kind = posixpath.splitext(path)[1].lower()
         return (
             path in self.blobs
             and not any(part.startswith(".") for part in path.split("/"))
             and any(s.endswith("/") and path.startswith(s) for s in SOURCES)
-            and posixpath.splitext(path)[1].lower() in TYPES
+            and (kind in TYPES or (path.startswith("examples/field/") and kind in FIELD_TYPES))
         )
 
     def children(self, folder):
@@ -495,6 +504,64 @@ class Site:
         example = path.startswith(("examples", "stdlib/examples"))
         self.shell(page, f"{path} | SIV", f'<main id="main" class="prose wide" tabindex="-1">{"".join(body)}</main>', f"{path} in the SIV repository.", "examples" if example else "docs", "is-source")
 
+    def pilot_times(self):
+        """Compare the six primary trials. Restorations and uncached controls have their own rows."""
+        names = ("Invalidate cache", "Both files", "One Python file", "One TSX file",
+                 "Tighten one rule", "No change")
+        rows = list(csv.DictReader(self.sources.text("examples/field/migration/timings.csv").splitlines()))
+        medians = {}
+        for name in names:
+            trials = [r for r in rows if r["condition"] == name and r["round"] != "bypass"]
+            if sorted(r["round"] for r in trials) != ["1", "2", "3"]:
+                raise BuildError(f"Expected three observations for {name}")
+            times = [float(r["wall_s"]) for r in trials]
+            if any(not math.isfinite(t) or t <= 0 for t in times):
+                raise BuildError(f"Invalid elapsed time for {name}")
+            medians[name] = statistics.median(times)
+        longest = max(medians.values())
+        return "".join(
+            f'<li><span>{name}</span>'
+            f'<svg width="100%" height="10" aria-hidden="true"><rect width="{100 * seconds / longest:.2f}%" height="10"/></svg>'
+            f'<span>{seconds:.2f} s</span></li>' for name, seconds in medians.items()
+        )
+
+    def survey_tables(self):
+        """Show the recorded inputs and times, with no downloads at build time."""
+        labels = {
+            "go": ("Go test filenames", "Catch tests in ordinary Go files"),
+            "python": ("Python test names", "Catch a definition that replaces an earlier test"),
+            "rust": ("Rust workspace lints", "Check which crates declare a lint policy"),
+            "typescript": ("JS and TS package releases", "Trace a workspace dependency to its provider"),
+            "java": ("Maven build order", "Find a dependency that closes a cycle"),
+            "rust-cycles": ("Cargo build order", "Reuse the cycle rule for required path dependencies"),
+        }
+        trials = list(csv.DictReader(self.sources.text("examples/field/survey/measurements.csv").splitlines()))
+        if {row["lane"] for row in trials} != set(labels):
+            raise BuildError("Unknown or missing project group in field measurements")
+        tables = []
+        for lane, (title, guide) in labels.items():
+            rows = [r for r in trials if r["lane"] == lane]
+            tables.append(f'<details><summary>{title} <span>{len(rows)} projects</span></summary>'
+                          f'<p><a href="repo:examples/field/survey/{lane}/README.md">{guide} →</a></p>'
+                          f'<div class="table" role="region" aria-label="{title} measurements" tabindex="0">'
+                          '<table><thead><tr><th scope="col">Repository</th>'
+                          + "".join(f'<th scope="col">{col}</th>' for col in
+                                    ("Files", "Selected", "Subjects", "Found", "New", "Cold", "Repeat", "Edit"))
+                          + '</tr></thead><tbody>')
+            for row in rows:
+                repo, rev = row["repo"], row["rev"]
+                if not (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", repo)
+                        and re.fullmatch(r"[0-9a-f]{40}", rev)):
+                    raise BuildError(f"Invalid repository snapshot for {title}")
+                label = repo.replace("/", "/<wbr>")
+                pin = f'<a href="https://github.com/{repo}/tree/{rev}">{label}</a>'
+                cells = "".join(f"<td>{int(row[k]):,}</td>" for k in
+                                ("archive_files", "files", "subjects", "observed", "planted"))
+                times = "".join(f"<td>{float(row[k]):,.0f}</td>" for k in ("cold_ms", "warm_ms", "edit_ms"))
+                tables.append(f'<tr><th scope="row">{pin}</th>{cells}{times}</tr>')
+            tables.append("</tbody></table></div></details>")
+        return "".join(tables)
+
     def fragment(self, name, page):
         text = self.own[f"pages/{name}"]
 
@@ -529,6 +596,11 @@ class Site:
                 return "#"
             return self.destination(page, path, anchor)
 
+        if name == "examples.html":
+            if text.count("{{survey}}") != 1 or text.count("{{pilot_times}}") != 1:
+                raise BuildError("examples.html: expected both field studies")
+            text = text.replace("{{pilot_times}}", self.pilot_times())
+            text = text.replace("{{survey}}", self.survey_tables())
         text = re.sub(r"repo:([^\"\s]+)", link, text)
         if name == "docs.html":
             if text.count("{{references}}") != 1:
@@ -546,6 +618,10 @@ class Site:
         self.template("index.html", "index.html", "SIV — Create better systems. Faster.",
                       "Keep your AI agents aligned with your architecture. Verify system invariants as you code, in pre-commit hooks, and in CI.")
         self.template("examples.html", "examples/index.html", "Examples | SIV", "Runnable SIV examples and the result to expect from each.", "examples")
+        self.index.extend([
+            ["Migration case study", "Moving 45 checks into SIV", "examples/index.html#migration"],
+            ["Open source survey", "Five rules on 49 repositories", "examples/index.html#survey"],
+        ])
         self.template("docs.html", "docs/index.html", "Documentation | SIV", "Learn how SIV checks invariants, configure a project and interpret findings.", "docs")
         self.docs()
         if self.docs_only:

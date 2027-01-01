@@ -1,0 +1,1 @@
+{"kind":"entity","type":"cargo.PathDependency","id":"Cargo.toml#dependencies/api","source_file":"Cargo.toml","line":6,"attrs":{"owner":"client","dependency":"api","section":"dependencies","inherited":false}}

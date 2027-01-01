@@ -16,6 +16,15 @@ Starter rules over these facts, the binder preset and a runnable example live in
 [`stdlib/rulesets/infra`](../rulesets/infra/README.md), [`stdlib/presets/infra`](../presets/infra/README.md)
 and [`stdlib/examples/infra`](../examples/infra/README.md).
 
+From the SIV repository root, build the CLI and its companion together.
+SIV requires a regular `siv-extract-k8s` executable beside the physical
+`siv` binary. A symlink or another copy elsewhere on PATH will not work.
+
+```bash
+cargo build --locked --target-dir target -p siv-cli -p siv-extract-k8s
+export PATH="$PWD/target/debug:$PATH"
+```
+
 ```toml
 # siv/deps.toml
 [extractors]
@@ -31,10 +40,6 @@ default_namespace = "default"
 cluster_scoped_kinds = []
 exclude = ["charts/**/templates/**"]
 ```
-
-`command = ["siv-extract-k8s"]` is resolved on `PATH` by the host (the scrubbed extractor
-environment keeps `PATH`): install the binary (`cargo install --path stdlib/k8s`) or put its
-directory first on `PATH`. A missing binary is a spawn error naming it.
 
 ## Scope: `cache_scope = "per_target"`, one target per environment
 

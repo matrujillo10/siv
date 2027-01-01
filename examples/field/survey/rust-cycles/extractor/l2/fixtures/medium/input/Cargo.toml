@@ -1,0 +1,4 @@
+[workspace]
+members = ["api", "tool"]
+[workspace.dependencies]
+wire = { package = "api", path = "api" }

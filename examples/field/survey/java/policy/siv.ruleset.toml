@@ -1,0 +1,9 @@
+[package]
+name = "reactor-order"
+version = "0.1.0"
+description = "Prevent circular dependencies between build modules"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = ["rules/no_cycles.siv"]

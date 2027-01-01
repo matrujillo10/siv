@@ -1,0 +1,14 @@
+metamodel Workspace {
+  entity Package {
+    name: String
+    version?: String
+    private: Bool
+  }
+  entity Dependency {
+    name: String
+    spec: String
+    optional: Bool
+    bundled: Bool
+  }
+  relation Package.declares(Dependency)
+}

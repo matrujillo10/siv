@@ -1,0 +1,7 @@
+<project>
+  <groupId>demo</groupId><artifactId>root</artifactId><version>1</version>
+  <modules><module>api</module></modules>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>demo</groupId><artifactId>api</artifactId><version>1</version></dependency>
+  </dependencies></dependencyManagement>
+</project>

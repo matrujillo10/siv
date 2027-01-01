@@ -1,0 +1,2 @@
+[extractors.go-testing-functions]
+targets = ["source"]

@@ -1,0 +1,9 @@
+[package]
+name = "gallery-changes"
+version = "0.1.0"
+description = "Keep API guides current and prevent growth in inline type ignores"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = ["rules.siv"]

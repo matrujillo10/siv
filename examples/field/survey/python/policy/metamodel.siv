@@ -1,0 +1,4 @@
+metamodel Suite {
+  entity Function { name: String }
+  relation Function.redefines(Function)
+}

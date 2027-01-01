@@ -1,0 +1,17 @@
+[package]
+name = "cargo-paths"
+version = "0.1.0"
+description = "Consecutive Cargo workspace path dependencies"
+license = "Apache-2.0"
+
+[extractor]
+dependencies = []
+schema = "schema.siv"
+cache_scope = "per_target"
+file_patterns = ["Cargo.toml"]
+command = ["python3", "-I", "-B", "extract.py"]
+blind_spots = [
+  "Explicit workspace members and root package only. Literal directories and whole-segment * only. No implicit membership or symlink resolution.",
+  "Required top-level normal and build path dependencies between distinct members. No dev, target-specific or optional dependencies.",
+  "No patches, version resolution, feature evaluation or lockfiles. The line marks the first complete TOML value."
+]

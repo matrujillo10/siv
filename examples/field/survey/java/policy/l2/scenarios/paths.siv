@@ -1,0 +1,22 @@
+scenario one_way on Build expect pass {
+  Dependency app_to_service {}
+  Dependency service_to_api {}
+  Dependency app_to_api {}
+  app_to_service.precedes(service_to_api)
+}
+
+scenario mutual on Build expect { build.no_cycles: fail } {
+  Dependency service_to_api {}
+  Dependency api_to_service {}
+  service_to_api.precedes(api_to_service)
+  api_to_service.precedes(service_to_api)
+}
+
+scenario indirect on Build expect { build.no_cycles: fail } {
+  Dependency app_to_service {}
+  Dependency service_to_api {}
+  Dependency api_to_app {}
+  app_to_service.precedes(service_to_api)
+  service_to_api.precedes(api_to_app)
+  api_to_app.precedes(app_to_service)
+}

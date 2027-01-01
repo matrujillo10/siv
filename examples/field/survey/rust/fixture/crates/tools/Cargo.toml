@@ -1,0 +1,8 @@
+[package]
+name = "tools"
+version = "0.1.0"
+edition.workspace = true
+
+# This tool uses its own lint settings.
+[lints.rust]
+unused_qualifications = "deny"

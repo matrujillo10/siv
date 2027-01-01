@@ -1,0 +1,11 @@
+rule release.album_reference on Release {
+  summary "Every album_id must reference public.albums(id), even when the album is optional"
+  docs "./docs/albums.md"
+  invariant {
+    for c: Column
+    when c.name == "album_id"
+    assert exists fk: Link where (
+      fk.covers(c) and fk.ref_schema == "public" and fk.ref_table == "albums" and fk.ref_columns == "id"
+    )
+  }
+}

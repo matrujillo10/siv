@@ -1,0 +1,16 @@
+[files]
+"source/q.go" = """
+package queue
+import unit "testing"
+func TestQueue(t *unit.T) {}
+type suite struct{}
+func (s suite) TestMethod(t *unit.T) {}
+"""
+"source/sub/_q_test.go" = """
+package queue
+import "testing"
+func TestQueue(*testing.T) {}
+"""
+
+[expect]
+"go.test_files" = { fail = [["source/q.go#TestQueue"], ["source/sub/_q_test.go#TestQueue"]] }

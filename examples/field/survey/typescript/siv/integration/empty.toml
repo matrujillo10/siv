@@ -1,0 +1,6 @@
+[files]
+"source/demo/package.json" = '{"name":"demo","dependencies":{"tools":"workspace:*"}}'
+"source/tools/package.json" = '{"name":"tools","private":true}'
+
+[expect]
+"npm.workspace_links" = "pass"

@@ -1,0 +1,11 @@
+<project>
+  <parent><groupId>demo</groupId><artifactId>root</artifactId><version>${revision}</version></parent>
+  <artifactId>app</artifactId>
+  <dependencies>
+    <dependency><groupId>${project.groupId}</groupId><artifactId>service</artifactId><version>${project.version}</version></dependency>
+    <dependency>
+      <groupId>demo</groupId><artifactId>service</artifactId><version>${revision}</version>
+      <type>test-jar</type><scope>test</scope>
+    </dependency>
+  </dependencies>
+</project>

@@ -1,0 +1,17 @@
+scenario distinct_scopes on Suite expect pass {
+  Function one { name: "test_round_trip" }
+  Function two { name: "test_round_trip" }
+}
+
+scenario same_scope on Suite expect { tests.unique_names: fail } {
+  Function one { name: "test_round_trip" }
+  Function two { name: "test_round_trip" }
+  two.redefines(one)
+}
+
+scenario helper on Suite expect pass {
+  Function sample { name: "test_round_trip" }
+  Function one { name: "testing_data" }
+  Function two { name: "testing_data" }
+  two.redefines(one)
+}

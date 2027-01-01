@@ -1,0 +1,12 @@
+[previous_files]
+"features/prints/api.py" = "def caption(photo): return photo.title"
+"features/prints/guide.md" = "Use `caption(photo)` for the title."
+
+[files]
+"features/prints/api.py" = "async def caption(photo): return photo.title  # type: ignore"
+"features/prints/guide.md" = "Use `caption(photo)` for the title."
+"features/archive/prints/guide.md" = "Await `caption(photo)` for the title."
+
+[expect]
+"changes.guide" = { fail = [["prints/api.py"]] }
+"changes.ignores" = { fail = [["prints/api.py"]] }

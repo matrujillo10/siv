@@ -87,6 +87,7 @@ class BuildTest(unittest.TestCase):
         self.put(f"{FOLDER}/.env", f"X={MARK}-hidden\n", track=True)
         self.put(f"{FOLDER}/.local/config.toml", f"x = '{MARK}-hidden'\n", track=True)
         self.put(f"{FOLDER}/synthetic.pem", f"{MARK}-type\n", track=True)
+        self.put(f"{FOLDER}/synthetic.csv", f"{MARK}-nonfield\n", track=True)
         self.put("private/plan.md", f"# {MARK}-place\n", track=True)
         self.put("site/assets/stray_synthetic.txt", f"{MARK}-asset\n", track=True)
         (self.outside / "target.py").write_text(f"# {MARK}-outside\n")
@@ -95,7 +96,7 @@ class BuildTest(unittest.TestCase):
         os.symlink(self.outside, self.root / FOLDER / "untracked_link")
         self.ok("--check")
         self.assertTrue(self.published(f"{MARK}-tracked"))
-        for hidden in ("untracked", "ignored", "hidden", "type", "place", "asset", "outside"):
+        for hidden in ("untracked", "ignored", "hidden", "type", "nonfield", "place", "asset", "outside"):
             self.assertEqual(self.published(f"{MARK}-{hidden}"), [], hidden)
         for name in ("untracked_local", "untracked_dir", "local.ignored", "tracked_link", "untracked_link", "stray_synthetic"):
             self.assertEqual(self.published(name), [], name)
@@ -334,7 +335,8 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn("installs nothing", pages)
         self.assertNotIn("simulated flow", pages.lower())
         links = re.findall(r'href="https://github[.]com/matrujillo10/siv/(blob|tree)/main/([^"]+)"', pages)
-        self.assertEqual((len(links), len(set(links))), (128, 93))
+        self.assertEqual((len(links), len(set(links))), (146, 107))
+        self.assertIn(("blob", "examples/field/survey/history.md"), links)
         self.assertIn(("blob", "skills/discover-rules/SKILL.md"), links)
         self.assertIn(("blob", "siv/README.md"), links)
         self.assertIn("skills/discover-rules/SKILL.md", (self.dist / "index.html").read_text())
@@ -345,12 +347,39 @@ class BuildTest(unittest.TestCase):
             self.assertIn(("blob", f"examples/field/python-api/siv/integration/{case}.toml"), links)
         for folder in ("", "go/", "go-api/", "javascript/", "python/", "python-api/", "python-complexity/"):
             self.assertIn(("blob", f"examples/field/{folder}README.md"), links)
-        self.assertIn('href="examples/index.html#field"', (self.dist / "index.html").read_text())
+        home = (self.dist / "index.html").read_text()
+        self.assertIn('href="examples/index.html#field"', home)
+        studies = home.split('class="band field-studies"', 1)[1].split('</section>', 1)[0]
+        self.assertIn("private pilot", studies)
+        self.assertIn("public photo gallery", studies)
+        self.assertNotIn("523", studies)
+        for study, report in (("migration", "measurements"), ("survey", "results")):
+            self.assertIn(("blob", f"examples/field/{study}/{report}.md"), links)
+            self.assertIn(f'href="examples/index.html#{study}"', (self.dist / "index.html").read_text())
+            self.assertIn(f'href="../examples/index.html#{study}"', (self.dist / "docs/index.html").read_text())
         self.assertEqual(sum(kind == "tree" for kind, _ in links), 20)
         self.assertIn(("tree", "examples/governance"), links)
         self.assertIn('href="docs/cli.html#verifier-governance"', (self.dist / "index.html").read_text())
         self.assertIn("validation_exit_code", (self.dist / "docs/cli.html").read_text())
         examples = (self.dist / "examples/index.html").read_text()
+        self.assertIn("The original inputs are private.", examples)
+        self.assertIn("523 cases after input repairs", examples)
+        graph = examples.split('<figure class="pilot-times">', 1)[1].split('</figure>', 1)[0]
+        self.assertEqual(graph.count("<li>"), 6)
+        for label in ("175.72 s", "159.22 s", "96.28 s", "71.69 s", "31.64 s", "9.81 s"):
+            self.assertIn(f"<span>{label}</span>", graph)
+        trials = examples.split('id="observations"', 1)[1].split('</section>', 1)[0]
+        self.assertEqual(trials.count("<details>"), 6)
+        self.assertEqual(trials.count('<th scope="row">'), 51)
+        self.assertEqual(trials.count('/<wbr>'), 51)
+        trials = trials.replace('/<wbr>', '/')
+        for lane in ("go", "python", "typescript", "rust", "rust-cycles", "java"):
+            self.assertIn(("blob", f"examples/field/survey/{lane}/README.md"), links)
+        pins = re.findall(r'<th scope="row"><a href="https://github[.]com/([^"]+)/tree/([a-f0-9]{40})">\1</a>', trials)
+        self.assertEqual((len(pins), len(set(pins))), (51, 49))
+        self.assertIn('>kubernetes/kubernetes</a></th><td>32,129</td><td>13,904</td>', trials)
+        self.assertEqual(trials.count('rust-lang/cargo</a></th>'), 2)
+        self.assertIn('<td>15,465</td><td>0</td><td>1</td>', trials)
         self.assertIn("examples/governance/compare.py", examples)
         self.assertIn("packaged SIV 0.1.1", examples)
         field = examples.split('id="field"', 1)[1].split('</article>', 1)[0]

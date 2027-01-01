@@ -1,0 +1,9 @@
+[package]
+name = "npm-release"
+version = "0.1.0"
+description = "Keep workspace dependencies resolvable when publishing npm packages"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = ["rules/workspace_links.siv"]
