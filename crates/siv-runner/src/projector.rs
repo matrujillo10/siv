@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 /// Maximum number of individual entity examples retained per `(canonical_type, field)` data-quality group.
 pub const MAX_DQ_EXAMPLES: usize = 5;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ProjectionResult {
     pub projected_entities: usize,
     pub projected_relations: usize,

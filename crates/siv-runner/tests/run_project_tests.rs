@@ -1,7 +1,7 @@
 //! `siv_runner::run_project`: the library entry point behind `siv run`.
 
 use siv_ir::verdict::{ExitCode, VerdictStatus};
-use siv_runner::{RunOptions, run_project};
+use siv_runner::{RunOptions, run_project, run_project_profiled};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1244,4 +1244,142 @@ fn byte_fingerprints_follow_the_worktree_even_after_partial_staging() {
     forced.l1.cache_hit = true;
     assert_eq!(forced, dirty);
     fs::remove_dir_all(root.parent().unwrap()).unwrap();
+}
+
+fn assert_reuse(opts: &RunOptions, hits: usize, skipped: bool) -> siv_ir::verdict::GuaranteeReport {
+    let mut result = run_project_profiled(opts).unwrap();
+    let timing = result.profile.take().unwrap();
+    assert_eq!(timing.projection_skipped, skipped, "{timing:?}");
+    assert_eq!(
+        timing.rules.iter().filter(|r| r.cache_hit).count(),
+        hits,
+        "{timing:?}"
+    );
+    assert!(
+        timing
+            .rules
+            .iter()
+            .filter(|r| r.cache_hit)
+            .all(|r| r.sql_ms.is_empty())
+    );
+    result.l1.cache_hit = false;
+    result
+}
+
+#[test]
+fn verification_reuse_respects_both_cache_flags_and_validates_the_payload() {
+    let root = golden_set_copy("reuse");
+    let mut opts = RunOptions::new(&root);
+    let cold = assert_reuse(&opts, 0, false);
+    assert_eq!(cold, assert_reuse(&opts, 4, true));
+    opts.no_cache = true;
+    assert_eq!(cold, assert_reuse(&opts, 0, false));
+    opts.no_cache = false;
+    assert_eq!(cold, assert_reuse(&opts, 4, true));
+    opts.invalidate_cache = true;
+    assert_eq!(cold, assert_reuse(&opts, 0, false));
+    opts.invalidate_cache = false;
+    assert_eq!(cold, assert_reuse(&opts, 4, true));
+    opts.invalidate_cache = true;
+    opts.no_cache = true;
+    assert_eq!(cold, assert_reuse(&opts, 0, false));
+    opts.invalidate_cache = false;
+    opts.no_cache = false;
+    assert_eq!(cold, assert_reuse(&opts, 0, false));
+    for sql in [
+        "UPDATE verification SET digest='broken'",
+        "UPDATE verification SET payload=x'7b'",
+    ] {
+        let db = rusqlite::Connection::open(siv_store::FactStore::default_db_path(&root)).unwrap();
+        assert_eq!(db.execute(sql, []).unwrap(), 1);
+        drop(db);
+        assert_eq!(cold, assert_reuse(&opts, 0, false));
+        assert_eq!(cold, assert_reuse(&opts, 4, true));
+    }
+}
+
+#[test]
+fn reuse_rechecks_the_current_exceptions_even_when_replaying_violations() {
+    let root = golden_set_copy("reuse_policy");
+    let opts = RunOptions::new(&root);
+    let path = root.join("topology/worker.json");
+    fs::write(
+        &path,
+        fs::read_to_string(&path).unwrap().replace("1000", "6000"),
+    )
+    .unwrap();
+    let failed = assert_reuse(&opts, 0, false);
+    assert_eq!(failed.exit_code, ExitCode::Fail);
+    assert_eq!(failed, assert_reuse(&opts, 4, true));
+    let v = failed
+        .verdicts
+        .iter()
+        .find(|v| v.status == VerdictStatus::Fail)
+        .unwrap();
+    let policy = root.join("siv/exceptions.siv");
+    let original = fs::read_to_string(&policy).unwrap();
+    fs::write(
+        &policy,
+        format!(
+            r#"exceptions acme_billing {{
+      except known on {} fingerprint "{}" because "Under review"
+    }}"#,
+            v.rule, v.findings[0].fingerprint
+        ),
+    )
+    .unwrap();
+    let exempted = assert_reuse(&opts, 4, true);
+    assert_eq!(exempted.exit_code, ExitCode::Pass);
+    assert_eq!(exempted.exempted_violations, 1);
+    fs::write(policy, original).unwrap();
+    assert_eq!(failed, assert_reuse(&opts, 4, true));
+}
+
+#[test]
+fn manually_changed_locations_and_damaged_raw_facts_cannot_hit_a_valid_receipt() {
+    let root = golden_set_copy("reuse_rows");
+    let opts = RunOptions::new(&root);
+    let cold = assert_reuse(&opts, 0, false);
+    assert_eq!(cold, assert_reuse(&opts, 4, true));
+    let db = rusqlite::Connection::open(siv_store::FactStore::default_db_path(&root)).unwrap();
+    for sql in [
+        "UPDATE raw_entities SET line=line+1",
+        "UPDATE raw_relations SET source_file=source_file||'.moved'",
+    ] {
+        assert!(db.execute(sql, []).unwrap() > 0);
+        assert_reuse(&opts, 0, false);
+        assert_reuse(&opts, 4, true);
+    }
+    assert!(
+        db.execute("UPDATE raw_entities SET attrs_json='{'", [])
+            .unwrap()
+            > 0
+    );
+    match run_project_profiled(&opts) {
+        Err(_) => {}
+        Ok(report) => {
+            assert!(!report.profile.unwrap().projection_skipped);
+            assert_eq!(report.exit_code, ExitCode::Error);
+        }
+    }
+}
+
+#[test]
+fn changing_only_a_rule_parameter_requires_its_own_evaluation() {
+    let root = golden_set_copy("reuse_params");
+    let mut opts = RunOptions::new(&root);
+    assert_reuse(&opts, 0, false);
+    let policy = root.join("siv/ruleset.siv");
+    fs::write(
+        &policy,
+        fs::read_to_string(&policy)
+            .unwrap()
+            .replace("org_id", "other_column"),
+    )
+    .unwrap();
+    let changed = assert_reuse(&opts, 3, false);
+    assert_eq!(changed.exit_code, ExitCode::Fail);
+    assert_eq!(changed, assert_reuse(&opts, 4, true));
+    opts.no_cache = true;
+    assert_eq!(changed, assert_reuse(&opts, 0, false));
 }

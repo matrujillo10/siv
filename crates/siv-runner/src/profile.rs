@@ -37,6 +37,7 @@ pub(crate) struct Timings {
     pub detailed: bool,
     pub binding: Breakdown,
     pub l1_cache_hit: bool,
+    pub projection_skipped: bool,
     earlier_l1: Duration,
     l1_overlap: Option<Duration>,
     pub solver_queries: Vec<SolverQueryProfile>,
@@ -48,6 +49,7 @@ pub(crate) struct RuleTiming {
     start: Instant,
     elapsed: Duration,
     pub sql: Breakdown,
+    pub cache_hit: bool,
     pub backends: Vec<Duration>,
 }
 
@@ -57,6 +59,7 @@ impl RuleTiming {
             start: Instant::now(),
             elapsed: Duration::ZERO,
             sql: Breakdown::default(),
+            cache_hit: false,
             backends: Vec::new(),
         }
     }
@@ -76,6 +79,7 @@ impl Timings {
             detailed: false,
             binding: Breakdown::default(),
             l1_cache_hit: false,
+            projection_skipped: false,
             earlier_l1: Duration::ZERO,
             l1_overlap: None,
             solver_queries: Vec::new(),
@@ -127,6 +131,7 @@ impl Timings {
             total_ms,
             binding_ms: self.binding.values,
             l1_cache_hit: self.l1_cache_hit,
+            projection_skipped: self.projection_skipped,
             l1_overlap_ms: self.l1_overlap.map(ms),
             solver_queries: self.solver_queries,
             stages: self
@@ -165,6 +170,7 @@ impl Timings {
                 .map(|(t, v)| RuleProfile {
                     rule: v.rule.clone(),
                     sql_ms: t.sql.values,
+                    cache_hit: t.cache_hit,
                     elapsed_ms: ms(t.elapsed),
                     subjects: v.entities_evaluated,
                     coverage_kind: v.coverage_kind,

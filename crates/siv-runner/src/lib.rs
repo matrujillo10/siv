@@ -10,6 +10,7 @@ pub mod formal;
 mod l1_cache;
 mod profile;
 pub mod projector;
+mod reuse;
 pub mod run;
 mod tolerances;
 pub mod wasm;

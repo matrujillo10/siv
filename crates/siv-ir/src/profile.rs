@@ -12,6 +12,9 @@ pub struct RunProfile {
     /// A local hit reuses a completed consistency proof and runs no solver queries.
     #[serde(default)]
     pub l1_cache_hit: bool,
+    /// Previously validated evidence covered every required rule.
+    #[serde(default)]
+    pub projection_skipped: bool,
     /// Wall time counted by both extraction and solver stages, in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub l1_overlap_ms: Option<f64>,
@@ -47,6 +50,9 @@ pub struct ExtractorProfile {
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RuleProfile {
     pub rule: String,
+    /// Reused raw declarative evidence. Policies are still applied for this run.
+    #[serde(default)]
+    pub cache_hit: bool,
     pub elapsed_ms: f64,
     pub subjects: Option<usize>,
     #[serde(default)]

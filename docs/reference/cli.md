@@ -43,10 +43,10 @@ For a single known finding, use a named exception with the full fingerprint from
 | `siv run --jobs 1` | Run extractors and Z3 serially. The automatic limit is the available CPU parallelism capped at two. |
 | `siv run --profile` | Include timings, scope reuse and fact counts in the Guarantee Report. |
 | `siv run --no-cache` | Re-extract without reading or storing automatic results. |
-| `siv run --invalidate-cache` | Clear automatic facts and cached L1 success after preflight, then repopulate them. |
+| `siv run --invalidate-cache` | Clear automatic facts, verification evidence and cached L1 success after preflight, then repopulate them. |
 | `siv ingest <file-or-dash> [--extractor <id>] [--scope <key>]` | Validate Fact IR JSONL against the declared manual producer schema and replace one manual scope. |
 | `siv facts --stats` | Inspect combined automatic and manual facts. |
-| `siv cache clear [--extractor <name>]` | Clear automatic facts and L1 success. A named extractor clears only its facts. Manual input survives. |
+| `siv cache clear [--extractor <name>]` | Clear automatic facts, verification evidence and L1 success. A named extractor clears only its facts. Manual input survives. |
 | `siv binder --resolved` | Inspect the effective binder and its raw producers. JSON `binding_sources.entities` and `binding_sources.relations` map each flattened selector to its producer alias, extractor ID, manual flag and canonical name. Use the alias field directly, since aliases can contain punctuation. |
 | `siv emit-rules --check` | Check whether the generated rule documentation is current. |
 | `siv check --strict` | Check rule consistency with Z3 and treat warnings as blocking. |
@@ -223,8 +223,15 @@ The default output stays unchanged. With `--profile`, the human report lists all
 | `binding_ms` | Reads of raw entities and relations, creation of empty tables and indexes, entity projection, relation resolution and writes, attribute writes and validation, and commit. SQLite maintains each index during writes, so `schema_and_indexes` measures DDL only. |
 | `rules[].sql_ms` | SQL generation, graph preparation, fetching violations (including decoding findings), coverage, and any exception-domain or witness work. Missing phases did not run. |
 | `l1_overlap_ms` | Wall time counted in both extraction and L1 when concurrent. Subtract it once from their sum to get the combined time. |
+| `projection_skipped` | All required evidence was reusable, so the runner skipped reconstruction of the model. |
+| `rules[].cache_hit` | The runner reused the raw query result and applied current project policy. A cached query has no SQL timings. |
+| `binding_ms.fact_fingerprints` | Time spent checking the current verification inputs, including hashing raw facts and looking up prior evidence. |
 | `l1_cache_hit` | True when the last complete consistency success applies to this run. |
 | `solver_queries[]` | On a miss, each incremental probe from pushing its frame through the satisfiability reply. Includes kind, subject and result. Encoding, startup, unsat-core retrieval and teardown contribute to the overall L1 stage. The human report lists the ten slowest probes. |
+
+On an unchanged project, `siv run` can skip binding and evaluation even if it had to extract a file whose facts stayed identical. File paths and line numbers count as changes to facts. A changed rule parameter triggers fresh evaluation of that rule. Project exceptions and baselines are always applied to the current evidence. A change to a typed exception guard can require a new query. External backends run each time. Protected governance evaluation uses a separate store.
+
+Use `--no-cache` to compare a fresh report without writing to the automatic cache. Use `--invalidate-cache` to clear and repopulate it. Combining both clears it and leaves it empty. Manual inputs survive all four combinations.
 
 These breakdowns are included in the corresponding stage and backend durations. Adding them to `stages` would count work twice. Teardown and instrumentation can leave a remainder. Query times reflect the order in which the engine executed them, including any first-use costs.
 

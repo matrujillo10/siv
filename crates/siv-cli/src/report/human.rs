@@ -61,6 +61,7 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
             let _ = writeln!(out, "  {stage:<18} {:>12}", duration(*ms));
             if stage == "binding" {
                 for part in [
+                    "fact_fingerprints",
                     "read_entities",
                     "read_relations",
                     "schema_and_indexes",
@@ -108,6 +109,18 @@ fn profile_section(out: &mut String, profile: &siv_ir::profile::RunProfile) {
             }
             out.push('\n');
         }
+    }
+    let reused = profile.rules.iter().filter(|r| r.cache_hit).count();
+    if reused > 0 {
+        let projection = if profile.projection_skipped {
+            "skipped"
+        } else {
+            "rebuilt"
+        };
+        let _ = writeln!(
+            out,
+            "  Reused {reused} declarative results, projection {projection}"
+        );
     }
     let mut rules: Vec<_> = profile.rules.iter().collect();
     rules.sort_by(|a, b| b.elapsed_ms.total_cmp(&a.elapsed_ms));

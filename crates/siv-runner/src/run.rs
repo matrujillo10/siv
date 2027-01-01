@@ -486,15 +486,43 @@ pub(crate) fn run_loaded_project(
     timings.stage("extraction");
     let merged = merged?;
     timings.binding.start(timings.detailed);
-    let proj = project_binder(
-        &mut store,
-        &project.type_env,
-        &project.resolved_binder,
-        comparable,
-        Some(project),
-        &mut timings.binding,
-    )
-    .map_err(|err| RunProjectError::at("binding", err))?;
+    let mut reuse = if !no_cache && !comparable {
+        crate::reuse::Reuse::prepare(&store, project, &merged, &meta_map)
+    } else {
+        None
+    };
+    if reuse.is_some() {
+        timings.binding.mark("fact_fingerprints");
+    }
+    // Custom backends construct their own inputs from the live projection.
+    let saved_projection = if merged.opaque_rules.is_empty()
+        && !merged
+            .rules
+            .iter()
+            .any(|r| custom_backends.contains_key(&r.name))
+    {
+        reuse.as_ref().and_then(|c| c.projection())
+    } else {
+        None
+    };
+    let proj = if let Some(summary) = saved_projection {
+        timings.projection_skipped = true;
+        summary
+    } else {
+        let projection = project_binder(
+            &mut store,
+            &project.type_env,
+            &project.resolved_binder,
+            comparable,
+            Some(project),
+            &mut timings.binding,
+        )
+        .map_err(|err| RunProjectError::at("binding", err))?;
+        if let Some(cache) = &mut reuse {
+            cache.projected(&projection);
+        }
+        projection
+    };
     let mut evidence = RunEvidence::default();
     let mut exceptions = Exceptions::new(&merged, project.exceptions.as_ref());
     if comparable {
@@ -531,14 +559,23 @@ pub(crate) fn run_loaded_project(
         }
         let start = Instant::now();
         timer.sql.start(timings.detailed);
-        let raw = eval_declarative_evidence(
-            store.connection(),
-            &merged,
-            rule,
-            &meta.summary,
-            &mut timer.sql,
-        )
-        .map_err(RunProjectError::error)?;
+        let raw = if let Some(saved) = reuse.as_ref().and_then(|c| c.get(&rule.name)) {
+            timer.cache_hit = true;
+            saved
+        } else {
+            let fresh = eval_declarative_evidence(
+                store.connection(),
+                &merged,
+                rule,
+                &meta.summary,
+                &mut timer.sql,
+            )
+            .map_err(RunProjectError::error)?;
+            if let Some(cache) = &mut reuse {
+                cache.observe(rule, &fresh);
+            }
+            fresh
+        };
         timer.backends.push(start.elapsed());
         let (declarative, exemptions) = exceptions
             .declarative(
@@ -782,6 +819,12 @@ pub(crate) fn run_loaded_project(
         report.errors += uncovered_dq.len();
         report.data_quality_unattributed = uncovered_dq;
         report.exit_code = ExitCode::Error;
+    }
+    if let Some(cache) = reuse
+        && report.l1.status == L1State::Pass
+        && matches!(report.exit_code, ExitCode::Pass | ExitCode::Fail)
+    {
+        cache.save(&store);
     }
     Ok((report, baseline_state, merged, evidence))
 }

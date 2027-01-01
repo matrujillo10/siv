@@ -228,6 +228,7 @@ fn apply_scope_exceptions(mut evaluation: DeclarativeEvaluation) -> BackendVerdi
 }
 
 /// The unfiltered declarative findings, and the matching scope exceptions for each finding.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DeclarativeEvaluation {
     pub raw: BackendVerdict,
     pub matched: Vec<Vec<usize>>,
