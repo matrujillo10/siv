@@ -15,7 +15,7 @@ Run SIV at the project root or use `siv --project <path>` before a subcommand. U
 | `siv ingest <file-or-dash> [--extractor <id>] [--scope <key>]` | Validate Fact IR JSONL against the declared manual producer schema and replace one manual scope. |
 | `siv facts --stats` | Inspect combined automatic and manual facts. |
 | `siv cache clear [--extractor <name>]` | Clear automatic facts. Manual input survives. |
-| `siv binder --resolved` | Inspect the effective binder. |
+| `siv binder --resolved` | Inspect the effective binder and its raw producers. JSON `binding_sources.entities` and `binding_sources.relations` map each flattened selector to its producer alias, extractor ID, manual flag and canonical name. Use the alias field directly, since aliases can contain punctuation. |
 | `siv emit-rules --check` | Check whether the generated rule documentation is current. |
 | `siv verify --strict` | Check rule consistency with Z3 and treat warnings as blocking. |
 | `siv run --l1` | Include the composed consistency analysis in the run report. |

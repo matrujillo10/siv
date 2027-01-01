@@ -10,7 +10,7 @@ use siv_lang::{LangError, TypeEnv};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub struct BoundSource {
     pub alias: String,
     pub extractor_id: String,
@@ -19,7 +19,7 @@ pub struct BoundSource {
     pub name: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct BindingSources {
     /// Keys are the flattened selectors, including unclassified policies.
     pub entities: BTreeMap<String, BoundSource>,

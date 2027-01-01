@@ -177,6 +177,11 @@ fn explicit_schema_preserves_non_filename_ids_and_rejects_ambiguous_paths() {
     p.write("siv/schemas/jobs.siv", SCHEMA);
     assert!(p.cli(&ingest, 3).to_string().contains("runtime.toml"));
     p.write("siv/runtime.toml", config);
+    let resolved = p.cli(&["binder", "--resolved"], 0);
+    let producer = &resolved["binding_sources"]["entities"]["source.Job"];
+    assert_eq!(producer["alias"], "ci/coverage");
+    assert_eq!(producer["manual"], true);
+    assert_eq!(producer["name"], "source.Job");
     p.cli(&ingest, 0);
     p.cli(&["run"], 1);
     p.write("siv/runtime.toml", "");
