@@ -71,7 +71,7 @@ For a failed global comparison such as `assert sum(i.cost for i: Item) <= 40`, t
 
 For a failed top-level `acyclic` assertion, `evidence.cycles[]` contains the relation and a complete closed list of node IDs, even when the displayed cycle is abbreviated. The first witness node with a path and a positive line supplies `source_file` and `line` on the finding itself. Human output, SARIF and baseline hints reuse this location, which may change across runs. If no node qualifies, the finding stays unlocated and SARIF keeps a logical location. Global identity stays `__system__` with an empty tuple. Measurements, paths and witness IDs are excluded from the violation fingerprint.
 
-### Witnesses for quantified failures
+### Explaining quantifier witnesses
 
 Use `siv --format json run --explain` to investigate a violation without rewriting the rule. For example, a rule that forbids an operation when a matching call exists reports one violation for that operation. The finding's `evidence.quantifiers[]` lists each matching call under `matches`, ordered by entity ID. A universal assertion reports counterexamples. If a required witness is absent, the match list is empty.
 

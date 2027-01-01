@@ -197,6 +197,7 @@ async function check() {
     assert.deepEqual(await search(query), [glossary, "../docs/cli-reference.html#verdicts-and-coverage"], query);
   }
   assert.deepEqual(await search("put_object"), ["../docs/overview.html#fixture", "../docs/overview.html#shop"]);
+  assert.ok((await search("quantifier witnesses")).includes("../docs/cli-reference.html#explaining-quantifier-witnesses"));
   assert.deepEqual(await search("FAIL"), [
     glossary,
     "../docs/extract-python-reference.html#failure-behaviour",
