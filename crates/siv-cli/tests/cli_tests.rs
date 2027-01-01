@@ -2986,6 +2986,39 @@ fn explain_limits_nested_collection_across_findings_without_affecting_the_verdic
                 .contains("witness limit 16384")
         );
     }
+
+    // The last item would be skipped in tuple order. Earlier items are
+    // already exempt, so collect the blocking finding's witnesses first.
+    let entries: Vec<_> = findings[..31]
+        .iter()
+        .enumerate()
+        .map(|(n, f)| {
+            format!(
+                "except legacy_{n} on base.min fingerprint {} because \"Old use\"",
+                f["fingerprint"]
+            )
+        })
+        .collect();
+    std::fs::write(
+        fx.proj.join("siv/exceptions.siv"),
+        format!("exceptions consumer {{\n{}\n}}", entries.join("\n")),
+    )
+    .unwrap();
+    let (code, filtered, err) = fx.run(&["--explain"]);
+    assert_eq!(code, Some(1), "{err}");
+    let blocking = verdict_of(&filtered, "base.min")["findings"]
+        .as_array()
+        .unwrap();
+    assert_eq!(blocking.len(), 1);
+    assert_eq!(blocking[0]["fingerprint"], ordinary[31]["fingerprint"]);
+    assert!(blocking[0]["evidence"]["incomplete"].is_null());
+    assert_eq!(
+        blocking[0]["evidence"]["quantifiers"][0]["matches"]
+            .as_array()
+            .unwrap()
+            .len(),
+        32
+    );
 }
 
 #[test]
