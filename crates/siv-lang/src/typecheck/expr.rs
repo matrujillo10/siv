@@ -31,6 +31,10 @@ enum Binding {
     },
 }
 
+pub(super) fn is_temporal_predicate(name: &str) -> bool {
+    matches!(name, "modified" | "added" | "deleted")
+}
+
 /// Predicate declarations share the variable grammar. Only unqualified
 /// primitive names denote scalar parameters.
 pub(super) fn predicate_scalar(ty: &QualIdent) -> Option<PrimType> {
@@ -641,11 +645,7 @@ impl<'e> Resolver<'e> {
                 args,
             } => self.method_call(scope, receiver, method, args, &expr.span),
             ExprKind::Call { callee, args }
-                if scope.temporal
-                    && matches!(
-                        callee.as_dotted().as_str(),
-                        "modified" | "added" | "deleted"
-                    ) =>
+                if scope.temporal && is_temporal_predicate(&callee.as_dotted()) =>
             {
                 if let [arg] = args.as_slice()
                     && arg.name.is_none()
