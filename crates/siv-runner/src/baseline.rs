@@ -511,6 +511,8 @@ pub struct BaselineState {
     pub active_rules: BTreeSet<String>,
     /// Rule declarations with explicit author permission, independent of project selection.
     pub eligible_rules: BTreeSet<String>,
+    /// Field paths that must be present on every newly frozen violation.
+    pub required_measurements: BTreeMap<String, String>,
     /// Legacy files excluded from the protected reference's accepted debt.
     pub ignored_reference_rules: BTreeSet<String>,
     /// Params hash of every active rule instance.
@@ -567,6 +569,15 @@ impl BaselineState {
                 }
             }
         }
+        self.required_measurements = env
+            .rules
+            .iter()
+            .filter_map(|(name, rule)| {
+                rule.baseline_limit
+                    .as_ref()
+                    .map(|limit| (name.clone(), limit.path()))
+            })
+            .collect();
         self.eligible_rules = env
             .rules
             .values()
@@ -996,6 +1007,18 @@ pub fn plan_baseline(
             let mut seen: HashSet<_> = kept.iter().map(|e| e.fingerprint.as_str()).collect();
             for f in &verdict.findings {
                 if seen.insert(f.fingerprint.as_str()) {
+                    if let Some(field) = state.required_measurements.get(&rule)
+                        && f.evidence.baseline.as_ref().map(|b| &b.field) != Some(field)
+                    {
+                        refused.push((
+                            rule.clone(),
+                            format!(
+                                "cannot freeze {} without a measurement for '{field}'",
+                                f.fingerprint
+                            ),
+                        ));
+                        break;
+                    }
                     added.push(new_entry(f));
                 }
             }
@@ -1965,6 +1988,33 @@ mod tests {
         assert_eq!(refreshed["r"].entries.len(), 1);
         assert!(check_against(&tmp, "main").unwrap().is_empty());
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn freeze_refuses_a_new_grant_without_its_required_measurement() {
+        let backends = vec![backend(
+            "custom",
+            "r",
+            VerdictStatus::Fail,
+            vec![stamped("r", "a")],
+        )];
+        let mut verdicts = vec![consolidate("r", &backends)];
+        let mut state = state_with("r", &[]);
+        state.required_measurements.insert("r".into(), "i.v".into());
+        apply_baselines(&mut verdicts, &backends, &mut state, true, &[]);
+        let report =
+            crate::aggregator::build_guarantee_report("p".into(), verdicts, vec![], vec![]).0;
+        for allow_grow in [false, true] {
+            let error = plan_baseline(
+                BaselineCommand::Freeze { allow_grow },
+                None,
+                &report,
+                &state,
+            )
+            .unwrap_err();
+            assert!(matches!(error, PlanError::Refused(_)), "{error}");
+            assert!(error.to_string().contains("i.v"), "{error}");
+        }
     }
 
     #[test]
