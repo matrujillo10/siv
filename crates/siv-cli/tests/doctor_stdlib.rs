@@ -29,6 +29,16 @@ fn extractor_dir() -> PathBuf {
     dir
 }
 
+// These fixtures only need a different installation path. Avoid opening the
+// executable for writing while other tests spawn children. On Linux a child
+// can briefly inherit the writer across fork and cause ETXTBSY at exec.
+fn install_binary(source: &Path, destination: &Path) {
+    if fs::hard_link(source, destination).is_err() {
+        // The temporary directory may live on a different filesystem.
+        fs::copy(source, destination).unwrap();
+    }
+}
+
 fn project(tag: &str, files: &[(&str, &str)]) -> PathBuf {
     let root = std::env::temp_dir().join(format!("siv_doctor_{tag}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
@@ -159,7 +169,7 @@ fn missing_companions_are_reported_even_when_path_has_them() {
     let bin = root.with_file_name(format!("siv isolated cli {}", std::process::id()));
     fs::create_dir(&bin).unwrap();
     let cli = bin.join(siv_bin().file_name().unwrap());
-    fs::copy(siv_bin(), &cli).unwrap();
+    install_binary(&siv_bin(), &cli);
     let path = path_with(&extractor_dir());
     let (human, doc) = doctor_at(&cli, &root, &path, true);
     for r in doc["stdlib_recommendations"].as_array().unwrap() {
@@ -270,7 +280,7 @@ fn doctor_follows_the_cli_link_but_never_probes_a_redirected_companion() {
     for marker in ["BUILD.txt", "FILES.sha256"] {
         fs::write(prefix.join(marker), "").unwrap();
     }
-    fs::copy(siv_bin(), bin.join("siv")).unwrap();
+    install_binary(&siv_bin(), &bin.join("siv"));
     let cli = other.join("siv");
     symlink(bin.join("siv"), &cli).unwrap();
     let name = "siv-extract-sql";
@@ -298,7 +308,7 @@ fn doctor_follows_the_cli_link_but_never_probes_a_redirected_companion() {
     assert_eq!(bad["binary"]["installed"], false);
     assert!(bad["binary"]["warning"].is_string());
     fs::remove_file(&sibling).unwrap();
-    fs::copy(extractor_dir().join(name), &sibling).unwrap();
+    install_binary(&extractor_dir().join(name), &sibling);
     let good = probe();
     assert_eq!(good["binary"]["installed"], true);
     assert_eq!(
