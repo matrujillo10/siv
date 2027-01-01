@@ -1368,7 +1368,6 @@ rule r on M {{
         "assert has(t.n) and positive(t.n + 1)",
         "when has(t.n) and has(u.n) assert positive(t.n - u.n)",
         "assert has(t.enabled) and active(t.enabled)",
-        "assert has(t.n) and other(t)",
     ] {
         check(good).unwrap_or_else(|e| panic!("{good}: {e}"));
     }
@@ -1382,6 +1381,8 @@ rule r on M {{
         "when has(t.n) assert positive(u.n)",
         "when has(t.n) assert exists t: T where positive(t.n)",
         "assert active(t.enabled)",
+        "assert has(t.n) and other(t)",
+        "when has(t.n) assert other(t)",
         "when has(u.n) assert other(t)",
     ] {
         let e = check(bad).unwrap_err();
@@ -1435,5 +1436,49 @@ rule r on M {{
             error.to_string().contains("explicit has("),
             "{bad}: {error}"
         );
+    }
+}
+
+#[test]
+fn predicate_field_guards_are_local_even_across_aliases_and_nested_calls() {
+    let check = |predicates: &str, condition: Option<&str>| {
+        let mut src = format!("metamodel M {{ entity T {{ n?: Int }} }}\n{predicates}\n");
+        if let Some(body) = condition {
+            src.push_str(&format!(
+                r#"rule r on M {{ summary "s" docs "d" invariant {{ for t: T, u: T {body} }} }}"#
+            ));
+        }
+        typecheck_files(&[parse_file("predicates.siv", &src).unwrap()])
+    };
+    for condition in [
+        None,
+        Some("when has(t.n) assert both(t,t)"),
+        Some("when has(t.n) and has(u.n) assert both(t,u)"),
+        Some("assert has(t.n) and both(t,t)"),
+    ] {
+        let err = check(
+            "predicate both(a: T, b: T) = has(a.n) and b.n > 0",
+            condition,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("explicit has(b.n)"), "{err}");
+        check(
+            "predicate both(a: T, b: T) = has(a.n) and has(b.n) and b.n > a.n",
+            condition,
+        )
+        .unwrap();
+    }
+    for condition in [None, Some("assert outer(t)")] {
+        let err = check(
+            "predicate inner(i: T) = i.n > 0\npredicate outer(o: T) = has(o.n) and inner(o)",
+            condition,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("explicit has(i.n)"), "{err}");
+        check(
+            "predicate inner(n: Int) = n > 0\npredicate outer(o: T) = has(o.n) and inner(o.n)",
+            condition,
+        )
+        .unwrap();
     }
 }
