@@ -152,14 +152,22 @@ fn json_recommends_the_stdlib_extractors_for_the_files_found_with_install_state(
     );
     assert_eq!(doc["scan"]["truncated"], false);
 
-    // The snippets are the manifests siv loads.
-    let deps = sql["deps_toml"].as_str().unwrap();
-    assert!(deps.contains("siv-extract-sql = { git = \""), "{deps}");
-    assert!(
-        deps.contains("rev = \"7d41069b83088aaa2e79d982f7b320c6c9892f4a\""),
-        "{deps}"
-    );
-    assert!(deps.contains("subdir = \"stdlib/sql\""), "{deps}");
+    // Every source fallback must pin the reviewed, per_target-compatible metadata.
+    for (name, subdir) in [
+        ("siv-extract-sql", "stdlib/sql"),
+        ("siv-extract-scip", "stdlib/scip"),
+        ("siv-extract-k8s", "stdlib/k8s"),
+    ] {
+        let deps = by[name]["deps_toml"].as_str().unwrap();
+        let snippet: toml::Value = toml::from_str(deps).unwrap();
+        let source = &snippet["extractors"][name];
+        assert_eq!(source["git"].as_str(), Some(env!("CARGO_PKG_REPOSITORY")));
+        assert_eq!(source["subdir"].as_str(), Some(subdir));
+        assert_eq!(
+            source["rev"].as_str(),
+            Some("17d42d7805ea604e715dcceae3e671fc2adc6602")
+        );
+    }
     let _ = fs::remove_dir_all(&root);
 }
 
