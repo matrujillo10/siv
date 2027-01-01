@@ -25,6 +25,8 @@ a safe case with the same syntax and a violation with different syntax.
 **Example — `no-process-state`.** If request data must not survive a call,
 trace the request to a write and check what still references it after return.
 
+Illustrative Python fragment
+
 ```python
 LABELS = {"ok": "OK"}
 
@@ -47,8 +49,7 @@ For read-only reviews, stop at a proposed change and test cases. Otherwise,
 run `siv --project <root> doctor --format json`. Check `stdlib_recommendations`,
 installed tools and suggested configuration before adding an extractor.
 Run `siv init` from the consumer root only for a new project. Review commands
-and obtain approval before installs or new trust. Only Git and out-of-repo
-extractors require `trusted = true`, including those bundled in external packages.
+and obtain approval before installs or new trust. Review external code before setting `trusted = true`. This includes Git packages, extractors under `.siv/git-cache`, links outside the project and extractors bundled in external packages.
 
 Start with the [four configuration files](../discover-rules/references/controller-imports.md#connect-facts-and-policy).
 Resolve local dependency paths relative to `siv/deps.toml`. In binder
@@ -76,11 +77,13 @@ See the [language specification](../../docs/spec/siv-language.md) and
 For custom backends, run `siv test-l2 <ruleset-dir>` from the consumer
 root so this project can find the certificate. Check the tier in the report.
 
+From the consumer root, run the following checks.
+
 ```bash
-siv --project <root> verify --strict
-siv --project <root> run --static
-siv --project <root> facts --stats
-siv --project <root> binder --resolved
+siv verify --strict
+siv run --static
+siv facts --stats
+siv binder --resolved
 ```
 
 Test a direct violation, an indirect one, a similar safe case and an

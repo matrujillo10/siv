@@ -97,6 +97,8 @@ metamodel py {
 
 ## Step 4: Scaffold the Package Layout
 
+Illustrative layout
+
 ```text
 <extractor-dir>/
 ├── siv.extractor.toml
@@ -144,7 +146,7 @@ before trusting their evidence.
 For governed projects, check both revisions' manifests, replay the original
 L2 fixtures and use `siv govern evaluate --against origin/main` to report
 impact on every consuming rule. Keep approval credentials out of extraction.
-Omit `dependencies` on 0.1.1.
+Use this manifest with the source build. Omit `dependencies` on the packaged v0.1.1 release. Keep the SDK and scope spelling aligned with the host.
 
 ### Reuse work safely
 
@@ -169,7 +171,7 @@ Omit `dependencies` on 0.1.1.
 ## Step 5: Implement the Extractor Using the Wire Protocol (or Mini-SDK)
 
 ### Protocol Contract (`stdin` → `stdout`)
-- **`stdin` JSON payload v1** sent by `siv` (ADR-012 amendment 5):
+- **Illustrative `stdin` JSON payload v1** sent by `siv` (ADR-012 amendment 5):
   ```json
   {
     "project_root": "/abs/path/to/repo",
@@ -238,10 +240,15 @@ The line component distinguishes repeated definitions. Moving a definition chang
 ### Native AST + SCIP Reader (`sdk/python/siv_scip.py`)
 Do **not** hand-roll a cross-file type checker for call-graph extractors. Reuse (or vendor) `sdk/python/siv_scip.py` (zero-dependency binary SCIP Protobuf reader compatible with `scip-python`, `scip-typescript`, `scip-go`, `rust-analyzer scip`, and `scip-java`):
 
+Illustrative fragment using an existing index and AST coordinates
+
 ```python
 from siv_scip import ScipIndex, find_scip_index, parse_scip_symbol
 
-scip = ScipIndex.load(find_scip_index(project_root))
+index = find_scip_index(project_root)
+if index is None:
+    raise ValueError("SCIP index required for resolution")
+scip = ScipIndex.load(index)
 # Walk native AST for local syntax (loops, `with`, callbacks, decorators),
 # and ask SCIP for compiler-grade cross-file symbol resolution:
 sym = scip.symbol_in_span(rel_path, end_line, start_char_col, end_char_col)
@@ -260,22 +267,28 @@ if sym:
 
 ## Step 6: Build Multi-Size L2 Fixtures & Certify (`siv test-l2`)
 
-Create three realistic fixtures under `l2/fixtures/`:
+Exercise all emitted entity types and relations across the suite. Include
+at least one matching input file. A case for ignored files can select zero.
+Use unique IDs within a fixture. Compare locations and attributes as well as
+IDs when investigating the first difference. Reference-only types belong
+to the producer that emits them.
+
+Small, medium and large are suggested sizes. For example, use these three cases under `l2/fixtures/`:
 - **`small/`:** minimal happy-path file (1–3 entities).
 - **`medium/`:** edge cases (e.g., `ALTER`/`DROP`, nested scopes, multiple documents, comments, ignored files that do not match `file_patterns`).
 - **`large/`** — Use multiple files, repeated names in different scopes and deterministic ordering. Exercise relations if the model has them.
 
 If the extractor's behaviour depends on `options`, give a fixture an `options.json` (a JSON object next to `input/`); `siv test-l2` sends it as the payload's `options` for that fixture.
 
-Run certification and iterate until it passes with zero violations:
+From the consumer root, certify the sample local extractor (adjust the path for your package).
 
 ```bash
-siv test-l2 <path/to/extractor-dir>
+siv test-l2 siv/extractors/sample
 ```
 
 `siv test-l2` automatically verifies:
 1. **`[schema conformance] PASS`:** every emitted entity type, attribute name/type, and relation endpoint matches `schema.siv`.
-2. **`[fixture PASS]`** on `small`, `medium`, and `large` against `expected.facts.jsonl`.
+2. **`[fixture PASS]`** for each fixture against `expected.facts.jsonl`.
 3. **`[incremental determinism] PASS`** checks identity across clean roots,
    file creation orders and cache states for both scopes. Only `per_file`
    also exercises individual file edits against clean runs.
@@ -286,6 +299,8 @@ siv test-l2 <path/to/extractor-dir>
 
 1. Declare the extractor in `siv/deps.toml` (only needed for standalone extractors or `subdir` imports; omit for bundled or `siv/extractors/` local extractors).
 2. Activate it in `siv/runtime.toml`. Each standalone dependency requires a runtime table under the same alias. Local and bundled extractors stay inactive until configured.
+   Illustrative configuration template (replace the alias and options)
+
    ```toml
    [extractors."<name-or-ruleset/stack>"]
    targets = ["src"]
@@ -304,7 +319,8 @@ siv test-l2 <path/to/extractor-dir>
 3. Bind both endpoint types explicitly. A relationship never adds membership. A missing, excluded or incompatible endpoint stops the run after assembly. If another producer supplies an endpoint type, declare its canonical name in the extractor manifest's `reference_types` list. When several producers emit the same name, qualify the source with the producer alias.
 4. Map its technology types and relations in `siv/binder.siv` (or a reusable Preset), then run:
    ```bash
-   siv verify --strict && siv run --static
+   siv verify --strict
+   siv run --static
    siv facts --stats   # raw counts only
    ```
    If the project tracks generated instructions, run `siv emit-rules`

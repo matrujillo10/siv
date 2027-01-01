@@ -1,0 +1,228 @@
+"""Exercise the Markdown itself in disposable projects with the candidate CLI."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import textwrap
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def blocks(path, language):
+    source = (ROOT / path).read_text()
+    pattern = rf"^([ ]*)```{language}\n(.*?)^\1```[ ]*$"
+    return [textwrap.dedent(body) for _, body in re.findall(pattern, source, re.M | re.S)]
+
+
+def run(root, *argv, code=0):
+    p = subprocess.run(argv, cwd=root, text=True, capture_output=True, timeout=120)
+    if p.returncode != code:
+        raise RuntimeError(f"{root.name}: {argv} expected {code}, got {p.returncode}\n"
+                           f"{p.stdout[-2500:]}\n{p.stderr[-2500:]}")
+    return p.stdout
+
+
+def shell(root, block):
+    return run(root, "bash", "-euo", "pipefail", "-c", block)
+
+
+def verify(output, *tokens):
+    for token in tokens:
+        if token not in output:
+            raise ValueError(f"Missing {token!r} in {output[:1600]}")
+
+
+def copy(name, dest):
+    shutil.copytree(ROOT / name, dest, ignore=shutil.ignore_patterns(".siv", "__pycache__"))
+
+
+def tutorial(root, binary):
+    path = "docs/tutorial.md"
+    copy("examples", root / "examples")
+    copy("stdlib", root / "stdlib")
+    (root / "target").mkdir()
+    (root / "target/debug").symlink_to(binary.parent, target_is_directory=True)
+    clone, build, *steps = blocks(path, "bash")
+    # The workflow already checked out and built the requested revision.
+    verify(clone, "git clone --depth 1 https://github.com/matrujillo10/siv.git\ncd siv")
+    verify(build, "cargo build --locked -p siv-cli\n./target/debug/siv --version")
+    sql = "cargo build --locked -p siv-cli -p siv-extract-sql\n"
+    verify(steps[-1], sql)
+    steps[-1] = steps[-1].removeprefix(sql)
+    # These commands demonstrate intentional violations. Check each exit, even
+    # when preceded by a successful command in the same block.
+    failing = {
+        './target/debug/siv --project "$project" run',
+        './target/debug/siv --project examples/no-io-in-tx/quickstart run',
+        './target/debug/siv --project "$stock" run',
+        './target/debug/siv --project "$shop" run',
+    }
+    script = ['expect_violation() { local rc=0; "$@" || rc=$?; test "$rc" = 1; }']
+    for line in "\n".join(steps).splitlines():
+        if line in failing:
+            failing.remove(line)
+            line = 'expect_violation ' + line
+        script.append(line)
+    if failing:
+        raise ValueError(f"Missing expected violations: {failing}")
+    if len(steps) != 14:
+        raise ValueError("Review new tutorial steps and their expected outcomes")
+    output = shell(root, "\n".join(script))
+    failed, fixed, empty, solver, _diagram = blocks(path, "text")
+    verify(output, failed.rstrip().removesuffix(" ..."), fixed.rstrip(), empty.rstrip(),
+           solver.rstrip(), "entities=5 relations=4", "entities=6 relations=5",
+           "app/inventory.py:16:", "entities=5 relations=5", "total=4 pass=4")
+    if output.count("entities=5 relations=4") != 2:
+        raise ValueError("Unexpected quickstart or repaired inventory graph")
+    if output.count("(violating entity:") != 2 + 2 + 1 + 7:
+        raise ValueError("Unexpected number of transaction findings")
+    print("Tutorial passed")
+
+
+def report(root, *flags, code=0):
+    return json.loads(run(root, "siv", "--format", "json", "run", *flags, code=code))
+
+
+def controllers(root):
+    skill = "skills/discover-rules"
+    example = skill + "/references/controller-imports.md"
+    verify((ROOT / skill / "SKILL.md").read_text(), "(references/controller-imports.md)")
+    for part in ["app", "extractor"]:
+        copy("examples/python-layers/" + part, root / part)
+    copy("skills/create-rule/assets/controller-imports", root / "policy")
+    run(root, "siv", "init")
+    certify, consumer = blocks(example, "bash")
+    create, = blocks("skills/create-rule/SKILL.md", "bash")
+    for commands in [certify, create]:
+        verify(shell(root, commands), "L2 CERTIFIED")
+    deps, runtime = blocks(example, "toml")
+    binder, ruleset, empty = blocks(example, "text")
+    config = root / "siv"
+    (config / "deps.toml").write_text(deps)
+    with (config / "runtime.toml").open("a") as out:
+        out.write("\n" + runtime)
+    (config / "ruleset.siv").write_text(ruleset)
+    binding = config / "binder.siv"
+    binding.write_text(binder)
+    apply, = blocks("skills/apply-rule/SKILL.md", "bash")
+    for commands in [consumer, apply]:
+        verify(shell(root, commands), "[PASS] arch.controller_imports", "2 entities)",
+               "entities=14", "py.Dependency: 10")
+    for module in ["sites", "users"]:
+        controller = root / "app" / module / "controller.py"
+        original = controller.read_text()
+        controller.write_text(original + "\nfrom app.sites.db.queries import find_site\n")
+        verdict, = report(root, code=1)["verdicts"]
+        verify(json.dumps(verdict["findings"]), str(controller.relative_to(root)))
+        controller.write_text(original)
+    binding.write_text(binder.replace("bind imports: py.Dependency as Layers.Dependency", empty.strip()))
+    verdict, = report(root)["verdicts"]
+    if verdict["entities_evaluated"] != 0:
+        raise ValueError("The empty binding should select zero subjects")
+    binding.write_text(binder)
+    report(root)
+    print("Discovery, rule authoring and application passed")
+
+
+def put(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def sample(root):
+    skill = "skills/create-extractor/SKILL.md"
+    schema, = blocks(skill, "siv")
+    manifest, _template = blocks(skill, "toml")
+    python, _scip = blocks(skill, "python")
+    package = root / "siv/extractors/sample"
+    put(package / "schema.siv", schema)
+    put(package / "siv.extractor.toml", manifest)
+    put(package / "src/extract.py", python)
+    shutil.copy(ROOT / "sdk/python/siv_extractor.py", package / "src")
+    put(root / "siv/runtime.toml", "[extractors.sample]\ntargets=['src']\n")
+    put(root / "siv/deps.toml", "[rulesets]\njobs={path='../pkg'}\n")
+    put(root / "pkg/siv.ruleset.toml", """[package]
+name='jobs'
+version='1.0.0'
+[ruleset]
+metamodel='model.siv'
+rules=['limit.siv']
+""")
+    put(root / "siv/ruleset.siv", "ruleset project { use jobs.limit }")
+    put(root / "pkg/model.siv", """metamodel M {
+  entity File { path: String }
+  entity Job { name: String }
+  relation File.defines(Job)
+}""")
+    put(root / "siv/binder.siv", """binder jobs {
+  bind py.Module as M.File
+  bind py.Function as M.Job
+  bind relation py.Module.defines as M.File.defines
+}""")
+    put(root / "pkg/limit.siv", """rule jobs.limit on M {
+  summary "No legacy definitions"
+  docs "limit.md"
+  invariant { for f: File, j: Job forbid f.defines(j) and j.name == "legacy" }
+}""")
+    return package
+
+
+def extractor(root):
+    package = sample(root)
+    certify, consumer = blocks("skills/create-extractor/SKILL.md", "bash")
+    header = '{"kind":"header","schema_version":1}\n'
+    for size, files in [("small", ["a"]), ("medium", []), ("large", ["a", "b"])]:
+        fixture = package / "l2/fixtures" / size
+        facts = [header]
+        put(fixture / "input/readme.txt", "ignored")
+        for name in files:
+            path = name + ".py"
+            put(fixture / "input" / path, "async def work(): pass\n")
+            module, fn = f"py:module:{path}", f"py:function:{path}:work:1"
+            for row in [
+                dict(kind="entity", type="py.Module", id=module, attrs={"path": path}),
+                dict(kind="entity", type="py.Function", id=fn, attrs={"name": "work"}),
+                {"kind": "relation", "name": "py.Module.defines", "from": module, "to": fn},
+            ]:
+                facts.append(json.dumps(dict(row, source_file=path, line=1)) + "\n")
+        put(fixture / "expected.facts.jsonl", "".join(facts))
+    verify(shell(root, certify), "L2 CERTIFIED")
+    src = root / "src/service.py"
+    put(src, "def work():\n    def legacy(): pass\n    return legacy\n")
+    verify(shell(root, consumer), "[PASS] jobs.limit", "entities=2 relations=1")
+    expected = report(root)
+    for flags in [[], ["--no-cache"], ["--invalidate-cache"], ["--invalidate-cache", "--no-cache"]]:
+        if report(root, *flags) != expected:
+            raise ValueError(f"Changed verification with {flags}")
+    put(src, "async def legacy(): pass\n")
+    verdict, = report(root, code=1)["verdicts"]
+    if len(verdict["findings"]) != 1:
+        raise ValueError("Expected one top-level violation")
+    put(src, "def broken(:\n")
+    if report(root, code=3)["phase"] != "extraction":
+        raise ValueError("Expected extraction failure")
+    print("Extractor authoring, certification and cache options passed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    args = parser.parse_args()
+    binary = args.binary.resolve(strict=True)
+    if binary.name != "siv":
+        parser.error("Provide a binary named siv with siv-extract-sql alongside it")
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        os.environ.update(PATH=str(binary.parent) + os.pathsep + os.environ["PATH"],
+                          TMPDIR=d, PYTHONDONTWRITEBYTECODE="1")
+        tutorial(root, binary)
+        controllers(root / "imports")
+        extractor(root / "functions")
+
+
+if __name__ == "__main__":
+    main()
