@@ -906,9 +906,11 @@ fn monorepo_uses_the_same_project_subdirectory_and_ignores_nonsemantic_edits() {
 fn fixture_replay_explains_an_attribute_change_without_a_count_change() {
     let r = Repo::new("replay-attribute");
     r.extractor();
-    r.commit();
     let path = "extractor/src/extract.py";
-    let source = fs::read_to_string(r.0.join(path)).unwrap();
+    let mut source = fs::read_to_string(r.0.join(path)).unwrap();
+    source.push_str("assert os.path.isfile('siv/runtime.toml')\n");
+    r.file(path, &source);
+    r.commit();
     r.file(
         path,
         &source.replace(
@@ -922,8 +924,83 @@ fn fixture_replay_explains_an_attribute_change_without_a_count_change() {
     assert_eq!(changes["count"], 1, "{v}");
     let record = &changes["sample"][0];
     assert_eq!(record["kind"], "modified", "{v}");
+    assert!(record["before"].get("snapshot").is_none());
+    assert!(record["after"].get("pair").is_none());
     assert!(record["before"].to_string().contains("alpha"), "{v}");
     assert!(record["after"].to_string().contains("beta"), "{v}");
+}
+
+#[test]
+fn paired_fixture_evidence_survives_inconclusive_project_execution() {
+    for level in ["behavioral", "strict"] {
+        let r = Repo::new(&format!("paired-{level}"));
+        r.extractor();
+        r.file(
+            "siv/governance.siv",
+            &format!("governance p {{ default {{ protection {level} }} }}"),
+        );
+        let manifest = "extractor/siv.extractor.toml";
+        r.file(
+            manifest,
+            &fs::read_to_string(r.0.join(manifest)).unwrap().replace(
+                "cache_scope='per_file'",
+                "cache_scope='per_target'\ntemporal=true",
+            ),
+        );
+        let fixture = "extractor/l2/fixtures/small";
+        fs::remove_file(r.0.join(fixture).join("input/a.txt")).unwrap();
+        let mut oracle = String::new();
+        // Cover full evidence and digest-only fact samples.
+        let text = "alpha".repeat(if level == "strict" { 500 } else { 1 });
+        for side in ["previous", "current"] {
+            r.file(&format!("{fixture}/input/{side}/a.txt"), &text);
+            let mut row = json!({"snapshot": side, "fact": {"kind": "entity", "type": "Demo.Item",
+                "id": "item", "attrs": {"text": text}, "source_file": "a.txt", "line": 1}});
+            if side == "current" {
+                row["pair"] = json!({"previous_id": "item", "modified": false});
+            }
+            oracle.push_str(&format!("{row}\n"));
+        }
+        r.file(&format!("{fixture}/expected.facts.jsonl"), &oracle);
+        let script = "extractor/src/extract.py";
+        let source = r#"import json, pathlib, sys
+assert pathlib.Path("siv/runtime.toml").is_file() or pathlib.Path("a.txt").is_file()
+target, = json.load(sys.stdin)["targets"]
+for side, inputs in [("previous", target["previous"]), ("current", target)]:
+    file, = inputs["files"]
+    row = {"snapshot": side, "fact": {"kind": "entity", "type": "Demo.Item", "id": "item",
+        "attrs": {"text": pathlib.Path(file).read_text()}, "source_file": file, "line": 1}}
+    if side == "current": row["pair"] = {"previous_id":"item", "modified":False}
+    print(json.dumps(row))
+"#;
+        r.file(script, source);
+        assert_eq!(r.cli(&["certify", "extractor"], 0)["certified"], true);
+        r.commit();
+        r.file(script, &source.replace("False", "True"));
+        let report = r.evaluate();
+        assert_eq!(report["status"], "INCONCLUSIVE", "{report}");
+        assert!(
+            report["diagnostics"]
+                .to_string()
+                .contains("governance cannot replay temporal producers"),
+            "{report}"
+        );
+        let fixture = &report["requests"][0]["evidence"]["l2"]["extractors"]["toy"]["small"];
+        assert_eq!(fixture["count"], 1, "{report}");
+        let change = &fixture["sample"][0];
+        assert_eq!(change["before_digest"].is_string(), level == "strict");
+        assert_eq!(change["kind"], "modified");
+        assert_eq!(change["before"]["snapshot"], "current");
+        assert_eq!(change["after"]["snapshot"], "current");
+        assert_eq!(
+            change["before"]["pair"],
+            json!({"previous_id":"item","modified":false})
+        );
+        assert_eq!(
+            change["after"]["pair"],
+            json!({"previous_id":"item","modified":true})
+        );
+    }
 }
 
 #[test]
@@ -1674,4 +1751,36 @@ fn migrated_legacy_witness_still_protects_the_original_failing_rule() {
     assert_eq!(v["complete"], true, "{v}");
     assert_eq!(v["requests"].as_array().unwrap().len(), 1, "{v}");
     assert_eq!(v["requests"][0]["rule"], "app.first", "{v}");
+}
+
+#[test]
+fn comparison_help_distinguishes_temporal_targets_from_protected_revisions() {
+    let help = |cmd: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_siv"))
+            .args(cmd)
+            .arg("--help")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    for path in [&["govern"][..], &["govern", "evaluate"][..]] {
+        let text = help(path);
+        assert!(text.contains("Exact protected revision"), "{text}");
+        assert!(
+            text.contains("merge base with the default branch"),
+            "{text}"
+        );
+        assert!(!text.contains("Temporal run target"), "{text}");
+    }
+    let run = help(&["run"]);
+    assert!(run.contains("Temporal run target (merge base)"), "{run}");
+    assert!(
+        run.contains("exact protected revision with --govern"),
+        "{run}"
+    );
 }

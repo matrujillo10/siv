@@ -43,6 +43,9 @@ pub enum L2Error {
     )]
     UntrustedExternalFormalBackend { backend: String },
 
+    #[error("cannot replay original extractor fixtures across a change of temporal input mode")]
+    IncompatibleFixtureMode,
+
     #[error("invalid fixture options file '{path}': {detail}")]
     InvalidFixtureOptions { path: PathBuf, detail: String },
 

@@ -307,8 +307,7 @@ pub fn check_supply(
     for rule in &model.rules {
         let scope = InputScope::for_rule(rule, &model.env);
         for ty in scope.types() {
-            let base = siv_ir::ir::previous_base(ty).unwrap_or(ty);
-            if !available.types.contains(base) {
+            if !available.types.contains(ty) {
                 missing.insert(format!("rule '{}': entity type '{ty}'", rule.name));
             }
         }

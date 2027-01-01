@@ -17,7 +17,8 @@ pub use governance::{
     ExtractorFact, ExtractorFixtureComparison, ExtractorFixtureReplay, FactChange,
     ReplayCompatibility, RulesetReplay, RulesetReplayComparison, ScenarioReplay,
     ScenarioReplayEvidence, compare_extractor_replays, compare_ruleset_replays,
-    compare_ruleset_replays_with_active, replay_extractor_fixtures, replay_ruleset_scenarios,
-    replay_ruleset_scenarios_for_active, replay_ruleset_scenarios_for_active_in,
+    compare_ruleset_replays_with_active, replay_extractor_fixtures, replay_extractor_fixtures_in,
+    replay_ruleset_scenarios, replay_ruleset_scenarios_for_active,
+    replay_ruleset_scenarios_for_active_in,
 };
 pub use scenario::{mutate_scenario_facts, scenario_to_facts};

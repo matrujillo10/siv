@@ -7,11 +7,23 @@ use super::{
 };
 use siv_pkg::LoadedExtractor;
 use siv_store::extractor::TemporalScope;
+use std::{ffi::OsStr, path::Path};
 
-pub(super) fn run(
+pub(crate) fn load(dir: &Path, oracle: &str) -> Result<(FixtureInput, TemporalScope)> {
+    let expected = TemporalScope::expected_fixture(oracle.as_bytes())?;
+    let input = FixtureInput {
+        dir: dir.join("input"),
+        options: super::load_fixture_options(dir)?,
+        _scratch: None,
+    };
+    Ok((input, expected))
+}
+
+pub(crate) fn run(
     ext: &LoadedExtractor,
     schema: &ExtractorSchema,
     input: &FixtureInput,
+    verifier: Option<(&Path, Option<&OsStr>)>,
 ) -> Result<(usize, siv_store::Result<TemporalScope>)> {
     Ok(TemporalScope::run_fixture(
         &input.dir,
@@ -19,6 +31,7 @@ pub(super) fn run(
         &ext.manifest,
         &input.options,
         schema,
+        verifier,
     )?)
 }
 
@@ -44,7 +57,7 @@ pub(super) fn failed(
     }
 }
 
-pub(super) fn compare(
+pub(crate) fn compare(
     schema: &ExtractorSchema,
     size: &str,
     expected: &TemporalScope,
@@ -115,7 +128,7 @@ pub(super) fn repeat(
             options: input.options.clone(),
             _scratch: Some(scratch),
         };
-        let (files, actual) = run(ext, schema, &replay)?;
+        let (files, actual) = run(ext, schema, &replay, None)?;
         let actual = match actual {
             Ok(actual) => actual,
             Err(error) => {
