@@ -535,7 +535,7 @@ fn dedupe_by_fingerprint(findings: Vec<Finding>) -> Vec<Finding> {
     out
 }
 
-pub(crate) fn exempted_fingerprints(exemptions: &[ExemptedFinding]) -> HashSet<&str> {
+fn exempted_fingerprints(exemptions: &[ExemptedFinding]) -> HashSet<&str> {
     exemptions
         .iter()
         .map(|exemption| exemption.finding.fingerprint.as_str())
@@ -553,29 +553,17 @@ pub(crate) fn exempted_fingerprints(exemptions: &[ExemptedFinding]) -> HashSet<&
 ///   conclusive rules; they turn a `PASS`/`BASELINED` rule into `FAIL` unless `allow_stale`.
 ///
 /// `backend_verdicts` must already be fingerprint-stamped ([`stamp_fingerprints`]).
+/// Pass the corresponding raw `exemptions` from the same run, or an empty slice when none
+/// matched. These witness existing debt without creating new entries. Returns the number of
+/// distinct exempted violations for the Guarantee Report.
 pub fn apply_baselines(
     verdicts: &mut [InvariantVerdict],
     backend_verdicts: &[BackendVerdict],
     state: &mut BaselineState,
     allow_stale: bool,
-) {
-    apply_baselines_with_exemptions(
-        verdicts,
-        backend_verdicts,
-        state,
-        allow_stale,
-        &HashSet::new(),
-    );
-}
-
-/// An exempted violation still witnesses existing debt. It never creates new debt.
-pub(crate) fn apply_baselines_with_exemptions(
-    verdicts: &mut [InvariantVerdict],
-    backend_verdicts: &[BackendVerdict],
-    state: &mut BaselineState,
-    allow_stale: bool,
-    exempted: &HashSet<&str>,
-) {
+    exemptions: &[ExemptedFinding],
+) -> usize {
+    let exempted = exempted_fingerprints(exemptions);
     // Evidence only applies to this run, even if the caller reuses a loaded state.
     state.conclusive.clear();
     for v in verdicts.iter_mut() {
@@ -654,6 +642,7 @@ pub(crate) fn apply_baselines_with_exemptions(
             }
         }
     }
+    exempted.len()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1563,7 +1552,7 @@ mod tests {
         let mut verdicts = vec![consolidate("r", &backends)];
         assert_eq!(verdicts[0].findings.len(), 4);
         let mut state = BaselineState::default();
-        apply_baselines(&mut verdicts, &backends, &mut state, false);
+        apply_baselines(&mut verdicts, &backends, &mut state, false, &[]);
         let ids: Vec<&str> = verdicts[0]
             .findings
             .iter()
@@ -1571,6 +1560,26 @@ mod tests {
             .collect();
         assert_eq!(ids, vec!["a", "b", "c"]);
         assert_eq!(verdicts[0].status, VerdictStatus::Fail);
+    }
+
+    #[test]
+    fn raw_exemptions_preserve_debt_once_across_backends() {
+        let backends = vec![
+            backend("decl", "r", VerdictStatus::Pass, vec![]),
+            backend("custom", "r", VerdictStatus::Pass, vec![]),
+        ];
+        let exemptions = ["decl", "custom"].map(|id| ExemptedFinding {
+            backend_id: id.into(),
+            finding: stamped("r", "a"),
+            exceptions: vec!["legacy".into()],
+        });
+        let mut verdicts = vec![consolidate("r", &backends)];
+        let mut state = state_with("r", &["a"]);
+        let count = apply_baselines(&mut verdicts, &backends, &mut state, false, &exemptions);
+        assert_eq!(count, 1);
+        assert_eq!(verdicts[0].status, VerdictStatus::Pass);
+        assert!(verdicts[0].stale_baseline_entries.is_empty());
+        assert!(verdicts[0].baselined_findings.is_empty());
     }
 
     #[test]
@@ -1589,7 +1598,7 @@ mod tests {
         )];
         let mut verdicts = vec![consolidate("r", &backends)];
         let mut state = state_with("r", &["a"]);
-        apply_baselines(&mut verdicts, &backends, &mut state, false);
+        apply_baselines(&mut verdicts, &backends, &mut state, false, &[]);
         assert_eq!(verdicts[0].status, VerdictStatus::Baselined);
         assert_eq!(verdicts[0].baselined_findings.len(), 1);
         assert!(verdicts[0].findings.is_empty());
@@ -1600,7 +1609,7 @@ mod tests {
         for (allow_stale, expected) in [(false, VerdictStatus::Fail), (true, VerdictStatus::Pass)] {
             let mut verdicts = vec![consolidate("r", &backends)];
             let mut state = state_with("r", &["a"]);
-            apply_baselines(&mut verdicts, &backends, &mut state, allow_stale);
+            apply_baselines(&mut verdicts, &backends, &mut state, allow_stale, &[]);
             assert_eq!(verdicts[0].status, expected);
             assert_eq!(verdicts[0].stale_baseline_entries.len(), 1);
         }
@@ -1621,7 +1630,7 @@ mod tests {
             let mut verdicts = vec![consolidate("r", &backends)];
             assert_eq!(verdicts[0].status, VerdictStatus::Fail);
             let mut state = state_with("r", &["a"]);
-            apply_baselines(&mut verdicts, &backends, &mut state, false);
+            apply_baselines(&mut verdicts, &backends, &mut state, false, &[]);
             assert_eq!(verdicts[0].status, expected);
             assert_eq!(verdicts[0].baselined_findings.len(), 1);
             // Inconclusive: no staleness judgement and the rule cannot be frozen.
@@ -1639,7 +1648,7 @@ mod tests {
         let mut verdicts = vec![consolidate("r", &backends)];
         let mut state = state_with("r", &["a", "missing"]);
         state.conclusive.insert("r".into()); // A previous run cannot supply the missing evidence.
-        apply_baselines(&mut verdicts, &backends, &mut state, false);
+        apply_baselines(&mut verdicts, &backends, &mut state, false, &[]);
         assert_eq!(verdicts[0].status, VerdictStatus::Fail);
         assert!(verdicts[0].stale_baseline_entries.is_empty());
         assert!(!state.conclusive.contains("r"));
@@ -1721,7 +1730,7 @@ mod tests {
             vec![stamped("r", "kept"), stamped("r", "newly_caught")],
         )];
         let mut verdicts = vec![consolidate("r", &backends)];
-        apply_baselines(&mut verdicts, &backends, &mut state, true);
+        apply_baselines(&mut verdicts, &backends, &mut state, true, &[]);
 
         let w = state.warnings();
         assert_eq!(w.len(), 1);
@@ -1779,7 +1788,7 @@ mod tests {
         )];
         let mut verdicts = vec![consolidate("r", &backends)];
         let mut state = state_with("r", &["a", "gone"]);
-        apply_baselines(&mut verdicts, &backends, &mut state, true);
+        apply_baselines(&mut verdicts, &backends, &mut state, true, &[]);
         let report =
             crate::aggregator::build_guarantee_report("p".into(), verdicts, vec![], vec![]).0;
 
@@ -1923,7 +1932,7 @@ mod tests {
             vec![stamped("r", "kept"), stamped("r", "new_one")],
         )];
         let mut verdicts = vec![consolidate("r", &backends)];
-        apply_baselines(&mut verdicts, &backends, &mut state, true);
+        apply_baselines(&mut verdicts, &backends, &mut state, true, &[]);
         let warnings = state.warnings();
         assert!(
             warnings
@@ -2084,7 +2093,7 @@ mod tests {
             vec![stamped("r", "kept"), stamped("r", "new_one")],
         )];
         let mut verdicts = vec![consolidate("r", &backends)];
-        apply_baselines(&mut verdicts, &backends, &mut state, true);
+        apply_baselines(&mut verdicts, &backends, &mut state, true, &[]);
         let report =
             crate::aggregator::build_guarantee_report("p".into(), verdicts, vec![], vec![]).0;
 

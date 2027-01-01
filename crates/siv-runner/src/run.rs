@@ -5,10 +5,7 @@
 use crate::aggregator::{InvariantMeta, aggregate_verdicts, build_guarantee_report};
 use crate::attribution;
 use crate::backend_input::build_least_privilege_input;
-use crate::baseline::{
-    BaselineState, apply_baselines_with_exemptions, exempted_fingerprints, load_baselines,
-    params_hash,
-};
+use crate::baseline::{BaselineState, apply_baselines, load_baselines, params_hash};
 use crate::certification::{RuleSubject, resolve_backend_tier_in};
 use crate::declarative::eval_declarative_evidence;
 use crate::evidence::{EvaluationOptions, RunEvidence, evaluation_db_path};
@@ -583,13 +580,12 @@ pub(crate) fn run_loaded_project(
     }
 
     let mut consolidated = aggregate_verdicts(&metas, &backend_verdicts);
-    let exempted = exempted_fingerprints(&exceptions.exempted);
-    apply_baselines_with_exemptions(
+    let exempted_violations = apply_baselines(
         &mut consolidated,
         &backend_verdicts,
         &mut baseline_state,
         opts.allow_stale,
-        &exempted,
+        &exceptions.exempted,
     );
     let summary = exceptions.summarize(&baseline_state.conclusive);
     for verdict in &mut consolidated {
@@ -666,7 +662,7 @@ pub(crate) fn run_loaded_project(
     report.stale_exceptions = summary.stale;
     report.undetermined_exception_rules = summary.undetermined_rules;
     report.exception_usage = summary.usage;
-    report.exempted_violations = exempted.len();
+    report.exempted_violations = exempted_violations;
     report.exempted_findings = exceptions.exempted;
     report.extractors = extractor_reports;
     timings.stage("reporting");
