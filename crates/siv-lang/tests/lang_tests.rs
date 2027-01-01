@@ -1358,6 +1358,30 @@ rule r(scale: Int = 4) on M {
 }
 
 #[test]
+fn boolean_membership_accepts_inlined_temporal_formulas_only_with_boolean_lists() {
+    let src = r#"
+metamodel M { entity T { name: String } }
+predicate accepted(ok: Bool) = ok in [true]
+temporal rule r on M {
+    summary "s" docs "d"
+    invariant { for t: T assert accepted(modified(t)) and deleted(t) in [false] }
+}
+"#;
+    let file = parse_file("membership.siv", src).unwrap();
+    let env = typecheck_files(std::slice::from_ref(&file)).unwrap();
+    let Declaration::Rule(rule) = file.declarations.last().unwrap() else {
+        panic!()
+    };
+    lower_rule(&env, rule, &HashMap::new()).unwrap();
+    let bad = src.replace("[true]", "[1]");
+    let err = typecheck_files(&[parse_file("bad.siv", &bad).unwrap()]).unwrap_err();
+    assert!(
+        err.to_string().contains("cannot test membership of Bool"),
+        "{err}"
+    );
+}
+
+#[test]
 fn optional_scalar_arguments_need_an_explicit_guard_for_the_same_binding() {
     let check = |condition: &str| {
         let src = format!(

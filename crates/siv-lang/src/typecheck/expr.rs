@@ -931,16 +931,24 @@ impl<'e> Resolver<'e> {
                                 ),
                             });
                         }
-                        let left = into_term(&prev, &prev_span)?;
-                        RFormula::Or(
-                            lits.iter()
-                                .map(|lit| RFormula::Cmp {
+                        // Inlining a Bool argument can leave a formula here.
+                        // Match each literal exactly as for Boolean equality.
+                        let mut choices = Vec::with_capacity(lits.len());
+                        for lit in lits {
+                            choices.push(match (&prev.node, lit) {
+                                (Node::Formula(left), CoreLit::Bool(value)) => RFormula::BoolCmp {
                                     op: CoreCmpOp::Eq,
-                                    left: left.clone(),
+                                    left: Box::new(left.clone()),
+                                    right: Box::new(RFormula::BoolLit(*value)),
+                                },
+                                _ => RFormula::Cmp {
+                                    op: CoreCmpOp::Eq,
+                                    left: into_term(&prev, &prev_span)?,
                                     right: RTerm::Lit(lit.clone()),
-                                })
-                                .collect(),
-                        )
+                                },
+                            });
+                        }
+                        RFormula::Or(choices)
                     }
                     _ => {
                         return Err(LangError::Type {
