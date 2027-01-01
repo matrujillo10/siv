@@ -134,11 +134,14 @@ pub struct BackendL2Summary {
     pub scenarios_skipped: usize,
     /// Legacy external comparison count. Current packages always report zero.
     pub differential_worlds_tested: usize,
-    /// Z3 positive worlds, of which `..._exercising_guard`
-    /// contain at least one tuple of the rule's `for` domain satisfying its `when` guard
-    /// (measured on the SQL oracle's coverage, not assumed from the SMT query).
+    /// Z3 positive worlds confirmed by the SQL oracle.
     #[serde(default)]
     pub positive_worlds_tested: usize,
+    /// Meaning of the SQL coverage count on positive worlds. Absent without such a world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub positive_worlds_coverage_kind: Option<CoverageKind>,
+    /// Positive worlds with a nonempty SQL subject or witness count. For a global
+    /// expression this stays zero because a subject count is inapplicable.
     #[serde(default)]
     pub positive_worlds_exercising_guard: usize,
     #[serde(default)]

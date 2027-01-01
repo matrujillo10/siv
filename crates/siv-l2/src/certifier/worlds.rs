@@ -203,6 +203,9 @@ pub(super) fn oracle_checked_world(
     match polarity {
         WorldPolarity::Positive => {
             tally.positive_tested += 1;
+            // Use the SQL domain, including implicit subjects and existential witnesses.
+            // A global aggregate has no count, even when the world is a valid PASS.
+            tally.positive_coverage_kind = Some(oracle.coverage_kind);
             if oracle.entities_evaluated.is_some_and(|n| n > 0) {
                 tally.positive_exercising_guard += 1;
             }

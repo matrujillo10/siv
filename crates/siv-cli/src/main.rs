@@ -1514,11 +1514,21 @@ fn print_l2_ruleset_report(report: &L2Report, format: OutputFormat) {
                     );
                 }
                 if b.positive_worlds_tested + b.negative_worlds_tested > 0 {
+                    use siv_ir::verdict::CoverageKind;
+                    let count = b.positive_worlds_exercising_guard;
+                    let detail = match b.positive_worlds_coverage_kind {
+                        Some(CoverageKind::Global) => " (global, no subject count)".to_owned(),
+                        Some(CoverageKind::Witnesses | CoverageKind::WitnessTuples) => {
+                            format!(" ({count} with witnesses)")
+                        }
+                        Some(CoverageKind::Entities | CoverageKind::Tuples) => {
+                            format!(" ({count} with applicable subjects)")
+                        }
+                        Some(CoverageKind::Unknown) | None => String::new(),
+                    };
                     println!(
-                        "    Z3 worlds: {} positive ({} exercising the rule's guard), {} negative",
-                        b.positive_worlds_tested,
-                        b.positive_worlds_exercising_guard,
-                        b.negative_worlds_tested
+                        "    Z3 worlds: {} positive{detail}, {} negative",
+                        b.positive_worlds_tested, b.negative_worlds_tested
                     );
                 }
                 if b.semantics_mismatches > 0 {

@@ -127,6 +127,17 @@ An opaque-only ruleset needs author examples and an executable backend.
 It skips the declarative solver. Extractor packages run fixture, schema,
 coverage and determinism checks with either command.
 
+In a certification report, `positive_worlds_coverage_kind` describes what
+the SQL oracle counted. The field appears when at least one positive Z3
+world was confirmed. `positive_worlds_exercising_guard` counts worlds with
+at least one applicable subject or witness. For a `global` aggregate there
+is no subject count and this field stays zero.
+
+A finding's `docs` value is the author's reference. Resolve relative paths
+from the rule package directory containing `siv.ruleset.toml`. For example,
+a rule in `policy/` with `docs "./docs/fix.md"` points to `policy/docs/fix.md`.
+The JSON report preserves the reference as written.
+
 **Upgrading a custom backend.** Run `siv certify` on the ruleset again
 after upgrading to the new command fingerprints. All formal backends
 and programmatic backends with an explicit `.pyc` entry change keys.

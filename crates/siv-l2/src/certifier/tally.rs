@@ -2,7 +2,7 @@
 //! certification criteria derived from them (ADR-007).
 
 use super::report::{DiscrepancyKind, DiscrepancySample, MAX_DISCREPANCY_SAMPLES};
-use siv_ir::verdict::{BackendVerdict, VerdictStatus};
+use siv_ir::verdict::{BackendVerdict, CoverageKind, VerdictStatus};
 
 /// Running counters of one Back-end's certification.
 #[derive(Default)]
@@ -12,6 +12,7 @@ pub(super) struct Tally {
     pub(super) scenarios_skipped: usize,
     pub(super) positive_tested: usize,
     pub(super) positive_exercising_guard: usize,
+    pub(super) positive_coverage_kind: Option<CoverageKind>,
     pub(super) negative_tested: usize,
     pub(super) fps: usize,
     pub(super) fns: usize,

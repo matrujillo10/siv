@@ -454,10 +454,19 @@ fn rule_block(out: &mut String, report: &GuaranteeReport, v: &InvariantVerdict) 
             v.extractors.join(", ")
         );
     }
+    let docs_label = if !v.findings.is_empty()
+        && !v.docs.is_empty()
+        && std::path::Path::new(&v.docs).is_relative()
+        && url::Url::parse(&v.docs).is_err()
+    {
+        "docs relative to rule package"
+    } else {
+        "docs"
+    };
     for f in &v.findings {
         let _ = writeln!(
             out,
-            "    - {}: {} (docs: {})",
+            "    - {}: {} ({docs_label}: {})",
             finding_location(f),
             super::finding_message(f),
             v.docs
@@ -745,6 +754,32 @@ mod tests {
             data_quality_unattributed: Vec::new(),
             verdicts,
             exit_code: ExitCode::Pass,
+        }
+    }
+
+    #[test]
+    fn findings_identify_package_relative_repair_guides() {
+        for (guide, label) in [
+            ("./docs/fix.md", "docs relative to rule package"),
+            ("docs/fix.md", "docs relative to rule package"),
+            ("https://example.org/fix", "docs"),
+            ("file:///guides/fix", "docs"),
+        ] {
+            let mut v = verdict("a", VerdictStatus::Fail, Some(1));
+            v.docs = guide.into();
+            v.findings.push(Finding {
+                rule: v.rule.clone(),
+                entity_id: "a".into(),
+                tuple: vec![],
+                tuple_snapshots: vec![],
+                fingerprint: String::new(),
+                evidence: Default::default(),
+                message: "incorrect".into(),
+                source_file: "sample.js".into(),
+                line: 2,
+            });
+            let text = render(&report(vec![v]));
+            assert!(text.contains(&format!("({label}: {guide})")), "{text}");
         }
     }
 

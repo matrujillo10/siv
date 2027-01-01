@@ -5615,6 +5615,72 @@ fn contradictory_policies_do_not_authorize_freezing_or_pruning() {
 }
 
 #[test]
+fn certify_explains_global_subject_and_witness_counts() {
+    use std::fs;
+    if !require_z3() {
+        return;
+    }
+    let pkg = std::env::temp_dir().join(format!("siv_world_kinds_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&pkg);
+    write_opaque_pkg(&pkg);
+    let cases = pkg.join("l2/scenarios");
+    fs::create_dir_all(&cases).unwrap();
+    fs::write(
+        pkg.join("rules/min_val.siv"),
+        r#"rule m.total on M { summary "at most two" docs "fix.md"
+                invariant { assert count(i: Item) <= 2 } }
+           rule m.required on M { summary "at least one" docs "fix.md"
+                invariant { assert exists(Item) } }
+           rule m.minimum on M { summary "min" docs "fix.md"
+                invariant { for i: Item assert i.v > 0 } }"#,
+    )
+    .unwrap();
+    fs::write(
+        cases.join("counts.siv"),
+        r#"scenario ok on M expect pass { Item a { v: 1 } }
+           scenario empty on M expect { m.required: fail } {}
+           scenario excess on M expect { m.total: fail, m.minimum: fail } {
+             Item a { v: 0 } Item b { v: 1 } Item c { v: 2 }
+           }"#,
+    )
+    .unwrap();
+    let certify = |format| {
+        let out = Command::new(siv_bin())
+            .current_dir(&pkg)
+            .args(["--format", format, "certify"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let text = certify("human");
+    for label in [
+        "positive (global, no subject count)",
+        "with witnesses)",
+        "with applicable subjects)",
+    ] {
+        assert_eq!(text.matches(label).count(), 1, "{text}");
+    }
+    let report = serde_json::from_str::<serde_json::Value>(&certify("json")).unwrap();
+    let backends = report["backends"].as_array().unwrap();
+    for (name, kind) in [
+        ("m.total", "global"),
+        ("m.required", "witnesses"),
+        ("m.minimum", "entities"),
+    ] {
+        let summary = backends.iter().find(|b| b["rule"] == name).unwrap();
+        assert_eq!(summary["positive_worlds_coverage_kind"], kind);
+        let total = summary["positive_worlds_tested"].as_u64().unwrap();
+        assert!(total > 0);
+        assert_eq!(
+            summary["positive_worlds_exercising_guard"],
+            if kind == "global" { 0 } else { total }
+        );
+    }
+    fs::remove_dir_all(pkg).unwrap();
+}
+
+#[test]
 fn active_scenarios_cannot_supply_missing_package_declarations() {
     use std::fs;
     let pkg = std::env::temp_dir().join(format!("siv_scenario_boundary_{}", std::process::id()));
