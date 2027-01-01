@@ -34,7 +34,7 @@ See INSTALL-debian.md for the SQL example and removal. This channel uses a local
 
 Use Python 3.10 or later for the Python examples and an external Z3 for SMT verification. Check the interpreter version even if doctor locates Python. Use trusted paths for custom extractors. Copy examples to a writable directory. Findings in the supplied training examples are intentional. Exit 1 indicates findings, while exit 3 indicates a technical error.
 
-Expect a refresh of cached facts. Re-run `siv test-l2` for custom backends after upgrading. On Apple Silicon the WASM engine uses Pulley and a separate certification format. Keep the WASM cache private.
+Expect a refresh of cached facts. After upgrading to the new CLI, re-run `siv certify` for custom backends. The original 0.1.1 binaries shipped before the command split. On Apple Silicon the WASM engine uses Pulley and a separate certification format. Keep the WASM cache private.
 
 ## Provenance and test coverage
 

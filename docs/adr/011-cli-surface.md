@@ -96,3 +96,12 @@ siv certify [package]                    # Certifies rulesets (L0 + scenarios + 
    - **Recommendations** (`stdlib_recommendations`, one per detected surface): `.sql` files → `siv-extract-sql` (surface `data`; targets are the topmost directories holding `.sql` files, which never overlap); Kubernetes manifests → `siv-extract-k8s` (`infra`; one target per top-level directory, since references resolve inside one target; notes about Helm templates and Kustomize overlays); Python/TypeScript/JavaScript/Go projects → `siv-extract-scip` (`code`) plus, per language root, the indexer to run in CI (`scip-python`, `scip-typescript`, `scip-go` from `github.com/scip-code/scip-go`) with the exact command that writes the `index.scip` the extractor reads. Each carries the evidence it rests on, whether the binary is on `PATH` with the first line of its `--version` (`siv-extract-<x> <version>`; `installed` with a null `version` is a build older than the flag), the install commands (`cargo install --path <siv-repo>/stdlib/<x>` and `cargo install --git <repository> siv-extract-<x>`), the starter ruleset (`siv-stdlib-data`, `siv-stdlib-infra`, `siv-stdlib-code`, in `stdlib/rulesets/<surface>` of the siv repository), and a `deps_toml` and `runtime_toml` snippet that load as written.
    - **Trust (ADR-012 amendment 3).** If the project itself contains the package (`stdlib/<x>/siv.extractor.toml`, vendored or the siv repository), the snippet is a `path` dependency and has no `trusted` line. Otherwise it is a `git` dependency with `subdir` (pin it with `rev`), which is external code: the snippet then says `trusted = true`, with the reason, and `trusted_required` is `true`.
    - Missing stdlib binaries are also listed in `recommended_missing`. Human and `--format json` output carry the same data (new fields `scan` and `stdlib_recommendations`; existing fields are unchanged).
+
+7. **Package workflow and command migration.** The former `verify` command
+   becomes `check` to distinguish consistency analysis of the rules from a
+   verdict on project facts (`run`). All solver options carry over. The former
+   `test-l2` command becomes `certify` because it can issue or revoke evidence.
+   Use `test` to exercise examples without writing certificates. These changes
+   intentionally break scripts at upgrade time. Retiring the spellings together
+   gives users and agents one command per operation, including a clear choice
+   about whether to change certification state.

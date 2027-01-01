@@ -4393,6 +4393,14 @@ fn cli_certify_obeys_scope_timeout_and_distinguishes_inconclusive_queries() {
     )
     .unwrap();
     std::fs::create_dir_all(tmp.join("siv")).unwrap();
+    let backend = pkg.join("backends/min-checker");
+    std::fs::create_dir_all(&backend).unwrap();
+    std::fs::write(
+        backend.join("backend.toml"),
+        backend_toml("min-checker", "opq_pkg.min_val"),
+    )
+    .unwrap();
+    std::fs::write(backend.join("check.py"), MIN_CHECKER_PY).unwrap();
     let solver = tmp.join("solver");
     std::fs::write(
         &solver,
@@ -4441,6 +4449,10 @@ done
             .iter()
             .any(|f| f.as_str().unwrap().contains("redundancy"))
     );
+    let artifacts = artifact_files(&tmp);
+    assert_eq!(artifacts.len(), 1);
+    let unrelated = artifacts[0].with_file_name("unrelated.json");
+    std::fs::write(&unrelated, "other key").unwrap();
     std::fs::write(tmp.join("solver.block"), "").unwrap();
     let error = invoke(3);
     let message = error["message"].as_str().unwrap();
@@ -4448,6 +4460,16 @@ done
         message.contains("scope=1") && message.contains("timeout_ms=1234"),
         "{message}"
     );
-    assert!(artifact_files(&tmp).is_empty());
+    assert_eq!(
+        artifact_files(&tmp).as_slice(),
+        std::slice::from_ref(&unrelated)
+    );
+    // Recertify under the same key, then crash the solver before it can answer.
+    std::fs::remove_file(tmp.join("solver.block")).unwrap();
+    assert_eq!(invoke(0)["certified"], true);
+    assert!(artifacts[0].exists());
+    std::fs::write(solver, "#!/bin/sh\nexit 42\n").unwrap();
+    assert_eq!(invoke(3)["status"], "ERROR");
+    assert_eq!(artifact_files(&tmp), [unrelated]);
     std::fs::remove_dir_all(tmp).unwrap();
 }
