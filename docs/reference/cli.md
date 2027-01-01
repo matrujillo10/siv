@@ -65,7 +65,7 @@ siv certify examples/python-layers/policy
 The first command checks two scenarios. One allows SQL in the database
 layer and one rejects SQL in a service. The second also checks the import
 rule, including a third scenario for a cross-module import. The last command
-runs the full suite, package consistency, redundancy and differential checks.
+runs the full suite, package consistency, redundancy and internal SMT/SQL checks.
 An opaque-only ruleset needs author examples and an executable backend.
 It skips the declarative solver. Extractor packages run fixture, schema,
 coverage and determinism checks with either command.
@@ -80,7 +80,7 @@ coverage and determinism checks with either command.
   certifying. See the [scenario syntax](../spec/siv-language.md).
 - `certify` accepts no rule selector. Its JSON uses `certified`.
   The consumer selected by `--project` supplies solver scope and per-query
-  timeout, and stores custom backend artifacts under `.siv/cache/l2/`.
+  timeout, and stores opaque backend artifacts under `.siv/cache/l2/`.
   Changing an expectation invalidates the previous tier. Re-run certification
   in each consumer that needs it.
 - The positional path selects the package. If omitted, both commands use

@@ -192,6 +192,11 @@ opaque rule quality.no_copy_paste on CodeGraph {
 }
 ```
 
+An executable `backend.toml` must target an `opaque rule` in its own package.
+A declarative rule runs only on the built-in evaluator. To migrate a former
+second implementation, remove the manifest or declare an independent opaque
+rule with its own expectations. See [ADR-005](../adr/005-backend-runner.md).
+
 ### Project Composition (`ruleset`, `binder`, `exceptions`)
 ```text
 ruleset acme_billing {

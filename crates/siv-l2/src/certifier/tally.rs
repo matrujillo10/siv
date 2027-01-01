@@ -11,7 +11,6 @@ pub(super) struct Tally {
     pub(super) scenarios_run: usize,
     pub(super) scenarios_failed: usize,
     pub(super) scenarios_skipped: usize,
-    pub(super) diff_tested: usize,
     pub(super) positive_tested: usize,
     pub(super) positive_exercising_guard: usize,
     pub(super) negative_tested: usize,

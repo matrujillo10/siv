@@ -9,14 +9,22 @@ In `siv`, a Rule separates its **Front-end** (formal `.siv` invariant or `opaque
 
 Verification `regime` (`exact_static`, `soundy_static`, `dynamic`, `live`) and `blind_spots` are declared per Back-end (in `backend.toml`), since a single Front-end may have multiple Back-ends with different strengths and cadences.
 
-## Orthogonality: Front-end (L0/L1) vs. Back-end (Execution)
+## Rule execution
 
-Whether a rule is analyzable by L0/L1 (`formal` vs. `opaque`) is orthogonal to how its Back-end executes, with one exception (`opaque` rules cannot use a declarative SQLite Back-end because they have no `.siv` formula):
-
-| Front-end (L0/L1) | Valid Back-end Kinds |
+| Rule declaration | Valid implementation |
 |---|---|
-| **Formal (in L0/L1)** | `declarative` (SQLite) · `programmatic` (WASM) · `formal` (Model Checking) |
-| **`opaque` (excluded from L0/L1)** | `programmatic` (WASM) · `formal` (Model Checking, e.g., distributed temporal protocols) |
+| Declarative (in L0/L1) | Built-in SQLite evaluator |
+| `opaque` (excluded from L0/L1) | `programmatic` (WASM) or `formal` (controlled subprocess) |
+
+A package can contain both kinds of rule. An executable `backend.toml` must name
+an opaque rule declared in that package. Package loading rejects unknown and
+declarative targets before dispatch. A second static implementation of a
+declarative rule adds no new source of evidence. SIV already checks agreement
+between its SQL and SMT implementations during certification.
+
+To migrate, remove the extra manifest. If a separate check serves a distinct
+purpose, give it an opaque rule with its own qualified name and scenario
+expectations. Future dynamic evidence is a separate design question.
 
 ## Decision
 
@@ -26,7 +34,7 @@ The **Back-end Runner** enforces least-privilege fact projection (passing only B
    - Executed natively in Rust by lowering the rule's `siv-ir` invariant directly to SQL over the SQLite Fact Store (ADR-004).
    - Zero external code, millisecond execution, and **L2-exact by construction** (the Front-end *is* the Back-end).
 2. **Programmatic (`programmatic` — `WASM / WASI` via `wasmtime` from `v0`):**
-   - Used for `opaque` checks, dynamic/statistical evaluators (e.g., N+1 query scaling across test sizes), or soundy static heuristics over projected facts.
+   - Used for `opaque` checks over projected facts.
    - Authors compile pure fact-in / finding-out logic (typically written in Rust, Go, or other WASM-friendly languages) into a single portable `.wasm` module.
    - `siv` runs it inside `wasmtime` with **zero network access, zero filesystem access, and strict wall-clock and memory budgets from `v0`** (Amendment 2), passing projected facts + params over stdin JSON and reading findings as JSONL from stdout.
 3. **Formal / Model Checking (`formal` — controlled subprocess):**
@@ -79,7 +87,7 @@ Back-end authors in Rust should print the `done` line as the last statement of `
 ### Positive
 - Most structural and cross-layer `.siv` rules require **zero custom Back-end code** (declarative SQLite evaluation).
 - Programmatic Back-ends achieve full cross-OS portability, determinism, and zero-trust sandboxing from `v0` without a throwaway unsandboxed CLI phase.
-- Formal/model-checking Back-ends plug cleanly into the exact same Runner and Guarantee Report pipeline, supporting both L0/L1-analyzable rules and `opaque` temporal/concurrency properties.
+- Formal/model-checking Back-ends plug cleanly into the exact same Runner and Guarantee Report pipeline, supporting `opaque` model checks.
 
 ### Negative / Trade-offs
 - Writing programmatic Back-ends in heavy scripting runtimes (e.g., Python → WASM) produces larger artifacts; programmatic check authors are steered toward Rust/Go/WASM-native ecosystems.
@@ -98,19 +106,7 @@ Back-end authors in Rust should print the `done` line as the last statement of `
      - floating-point NaN payloads are canonicalised in generated code.
      Consequently two runs on the same `BackendInput` produce the same stdout and verdict (except for `timeout`, which depends on host speed by nature).
    - **Compiled-module cache.** Compiling is the dominant cost of a short Back-end run, so the runner caches `Module::serialize` output, keyed by `SHA-256(module bytes || cache-key version || engine compile-compatibility hash)` (`<key>.cwasm`). Every entry starts with `SIV-CWASM-v1 sha256=<hex of payload>` and the payload digest is verified **before** the bytes are handed to `Module::deserialize` (which itself rejects another wasmtime version or engine configuration). A missing, truncated, bit-flipped, foreign or version-mismatched entry is ignored, the module is recompiled and the entry rewritten (write to a temp name + rename, so concurrent runs never observe a partial file); cache I/O errors never fail a run. The cache directory is **not** `.siv/cache` of the project: a cached module is native code loaded with `unsafe` `Module::deserialize`, and a repository (or a pull request) must never be able to ship one, so the default is the per-user cache (`$XDG_CACHE_HOME/siv/wasm`, `~/.cache/siv/wasm`, `%LOCALAPPDATA%\siv\wasm`). `SIV_WASM_CACHE_DIR` overrides it (empty = no cache); pointing it at `<project>/.siv/cache/wasm` is a conscious trust decision for a project you control. The cache is content-addressed: deleting the directory at any time is always safe.
-3. **Strict Least-Privilege Projection:** a Back-end receives the facts **its rule needs**, computed from the rule, not from its metamodel (`crates/siv-runner/src/backend_input.rs`, `build_least_privilege_input(conn, subject, env, params)`). The `siv run` path and the L2 certifier (Tier 1 scenarios and Tier 2 Z3 worlds) build the input through this one function with the same `RuleSubject`, so a Back-end is certified on exactly the input shape it gets in production. The contract for a **formal rule** (the lowered formula plus its `for` variables and `when` guard are walked once):
-
-   | Part | Contents |
-   |---|---|
-   | `entities` | entities that are members of (a) a type the rule quantifies over (`for`, `forall`, `exists`, `count`, `sum`/`min`/`max`), (b) the `avoiding` type of a `reaches`, or (c) the receiver or target type of a relation the rule uses (`x.r(y)`, `reaches`, `acyclic`), so every projected tuple has both endpoints. Subtype membership counts (a `Table` quantifier sees `Table` entities that are also in a subset). Sorted by `id`. |
-   | `entities[].types` | only the canonical types **from that set** the entity is a member of (sorted) - never the other types it happens to belong to. |
-   | `entities[].attrs` | only the fields the rule reads (`x.f`, `has(x.f)`, in terms, filters and aggregates) on a type the entity is a member of; a bare relation endpoint carries none. Other declared fields and undeclared extractor attributes are never shared. Values: `Bool`, `Int`, string, `null`. |
-   | `entities[].source_file` / `line` | always present (needed to attribute findings). |
-   | `relations` | tuples of the relations the rule uses, and only when **both** endpoints are projected entities; sorted by `(name, from, to)`. |
-   | `params` | the rule's resolved parameters, unchanged. |
-   | `rule`, `schema_version` | the dotted rule name and `1`. |
-
-   An **`opaque` rule** has no formula to narrow by, so it receives everything its declared metamodels define: every entity of their types and subsets with their *declared* fields, and every relation whose receiver belongs to them (and no parameters). **An empty metamodel list denies everything** (an empty input); there is no "no list means all" fallback. Entities, types and attributes outside the contract are not merely filtered from the JSON: they are never read from the store into the input. Findings may therefore only refer to entity ids present in the input. Exceptions (`except ...`) are applied by the declarative Front-end and are not part of the input. For a formal rule, report the first `for` variable's entity ID as `entity_id`. The declarative evaluator reports that entity as `entity_id` and ALL top-level `for` variables of the violating tuple as `tuple` (one finding per violating tuple, [ADR-013](013-monotonic-baselines.md)). The finding record of this protocol has no `tuple` field, so a Back-end finding is fingerprinted with `[entity_id]`; the host never invents tuple members, and a Back-end finding for a rule with several `for` variables therefore identifies only its first entity. When a custom backend reports a violation on a rule with exceptions, the host compares the declarative violations with and without those exceptions. It removes a finding only if the same ID violated the original rule and has no remaining violating tuple. Other IDs, backend errors and undecided comparisons retain their findings. The input graph stays intact so an exempt entity can still be a witness for another check.
+3. **Opaque input projection.** Runtime, author scenarios and governance replay use the same `build_least_privilege_input` path in `crates/siv-runner/src/backend_input.rs`. An executable verifier receives the entities, subsets, declared fields and relationships of the opaque rule’s declared metamodels. An empty list grants access to nothing. The input contains the dotted rule name, schema version 1, source locations and an empty parameter map. Findings identify a projected entity by ID. The host uses that ID for the finding fingerprint. A typed guard on a separate declarative rule cannot waive the opaque finding.
 4. **Unified Subprocess Runner (`siv-process`, `run_subprocess`):** Formal Back-ends, CLI Extractors, `git` (package resolution) and tool version probes (`siv doctor`) share a single subprocess helper living in the leaf crate `siv-process` (no `siv-*` dependencies, so `siv-pkg`, `siv-store`, `siv-runner` and `siv-cli` can all use it without cycles). It guarantees:
    - **No pipe deadlocks:** `stdout` and `stderr` are drained by dedicated threads while `stdin` is written by another.
    - **Reliable wall-clock timeout:** the child leads a new process group (Unix); on timeout, on output overflow and *after the leader exits* the whole group is `SIGKILL`ed, so grandchildren never outlive the call. A descendant that escaped the group (`setsid`) and keeps a pipe open cannot block the host: draining is abandoned after a 2 s grace period. (Windows has no process-group kill in this version: only the child itself is killed.)

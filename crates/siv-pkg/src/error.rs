@@ -8,6 +8,14 @@ pub type Result<T> = std::result::Result<T, PkgError>;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum PkgError {
+    #[error("invalid backend '{}': executable backend '{backend}' must target an opaque rule in this package. Rule '{rule}' {reason}",path.display())]
+    BackendTarget {
+        path: PathBuf,
+        backend: String,
+        rule: String,
+        reason: &'static str,
+    },
+
     #[error(
         "retired scenario directory '{0}': move author cases into l2/scenarios/, name every failing rule with 'expect {{ rule.name: fail }}', then remove the old directory"
     )]

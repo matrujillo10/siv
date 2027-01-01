@@ -102,10 +102,9 @@ pub struct BackendL2Summary {
     /// Technical errors count as failed comparisons instead.
     #[serde(default)]
     pub scenarios_skipped: usize,
-    /// Distinct observable worlds (Z3 positive/negative worlds and oracle-checked mutants) on
-    /// which the Back-end was compared against the oracle.
+    /// Legacy external comparison count. Current packages always report zero.
     pub differential_worlds_tested: usize,
-    /// Of `differential_worlds_tested`: Z3 positive worlds, of which `..._exercising_guard`
+    /// Z3 positive worlds, of which `..._exercising_guard`
     /// contain at least one tuple of the rule's `for` domain satisfying its `when` guard
     /// (measured on the SQL oracle's coverage, not assumed from the SMT query).
     #[serde(default)]
@@ -124,7 +123,7 @@ pub struct BackendL2Summary {
     pub certified: bool,
     /// Key (`.siv/cache/l2/<key>.json`) of the certification artifact this run entitles the
     /// Back-end to. `None` unless the whole package certified, this Back-end certified, and it
-    /// ran at least one scenario or differential world (no vacuous certification).
+    /// matched the required scenario evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_key: Option<String>,
     /// What the artifact key is bound to (custom Back-ends whose rule exists in the package).

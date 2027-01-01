@@ -443,6 +443,29 @@ pub fn load_ruleset_package(dir: &Path) -> Result<LoadedRuleset> {
             if btoml.is_file() {
                 let bman: BackendManifest =
                     read_toml_checked(&btoml, reject_unsupported_backend_keys)?;
+                // Resolve within this package. A misspelled rule must not attach to
+                // an unrelated declaration after project composition.
+                if !matches!(bman.execution, BackendExecution::Declarative) {
+                    let mut declarations = files.iter().flat_map(|file| &file.declarations);
+                    let opaque = declarations.clone().any(|decl| {
+                        matches!(decl, Declaration::OpaqueRule(rule) if rule.name.as_dotted() == bman.rule)
+                    });
+                    if !opaque {
+                        let reason = if declarations.any(|decl| {
+                            matches!(decl, Declaration::Rule(rule) if rule.name.as_dotted() == bman.rule)
+                        }) {
+                            "is declarative and already runs in SIV. Remove this backend manifest"
+                        } else {
+                            "does not exist in this package"
+                        };
+                        return Err(PkgError::BackendTarget {
+                            path: btoml,
+                            backend: bman.id,
+                            rule: bman.rule,
+                            reason,
+                        });
+                    }
+                }
                 backends.push(LoadedBackend {
                     dir: sub,
                     manifest: bman,

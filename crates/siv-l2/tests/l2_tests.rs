@@ -44,7 +44,7 @@ fn write_wat_fixture(wat: &str, out_path: &Path) {
 }
 
 #[test]
-fn certifies_golden_set_timeout_chain_in_configured_mode() {
+fn certifies_golden_set_timeout_chain_with_the_builtin_engine() {
     if !require_z3() {
         return;
     }
@@ -59,60 +59,15 @@ fn certifies_golden_set_timeout_chain_in_configured_mode() {
     assert_eq!(report.scenarios.len(), 2);
     assert!(report.scenarios.iter().all(|s| s.passed));
 
-    let dir = pkg_path("timeout-chain").join("backends/wasm-timeout-checker");
-    assert!(dir.join("backend.template.toml").is_file());
     assert_eq!(report.backends.len(), 1);
-    if !dir.join("backend.toml").is_file() {
-        let decl = &report.backends[0];
-        assert_eq!(decl.backend_id, "declarative:timeout_chain.ordered");
-        assert_eq!(decl.tier, L2Tier::DeclarativeExact);
-        assert!(decl.certified && decl.artifact_key.is_none());
-        assert_eq!(decl.semantics_mismatches, 0);
-        assert!(decl.positive_worlds_tested > 0 && decl.negative_worlds_tested > 0);
-        return;
-    }
-    assert!(dir.join("checker.wasm").is_file());
-    let wasm = report
-        .backends
-        .iter()
-        .find(|b| b.backend_id == "wasm-timeout-checker")
-        .expect("wasm-timeout-checker summary should be present");
-    assert_eq!(wasm.tier, L2Tier::Differential);
-    assert!(wasm.differential_worlds_tested >= 10);
-    assert_eq!(wasm.false_positives, 0);
-    assert_eq!(wasm.false_negatives, 0);
-    assert_eq!(wasm.technical_errors, 0);
-    assert_eq!(wasm.semantics_mismatches, 0);
-    assert!(wasm.certified);
-    // Every positive world exercises the rule's `when` guard (the old synthesis produced worlds
-    // without a single Worker) and the counts only include worlds that were really compared.
-    assert_eq!(wasm.positive_worlds_tested, 5);
-    assert_eq!(wasm.positive_worlds_exercising_guard, 5);
-    assert_eq!(wasm.negative_worlds_tested, 5);
-    assert!(wasm.differential_worlds_tested > 10);
-
-    // Certified package -> the Back-end is entitled to a deterministic artifact bound to its inputs
-    let key = wasm
-        .artifact_key
-        .clone()
-        .expect("artifact key for certified backend");
-    assert_eq!(key.len(), 64);
-    let artifact = wasm.artifact().unwrap().expect("artifact");
-    assert_eq!(artifact.key, key);
-    assert_eq!(artifact.tier, L2Tier::Differential);
-    assert_eq!(artifact.inputs.rule, "timeout_chain.ordered");
-    assert_eq!(artifact.inputs.backend_id, "wasm-timeout-checker");
-    let again = certify_ruleset_package(&pkg_path("timeout-chain"), &cfg, 5).unwrap();
-    assert_eq!(
-        again
-            .backends
-            .iter()
-            .find(|b| b.backend_id == "wasm-timeout-checker")
-            .unwrap()
-            .artifact_key,
-        Some(key),
-        "artifact key must be deterministic across certification runs"
-    );
+    let decl = &report.backends[0];
+    assert_eq!(decl.backend_id, "declarative:timeout_chain.ordered");
+    assert_eq!(decl.tier, L2Tier::DeclarativeExact);
+    assert!(decl.certified && decl.artifact_key.is_none());
+    assert_eq!(decl.semantics_mismatches, 0);
+    assert_eq!(decl.positive_worlds_tested, 5);
+    assert_eq!(decl.positive_worlds_exercising_guard, 5);
+    assert_eq!(decl.negative_worlds_tested, 5);
 }
 
 #[test]
@@ -138,8 +93,28 @@ fn certifies_golden_set_multi_tenant_declarative_exact() {
     assert!(report.backends.iter().all(|b| b.artifact_key.is_none()));
 }
 
+fn opaque_timeout_pkg(tmp: &Path) {
+    std::fs::create_dir_all(tmp.join("rules")).unwrap();
+    std::fs::create_dir_all(tmp.join("l2/scenarios")).unwrap();
+    for rel in [
+        "siv.ruleset.toml",
+        "metamodel.siv",
+        "l2/scenarios/valid_timeouts.siv",
+        "l2/scenarios/inverted_timeouts.siv",
+    ] {
+        std::fs::copy(pkg_path("timeout-chain").join(rel), tmp.join(rel)).unwrap();
+    }
+    std::fs::write(
+        tmp.join("rules/ordered.siv"),
+        r#"opaque rule timeout_chain.ordered on ServiceBoundary {
+        summary "Timeout ordering" docs "d.md" reason "External checker"
+    }"#,
+    )
+    .unwrap();
+}
+
 #[test]
-fn differential_testing_catches_buggy_wasm_backend_as_fn() {
+fn authored_failure_catches_buggy_opaque_wasm_backend_as_fn() {
     if !require_z3() {
         return;
     }
@@ -149,10 +124,7 @@ fn differential_testing_catches_buggy_wasm_backend_as_fn() {
     std::fs::create_dir_all(&backend_dir).unwrap();
     std::fs::create_dir_all(tmp.join("rules")).unwrap();
 
-    // Copy timeout-chain metamodel & rule (no author scenarios — pure Z3 differential test!)
-    for rel in ["siv.ruleset.toml", "metamodel.siv", "rules/ordered.siv"] {
-        std::fs::copy(pkg_path("timeout-chain").join(rel), tmp.join(rel)).unwrap();
-    }
+    opaque_timeout_pkg(&tmp);
 
     // Buggy Back-end: well-formed protocol, but always claims `done`/`pass` without ever
     // reporting a finding — classic False Negative! (A module that emitted *nothing* would
@@ -207,7 +179,7 @@ timeout_ms = 2000
     assert!(
         b.discrepancies
             .iter()
-            .any(|d| d.kind == DiscrepancyKind::Fn && d.source.starts_with("z3:negative"))
+            .any(|d| d.kind == DiscrepancyKind::Fn && d.source == "scenario:inverted_timeouts")
     );
 
     let _ = std::fs::remove_dir_all(&tmp);
@@ -223,9 +195,7 @@ fn l2_reports_silent_wasm_backend_as_technical_error_not_false_negative() {
     let backend_dir = tmp.join("backends/silent");
     std::fs::create_dir_all(&backend_dir).unwrap();
     std::fs::create_dir_all(tmp.join("rules")).unwrap();
-    for rel in ["siv.ruleset.toml", "metamodel.siv", "rules/ordered.siv"] {
-        std::fs::copy(pkg_path("timeout-chain").join(rel), tmp.join(rel)).unwrap();
-    }
+    opaque_timeout_pkg(&tmp);
 
     // Exits 0 with empty stdout (e.g. a backend that swallowed its own crash).
     // ADR-005 Amendment 1: this is ERROR/invalid_output, never a PASS (hence never an "FN").
@@ -808,30 +778,21 @@ fn discrepancy_samples_are_capped_but_counters_are_not() {
     if !require_z3() {
         return;
     }
-    // Always-pass Back-end on timeout-chain: every negative world and failing scenario is an FN.
-    let tmp = std::env::temp_dir().join(format!("siv_l2_cap_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    let backend_dir = tmp.join("backends/buggy");
-    std::fs::create_dir_all(&backend_dir).unwrap();
-    std::fs::create_dir_all(tmp.join("rules")).unwrap();
-    for rel in ["siv.ruleset.toml", "metamodel.siv", "rules/ordered.siv"] {
-        std::fs::copy(pkg_path("timeout-chain").join(rel), tmp.join(rel)).unwrap();
-    }
-    std::fs::write(
-        backend_dir.join("check.py"),
-        "import json\nprint(json.dumps({'kind': 'done', 'status': 'pass'}))\n",
-    )
-    .unwrap();
-    std::fs::write(
-        backend_dir.join("backend.toml"),
-        "id = \"always-pass\"\nrule = \"timeout_chain.ordered\"\nkind = \"formal\"\nregime = \"exact_static\"\ncommand = [\"python3\", \"check.py\"]\ntimeout_ms = 10000\n",
-    )
-    .unwrap();
+    // Deliberately invert every negative SQL answer. The cross-check must
+    // exercise all supported scopes, cap examples and retain the exact count.
+    let tamper = |src: &str, mut verdict: BackendVerdict| {
+        if src.starts_with("z3:negative") {
+            verdict.status = VerdictStatus::Pass;
+        }
+        verdict
+    };
     let cfg = SolverConfig {
         scope: 5,
         ..Default::default()
     };
-    let report = certify_ruleset_package(&tmp, &cfg, 14).unwrap();
+    let report =
+        certify_ruleset_package_with_oracle_tamper(&pkg_path("timeout-chain"), &cfg, 14, &tamper)
+            .unwrap();
     let b = &report.backends[0];
     assert!(!b.certified);
     // Worlds are drawn round-robin from every scope 2..=5 (ADR-007), so the capped samples span
@@ -849,12 +810,11 @@ fn discrepancy_samples_are_capped_but_counters_are_not() {
         );
     }
     assert!(
-        b.false_negatives > MAX_DISCREPANCY_SAMPLES,
+        b.semantics_mismatches > MAX_DISCREPANCY_SAMPLES,
         "need more discrepancies than the cap: {}",
-        b.false_negatives
+        b.semantics_mismatches
     );
     assert_eq!(b.discrepancies.len(), MAX_DISCREPANCY_SAMPLES);
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -926,6 +886,16 @@ fn write_two_rule_package(dir: &Path, v_backend_src: &str) {
     std::fs::write(backend_dir.join("check.py"), v_backend_src).unwrap();
 }
 
+fn make_v_opaque(dir: &Path) {
+    std::fs::write(
+        dir.join("rules/v.siv"),
+        r#"opaque rule m.v_positive on M {
+        summary "v > 0" docs "d.md" reason "Python checker"
+    }"#,
+    )
+    .unwrap();
+}
+
 #[test]
 fn tier1_judges_a_backend_by_its_own_rule_in_multi_rule_packages() {
     if !require_z3() {
@@ -933,6 +903,7 @@ fn tier1_judges_a_backend_by_its_own_rule_in_multi_rule_packages() {
     }
     let tmp = std::env::temp_dir().join(format!("siv_l2_two_rules_{}", std::process::id()));
     write_two_rule_package(&tmp, POSITIVE_V_PY);
+    make_v_opaque(&tmp);
     let cfg = SolverConfig {
         scope: 3,
         ..Default::default()
@@ -947,7 +918,7 @@ fn tier1_judges_a_backend_by_its_own_rule_in_multi_rule_packages() {
         .iter()
         .find(|s| s.name == "only_w_bad")
         .unwrap();
-    assert_eq!(shared.observations.len(), 3);
+    assert_eq!(shared.observations.len(), 2);
     let by_rule = |name: &str| {
         shared
             .observations
@@ -955,7 +926,7 @@ fn tier1_judges_a_backend_by_its_own_rule_in_multi_rule_packages() {
             .filter(|o| o.rule == name)
             .count()
     };
-    assert_eq!(by_rule("m.v_positive"), 2);
+    assert_eq!(by_rule("m.v_positive"), 1);
     assert_eq!(by_rule("m.w_positive"), 1);
     for o in &shared.observations {
         let failed = o.rule == "m.w_positive";
@@ -994,6 +965,7 @@ fn tier1_still_catches_a_backend_that_misses_a_violation_of_its_own_rule() {
     }
     let tmp = std::env::temp_dir().join(format!("siv_l2_two_rules_bad_{}", std::process::id()));
     write_two_rule_package(&tmp, ALWAYS_PASS_PY);
+    make_v_opaque(&tmp);
     let cfg = SolverConfig {
         scope: 3,
         ..Default::default()
@@ -1348,22 +1320,12 @@ fn backend_referencing_unknown_rule_fails_certification() {
         scope: 2,
         ..Default::default()
     };
-    let report = certify_ruleset_package(&tmp, &cfg, 0).unwrap();
-    assert!(!report.certified, "{report:#?}");
-    let b = report
-        .backends
-        .iter()
-        .find(|b| b.backend_id == "orphan-backend")
-        .expect("orphan backend summary");
-    assert!(!b.certified, "{b:#?}");
-    assert_eq!(b.tier, L2Tier::Uncertified);
-    assert_eq!(b.technical_errors, 1);
-    assert!(b.artifact_key.is_none());
+    let err = certify_ruleset_package(&tmp, &cfg, 0)
+        .unwrap_err()
+        .to_string();
     assert!(
-        b.discrepancies
-            .iter()
-            .any(|d| d.detail.contains("does_not_exist") && d.detail.contains("does not exist")),
-        "{b:#?}"
+        err.contains("does_not_exist") && err.contains("does not exist"),
+        "{err}"
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -1767,6 +1729,7 @@ fn executable_backend_without_comparisons_is_uncertified() {
     }
     let tmp = std::env::temp_dir().join(format!("siv_l2_empty_{}", std::process::id()));
     write_two_rule_package(&tmp, ALWAYS_PASS_PY);
+    make_v_opaque(&tmp);
     std::fs::remove_dir_all(tmp.join("l2")).unwrap();
     let report = certify_ruleset_package(
         &tmp,
@@ -1929,6 +1892,7 @@ fn certification_warns_only_about_missing_local_rule_docs() {
     }
     let tmp = std::env::temp_dir().join(format!("siv_l2_docs_{}", std::process::id()));
     write_two_rule_package(&tmp, POSITIVE_V_PY);
+    make_v_opaque(&tmp);
     for (name, docs) in [
         ("v", "./docs/v.md#rule"),
         ("w", "https://example.invalid/remote.md"),

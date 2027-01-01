@@ -1058,24 +1058,32 @@ fn authorization_persists_validation_errors_without_calling_the_provider() {
 }
 
 #[test]
-fn removing_the_formal_half_of_a_hybrid_rule_is_reviewable() {
-    let r = extracted_project("hybrid-removed");
+fn removing_one_of_two_opaque_backends_is_reviewable() {
+    let r = extracted_project("opaque-backend-removed");
     r.file(
-        "pkg/backends/native/backend.toml",
-        r#"id = "native"
-rule = "app.first"
+        "pkg/second.siv",
+        r#"opaque rule app.second on M { summary "second" reason "external" docs "d" }"#,
+    );
+    for id in ["native", "other"] {
+        r.file(
+            &format!("pkg/backends/{id}/backend.toml"),
+            &format!(
+                r#"id = "{id}"
+rule = "app.second"
 kind = "formal"
 regime = "exact_static"
 command = ["sh", "check.sh"]
 timeout_ms = 3000
-"#,
-    );
-    r.file(
-        "pkg/backends/native/check.sh",
-        r#"cat >/dev/null
+"#
+            ),
+        );
+        r.file(
+            &format!("pkg/backends/{id}/check.sh"),
+            r#"cat >/dev/null
 printf '%s\n' '{"kind":"done","status":"pass"}'
 "#,
-    );
+        );
+    }
     r.commit();
     let control = r.evaluate();
     assert_eq!(control["status"], "PASSED", "{control}");
@@ -1087,22 +1095,6 @@ printf '%s\n' '{"kind":"done","status":"pass"}'
     assert_eq!(exempt["requests"].as_array().unwrap().len(), 1, "{exempt}");
     assert_eq!(exempt["requests"][0]["backend"], "declarative", "{exempt}");
     r.file("siv/exceptions.siv", "exceptions p {}");
-    // A hybrid verdict merges the sources of ordinary findings. Never
-    // attribute a rule-level location to a specific backend.
-    r.file(
-        "helper.py",
-        "def emit(fact): return fact['attrs']['name'] != 'bad'\n",
-    );
-    let lost = r.evaluate();
-    let row = lost["affected"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["rule"] == "app.first" && e["backend"] == "declarative")
-        .unwrap();
-    assert_eq!(row["delta"]["violations"]["lost"]["count"], 1, "{lost}");
-    assert_eq!(row["lost_examples"], json!([]), "{lost}");
-    r.file("helper.py", "def emit(fact): return True\n");
     fs::remove_dir_all(r.0.join("pkg/backends/native")).unwrap();
     let v = r.evaluate();
     assert_eq!(v["status"], "PENDING_APPROVAL", "{v}");

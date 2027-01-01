@@ -256,20 +256,14 @@ fn replay_cases(
             if matches!(backend.manifest.execution, BackendExecution::Declarative) {
                 continue;
             }
-            let rule = merged
-                .rules
-                .iter()
-                .find(|r| r.name == backend.manifest.rule);
-            let opaque = opaque_metamodels.get(&backend.manifest.rule);
-            let subject = match (rule, opaque) {
-                (Some(r), _) => RuleSubject::Formal(r),
-                (None, Some(mms)) => RuleSubject::Opaque {
-                    name: &backend.manifest.rule,
-                    metamodels: mms,
-                },
-                (None, None) => continue,
+            let Some(metamodels) = opaque_metamodels.get(&backend.manifest.rule) else {
+                continue;
             };
-            let params = rule.map(|r| r.params.clone()).unwrap_or_default();
+            let subject = RuleSubject::Opaque {
+                name: &backend.manifest.rule,
+                metamodels,
+            };
+            let params = BTreeMap::new();
             let bv = if formal_environment.is_some() {
                 run_custom_backend_on_facts_in(
                     &env,

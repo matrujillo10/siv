@@ -79,7 +79,7 @@ impl Exceptions {
         evidence: Option<&mut RunEvidence>,
         merged: &MergedModel,
         result: DeclarativeEvaluation,
-    ) -> Result<(BackendVerdict, EntityExemptions)> {
+    ) -> Result<BackendVerdict> {
         if result.raw_domain_nonempty {
             self.nonempty_domains.insert(result.raw.rule.clone());
         }
@@ -93,27 +93,10 @@ impl Exceptions {
                     .collect()
             })
             .collect();
-        let mut entities = EntityExemptions::default();
-        // A custom finding's first entity is insufficient to distinguish its tuple. Reuse the
-        // typed declaration only when every raw declarative violation for that entity is exempt.
-        if typed.iter().any(|names| !names.is_empty()) {
-            for (finding, names) in result.raw.findings.iter().zip(&typed) {
-                let entry = entities
-                    .0
-                    .entry(finding.entity_id.clone())
-                    .or_insert_with(|| Some(ExceptionNames::new()));
-                if names.is_empty() {
-                    *entry = None;
-                } else if let Some(matches) = entry {
-                    matches.extend(names.iter().cloned());
-                }
-            }
-        }
         let backend = EvidenceBackend::Declarative {
             enumerable_domain: result.enumerable_domain,
         };
-        let verdict = self.finish(conn, evidence, result.raw, backend, typed)?;
-        Ok((verdict, entities))
+        self.finish(conn, evidence, result.raw, backend, typed)
     }
 
     pub(crate) fn external(
@@ -121,20 +104,10 @@ impl Exceptions {
         conn: &Connection,
         evidence: Option<&mut RunEvidence>,
         raw: BackendVerdict,
-        entities: &EntityExemptions,
     ) -> Result<BackendVerdict> {
-        let matched = raw
-            .findings
-            .iter()
-            .map(|finding| {
-                entities
-                    .0
-                    .get(&finding.entity_id)
-                    .and_then(Option::as_ref)
-                    .cloned()
-                    .unwrap_or_default()
-            })
-            .collect();
+        // Opaque findings have no declarative subjects. Only fingerprint
+        // exceptions can match them in finish().
+        let matched = vec![ExceptionNames::new(); raw.findings.len()];
         self.finish(conn, evidence, raw, EvidenceBackend::External, matched)
     }
 
@@ -240,6 +213,3 @@ impl Exceptions {
         summary
     }
 }
-
-#[derive(Default)]
-pub(crate) struct EntityExemptions(HashMap<String, Option<ExceptionNames>>);
