@@ -25,7 +25,7 @@ Z3 (ADR-003) cannot directly consume multi-file `.siv` packages, modular Binders
 All queries reuse a single incremental Z3 process via `push`/`pop` and `:named` assertions over bounded `QF_LIA` (ADR-003):
 
 1. **Global Satisfiability (`FAIL` on `UNSAT`):** Assert all active rules; if `UNSAT`, extract the minimal conflicting rule set via `(get-unsat-core)`.
-2. **Redundancy Sweep (`WARN` by default, `FAIL` with `--strict`):** For each rule $R_i$, test `Rest and not R_i`; if `UNSAT`, $R_i$ is already implied by the remaining rules.
+2. **Redundancy Sweep (`WARN` by default, `FAIL` with `--strict`):** For each rule $R_i$, let `Rest` contain the remaining rules that disallow baselines. If `Rest and not R_i` is `UNSAT`, those premises imply $R_i$ within the stated scope.
 3. **Dead classes and rules.** For every bound class and ordinary rule guard $P$, test `AllRules and exists x: P(x)` within scope. If `UNSAT`, inspect the conflicting rules via `(get-unsat-core)`. Amendment 1 covers intentional prohibitions.
 4. **Witness & Counterexample Synthesis:** Extract concrete models via selective `(get-value ...)` (see amendment 9) + blocking clauses to feed L2 differential testing (ADR-007) and, in `v2`, Semantic Diff.
 5. **Derived Obligations (`siv check --can-exist <scenario>`, included in `v0`):** Assert `AllRules and Scenario`; if `UNSAT`, the rule set collectively forbids that architectural pattern and `(get-unsat-core)` reports which combination of rules forces the alternative design.
