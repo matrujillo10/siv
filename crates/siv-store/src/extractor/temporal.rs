@@ -317,48 +317,8 @@ struct Row {
     snapshot: Side,
     #[serde(default, deserialize_with = "pair_if_present")]
     pair: Option<EntityPair>,
-    #[serde(deserialize_with = "temporal_fact")]
+    #[serde(deserialize_with = "FactRecord::deserialize_body")]
     fact: FactRecord,
-}
-
-/// A value-only intermediate would quietly take the last of two entity IDs.
-/// Keep the shared Fact IR decoder, but close the row shape around the fact.
-fn temporal_fact<'de, D: Deserializer<'de>>(input: D) -> std::result::Result<FactRecord, D::Error> {
-    use serde::de::{Error, MapAccess, Visitor};
-    use serde_json::Value;
-    struct Fact;
-    impl<'de> Visitor<'de> for Fact {
-        type Value = FactRecord;
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a temporal entity or relation")
-        }
-        fn visit_map<A: MapAccess<'de>>(
-            self,
-            mut map: A,
-        ) -> std::result::Result<FactRecord, A::Error> {
-            let mut fields = serde_json::Map::new();
-            while let Some(key) = map.next_key::<String>()? {
-                if fields.contains_key(&key) {
-                    return Err(A::Error::custom(format!(
-                        "duplicate temporal fact field {key:?}"
-                    )));
-                }
-                fields.insert(key, map.next_value()?);
-            }
-            let allowed: &[&str] = match fields.get("kind").and_then(Value::as_str) {
-                Some("entity") => &["kind", "id", "type", "attrs", "source_file", "line"],
-                Some("relation") => &["kind", "from", "to", "name", "source_file", "line"],
-                _ => return Err(A::Error::custom("expected a temporal entity or relation")),
-            };
-            if let Some(key) = fields.keys().find(|k| !allowed.contains(&k.as_str())) {
-                return Err(A::Error::custom(format!(
-                    "unknown temporal fact field {key:?}"
-                )));
-            }
-            serde_json::from_value(Value::Object(fields)).map_err(A::Error::custom)
-        }
-    }
-    input.deserialize_map(Fact)
 }
 
 fn pair_if_present<'de, D: Deserializer<'de>>(
@@ -474,6 +434,6 @@ fn repeated_entity_id_is_not_silently_overwritten() {
         decode(row, String::new(), String::new())
             .unwrap_err()
             .to_string()
-            .contains("duplicate temporal fact field")
+            .contains("duplicate fact field")
     );
 }
