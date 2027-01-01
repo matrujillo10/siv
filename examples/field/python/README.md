@@ -19,6 +19,8 @@ the Python source.
 
 ## Run the synthetic case
 
+[Build this checkout’s CLI and put it first on PATH](../README.md#select-the-source-cli).
+
 From the SIV repository root, put `siv`, `python3` (3.12 tested) and `z3`
 (4.15.4 tested) on PATH. No application packages are needed.
 

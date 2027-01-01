@@ -19,6 +19,8 @@ The [policy](policy/rules.siv) checks three properties.
 
 ## Try the synthetic fixture
 
+[Build this checkout’s CLI and put it first on PATH](../README.md#select-the-source-cli).
+
 From the SIV repository root, put `siv`, Git, Python 3.12 and Z3 on PATH.
 
 ```sh

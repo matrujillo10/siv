@@ -353,6 +353,8 @@ class BuildTest(unittest.TestCase):
         examples = (self.dist / "examples/index.html").read_text()
         self.assertIn("examples/governance/compare.py", examples)
         self.assertIn("packaged SIV 0.1.1", examples)
+        field = examples.split('id="field"', 1)[1].split('</article>', 1)[0]
+        self.assertLess(field.index("examples/field/README.md"), field.index("examples/field/go/README.md"))
         self.assertIn("./target/debug/siv --project examples/python-layers run",
                       re.sub(r"</?span[^>]*>", "", examples))
         self.assertIn("00b169201fac10c0a8cfafe3546e4729f9a58c81/examples/python-layers", examples)

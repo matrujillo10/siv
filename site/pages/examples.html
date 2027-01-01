@@ -28,6 +28,7 @@ python3 examples/governance/compare.py ./target/debug/siv
 
 <article class="ex" id="field">
   <div class="ex-text"><h3>Test a rule on a real codebase</h3>
+  <p>These drivers look up <code>siv</code> by name. <a href="repo:examples/field/README.md">Put the source build first on PATH</a> before running them. The 0.1.1 package predates these examples.</p>
   <p>Start with a local fixture or use a pinned upstream revision. Change one detail in a temporary copy and see which finding appears.</p>
   <dl>
     <dt><a href="repo:examples/field/go/README.md">chi · Go</a></dt><dd>Keep imports that register profiling handlers out of the core router.</dd>
@@ -36,8 +37,7 @@ python3 examples/governance/compare.py ./target/debug/siv
     <dt><a href="repo:examples/field/python/README.md">Starlette · Python</a></dt><dd>Catch a middleware wrapper that swaps receive and send.</dd>
     <dt><a href="repo:examples/field/python-api/README.md">Starlette and Flask · API changes</a></dt><dd>Catch a new required argument in the staged version, even when the fix is already in the working tree.</dd>
     <dt><a href="repo:examples/field/python-complexity/README.md">Starlette · Complexity over time</a></dt><dd>Freeze an existing score of 15. Once the route compiler improves to 12, catch a change that raises it to 13.</dd>
-  </dl>
-  <p class="links"><a href="repo:examples/field/README.md">Run the examples</a></p></div>
+  </dl></div>
   <div class="ex-code">{{file:examples/field/javascript/policy/rules/declare_runtime_loads.siv}}</div>
 </article>
 <h2 class="chapter">Transaction safety</h2>

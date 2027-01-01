@@ -14,6 +14,8 @@ The [two rules](policy/rules.siv) answer different questions.
 
 ## Run the matrix
 
+[Build this checkout’s CLI and put it first on PATH](../README.md#select-the-source-cli).
+
 From the SIV repository root, with `siv`, Python 3.12, Git and Z3 on PATH:
 
 ```sh

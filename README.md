@@ -74,11 +74,15 @@ Tested on Debian 12.15 under amd64 emulation. [Build from source](docs/tutorial.
 
 ## Try it
 
-For the packaged 0.1.1 CLI, use the [compatible example snapshot](https://github.com/matrujillo10/siv/tree/00b169201fac10c0a8cfafe3546e4729f9a58c81/examples/python-layers). The manifests on this branch declare extractor dependencies and require a matching source build.
+For the packaged 0.1.1 CLI, use the [compatible example snapshot](https://github.com/matrujillo10/siv/tree/00b169201fac10c0a8cfafe3546e4729f9a58c81/examples/python-layers).
 
-With SIV, Z3 and Python 3.10+ installed, review the [local extractor](examples/python-layers/extractor/extract.py) and run from the repository root. No database or app server required.
+To try this checkout, install Z3 and Python 3.10+ and review the [local extractor](examples/python-layers/extractor/extract.py).
+From the repository root, build SIV and put it first on PATH. The Python tests also look up `siv` by name.
+No database or app server required.
 
 ```sh
+cargo build --locked -p siv-cli
+export PATH="$PWD/target/debug:$PATH"
 siv --project examples/python-layers run
 ```
 
