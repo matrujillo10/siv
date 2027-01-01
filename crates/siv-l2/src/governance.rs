@@ -547,11 +547,14 @@ pub fn replay_extractor_fixtures(
             &verifier.root,
             path,
         )?;
-        siv_store::extractor::execute_fixture_extractor(prepared, &mut store, true)?;
+        let stats = siv_store::extractor::execute_fixture_extractor(prepared, &mut store, true)?;
         let entities = store.load_all_entities()?;
         let relations = store.load_all_relations()?;
         let (matches, _) = compare_extractor_output(&schema, &expected, &entities, &relations);
-        expected_matches.insert(name.clone(), matches);
+        expected_matches.insert(
+            name.clone(),
+            matches && stats.fixture_duplicate_id.is_none(),
+        );
         let mut records = entities
             .into_iter()
             .map(|e| ExtractorFact {

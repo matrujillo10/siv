@@ -57,6 +57,8 @@ pub struct ExtractorRunStats {
     pub scopes_extracted: usize,
     pub entities_written: usize,
     pub relations_written: usize,
+    /// First repeated entity ID in lexical order, collected during fixture replay only.
+    pub fixture_duplicate_id: Option<String>,
 }
 
 /// Read-only, pre-hashed extraction plan produced by [`prepare_cli_extractor`] without opening
@@ -695,18 +697,14 @@ fn execute(
 
     if fixture {
         let mut seen = HashSet::new();
-        if let Some(id) = records
+        stats.fixture_duplicate_id = records
             .iter()
             .filter_map(|r| match r {
                 FactRecord::Entity { id, .. } if !seen.insert(id) => Some(id),
                 _ => None,
             })
             .min()
-        {
-            return Err(StoreError::FactSchema(format!(
-                "extractor '{extractor_id}': duplicate entity ID '{id}' in actual fixture facts"
-            )));
-        }
+            .cloned();
     }
     // Partition emitted records back into their owning dirty scopes using normalized path boundaries
     let mut by_scope: BTreeMap<String, Vec<FactRecord>> = BTreeMap::new();

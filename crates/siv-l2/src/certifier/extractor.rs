@@ -39,6 +39,7 @@ pub fn certify_extractor_package(pkg_dir: &Path) -> Result<ExtractorL2Report> {
     let mut largest: Option<(usize, FixtureInput)> = None;
 
     let mut selected_files = 0;
+    let mut duplicate_ids = false;
     let mut missing_types: BTreeSet<_> = ext
         .schema
         .entity_fields
@@ -110,8 +111,15 @@ pub fn certify_extractor_package(pkg_dir: &Path) -> Result<ExtractorL2Report> {
             .filter(|r| matches!(r, FactRecord::Relation { .. }))
             .count();
 
-        let (matched, detail) =
-            compare_extractor_output(&schema, &expected_recs, &actual_entities, &actual_relations);
+        let (matched, detail) = if let Some(id) = stats.fixture_duplicate_id {
+            duplicate_ids = true;
+            (
+                false,
+                format!("duplicate entity ID '{id}' in actual fixture facts"),
+            )
+        } else {
+            compare_extractor_output(&schema, &expected_recs, &actual_entities, &actual_relations)
+        };
         if matched {
             for e in &actual_entities {
                 missing_types.remove(e.fact_type.as_str());
@@ -152,7 +160,7 @@ pub fn certify_extractor_package(pkg_dir: &Path) -> Result<ExtractorL2Report> {
     }
 
     let (incremental_determinism_passed, incremental_determinism_detail) =
-        if let Some((count, input)) = largest {
+        if let Some((count, input)) = largest.filter(|_| !duplicate_ids) {
             let outcome = run_determinism_check(&ext.root, &ext.manifest, &input, count)?;
             (Some(outcome.passed), Some(outcome.detail))
         } else {

@@ -1827,14 +1827,24 @@ fn repeated_entity_in_different_file_scopes_fails_even_when_identical() {
     let fact = r#"{"kind":"entity","id":"same","type":"Demo.Widget","attrs":{"n":1}}"#;
     write_toy_extractor(&tmp, OPTIONS_ATTRS, "1", fact);
     for script in [
-        format!("print('{fact}')\nprint('{fact}')"),
+        format!(
+            "import json\nfor _ in range(2): print(json.dumps(dict({fact}, source_file='a.txt')))"
+        ),
         format!(
             "import json\nfor path in ['a.txt','b.txt']:\n    print(json.dumps(dict({fact}, source_file=path)))"
         ),
     ] {
         fs::write(tmp.join("src/extract.py"), script).unwrap();
-        let err = certify_extractor_package(&tmp).unwrap_err().to_string();
-        assert!(err.contains("duplicate entity ID 'same'"), "{err}");
+        let report = certify_extractor_package(&tmp).unwrap();
+        assert!(!report.certified);
+        let fixture = &report.fixtures[0];
+        assert!(
+            !fixture.passed && fixture.detail.contains("duplicate entity ID 'same'"),
+            "{fixture:?}"
+        );
+        let replay = siv_l2::governance::replay_extractor_fixtures(&tmp, &tmp, None).unwrap();
+        assert!(!replay.expected_matches["small"]);
+        assert!(!replay.fixtures["small"].is_empty());
     }
     fs::remove_dir_all(tmp).unwrap();
 }

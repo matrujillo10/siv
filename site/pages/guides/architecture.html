@@ -44,7 +44,7 @@ siv test-l2 policy
 {{code:bash}}
 siv test-l2 extractor
 {{/code}}
-<p><strong class="fail-text">L2 FAILED · extractor</strong> The example declares a schema but ships without L2 fixtures. The schema check passes. With no expected facts to compare against, SIV cannot certify <code>python-access</code> and exits with code 1.</p>
+<p><strong class="success-label">L2 CERTIFIED · extractor</strong> The supplied <code>import-query</code> fixture exercises both an import and a SQL query. The command verifies the expected facts and exits with code 0.</p>
 <details><summary>Worked example · Test the two facts from the original service</summary>
 <p>A fixture pairs a source file with the facts the extractor should emit. In a separate, fresh copy, use this command to place the original service under the fixture’s input directory. The path preserves its layer.</p>
 {{code:bash}}
@@ -57,7 +57,7 @@ cp app/users/service.py extractor/l2/fixtures/small/input/app/users/service.py
 {"kind":"entity","type":"py.Dependency","id":"app/users/service.py:Dependency:app.sites.service.site_name:1","source_file":"app/users/service.py","line":1,"attrs":{"layer":"service","target":"service","same_module":false}}
 {"kind":"entity","type":"py.Query","id":"app/users/service.py:Query:execute:1","source_file":"app/users/service.py","line":5,"attrs":{"layer":"service","method":"execute"}}
 {{/code}}
-<p>Run <code>siv test-l2 extractor</code> again. With this fixture, both entities match and the command exits with 0. In the final record only, change the expected layer from <code>"service"</code> to <code>"db"</code>. The same command now exits with 1. The count is still two, but the layer is wrong.</p>
+<p>Run <code>siv test-l2 extractor</code> again. Both fixtures should pass. The two entities in <code>small</code> match their expected locations and attributes. In the final record only, change the expected layer from <code>"service"</code> to <code>"db"</code>. The same command now exits with 1. The count is still two, but the layer is wrong.</p>
 <p>This fixture checks one import and one query. It leaves wrappers, other method names and cross-file cases untested. See the <a href="extractor-contract.html">extractor package contract</a> for broader coverage.</p>
 </details>
 <p>When reviewing a change, read the <a href="cli.html#3-semantic-exit-codes">run result</a> for the actual code, the L0 and L1 reports for policy consistency, and the L2 report for evidence about each implementation.</p>

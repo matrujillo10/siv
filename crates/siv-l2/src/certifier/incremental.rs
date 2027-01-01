@@ -251,7 +251,13 @@ pub(super) fn run_determinism_check(
         ..Default::default()
     };
     let extract = |root: &Path, store: &mut FactStore, no_cache: bool| {
-        super::extractor::run_fixture(ext_root, manifest, &rt, root, store, no_cache)
+        let stats = super::extractor::run_fixture(ext_root, manifest, &rt, root, store, no_cache)?;
+        if let Some(id) = stats.fixture_duplicate_id {
+            return Err(siv_store::StoreError::FactSchema(format!(
+                "duplicate entity ID '{id}' during fixture determinism check"
+            )));
+        }
+        Ok(stats)
     };
     let clean_store = |root: &Path| -> Result<FactStore> {
         let mut store = FactStore::open_in_memory()?;
