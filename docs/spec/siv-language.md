@@ -84,6 +84,15 @@ An ordinary guard made unreachable by an explicit prohibition can make its rule 
 
 Migrate `for x: A when P forbid true` (or `for x: A when P assert false`) by changing the declaration to `prohibition rule` and deleting `forbid true`. Keep ordinary `forbid Q` when some selected tuples can comply. An ordinary rule that contradicts its own selection fails consistency analysis. In L2 tests, demonstrate an offending tuple and a passing scenario with no matches.
 
+#### Upgrading governed projects
+
+A single `siv govern evaluate` invocation reads both snapshots with the same parser. Moving directly from `forbid true` to `prohibition rule` leaves no shared syntax. Use separate reviewed revisions.
+
+1. With the previous binary, keep the ordinary rule and replace the literal `forbid true` with `assert false`. Preserve the domain, guard and rule name. Run the existing tests and governance checks and land this intermediate revision, including the equivalent package pin for each consumer.
+2. With the new binary, replace the declaration with `prohibition rule` and remove `assert false`. Compare against the intermediate revision with `siv govern evaluate --against HEAD --l1` for a local, uncommitted migration. Check completeness, approval status and the candidate exit code. Test the candidate package again. Treat the intermediate version only as a readable reference for the new binary. Its ordinary assertion can fail the new consistency analysis if left active on the candidate.
+
+If a dependency cannot supply an intermediate version, keep the previous toolchain until its publisher provides a compatible migration. A parse error provides no governance evidence.
+
 ### Cross-Layer Arithmetic & Multi-Metamodel Rules
 ```text
 rule timeout_chain.ordered on ServiceBoundary {

@@ -121,6 +121,38 @@ fn checked(out: Output, code: i32) -> Value {
 }
 
 #[test]
+fn prohibition_migration_reads_the_intermediate_ordinary_assertion() {
+    for (label, guard) in [("guarded", "when t.bad"), ("total", "")] {
+        let r = Repo::new(label);
+        r.package();
+        r.file("siv/ruleset.siv", "ruleset p { use app.first }");
+        let mm = "metamodel M { entity T { bad: Bool } }";
+        r.file("pkg/metamodel.siv", mm);
+        r.file("siv/ingest/manual.siv", mm);
+        r.file(
+            "pkg/siv.ruleset.toml",
+            "[package]\nname='other-name'\nversion='1.0.0'\n[ruleset]\nrules=['first.siv']\n",
+        );
+        r.file(
+            "pkg/l2/negative/bad.siv",
+            "scenario bad on M expect fail { T t { bad: true } }",
+        );
+        let rule = |prefix: &str, body: &str| {
+            format!(
+                r#"{prefix}rule app.first on M {{ summary "ban" docs "./rule.md" invariant {{ for t: T {guard} {body} }} }}"#
+            )
+        };
+        r.file("pkg/first.siv", &rule("", "assert false"));
+        r.commit();
+        r.file("pkg/first.siv", &rule("prohibition ", ""));
+        let report = r.cli(&["govern", "evaluate", "--against", "HEAD", "--l1"], 0);
+        assert_eq!(report["complete"], true, "{report}");
+        assert_eq!(report["validation_exit_code"], 0, "{report}");
+        assert_eq!(report["status"], "PASSED", "{report}");
+    }
+}
+
+#[test]
 fn bootstrap_and_local_enforcement_are_distinct_from_ci_authorization() {
     let r = Repo::new("bootstrap");
     let v = r.cli(
