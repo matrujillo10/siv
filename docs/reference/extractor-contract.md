@@ -60,7 +60,7 @@ Regenerate derived inputs such as SCIP indexes whenever the source changes. Bump
 
 ## Temporal inputs
 
-Use a temporal extractor when an invariant needs evidence from two snapshots. Set `temporal = true` and `cache_scope = "per_target"` in its `[extractor]` table. Configure [the comparison revision](cli.md#comparing-source-snapshots) in the consumer. The host runs the candidate extractor once per target, with the same file patterns, options and schema for both snapshots.
+Use a temporal extractor when an invariant needs evidence from two snapshots. Set `temporal = true` and `cache_scope = "per_target"` in its `[extractor]` table. Configure [the comparison revision](cli.md#comparing-source-snapshots) in the consumer. The host runs the candidate extractor once per uncached target, with the same file patterns, options and schema for both snapshots. A local [cache hit](cli.md#extraction-cache-controls) requires matching inputs on both sides. Index runs and certification always extract afresh.
 
 The request carries `project_root` and `previous_project_root`. Read the single target's `path` and `files` for the candidate and its nested `previous.path` and `previous.files` for the base. Use the provided lists even when a directory is absent. A deletion can have zero current files. An addition can have zero previous files. An empty side must produce no facts. The target must exist on at least one side. Only an explicitly optional target may select zero files on both sides.
 
