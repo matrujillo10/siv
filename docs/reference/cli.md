@@ -248,6 +248,14 @@ Both flags are optional and work with `siv govern` and `siv run --govern` too. A
 
 Both commands support human, JSON and Markdown output. Use `--report` for a JSON file independent of the console format.
 
+### Reading a verifier comparison
+
+The default `behavioral` policy looks for lost evidence and other protected changes, including failed scenario replay. Select `protection strict` to review executable changes even when observations agree. The base policy governs approval. A stricter engine minimum may apply to a backend.
+
+In the JSON evaluation, each `affected` row reports the effective `protection`. A rule can change while all observed violations and covered tuples survive. For example, raising a limit from 10 to 12 leaves a system containing only values 5 and 20 unchanged. The `rule_edit_without_observed_loss` marker describes this observation. It cannot prove equivalence on future inputs. Check the separate approval requests for replay losses and other reasons.
+
+For lost violations, `lost_examples` links sample fingerprints back to subjects and source locations available in the reference run. Hybrid rules omit location hints when the merged finding cannot identify the reporting backend. Paths and lines are hints on the candidate code inspected by the old verifier. The full counts and digests still determine the evidence. If a local package cannot be resolved, check the named snapshot, alias and configured path in `siv/deps.toml` on that side.
+
 ### Before requiring the status
 
 Require code owner review for all workflows, CODEOWNERS and the native verifier paths. Changes to extractors, helpers, backends, dependencies or scripts run during setup can forge the unsigned evaluation report.

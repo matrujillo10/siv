@@ -308,6 +308,19 @@ fn render(fmt: CliFormat, data: &Value, phase: &str, status: &str, validation: O
     for d in data["diagnostics"].as_array().into_iter().flatten() {
         println!("- {}", d.as_str().unwrap_or_default());
     }
+    for row in data["affected"].as_array().into_iter().flatten() {
+        let rule = row["rule"].as_str().unwrap_or_default();
+        let backend = row["backend"].as_str().unwrap_or_default();
+        if row["rule_edit_without_observed_loss"] == true {
+            println!(
+                "- {rule} / {backend} · rule changed with no observed coverage or violation loss · protection {}",
+                row["protection"]
+            );
+        }
+        for example in row["lost_examples"].as_array().into_iter().flatten() {
+            println!("  - {rule} / {backend} · lost violation in reference · {example}");
+        }
+    }
     for req in data["requests"].as_array().into_iter().flatten() {
         let decision = req["status"]
             .as_str()

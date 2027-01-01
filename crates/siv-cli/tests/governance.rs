@@ -618,6 +618,18 @@ fn helper_change_invalidates_cache_and_cannot_hide_an_application_violation() {
         .unwrap_or_else(|| panic!("{v}"));
     assert_eq!(weakened["evidence"]["violations_lost"]["count"], 1, "{v}");
     assert_eq!(weakened["evidence"]["coverage_lost"]["count"], 1, "{v}");
+    let example = &v["affected"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["rule"] == "app.first")
+        .unwrap()["lost_examples"][0];
+    assert_eq!(
+        example["fingerprint"], weakened["evidence"]["violations_lost"]["sample"][0],
+        "{v}"
+    );
+    assert!(example["source_file"].is_string(), "{v}");
+    assert!(example["entity_id"].is_string(), "{v}");
 }
 #[test]
 fn newly_accepted_debt_is_governed_even_when_the_rule_does_not_change() {
@@ -1075,6 +1087,22 @@ printf '%s\n' '{"kind":"done","status":"pass"}'
     assert_eq!(exempt["requests"].as_array().unwrap().len(), 1, "{exempt}");
     assert_eq!(exempt["requests"][0]["backend"], "declarative", "{exempt}");
     r.file("siv/exceptions.siv", "exceptions p {}");
+    // A hybrid verdict merges the sources of ordinary findings. Never
+    // attribute a rule-level location to a specific backend.
+    r.file(
+        "helper.py",
+        "def emit(fact): return fact['attrs']['name'] != 'bad'\n",
+    );
+    let lost = r.evaluate();
+    let row = lost["affected"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["rule"] == "app.first" && e["backend"] == "declarative")
+        .unwrap();
+    assert_eq!(row["delta"]["violations"]["lost"]["count"], 1, "{lost}");
+    assert_eq!(row["lost_examples"], json!([]), "{lost}");
+    r.file("helper.py", "def emit(fact): return True\n");
     fs::remove_dir_all(r.0.join("pkg/backends/native")).unwrap();
     let v = r.evaluate();
     assert_eq!(v["status"], "PENDING_APPROVAL", "{v}");
@@ -1371,4 +1399,63 @@ fn identical_invalid_graphs_do_not_supply_governance_evidence() {
     assert_eq!(recovered["complete"], true, "{recovered}");
     assert_eq!(recovered["validation"]["baselined_findings"], 1);
     assert_eq!(fs::read(&path).unwrap(), frozen);
+}
+
+#[test]
+fn missing_governance_dependency_identifies_snapshot_alias_and_configured_path() {
+    for side in ["base", "candidate"] {
+        let r = Repo::new(side);
+        r.package();
+        let bad = "[rulesets]\nsecurity = {path='../missing-pkg'}\n";
+        if side == "base" {
+            r.file("siv/deps.toml", bad);
+        }
+        r.commit();
+        if side == "base" {
+            r.package();
+        } else {
+            r.file("siv/deps.toml", bad);
+        }
+        let v = r.evaluate();
+        assert_eq!(v["complete"], false, "{v}");
+        let msg = v["diagnostics"].to_string();
+        for key in [side, "security", "../missing-pkg", "cannot be resolved"] {
+            assert!(msg.contains(key), "{msg}");
+        }
+    }
+}
+
+#[test]
+fn report_a_rule_edit_without_observed_loss_and_keep_the_approval_decision() {
+    let r = extracted_project("no-observed-loss");
+    let path = r.0.join("pkg/first.siv");
+    let candidate = fs::read_to_string(&path).unwrap();
+    // Dropping the second obligation weakens the rule on a future input.
+    // Neither the current code nor the replay suite contains "retired".
+    let base = candidate.replace(
+        "t.name != \"bad\"",
+        "t.name != \"bad\" and t.name != \"retired\"",
+    );
+    r.file("pkg/first.siv", &base);
+    r.commit();
+    r.file("pkg/first.siv", &candidate);
+    let v = r.evaluate();
+    assert_eq!(v["complete"], true, "{v}");
+    assert_eq!(v["requests"], json!([]), "{v}");
+    assert!(
+        v["affected"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["rule"] == "app.first" && e["rule_edit_without_observed_loss"] == true),
+        "{v}"
+    );
+    let out = r
+        .command()
+        .args(["govern", "evaluate", "--against", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("no observed coverage or violation loss")
+    );
 }

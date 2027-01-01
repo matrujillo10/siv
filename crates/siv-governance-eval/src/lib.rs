@@ -123,7 +123,10 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
         let cache = temp.join(format!("{label}-deps"));
         // Validate syntax before attempting network access or running any verifier code.
         siv_pkg::loader::load_project_governance(&root.join("siv/governance.siv"))?;
-        evidence!(snapshot::check_dependencies(root, repo));
+        evidence!(
+            snapshot::check_dependencies(root, repo)
+                .with_context(|| format!("{label} snapshot dependencies"))
+        );
         let project = match siv_pkg::loader::load_project_with_cache(root, &cache, Some(repo)) {
             Ok(p) => p,
             Err(
@@ -142,7 +145,10 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
             }
             Err(e) => return Err(e).with_context(|| format!("loading {label} project")),
         };
-        evidence!(snapshot::verify_loaded(&project, repo, &cache));
+        evidence!(
+            snapshot::verify_loaded(&project, repo, &cache)
+                .with_context(|| format!("{label} loaded dependencies"))
+        );
         evidence!(project.check_extractor_trust());
         evidence!(project.check_backend_trust());
         let cat = catalog(&project);
@@ -261,6 +267,7 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
         }
     }
     let sides = Sides {
+        reference: reference.as_ref().ok().map(|r| &r.report),
         base,
         candidate,
         old_catalog,
@@ -279,6 +286,7 @@ pub fn evaluate(opts: &Options) -> Result<Evaluation> {
     Ok(output)
 }
 struct Sides<'a> {
+    reference: Option<&'a GuaranteeReport>,
     base: &'a LoadedProject,
     candidate: &'a LoadedProject,
     old_catalog: &'a PolicyCatalog,
@@ -286,6 +294,52 @@ struct Sides<'a> {
     policy: &'a Policy,
 }
 impl Sides<'_> {
+    // Report-only hints. Keep approval identity independent of paths and lines.
+    fn lost_examples(&self, rule: &str, backend: &str, sample: &[String]) -> Vec<Value> {
+        if sample.is_empty() {
+            return vec![];
+        }
+        let Some(reference) = self.reference else {
+            return vec![];
+        };
+        // Rule-level rows merge duplicate fingerprints across backends. Only
+        // use their locations when provenance is unambiguous. Exempted rows
+        // retain the producer ID even for hybrid rules.
+        let matches = |id: &str| {
+            if backend == "declarative" {
+                id.strip_prefix("declarative:") == Some(rule)
+            } else {
+                id == backend
+            }
+        };
+        let findings = reference
+            .verdicts
+            .iter()
+            .filter(|v| {
+                v.rule == rule && matches!(v.backends.as_slice(), [b] if matches(&b.backend_id))
+            })
+            .flat_map(|v| v.findings.iter().chain(&v.baselined_findings))
+            .chain(
+                reference
+                    .exempted_findings
+                    .iter()
+                    .filter(|row| matches(&row.backend_id))
+                    .map(|row| &row.finding)
+                    .filter(|f| f.rule == rule),
+            );
+        let mut selected = std::collections::BTreeMap::new();
+        for f in findings {
+            if sample.contains(&f.fingerprint) {
+                selected.entry(&f.fingerprint).or_insert_with(|| {
+                    json!({
+                        "fingerprint": f.fingerprint, "entity_id": f.entity_id, "tuple": f.tuple,
+                        "source_file": f.source_file, "line": f.line
+                    })
+                });
+            }
+        }
+        selected.into_values().collect()
+    }
     fn alias(&self, rule: &str) -> Option<&str> {
         self.old_catalog
             .rules
@@ -469,7 +523,24 @@ fn compare(
                     .flat_map(|e| e.keys())
                     .filter(|k| k.starts_with("unknown-schema:"))
                     .collect::<BTreeSet<_>>();
-                report.affected.push(json!({"rule":rule,"backend":backend,"inputs":changes,"conservative":widened,"delta":delta,"reasons":reasons}));
+                let mut affected = json!({"rule":rule,"backend":backend,"inputs":changes,"conservative":widened,"delta":delta,"reasons":reasons,
+                    "protection": policy.protection});
+                if let Some(d) = delta {
+                    if d.violations.lost.count > 0 {
+                        affected["lost_examples"] =
+                            json!(s.lost_examples(rule, backend, &d.violations.lost.sample));
+                    }
+                    if changed
+                        && (changes.contains_key("rule") || changes.contains_key("parameters"))
+                        && !removed
+                        && d.state == EvidenceState::Known
+                        && d.violations.lost.count == 0
+                        && d.coverage.as_ref().is_some_and(|c| c.lost.count == 0)
+                    {
+                        affected["rule_edit_without_observed_loss"] = json!(true);
+                    }
+                }
+                report.affected.push(affected);
             }
             if !reasons.is_empty() {
                 evidence["reasons"] = json!(reasons);

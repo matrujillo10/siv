@@ -157,9 +157,12 @@ pub fn check_dependencies(project: &Path, repo: &Path) -> Result<()> {
                     && project
                         .join("siv")
                         .join(rel)
-                        .canonicalize()?
+                        .canonicalize()
+                        .with_context(|| format!(
+                            "dependency {name} at {rel:?} cannot be resolved"
+                        ))?
                         .starts_with(repo),
-                "dependency {name} must resolve inside its Git snapshot"
+                "dependency {name} at {rel:?} must resolve inside its Git snapshot"
             );
         }
         if dep.git.is_some() {
