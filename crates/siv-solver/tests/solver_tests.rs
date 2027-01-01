@@ -2208,30 +2208,52 @@ temporal rule code.progress on Code {
     assert f.complexity <= 10 or f.complexity <= previous.f.complexity
   }
 }"#;
-    for eligibility in [
-        "",
-        "allow baseline",
-        "allow baseline when f.complexity <= baseline.f.complexity",
-    ] {
-        let mut model = synth_model(&source.replace("ALLOW", eligibility));
-        let cfg = SolverConfig {
-            scope: 2,
-            ..Default::default()
+    let cfg = SolverConfig {
+        scope: 2,
+        ..Default::default()
+    };
+    for guarded in [false, true] {
+        let rule = if guarded {
+            source
+                .replace(
+                    "exists(previous.f)",
+                    "exists(previous.f) and f.complexity > 10",
+                )
+                .replace("f.complexity <= 10 or ", "")
+        } else {
+            source.to_owned()
         };
-        for _ in 0..2 {
-            let report = analyze_model(&model, VerificationLevel::L0, &cfg).unwrap();
-            assert!(!report.has_failures(false), "{report:#?}");
-            if eligibility.is_empty() {
-                let [finding] = report.findings.as_slice() else {
-                    panic!("{report:#?}")
-                };
-                assert_eq!(finding.kind, FindingKind::RedundantRule);
-                assert_eq!(finding.subject, "code.progress");
-            } else {
-                // A frozen ceiling of 15 tolerates 12 -> 13, while progress rejects it.
-                assert!(!report.has_failures(true), "{report:#?}");
+        for eligibility in [
+            "",
+            "allow baseline",
+            "allow baseline when f.complexity <= baseline.f.complexity",
+        ] {
+            let mut model = synth_model(&rule.replace("ALLOW", eligibility));
+            for _ in 0..2 {
+                let report = analyze_model(&model, VerificationLevel::L0, &cfg).unwrap();
+                let runtime = analyze_runtime_l1(&model, &cfg, None).unwrap();
+                assert_eq!(
+                    runtime.has_failures(false),
+                    eligibility.is_empty() && guarded,
+                    "{runtime:#?}"
+                );
+                if eligibility.is_empty() {
+                    let [finding] = report.findings.as_slice() else {
+                        panic!("{report:#?}")
+                    };
+                    let kind = if guarded {
+                        FindingKind::DeadAntecedent
+                    } else {
+                        FindingKind::RedundantRule
+                    };
+                    assert_eq!(finding.kind, kind);
+                    assert_eq!(finding.subject, "code.progress");
+                } else {
+                    // A frozen ceiling of 15 tolerates 12 -> 13, while progress rejects it.
+                    assert!(!report.has_failures(true), "{report:#?}");
+                }
+                model.rules.reverse();
             }
-            model.rules.reverse();
         }
     }
 }
@@ -2295,4 +2317,71 @@ rule m.floor on M { summary "floor" docs "d" invariant { for j: Job assert j.ret
             "{report:#?}"
         );
     }
+}
+
+#[test]
+fn eligible_limits_never_hide_invalid_guards_or_conflicting_obligations() {
+    if !require_z3() {
+        return;
+    }
+    let source = r#"
+metamodel M { entity Job { retries: Int } }
+rule m.limit on M { summary "limit" docs "d" allow baseline invariant { for j: Job assert j.retries <= 10 } }
+rule m.guard on M { summary "guard" docs "d" allow baseline invariant { for j: Job when CONDITION } }
+"#;
+    for ban in [
+        "",
+        r#"prohibition rule m.ban on M { summary "ban" docs "d" invariant { for j: Job when j.retries == 42 } }"#,
+    ] {
+        for (condition, dead) in [
+            ("j.retries > 10 assert j.retries < 20", false),
+            (
+                "j.retries > 10 and j.retries < 10 assert j.retries < 20",
+                true,
+            ),
+            // The target itself permits baselines. Its own obligation still applies.
+            ("j.retries > 10 assert j.retries <= 10", true),
+            // A subject with retries == 10 can enter the guard under the limit.
+            // It is the obligation, not the guard, that contradicts the limit.
+            ("j.retries >= 10 assert j.retries > 10", true),
+        ] {
+            let model = synth_model(&(source.replace("CONDITION", condition) + ban));
+            let report = analyze_runtime_l1(&model, &SolverConfig::default(), None).unwrap();
+            assert_eq!(
+                report.has_failures(false),
+                dead,
+                "{condition}, {ban}, {report:#?}"
+            );
+            assert_eq!(
+                report
+                    .findings
+                    .iter()
+                    .any(|f| f.kind == FindingKind::DeadAntecedent && f.subject == "m.guard"),
+                dead,
+                "{report:#?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn permission_does_not_relax_an_unconditional_tuple_domain() {
+    if !require_z3() {
+        return;
+    }
+    let model = synth_model(
+        r#"
+metamodel M { entity A { n: Int } entity B { n: Int } }
+rule m.bound on M { summary "limit" docs "d" allow baseline invariant { assert count(a: A) + count(b: B) <= 1 } }
+rule m.cross on M { summary "tuple" docs "d" invariant { for a: A, b: B assert a.n >= b.n } }
+"#,
+    );
+    let report = analyze_runtime_l1(&model, &SolverConfig::default(), None).unwrap();
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.kind == FindingKind::DeadAntecedent && f.subject == "m.cross"),
+        "{report:#?}"
+    );
 }

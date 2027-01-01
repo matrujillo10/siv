@@ -5356,6 +5356,35 @@ fn closed_stdout_preserves_the_run_exit_code() {
 }
 
 #[test]
+fn l1_rechecks_a_guard_after_the_author_removes_baseline_permission() {
+    let fx = BaselineFx::new("l1_permission", "use base.min\n use base.pair");
+    std::fs::write(
+        fx.tmp.join("pkg/rules/pair.siv"),
+        r#"rule base.pair on M {
+            summary "Check debt" docs "d.md"
+            invariant { for i: Item when i.v < 10 assert i.g >= 0 }
+        }"#,
+    )
+    .unwrap();
+    fx.ingest(&[("a", 12, 0, "a.sql", 1)]);
+    for hit in [false, true] {
+        let (code, report, _) = fx.run(&[]);
+        assert_eq!(code, Some(0), "{report}");
+        assert_eq!(report["l1"]["cache_hit"], hit, "{report}");
+    }
+    let path = fx.tmp.join("pkg/rules/min.siv");
+    let src = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(path, src.replace("allow baseline", "")).unwrap();
+    let (code, report, _) = fx.run(&[]);
+    assert_eq!(code, Some(1), "{report}");
+    assert_eq!(report["l1"]["cache_hit"], false, "{report}");
+    assert_eq!(
+        report["l1"]["findings"][0]["kind"], "dead_antecedent",
+        "{report}"
+    );
+}
+
+#[test]
 fn l1_reuses_only_complete_logical_consistency_and_honors_cache_controls() {
     let fx = BaselineFx::new("l1_cache", "use base.min(floor: 10)");
     let verify = |flags: &[&str], code: i32, hit: bool| {

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 // Bump when changing the encoding, required probes, or the meaning of success,
 // even if the SIV release version stays the same.
-const ANALYSIS: &str = "runtime-l1-consistency-v3";
+const ANALYSIS: &str = "runtime-l1-consistency-v4";
 
 pub(crate) struct Entry {
     key: String,
@@ -34,8 +34,18 @@ impl Entry {
             .map(|r| {
                 // The temporal keyword enables a two-snapshot encoding even
                 // when this particular assertion mentions only current data.
-                let temporal = model.env.rules.get(&r.name).is_some_and(|s| s.temporal);
-                (&r.name, &r.params, temporal, FormalRuleSemantics::from(r))
+                // Author permission can change a guard's reachability. Project
+                // baseline contents still have no effect on the proof.
+                let sig = model.env.rules.get(&r.name);
+                let temporal = sig.is_some_and(|s| s.temporal);
+                let eligible = sig.is_some_and(|s| s.allow_baseline);
+                (
+                    &r.name,
+                    &r.params,
+                    temporal,
+                    eligible,
+                    FormalRuleSemantics::from(r),
+                )
             })
             .collect();
         let inputs = serde_json::to_vec(&(

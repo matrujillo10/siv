@@ -393,29 +393,50 @@ fn analyze(
         SatStatus::Sat => {}
     }
 
-    // Probe the full policy first. Retry only unreachable selections against
-    // ordinary constraints to catch independent contradictions hidden by a ban.
+    // Permission belongs to the rule. Neither actual baselines nor project
+    // exceptions are premises for reachability or redundancy.
+    let eligible = |name: &str| model.env.rules.get(name).is_some_and(|s| s.allow_baseline);
+    // Probe the full policy first. Recheck blocked selections without bans,
+    // then retry only explicit guards blocked by another eligible rule.
+    #[derive(PartialEq)]
+    enum Frame {
+        Full,
+        Ordinary,
+        GuardRetry,
+    }
     let mut blocked = BTreeMap::new();
+    let mut retry = BTreeSet::new();
     let has_prohibitions = model.rules.iter().any(|r| r.is_prohibition);
-    for ordinary_only in [false, true] {
-        if ordinary_only {
-            if !has_prohibitions {
-                break;
-            }
+    for frame in [Frame::Full, Frame::Ordinary, Frame::GuardRetry] {
+        if frame == Frame::Ordinary && !has_prohibitions {
+            continue;
+        }
+        if frame == Frame::GuardRetry && retry.is_empty() {
+            break;
+        }
+        if frame != Frame::Full {
             z3.push()?;
             for (rule, (name, _, expr)) in model.rules.iter().zip(&encoded_rules) {
-                if !rule.is_prohibition {
+                if !rule.is_prohibition && (frame != Frame::GuardRetry || !eligible(&rule.name)) {
                     z3.send(&format!("(assert (! {expr} :named {name}))"))?;
                 }
             }
         }
         // --- Query 3b: Dead Rule Antecedents (and BoundClass x When-Guard intersections) ---
         for (idx, probe) in antecedent_probes.iter().enumerate() {
-            if ordinary_only && !blocked.contains_key(&idx) {
+            if (frame == Frame::Ordinary && !blocked.contains_key(&idx))
+                || (frame == Frame::GuardRetry && !retry.contains(&idx))
+            {
                 continue;
             }
             let start = enabled.then(Instant::now);
             z3.push()?;
+            let rule = &model.rules[probe.rule_idx];
+            if frame == Frame::GuardRetry && eligible(&rule.name) {
+                // A rule's own permission cannot excuse a self-contradiction.
+                let (name, _, expr) = &encoded_rules[probe.rule_idx];
+                z3.send(&format!("(assert (! {expr} :named {name}))"))?;
+            }
             z3.send(&format!("(assert {})", probe.probe_smt))?;
             match check(&mut z3, start, "antecedent", &probe.subject)? {
                 SatStatus::Unsat => {
@@ -424,8 +445,21 @@ fn analyze(
                         .into_iter()
                         .map(|s| enc.human_label(&s))
                         .collect();
-                    if has_prohibitions && !ordinary_only {
+                    if has_prohibitions && frame == Frame::Full {
                         blocked.insert(idx, core);
+                        z3.pop()?;
+                        continue;
+                    }
+                    if frame != Frame::GuardRetry
+                        && rule.when_guard.is_some()
+                        && core.iter().any(|label| {
+                            label != &probe.rule_label
+                                && label.strip_prefix("rule:").is_some_and(eligible)
+                        })
+                    {
+                        retry.insert(idx);
+                        // Keep the full core for the obligation check below.
+                        blocked.entry(idx).or_insert(core);
                         z3.pop()?;
                         continue;
                     }
@@ -441,10 +475,12 @@ fn analyze(
                             probe.desc, cfg.scope
                         )
                     } else {
-                        let constraints = if ordinary_only {
-                            "the ordinary rules"
-                        } else {
-                            "all active rules"
+                        let constraints = match frame {
+                            Frame::Full => "all active rules",
+                            Frame::Ordinary => "the ordinary rules",
+                            Frame::GuardRetry => {
+                                "the rule and ordinary rules that disallow baselines"
+                            }
                         };
                         format!(
                             "Conflict on {}: within scope {}, no instance can satisfy both this condition and {constraints}",
@@ -468,8 +504,10 @@ fn analyze(
             z3.pop()?;
         }
 
+        // Every type and bound class must still admit an instance under all
+        // ordinary rules, even when some of those rules allow baselines.
         for (kind, subject, expr, waived) in &groups {
-            if *waived != ordinary_only {
+            if frame == Frame::GuardRetry || *waived != (frame == Frame::Ordinary) {
                 continue;
             }
             let (label, query) = if *kind == FindingKind::DeadBoundClass {
@@ -493,13 +531,12 @@ fn analyze(
             }
             z3.pop()?;
         }
-        // First pop the global frame, then (if needed) the ordinary-rule frame.
         z3.pop()?;
     }
 
-    // A prohibition that independently excludes a guard can make the rule
-    // redundant. If removing the rule restores the guard, its body conflicts
-    // with the rest of the policy, even if the global model is satisfiable.
+    // A guard made unreachable by another rule can still be valid. If
+    // removing the rule under test restores its guard, its own obligation
+    // conflicts with the full policy, even if the global model is satisfiable.
     for (idx, core) in blocked {
         let probe = &antecedent_probes[idx];
         if !core.contains(&probe.rule_label) {
@@ -541,12 +578,7 @@ fn analyze(
         let mut premises = Vec::new();
         for (idx, (name, rule, expr)) in encoded_rules.iter().enumerate() {
             z3.send(&format!("(define-fun siv_sweep_{idx} () Bool {expr})"))?;
-            if !model
-                .env
-                .rules
-                .get(rule)
-                .is_some_and(|sig| sig.allow_baseline)
-            {
+            if !eligible(rule) {
                 premises.push((idx, name));
             }
         }
