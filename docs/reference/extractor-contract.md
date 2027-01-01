@@ -47,8 +47,6 @@ Set the value in the environment launching SIV. An unset name stays unset in the
 - Run `siv --format json run --profile` on a successful extraction. Compare `profile.extractors[].cache_env` with `cache_hits` and `scopes_extracted`. A launcher that sets `LC_CTYPE` differently can invalidate a scope even if its files are unchanged. Use the same locale settings in shell, hooks and CI when possible. The profile shows names and presence, so it cannot identify a changed value by itself.
 - If an extractor fails, check its own diagnostics and the runtime table first. A missing input is one possible explanation. Never print sensitive values in errors or emitted facts. SIV can include extractor stderr in a failure report.
 
-See [ADR-005](../adr/005-backend-runner.md) for the subprocess environment.
-
 ## 3. Testing and certification
 
 Include small, medium and large fixtures under `l2/fixtures/` with expected facts. Include at least one cross-file relationship if the extractor depends on directory scope. Run `siv test-l2` for the package and check coverage on a project with known violations.
