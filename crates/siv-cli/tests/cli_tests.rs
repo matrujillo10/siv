@@ -3351,13 +3351,73 @@ fn explain_reuses_sufficient_decisions_in_both_directions() {
         }
         (v["findings"].clone(), pair["findings"].clone())
     };
+    let store = || siv_store::FactStore::open_project(&fx.proj).unwrap();
+    let raw = || {
+        store()
+            .connection()
+            .query_row("SELECT payload FROM main.verification", [], |row| {
+                row.get::<_, Vec<u8>>(0)
+            })
+            .unwrap()
+    };
     let plain = check(&[], false, false);
+    let ordinary = raw();
     let full = check(&["--explain"], false, true);
+    assert_eq!(
+        ordinary,
+        raw(),
+        "an explanation grew or changed the ordinary verification payload"
+    );
     assert_eq!(check(&["--explain"], true, true), full);
     assert_eq!(check(&[], true, true), plain);
     assert_eq!(check(&["--explain", "--no-cache"], false, false), full);
     assert_eq!(check(&["--explain"], true, true), full);
     assert_eq!(check(&["--no-cache"], false, false), plain);
+    // Refresh an unrelated rule in an ordinary run. The quantified rule's
+    // saved explanation survives the rewrite of the primary record.
+    let pair = fx.tmp.join("pkg/rules/pair.siv");
+    let original = std::fs::read_to_string(&pair).unwrap();
+    std::fs::write(&pair, original.replace("within a group", "in one group")).unwrap();
+    check(&[], true, false);
+    check(&["--explain"], true, true);
+    std::fs::write(&pair, original).unwrap();
+    assert_eq!(check(&[], true, false), plain);
+    assert_eq!(check(&["--explain"], true, true), full);
+    // Damage or absence in optional evidence is local to quantified rules.
+    // Also simulate an intact record referring to a different raw decision.
+    for damage in ["missing", "corrupt", "mismatch"] {
+        let db = store();
+        let conn = db.connection();
+        let changes = match damage {
+            "missing" => conn.execute("DELETE FROM main.verification_witnesses", []),
+            "corrupt" => conn.execute("UPDATE main.verification_witnesses SET digest='bad'", []),
+            _ => {
+                let bytes: Vec<u8> = conn
+                    .query_row(
+                        "SELECT payload FROM main.verification_witnesses",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                let mut data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                data["base.min"]["raw_digest"] = "stale".into();
+                let bytes = serde_json::to_vec(&data).unwrap();
+                conn.execute(
+                    "UPDATE main.verification_witnesses SET digest=?1, payload=?2",
+                    (siv_store::sha256_hex(&bytes), bytes),
+                )
+            }
+        };
+        assert_eq!(changes.unwrap(), 1);
+        drop(db);
+        assert_eq!(check(&[], true, true), plain);
+        assert_eq!(check(&["--explain"], false, true), full);
+        assert_eq!(check(&["--explain"], true, true), full);
+        assert_eq!(raw(), ordinary);
+    }
+    assert_eq!(check(&["--invalidate-cache"], false, false), plain);
+    assert_eq!(check(&["--explain"], false, true), full);
+    assert_eq!(check(&["--explain"], true, true), full);
     // Neither a pass nor a rule without quantifiers needs a witness query.
     fx.ingest(&[("a", 2, 0, "src/a", 1)]);
     assert_eq!(fx.run(&[]).0, Some(0));
