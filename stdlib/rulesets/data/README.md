@@ -14,7 +14,9 @@ Each docs page says why the invariant exists, what exactly is checked, how to fi
 
 ## Use
 
-Three packages and an extractor binary make a consumer project; [`stdlib/examples/data`](../../examples/data/README.md) is a complete one.
+A consumer project uses three packages and an extractor binary.
+[Build the SQL companion](../../sql/README.md#install-and-use) beside `siv`.
+See the [complete example](../../examples/data/README.md).
 
 ```toml
 # siv/deps.toml
@@ -23,7 +25,7 @@ siv-stdlib-data = { path = "<siv checkout>/stdlib/rulesets/data" }
 [presets]
 siv-stdlib-data-preset = { path = "<siv checkout>/stdlib/presets/data" }
 [extractors]
-sql = { path = "<siv checkout>/stdlib/sql" }        # cargo install --path stdlib/sql
+sql = { path = "<siv checkout>/stdlib/sql" }
 ```
 
 ```

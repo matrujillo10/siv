@@ -16,8 +16,12 @@ siv/   deps.toml runtime.toml ruleset.siv binder.siv exceptions.siv
 
 ## Run it
 
+From the SIV repository root, review the [SCIP companion](../../scip/README.md)
+and build it beside `siv`. Use a disposable checkout to try baseline changes.
+
 ```bash
-cargo install --path stdlib/scip            # `siv-extract-scip` on PATH
+cargo build --locked --target-dir target -p siv-cli -p siv-extract-scip
+export PATH="$PWD/target/debug:$PATH"
 cd stdlib/examples/code
 siv run --static --no-cache                 # exit 1: five rules fail
 siv baseline freeze && siv run --static     # exit 0: every finding BASELINED

@@ -157,6 +157,30 @@ class Evidence(unittest.TestCase):
             for c in group:
                 self.assertGreater(min(float(c["edit_ms"]), float(c["uncached_edit_ms"])), 0)
 
+    def test_markdown_results_match_the_measured_rows_and_totals(self):
+        with (run.ROOT / "measurements.csv").open(newline="", encoding="utf-8") as stream:
+            rows = list(csv.DictReader(stream))
+        sections = (run.ROOT / "results.md").read_text(encoding="utf-8").split("\n## ")
+        for lane in run.LANES:
+            with self.subTest(lane=lane):
+                section, = [s for s in sections if s.splitlines()[0].endswith(f"]({lane}/README.md)")]
+                group = [r for r in rows if r["lane"] == lane]
+                subjects = sum(int(r["subjects"]) for r in group)
+                findings = sum(int(r["planted"]) for r in group)
+                total = (f"[{len(group)} pinned edits]({lane}/case.py) · "
+                         f"{subjects:,} subjects · {findings:,} new findings")
+                self.assertIn(total, section.splitlines())
+                expected = []
+                for row in group:
+                    repo = row["repo"]
+                    cells = [f"[{repo}](https://github.com/{repo}/tree/{row['rev']})",
+                             f"{int(row['archive_files']):,}", f"{int(row['archive_bytes']) / 2**20:,.1f}"]
+                    cells.extend(f"{int(row[k]):,}" for k in ("files", "subjects", "observed", "planted"))
+                    cells.extend(f"{float(row[k]):,.0f}" for k in ("cold_ms", "warm_ms", "edit_ms"))
+                    expected.append("| " + " | ".join(cells) + " |")
+                self.assertEqual([line for line in section.splitlines() if line.startswith("| [")],
+                                 expected)
+
     def test_pilot_summary_matches_the_recorded_controls(self):
         pilot = run.ROOT.parent / "migration"
         with (pilot / "timings.csv").open(newline="", encoding="utf-8") as stream:

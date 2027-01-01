@@ -36,8 +36,8 @@ in [`siv.ruleset.toml`](siv.ruleset.toml).
 ## Using it
 
 1. Produce the indexes in CI from the revision under test (`scip-python index . --project-name <pkg> --output
-   index.scip`, `scip-typescript index`, `scip-go`), one directory per service, install the extractor
-   (`cargo install --path stdlib/scip`) and import the three packages.
+   index.scip`, `scip-typescript index`, `scip-go`), one directory per service.
+   [Build the SCIP companion](../../scip/README.md#using-it) beside `siv` and import the three packages.
 2. `siv/deps.toml`:
 
    ```toml
