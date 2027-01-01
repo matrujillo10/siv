@@ -75,6 +75,11 @@ impl Repo {
         self.cli(&["govern", "evaluate", "--against", "HEAD"], 0)
     }
     fn package(&self) {
+        // Package-only governance fixtures intentionally evaluate an empty domain.
+        self.file(
+            "siv/ingest/manual.siv",
+            "metamodel M { entity T { name: String } }",
+        );
         self.file("siv/deps.toml", "[rulesets]\nsecurity = {path='../pkg'}\n");
         self.file(
             "siv/ruleset.siv",
@@ -326,6 +331,8 @@ fn compares_a_merges_two_parents_and_ignores_uncommitted_verifier_edits() {
 fn extracted_project(label: &str) -> Repo {
     let r = Repo::new(label);
     r.package();
+    // Only the configured extractor supplies this project's facts.
+    fs::remove_file(r.0.join("siv/ingest/manual.siv")).unwrap();
     r.file(
         "siv/deps.toml",
         "[rulesets]\nsecurity={path='../pkg'}\n[extractors]\nfacts={path='../extractor'}\n",
@@ -794,7 +801,14 @@ fn deleting_a_raw_or_transitive_relation_binding_is_reviewed_without_data_loss()
             "binder p { bind things: raw.Thing as M.T bind relation M.T.link as M.T.edge }",
         );
         let v = r.evaluate();
-        assert_eq!(v["complete"], true, "{v}");
+        // Removing the last supply path prevents candidate evaluation. The
+        // governance graph must still explain the edit on each affected rule.
+        assert_eq!(v["complete"], false, "{v}");
+        assert_eq!(v["status"], "INCONCLUSIVE", "{v}");
+        assert!(
+            v["diagnostics"].to_string().contains("relation 'M.T.edge'"),
+            "{v}"
+        );
         // app.first reads the edge. app.second reads T, which the binding can populate.
         let requests = v["requests"].as_array().unwrap();
         assert_eq!(requests.len(), 2, "{v}");
@@ -819,6 +833,7 @@ fn strict_tracks_relation_endpoints_already_present_in_the_rule() {
     );
     let model = "metamodel M { entity T { name: String } subset S of T relation T.edge(S) }";
     r.file("pkg/metamodel.siv", model);
+    r.file("siv/ingest/manual.siv", model);
     r.file("pkg/first.siv",r#"rule app.first on M { summary "graph" docs "./graph" invariant { for a: T, b: S when a.edge(b) assert false } }"#);
     r.commit();
     r.file("pkg/metamodel.siv", &model.replace("edge(S)", "edge(T)"));
