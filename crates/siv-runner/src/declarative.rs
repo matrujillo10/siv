@@ -1290,7 +1290,11 @@ impl<'a> SqlCtx<'a> {
         }
     }
 
-    fn current_key<'a>(&mut self, ty: Option<&String>, col: &'a str) -> std::borrow::Cow<'a, str> {
+    fn current_key<'key>(
+        &mut self,
+        ty: Option<&String>,
+        col: &'key str,
+    ) -> std::borrow::Cow<'key, str> {
         if ty.and_then(|t| previous_base(t)).is_some() {
             let alias = self.fresh("pair");
             format!(
