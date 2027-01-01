@@ -16,6 +16,8 @@ Keying baselined violations by `source_file:line` breaks on every routine refact
 
 **Optional ceiling on inherited debt.** The declarative form `allow baseline when f.complexity <= baseline.f.complexity` retains one required integer from a top-level subject as `frozen` entry metadata. The measurement is independent of tuple identity. Only a matching current value at or below that ceiling may consume the entry. A violation over the ceiling keeps the entry live and blocks verification. Explicit exceptions retain precedence. The CLI preserves the original on refresh, and comparisons against a trusted base reject edits to the value of a retained field. Adding, removing or replacing the field changes the grant and goes through the existing baseline policy. Affected tuples appear as both old grants lost and new grants gained. Canonical violation fingerprints stay stable. An ordinary run trusts its local baseline. This decision permits equality and does not require comparing against an intermediate improvement.
 
+Only declarative findings carry the selected subject measurement. Project loading rejects a custom executable backend attached to a rule with a ceiling. Freeze refuses to create a grant without the required reading, even with `--allow-grow`.
+
 ### 1. Stable Canonical Violation Fingerprint
 
 Every static violation emitted by `siv` carries a deterministic, line- and parameter-independent fingerprint keyed by the **rule name** and the **violating bound tuple**:
