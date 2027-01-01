@@ -238,6 +238,8 @@ The default output stays unchanged. With `--profile`, the human report lists all
 
 On an unchanged project, `siv run` can skip binding and evaluation even if it had to extract a file whose facts stayed identical. File paths and line numbers count as changes to facts. A fact change rebuilds and validates the model. If only one rule reads the affected types or relations, other rules can still reuse their evidence. The runner follows subset ancestors and chains of relationship bindings. It checks all inputs when it cannot separate producers or a typed exception adds dependencies. A changed rule parameter triggers fresh evaluation of that rule. Project exceptions and baselines are always applied to the current evidence. A change to a typed exception guard can require a new query. External backends run each time. Protected governance evaluation uses a separate store.
 
+Ordinary human output marks cached results. JSON includes `projection_skipped` and `verdicts[].backends[].cache_hit`, even without `--profile`. In SARIF look for `projectionSkipped` and `cachedBackends` in `runs[].properties.siv`. A reused failure can still be blocked or exempted by current policy.
+
 Use `--no-cache` to compare a fresh report without writing to the automatic cache. Use `--invalidate-cache` to clear and repopulate it. Combining both clears it and leaves it empty. Manual inputs survive all four combinations.
 
 These breakdowns are included in the corresponding stage and backend durations. Adding them to `stages` would count work twice. Teardown and instrumentation can leave a remainder. Query times reflect the order in which the engine executed them, including any first-use costs.

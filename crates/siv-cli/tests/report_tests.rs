@@ -180,7 +180,7 @@ fn sarif_reports_finding_location_rule_metadata_and_extractor_blind_spots() {
     );
     assert_eq!(siv["l1"]["status"], "pass");
 
-    // Replaying consistency changes only its provenance. Equally warm
+    // A replay changes evidence provenance only. Equally warm
     // runs still produce byte-identical reports.
     assert_eq!(siv["l1"]["cacheHit"], false);
     let warm = run(&proj, Some("sarif"), &[]);
@@ -189,6 +189,17 @@ fn sarif_reports_finding_location_rule_metadata_and_extractor_blind_spots() {
     let hit = &mut replay["runs"][0]["properties"]["siv"]["l1"]["cacheHit"];
     assert_eq!(*hit, true);
     *hit = false.into();
+    let props = &mut replay["runs"][0]["properties"]["siv"];
+    assert_eq!(props["projectionSkipped"], true);
+    assert_eq!(
+        props["cachedBackends"][0]["backendId"],
+        format!(
+            "declarative:{}",
+            props["cachedBackends"][0]["rule"].as_str().unwrap()
+        )
+    );
+    props["projectionSkipped"] = false.into();
+    props["cachedBackends"] = serde_json::json!([]);
     assert_eq!(doc, replay);
     let again = run(&proj, Some("sarif"), &[]);
     assert_eq!(warm.stdout, again.stdout);
@@ -1178,9 +1189,23 @@ fn profile_is_opt_in_and_preserves_the_failing_report() {
     let ordinary = stdout_json(&run(&proj, Some("json"), &[]));
     assert_eq!(actual["l1"]["cache_hit"], false);
     assert_eq!(ordinary["l1"]["cache_hit"], true);
+    assert_eq!(actual["projection_skipped"], false);
+    assert_eq!(ordinary["projection_skipped"], true);
+    actual["projection_skipped"] = true.into();
+    for v in actual["verdicts"].as_array_mut().unwrap() {
+        assert_eq!(v["backends"][0]["cache_hit"], false);
+        v["backends"][0]["cache_hit"] = true.into();
+    }
     actual["l1"]["cache_hit"] = ordinary["l1"]["cache_hit"].clone();
     assert_eq!(actual, ordinary);
     assert!(ordinary.get("profile").is_none());
+    let warm_human = String::from_utf8(run(&proj, None, &[]).stdout).unwrap();
+    assert!(warm_human.contains("Projection: skipped (cached evidence)"));
+    assert!(
+        warm_human
+            .lines()
+            .any(|l| l.contains("[FAIL]") && l.ends_with("(cached)"))
+    );
     assert_eq!(profile["extractors"][0]["scopes_extracted"], 1);
     assert_eq!(profile["extractors"][0]["cache_hits"], 0);
     assert!(profile["extractors"][0]["files"].as_u64().unwrap() > 1);

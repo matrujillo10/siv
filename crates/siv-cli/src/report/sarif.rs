@@ -844,6 +844,12 @@ fn run_properties(report: &GuaranteeReport) -> PropertyBag {
                 "rulesChecked": report.l1.rules_checked,
                 "findings": report.l1.findings,
             },
+            "projectionSkipped": report.projection_skipped,
+            "cachedBackends": report.verdicts.iter().flat_map(|v| {
+                v.backends.iter().filter(|b| b.cache_hit).map(move |b| json!({
+                    "rule": v.rule, "backendId": b.backend_id,
+                }))
+            }).collect::<Vec<_>>(),
             "opaqueRules": report.opaque_rules,
             "extractors": report.extractors.iter().map(|e| json!({
                 "name": e.name,
@@ -918,6 +924,7 @@ mod tests {
 
     fn report(verdicts: Vec<InvariantVerdict>, exit_code: ExitCode) -> GuaranteeReport {
         GuaranteeReport {
+            projection_skipped: false,
             profile: None,
             schema_version: REPORT_SCHEMA_VERSION,
             project: "p".into(),

@@ -782,6 +782,17 @@ pub(crate) fn run_loaded_project(
         merged.opaque_rules.clone(),
         proj.unclassified,
     );
+    report.projection_skipped = timings.projection_skipped;
+    // Timings follow the same invariant order even without --profile. A
+    // cached declarative verdict does not make its external peers hits.
+    for (verdict, timer) in report.verdicts.iter_mut().zip(&timings.rules) {
+        if timer.cache_hit {
+            for backend in &mut verdict.backends {
+                backend.cache_hit =
+                    backend.backend_id.strip_prefix("declarative:") == Some(verdict.rule.as_str());
+            }
+        }
+    }
     report.unbound_relations = proj.unbound_relations;
     report.baseline_warnings = baseline_warnings;
     report.stale_exceptions = summary.stale;
