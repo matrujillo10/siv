@@ -68,9 +68,21 @@ def check(root):
 
     ir.write_text(original + '\nsiv-lang.workspace = true\n')
     failures = {"core.ir_is_a_leaf", "arch.no_import_cycles"}
+    changed = run(root, failures)
     cached = run(root, failures)
     fresh = run(root, failures, "--no-cache")
-    if cached["verdicts"] != fresh["verdicts"]:
+    if not cached["projection_skipped"] or fresh["projection_skipped"]:
+        raise AssertionError("Expected warm projection reuse and a forced fresh projection")
+    for report, expected in [(changed, None), (cached, True), (fresh, False)]:
+        for verdict in report["verdicts"]:
+            for backend in verdict["backends"]:
+                hit = backend.pop("cache_hit")
+                print(verdict["rule"], "reused" if hit else "evaluated")
+                # Only the edge relation changed. The package inventory is intact.
+                want = (verdict["rule"] == "core.ir_present") if expected is None else expected
+                if hit != want:
+                    raise AssertionError((verdict["rule"], hit, want))
+    if not (changed["verdicts"] == cached["verdicts"] == fresh["verdicts"]):
         raise AssertionError("Different cached and fresh evidence")
     ir.write_text(original)
     run(root, set())
