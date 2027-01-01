@@ -916,14 +916,15 @@ pub(crate) fn run_loaded_project(
     }
 
     // Extractors that ran, their declared blind spots, and which rules they can affect.
-    let facts = attribution::extractor_facts(&store)
-        .map_err(|err| RunProjectError::at("reporting", err))?;
+    let counts =
+        attribution::report_counts(&store).map_err(|err| RunProjectError::at("reporting", err))?;
     let mut extractor_reports = Vec::new();
     for (ext_name, ext_pkg) in &project.extractors {
         if !project.runtime.extractors.contains_key(ext_name) {
             continue;
         }
         let package = ext_pkg.manifest.package.name.clone();
+        let (entities, relations) = counts.get(&package).copied().unwrap_or_default();
         extractor_reports.push(ExtractorReport {
             targets: selections
                 .remove(ext_name.as_str())
@@ -931,8 +932,8 @@ pub(crate) fn run_loaded_project(
             name: ext_name.clone(),
             package: package.clone(),
             version: ext_pkg.manifest.package.version.clone(),
-            entities: facts.entity_counts.get(&package).copied().unwrap_or(0),
-            relations: facts.relation_counts.get(&package).copied().unwrap_or(0),
+            entities,
+            relations,
             blind_spots: ext_pkg.manifest.extractor.blind_spots.clone(),
         });
     }
