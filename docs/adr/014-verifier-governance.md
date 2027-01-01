@@ -204,6 +204,8 @@ Apply at least `strict` to external programmatic and formal backends and opaque 
 
 Require review at every level for removing or disabling a rule, relaxing or removing an unclassified gate, enabling trust or changing the solver. Apply project defaults to global settings. At behavioral and strict, also review effective binder changes and changes to parameters, targets, options and pass_env affecting a rule. An observational policy checks evidence losses for those changes. Formatting and annotations do not change effective bindings.
 
+Strict review tracks changes to a rule’s `allow baseline` declaration and its measured field even before any debt is frozen. Creating or expanding an actual grant is governed independently by the `baselines` policy.
+
 Finite evidence has limits. A nonempty suite can miss a weakening. Teams that need review of every verifier change can select `strict`. Added failures can still block ordinary validation. General proofs of semantic equivalence or weakening via Z3 are outside v1.
 
 ### 5. L2 replay

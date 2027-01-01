@@ -630,6 +630,38 @@ fn helper_change_invalidates_cache_and_cannot_hide_an_application_violation() {
     assert!(example["entity_id"].is_string(), "{v}");
 }
 #[test]
+fn strict_review_distinguishes_permission_from_a_grant_of_debt() {
+    let r = Repo::new("permission");
+    r.package();
+    r.file(
+        "siv/governance.siv",
+        r#"governance p { default { protection strict } ruleset "security" { baselines deny } }"#,
+    );
+    let path = "pkg/first.siv";
+    let eligible = fs::read_to_string(r.0.join(path)).unwrap();
+    let original = eligible.replace("allow baseline", "");
+    r.file(path, &original);
+    r.commit();
+
+    for rule in [&eligible, &original] {
+        r.file(path, rule);
+        let doc = r.evaluate();
+        assert_eq!(doc["status"], "PENDING_APPROVAL", "{doc}");
+        let requests = doc["requests"].as_array().unwrap();
+        assert_eq!(requests.len(), 1, "{doc}");
+        assert_eq!(requests[0]["operation"], "verifier_weakening", "{doc}");
+        assert!(
+            requests[0]["change"]["baseline_permission"]["before"].is_string(),
+            "{doc}"
+        );
+        r.commit();
+    }
+    // Reformatting alone has no policy impact.
+    r.file(path, &format!("\n{original}\n"));
+    assert_eq!(r.evaluate()["requests"], json!([]));
+}
+
+#[test]
 fn newly_accepted_debt_is_governed_even_when_the_rule_does_not_change() {
     let r = extracted_project("baselines");
     r.file(

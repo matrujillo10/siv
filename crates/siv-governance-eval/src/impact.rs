@@ -394,6 +394,13 @@ pub fn graph(
         for (file, digest) in &suites[alias] {
             edges.insert(format!("scenario:{alias}:{file}"), digest.clone());
         }
+        // Permission to freeze future debt is a structural change, even
+        // before there is a file. A grant of actual debt is governed separately.
+        let signature = &p.type_env.rules[&name];
+        edges.insert(
+            "baseline_permission".into(),
+            hash(&(signature.allow_baseline, &signature.baseline_limit)),
+        );
         let scope = if let Some(rule) = merged.rules.iter().find(|r| r.name == name) {
             // The core formula contains all transitive predicate bodies after resolution.
             let ast = rules
