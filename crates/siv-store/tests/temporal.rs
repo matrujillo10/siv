@@ -772,3 +772,31 @@ fn malformed_snapshots_and_ambiguous_pairs_cannot_appear_as_ordinary_facts() {
         assert!(run(rows.clone()).is_err(), "{rows:?}");
     }
 }
+
+#[test]
+fn only_selected_local_temporal_files_need_supported_checkout_transforms() {
+    let r = Repo::new("conversions");
+    r.file("module/src/.gitattributes", "*.bin filter=custom\n");
+    r.file("module/src/file.bin", "opaque");
+    r.file("module/src/app.fn", "original 7 original\n");
+    r.file("module/extractor/emit.py", EXTRACT);
+    r.commit();
+    let run = |staged| {
+        let s = TemporalSnapshot::prepare(&r.project(), "HEAD", staged).unwrap();
+        s.extract(
+            &s.candidate().join("extractor"),
+            &extractor(),
+            &runtime(),
+            &schema(),
+        )
+    };
+    assert_eq!(run(false).unwrap()[0].pairs.len(), 1);
+    r.file("module/src/.gitattributes", "*.fn filter=custom\n");
+    let err = run(false).unwrap_err().to_string();
+    assert!(err.contains("app.fn") && err.contains("filter"), "{err}");
+    r.git(&["add", "module/src/.gitattributes"]);
+    assert_eq!(run(true).unwrap()[0].pairs.len(), 1);
+    r.commit();
+    r.file("module/src/.gitattributes", "");
+    assert!(run(false).unwrap_err().to_string().contains("filter"));
+}
