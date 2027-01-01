@@ -1,0 +1,17 @@
+[package]
+name = "maven-dependencies"
+version = "0.1.0"
+description = "Direct project dependencies declared in Maven POMs"
+license = "Apache-2.0"
+
+[extractor]
+dependencies = []
+schema = "schema.siv"
+cache_scope = "per_target"
+file_patterns = ["pom.xml"]
+command = ["python3", "-I", "-B", "extract.py"]
+blind_spots = [
+  "Follows literal top-level modules from one pom.xml. No profiles, inherited dependency lists, plugins, extensions, imported BOMs or generated POMs.",
+  "Requires explicit dependency versions and exact local coordinates. No dependency management, ranges or arbitrary property interpolation.",
+  "Reads declarations only. No Maven invocation, effective model, command-line overrides or dependency resolution."
+]

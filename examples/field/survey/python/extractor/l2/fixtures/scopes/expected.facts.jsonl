@@ -1,0 +1,8 @@
+{"kind":"header","schema_version":1}
+{"kind": "entity", "type": "py.Function", "id": "first.py:test_read:1", "attrs": {"name": "test_read"}, "source_file": "first.py", "line": 1}
+{"kind": "entity", "type": "py.Function", "id": "first.py:Parser.test_read:6", "attrs": {"name": "test_read"}, "source_file": "first.py", "line": 6}
+{"kind": "entity", "type": "py.Function", "id": "first.py:Writer.test_read:11", "attrs": {"name": "test_read"}, "source_file": "first.py", "line": 11}
+{"kind": "entity", "type": "py.Function", "id": "second.py:test_read:1", "attrs": {"name": "test_read"}, "source_file": "second.py", "line": 1}
+{"kind": "entity", "type": "py.Function", "id": "second.py:helper:5", "attrs": {"name": "helper"}, "source_file": "second.py", "line": 5}
+{"kind": "entity", "type": "py.Function", "id": "second.py:helper:9", "attrs": {"name": "helper"}, "source_file": "second.py", "line": 9}
+{"kind": "relation", "name": "py.Function.redefines", "from": "second.py:helper:9", "to": "second.py:helper:5", "source_file": "second.py", "line": 9}

@@ -1,0 +1,9 @@
+rule build.no_cycles on Build {
+  summary "Keep the build order acyclic across local dependencies"
+  docs "./docs/no_cycles.md"
+
+  invariant {
+    for d: Dependency
+    forbid d.reaches(d, via: precedes)
+  }
+}

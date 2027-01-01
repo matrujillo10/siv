@@ -1,0 +1,10 @@
+<project>
+  <parent><groupId>demo</groupId><artifactId>root</artifactId><version>1</version></parent>
+  <artifactId>api</artifactId>
+  <dependencies>
+    <dependency><groupId>demo</groupId><artifactId>root</artifactId></dependency>
+    <dependency><groupId>demo</groupId><artifactId>root</artifactId><version>[1,)</version><type>pom</type></dependency>
+    <dependency><groupId>demo</groupId><artifactId>api</artifactId><version>1</version></dependency>
+    <dependency><groupId>demo</groupId><artifactId>unrelated</artifactId><version>1</version></dependency>
+  </dependencies>
+</project>

@@ -1,0 +1,7 @@
+<project>
+  <parent><groupId>demo</groupId><artifactId>root</artifactId><version>${revision}</version></parent>
+  <artifactId>api</artifactId>
+  <dependencies>
+    <dependency><groupId>other</groupId><artifactId>app</artifactId><version>${revision}</version></dependency>
+  </dependencies>
+</project>

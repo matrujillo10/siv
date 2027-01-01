@@ -1,0 +1,5 @@
+[rulesets]
+reactor-order = { path = "../../java/policy" }
+
+[extractors]
+cargo-paths = { path = "../extractor" }

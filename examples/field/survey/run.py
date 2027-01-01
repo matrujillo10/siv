@@ -1,0 +1,252 @@
+"""Exercise one SIV policy against a local fixture or a pinned GitHub source archive."""
+import argparse
+import csv
+import gzip
+import hashlib
+import http.client
+import json
+import os
+import runpy
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import time
+import tomllib
+import urllib.error
+import urllib.request
+from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parent
+LANES = ("go", "python", "rust", "typescript", "java", "rust-cycles")
+
+
+def select(stream, dest, rev, include):
+    """Read regular files only. Never unpack links, repository metadata or permissions."""
+    files = size = 0
+    with gzip.GzipFile(fileobj=stream) as decoded, tarfile.open(
+        fileobj=decoded, mode="r|", bufsize=1024 * 1024,
+    ) as archive:
+        if len(rev) != 40 or archive.pax_headers.get("comment") != rev:
+            raise ValueError("Archive revision does not match the requested commit")
+        root = None
+        for entry in archive:
+            if not entry.isfile():
+                continue
+            files += 1
+            size += entry.size
+            path = PurePosixPath(entry.name)
+            if (path.is_absolute() or len(path.parts) < 2 or ".." in path.parts
+                    or "\\" in entry.name or ":" in entry.name):
+                raise ValueError(f"Invalid path: {entry.name!r}")
+            root = root or path.parts[0]
+            if path.parts[0] != root:
+                raise ValueError("Expected one repository root")
+            relative = path.relative_to(root)
+            if ".git" in relative.parts or not include(relative.as_posix()):
+                continue
+            out = dest / relative
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with archive.extractfile(entry) as src, out.open("xb") as output:
+                shutil.copyfileobj(src, output)
+        # Consume the gzip trailer too. Never time a partially downloaded snapshot.
+        while decoded.read(1024 * 1024):
+            pass
+    return {"archive_files": files, "archive_bytes": size}
+
+
+def fetch(repo, case, include, original, archive):
+    rev = case["rev"]
+    if archive:
+        with archive.open("rb") as stream:
+            return select(stream, original, rev, include)
+    url = f"https://codeload.github.com/{repo}/tar.gz/{rev}"
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(url, timeout=120) as stream:
+                return select(stream, original, rev, include)
+        except (urllib.error.URLError, http.client.IncompleteRead, TimeoutError,
+                EOFError, tarfile.ReadError, ConnectionError):
+            if attempt == 2:
+                raise
+            if original.exists():
+                shutil.rmtree(original)
+
+
+def inventory(source):
+    return {path.relative_to(source).as_posix(): hashlib.sha256(path.read_bytes()).digest()
+            for path in source.rglob("*") if path.is_file()}
+
+
+def inputs(source, hashes):
+    digest = hashlib.sha256()
+    for name, sha in sorted(hashes.items()):
+        digest.update(name.encode() + b"\0" + sha)
+    size = sum((source / name).stat().st_size for name in hashes)
+    return {"files": len(hashes), "bytes": size, "sha256": digest.hexdigest()}
+
+
+def check_snapshot(summary):
+    with (ROOT / "measurements.csv").open(encoding="utf-8", newline="") as stream:
+        expected, = [row for row in csv.DictReader(stream)
+                     if (row["lane"], row["repo"]) == (summary["lane"], summary["repo"])]
+    for key in ("rev", "files", "bytes", "sha256"):
+        if str(summary[key]) != expected[key]:
+            raise ValueError(f"{summary['repo']}: selected input {key} differs from the study")
+
+
+def exercise(project, original, hashes, module, case, env):
+    source = project / "source"
+
+    def siv(*args, code=0):
+        result = subprocess.run(
+            ["siv", *args, "--format", "json"], cwd=project, env=env,
+            stdout=subprocess.PIPE, text=True,
+        )
+        if result.returncode != code:
+            raise AssertionError(f"{args} exited {result.returncode}, expected {code}\n{result.stdout}")
+        return json.loads(result.stdout)
+
+    if siv("check", "--strict")["rules_checked"] != 1:
+        raise AssertionError("Expected exactly one active policy")
+    for package in ("extractor", getattr(module, "POLICY", "policy")):
+        if not siv("certify", package)["certified"]:
+            raise AssertionError(f"Could not certify {package}")
+
+    if (project / "siv/integration").is_dir():
+        siv("test", "--integration")
+
+    manifest = tomllib.loads((project / "extractor/siv.extractor.toml").read_text(encoding="utf-8"))
+    full = case["files"] if manifest["extractor"]["cache_scope"] == "per_file" else 1
+    required = {"cold": full, "warm": 0, "edit": 1, "uncached_edit": full, "restored": 1}
+    times = {}
+    scopes = {}
+
+    def check(label, expected, subjects, *extra):
+        start = time.perf_counter()
+        report = siv("run", "--profile", *extra, code=1 if expected else 0)
+        times[label] = round((time.perf_counter() - start) * 1000, 2)
+        rule, = report["verdicts"]
+        runtime, = report["profile"]["extractors"]
+        scopes[label] = runtime["scopes_extracted"]
+        # Each extractor prefixes the stable subject ID with the input path.
+        hits = sorted((f["entity_id"], f["source_file"], f["line"]) for f in rule["findings"])
+        locations = sorted((key, key.split("#")[0].split(":")[0], line) for key, line in expected)
+        count = rule["entities_evaluated"]
+        if (report["l1"]["status"] != "pass" or rule["rule"] != module.RULE
+                or rule["status"] != ("FAIL" if expected else "PASS")
+                or runtime["files"] != case["files"] or not count
+                or count != subjects
+                or hits != locations):
+            raise AssertionError(
+                f"{label}: {rule['rule']} {rule['status']}, files={runtime['files']}, "
+                f"subjects={count}, findings={hits}, expected {expected}"
+            )
+        if scopes[label] != required[label]:
+            raise AssertionError(f"Unexpected extraction for {label}: {scopes}")
+        return report
+
+    def outcome(report):
+        rule, = report["verdicts"]
+        extractor, = report["profile"]["extractors"]
+        return (rule["status"], rule["entities_evaluated"], rule["findings"],
+                extractor["entities"], extractor["relations"])
+
+    before = case.get("findings", [])
+    cold = check("cold", before, case["subjects"])
+    warm = check("warm", before, case["subjects"])
+    hit = module.mutate(case, source)
+    edited = inventory(source)
+    changed = [p for p in hashes if hashes[p] != edited.get(p)]
+    if set(hashes) != set(edited) or len(changed) != 1:
+        raise AssertionError(f"Expected one modified input, got {changed}")
+    additional = case.get("additional_hits", [])
+    after = [*before, hit, *additional]
+    edit = check("edit", after, case["edited_subjects"])
+    fresh = check("uncached_edit", after, case["edited_subjects"], "--no-cache")
+    shutil.rmtree(source)
+    shutil.copytree(original, source)
+    restored = check("restored", before, case["subjects"])
+    if not (outcome(cold) == outcome(warm) == outcome(restored) and outcome(edit) == outcome(fresh)):
+        raise AssertionError("The cache changed the result")
+    planted, = [f for f in edit["verdicts"][0]["findings"]
+                if (f["entity_id"], f["line"]) == hit]
+    return {
+        "siv": cold["build"]["revision"], "rule": module.RULE,
+        "subjects": case["subjects"], "findings": before,
+        "edited_subjects": edit["verdicts"][0]["entities_evaluated"],
+        "changed_file": changed[0], "additional_hits": additional,
+        "regression": {k: planted[k] for k in ("entity_id", "source_file", "line")},
+        "scopes_extracted": scopes, "wall_ms": times,
+    }
+
+
+def run(lane, module, repo, archive):
+    case = module.PROJECTS[repo] if repo else module.FIXTURE
+    with tempfile.TemporaryDirectory() as temp:
+        project = Path(temp) / lane
+        # The Maven and Cargo cycle examples use a single ruleset on disk.
+        for folder in ("siv", "extractor", getattr(module, "POLICY", "policy")):
+            shutil.copytree(ROOT / lane / folder, project / folder,
+                            ignore=shutil.ignore_patterns(".siv", "__pycache__"))
+        env = os.environ.copy()
+        if hasattr(module, "prepare"):
+            module.prepare(case, project, env)
+        original = Path(temp) / "original"
+        summary = {"lane": lane, "repo": repo, "rev": case.get("rev")}
+        if repo:
+            summary.update(fetch(repo, case, lambda p: module.include(case, p), original, archive))
+        else:
+            shutil.copytree(ROOT / lane / "fixture", original,
+                            ignore=shutil.ignore_patterns(".siv", "__pycache__", "*.pyc", ".DS_Store"))
+        hashes = inventory(original)
+        summary.update(inputs(original, hashes))
+        if repo:
+            check_snapshot(summary)
+        if summary["files"] != case["files"]:
+            raise AssertionError(f"Selected {summary['files']} files, expected {case['files']}")
+        shutil.copytree(original, project / "source")
+        summary.update(exercise(project, original, hashes, module, case, env))
+        return summary
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("lane", choices=LANES, nargs="?", help="default: all languages")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--repo", help="owner/repository from the pinned list")
+    mode.add_argument("--all", action="store_true", help="download every selected snapshot")
+    parser.add_argument("--archive", type=Path, help="local GitHub tar.gz for --repo")
+    parser.add_argument("--json", action="store_true", help="emit one JSON object per run")
+    args = parser.parse_args()
+    if args.archive and not args.repo:
+        parser.error("--archive requires --repo")
+    found = False
+    for lane in ([args.lane] if args.lane else LANES):
+        module = SimpleNamespace(**runpy.run_path(str(ROOT / lane / "case.py")))
+        for name in (module.PROJECTS if args.all or args.repo else [None]):
+            if args.repo and args.repo != name:
+                continue
+            found = True
+            result = run(lane, module, name, args.archive)
+            if args.json:
+                print(json.dumps(result), flush=True)
+            else:
+                print(f"{name or lane + ' fixture'} · {result['rule']} · files {result['files']:,} · "
+                      f"subjects {result['subjects']:,} · existing findings {len(result['findings'])}")
+                for entity, line in result["findings"]:
+                    print(f"  observed {entity}, line {line}")
+                hit = result["regression"]
+                print(f"  edited {result['changed_file']}")
+                print(f"  new finding at {hit['source_file']}:{hit['line']} · {hit['entity_id']}")
+                for entity, line in result["additional_hits"]:
+                    print(f"  also {entity}, line {line}")
+                timing = " · ".join(f"{name} {ms:.1f}" for name, ms in result["wall_ms"].items())
+                print(f"  restored original result · wall ms · {timing}", flush=True)
+    if not found:
+        parser.error("No matching pinned repository")
+
+
+if __name__ == "__main__":
+    main()

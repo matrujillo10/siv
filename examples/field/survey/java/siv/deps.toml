@@ -1,0 +1,5 @@
+[rulesets]
+reactor-order = { path = "../policy" }
+
+[extractors]
+maven-dependencies = { path = "../extractor" }

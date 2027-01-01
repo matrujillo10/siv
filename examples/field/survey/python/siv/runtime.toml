@@ -1,0 +1,3 @@
+[extractors.python-definitions]
+targets = ["source"]
+timeout_ms = 120000

@@ -1,0 +1,31 @@
+[files]
+"source/Cargo.toml" = """
+[workspace]
+members = ["crates/*", "examples/rust/*", "examples/rustic"]
+exclude = ["crates/skipped"]
+[workspace.lints.rust]
+unused_qualifications = "warn"
+"""
+"source/crates/ok/Cargo.toml" = """
+lints.workspace = true
+[package]
+name = "ok"
+"""
+"source/crates/skipped/Cargo.toml" = """
+[package]
+name = "skipped"
+"""
+"source/examples/rust/example/Cargo.toml" = """
+[package]
+name = "example"
+[lints]
+"""
+"source/examples/rustic/Cargo.toml" = """
+[package]
+name = "forgot"
+[package.metadata.lints]
+workspace = true
+"""
+
+[expect]
+"cargo.workspace_lints" = { fail = [["source/examples/rustic/Cargo.toml"]] }

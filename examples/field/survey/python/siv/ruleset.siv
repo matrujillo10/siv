@@ -1,0 +1,3 @@
+ruleset discovery {
+  use tests.unique_names
+}

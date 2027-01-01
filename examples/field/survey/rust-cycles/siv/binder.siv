@@ -1,0 +1,4 @@
+binder rust_paths {
+  bind edges: cargo.PathDependency as Build.Dependency
+  bind relation cargo.PathDependency.followed_by as Build.Dependency.precedes
+}

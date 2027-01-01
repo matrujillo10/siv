@@ -1,0 +1,16 @@
+scenario inherit on Workspace expect pass {
+  Member lib { workspace_lints: true, lint_table: LintTable.Inherited }
+}
+
+scenario local_choices on Workspace expect pass {
+  Member bench { workspace_lints: true, lint_table: LintTable.Local }
+  Member sample { workspace_lints: true, lint_table: LintTable.Empty }
+}
+
+scenario forgot on Workspace expect { cargo.workspace_lints: fail } {
+  Member lib { workspace_lints: true, lint_table: LintTable.Missing }
+}
+
+scenario no_shared_lints on Workspace expect pass {
+  Member lib { workspace_lints: false, lint_table: LintTable.Missing }
+}

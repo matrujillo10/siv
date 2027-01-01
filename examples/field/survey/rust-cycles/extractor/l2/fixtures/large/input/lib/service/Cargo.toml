@@ -1,0 +1,4 @@
+[package]
+name = "service"
+[dependencies.api]
+path = "../api"

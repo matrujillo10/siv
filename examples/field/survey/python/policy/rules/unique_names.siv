@@ -1,0 +1,10 @@
+rule tests.unique_names on Suite {
+  summary "Give each test in a module or class a distinct name"
+  docs "./docs/unique_names.md"
+
+  invariant {
+    for f: Function
+    when starts_with(f.name, "test_")
+    forbid exists prior: Function where f.redefines(prior)
+  }
+}

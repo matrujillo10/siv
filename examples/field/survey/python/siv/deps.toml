@@ -1,0 +1,5 @@
+[rulesets]
+test-discovery = { path = "../policy" }
+
+[extractors]
+python-definitions = { path = "../extractor" }

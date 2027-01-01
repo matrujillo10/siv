@@ -1,0 +1,13 @@
+scenario visible on Discovery expect pass {
+  Function entry { filename: "queue_test.go", entry_name: true }
+  Function helper { filename: "helpers.go", entry_name: false }
+}
+scenario misplaced on Discovery expect { go.test_files: fail } {
+  Function entry { filename: "queue_tests.go", entry_name: true }
+}
+scenario ignored on Discovery expect { go.test_files: fail } {
+  Function entry { filename: "_queue_test.go", entry_name: true }
+}
+scenario hidden on Discovery expect { go.test_files: fail } {
+  Function entry { filename: ".queue_test.go", entry_name: true }
+}

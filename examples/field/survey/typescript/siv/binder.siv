@@ -1,0 +1,5 @@
+binder workspace {
+  bind packages: npm.Manifest as Workspace.Package
+  bind dependencies: npm.Dependency as Workspace.Dependency
+  bind relation npm.Manifest.declares as Workspace.Package.declares
+}

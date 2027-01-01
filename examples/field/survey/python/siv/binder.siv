@@ -1,0 +1,4 @@
+binder discovery {
+  bind functions: py.Function as Suite.Function
+  bind relation py.Function.redefines as Suite.Function.redefines
+}

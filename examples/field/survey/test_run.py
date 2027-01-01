@@ -1,0 +1,100 @@
+"""Offline controls for the survey evidence, without fetching or running a repository."""
+import csv
+import io
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+
+import run
+
+REV = "a" * 40
+
+
+def archive(names):
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:gz", pax_headers={"comment": REV}) as out:
+        for name in names:
+            entry = tarfile.TarInfo(name)
+            if name.endswith("link.py"):
+                entry.type = tarfile.SYMTYPE
+                entry.linkname = "../test.py"
+            else:
+                entry.size = 1
+            out.addfile(entry, io.BytesIO(b"x"))
+    return data.getvalue()
+
+
+class Evidence(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.source = Path(temp.name)
+
+    def test_count_all_regular_files_but_copy_only_selected_inputs(self):
+        data = archive(["r/a.py", "r/b.rs", "r/link.py", "r/.git/test.py"])
+        stats = run.select(io.BytesIO(data), self.source, REV, lambda p: p.endswith(".py"))
+        self.assertEqual(stats, {"archive_files": 3, "archive_bytes": 3})
+        self.assertEqual(list(run.inventory(self.source)), ["a.py"])
+
+    def test_wrong_revision_incomplete_or_ambiguous_tree_stops(self):
+        data = archive(["r/test.py"])
+        for payload, revision, reason in [
+            (data, "b" * 40, ValueError),
+            (data[:-5], REV, EOFError),
+            (archive(["r/../lost.py"]), REV, ValueError),
+            (archive(["r/file", "s/file"]), REV, ValueError),
+            (archive(["r/a", "r/a"]), REV, FileExistsError),
+        ]:
+            with self.subTest(reason=reason), self.assertRaises(reason):
+                run.select(io.BytesIO(payload), self.source / reason.__name__, revision, bool)
+
+    def test_rust_edit_preserves_encoding_and_line_endings(self):
+        case = runpy.run_path(str(run.ROOT / "rust/case.py"))
+        file = self.source / case["FIXTURE"]["manifest"]
+        file.parent.mkdir(parents=True)
+        original = b'\xef\xbb\xbf[package]\r\nname = "store"\r\n'
+        file.write_bytes(original + b"[lints]\r\nworkspace = true\r\n")
+        case["mutate"](case["FIXTURE"], self.source)
+        self.assertEqual(file.read_bytes(), original)
+
+    def test_unittest_stays_green_when_a_name_is_replaced(self):
+        case = runpy.run_path(str(run.ROOT / "python/case.py"))
+        shutil.copytree(run.ROOT / "python/fixture", self.source, dirs_exist_ok=True)
+        for count in (3, 2):
+            if count == 2:
+                case["mutate"](case["FIXTURE"], self.source)
+            result = subprocess.run([sys.executable, "-IB", "-m", "unittest", "discover"],
+                                    cwd=self.source, text=True, capture_output=True, check=True)
+            self.assertIn(f"Ran {count} tests", result.stderr)
+
+    def test_every_observation_has_a_unique_pin_and_an_expected_edit(self):
+        with (run.ROOT / "measurements.csv").open(newline="", encoding="utf-8") as file:
+            rows = list(csv.DictReader(file))
+        by_case = {(row["lane"], row["repo"]): row for row in rows}
+        expected = set()
+        for lane in run.LANES:
+            module = runpy.run_path(str(run.ROOT / lane / "case.py"))
+            for repo, case in module["PROJECTS"].items():
+                expected.add((lane, repo))
+                row = by_case[lane, repo]
+                run.check_snapshot(row)
+                with self.assertRaisesRegex(ValueError, "sha256"):
+                    run.check_snapshot(dict(row, sha256="0" * 64))
+                self.assertEqual(row["rule"], module["RULE"])
+                self.assertEqual(row["rev"], case["rev"])
+                for key in ("files", "subjects", "edited_subjects"):
+                    self.assertEqual(int(row[key]), case[key])
+                self.assertEqual(int(row["observed"]), len(case.get("findings", [])))
+                self.assertEqual(int(row["planted"]), 1 + len(case.get("additional_hits", [])))
+                self.assertRegex(row["sha256"], "^[a-f0-9]{64}$")
+        self.assertEqual(len(rows), len(expected))
+        self.assertEqual(set(by_case), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,8 @@
+{
+  "name": "@demo/cli",
+  "version": "2.1.0",
+  "dependencies": {
+    "@demo/ui": "workspace:*",
+    "@demo/core": "workspace:~"
+  }
+}

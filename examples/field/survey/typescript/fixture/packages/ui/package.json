@@ -1,0 +1,10 @@
+{
+  "name": "@demo/ui",
+  "version": "3.1.0",
+  "dependencies": {
+    "@demo/core": "workspace:^"
+  },
+  "devDependencies": {
+    "@demo/helpers": "workspace:*"
+  }
+}

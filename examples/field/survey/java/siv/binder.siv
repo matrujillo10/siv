@@ -1,0 +1,4 @@
+binder reactor {
+  bind references: maven.Dependency where local == true as Build.Dependency
+  bind relation maven.Dependency.precedes as Build.Dependency.precedes
+}

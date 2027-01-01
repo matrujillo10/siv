@@ -1,0 +1,7 @@
+{"kind":"entity","type":"npm.Manifest","id":"app/package.json","source_file":"app/package.json","line":1,"attrs":{"name":"app","version":"2.0.0","private":false}}
+{"kind":"entity","type":"npm.Dependency","id":"app/package.json#dependencies/@demo/util","source_file":"app/package.json","line":1,"attrs":{"name":"@demo/util","spec":"workspace:*","optional":false,"bundled":false}}
+{"kind":"relation","name":"npm.Manifest.declares","from":"app/package.json","to":"app/package.json#dependencies/@demo/util","source_file":"app/package.json","line":1}
+{"kind":"entity","type":"npm.Manifest","id":"bin/package.json","source_file":"bin/package.json","line":1,"attrs":{"name":"bin","version":"3.0.0","private":false}}
+{"kind":"entity","type":"npm.Dependency","id":"bin/package.json#dependencies/@demo/util","source_file":"bin/package.json","line":3,"attrs":{"name":"@demo/util","spec":"workspace:~","optional":false,"bundled":true}}
+{"kind":"relation","name":"npm.Manifest.declares","from":"bin/package.json","to":"bin/package.json#dependencies/@demo/util","source_file":"bin/package.json","line":3}
+{"kind":"entity","type":"npm.Manifest","id":"utils/package.json","source_file":"utils/package.json","line":1,"attrs":{"name":"@demo/util","version":"1.0.0","private":false}}

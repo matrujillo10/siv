@@ -1,0 +1,9 @@
+[files]
+"source/Cargo.toml" = """
+[package]
+name = "standalone"
+[workspace]
+"""
+
+[expect]
+"cargo.workspace_lints" = "pass"

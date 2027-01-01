@@ -1,0 +1,13 @@
+{
+  "name": "tool",
+  "private": true,
+  "metadata": {"dependencies": {"parser": "workspace:*"}},
+  "devDependencies": {"parser": "workspace:*"},
+  "peerDependencies": {"shim": "workspace:*"},
+  "dependencies": {
+    "par\u0073er": "workspace:^",
+    "shim": "^2.0.0"
+  },
+  "optionalDependencies": {"parser": "workspace:^", "other": "*"},
+  "bundledDependencies": ["shim"]
+}

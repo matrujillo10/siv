@@ -1,0 +1,11 @@
+[files]
+"source/sample.py" = """
+class Checks:
+    def test_save(self): pass
+    @mark
+    async def test_save(self): pass
+    def test_save(self): pass
+"""
+
+[expect]
+"tests.unique_names" = { fail = [["source/sample.py:Checks.test_save:4"], ["source/sample.py:Checks.test_save:5"]] }

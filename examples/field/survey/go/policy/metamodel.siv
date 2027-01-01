@@ -1,0 +1,6 @@
+metamodel Discovery {
+  entity Function {
+    filename: String
+    entry_name: Bool
+  }
+}

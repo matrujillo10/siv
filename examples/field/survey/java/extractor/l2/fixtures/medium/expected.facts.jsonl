@@ -1,0 +1,4 @@
+{"kind":"entity","type":"maven.Dependency","id":"api/pom.xml#demo:api","source_file":"api/pom.xml","line":7,"attrs":{"owner":"demo:api:1","target":"demo:api:1","local":false}}
+{"kind":"entity","type":"maven.Dependency","id":"api/pom.xml#demo:root","source_file":"api/pom.xml","line":5,"attrs":{"owner":"demo:api:1","target":"demo:root:","local":false}}
+{"kind":"entity","type":"maven.Dependency","id":"api/pom.xml#demo:root#2","source_file":"api/pom.xml","line":6,"attrs":{"owner":"demo:api:1","target":"demo:root:[1,)","local":false}}
+{"kind":"entity","type":"maven.Dependency","id":"api/pom.xml#demo:unrelated","source_file":"api/pom.xml","line":8,"attrs":{"owner":"demo:api:1","target":"demo:unrelated:1","local":false}}

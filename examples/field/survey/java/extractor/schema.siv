@@ -1,0 +1,8 @@
+metamodel maven {
+  entity Dependency {
+    owner: String
+    target: String
+    local: Bool
+  }
+  relation Dependency.precedes(Dependency)
+}

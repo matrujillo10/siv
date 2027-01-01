@@ -1,0 +1,1 @@
+{"kind":"entity","type":"maven.Dependency","id":"pom.xml#outside:lib","source_file":"pom.xml","line":4,"attrs":{"owner":"demo:single:1","target":"outside:lib:1","local":false}}

@@ -1,0 +1,29 @@
+[files]
+"source/cli/package.json" = '''
+{"name":"cli","version":"1.0.0","dependencies":{"ui":"workspace:*"}}
+'''
+"source/ui/package.json" = '''
+{
+  "name": "ui",
+  "version": "1.0.0",
+  "dependencies": {
+    "@team/api": "workspace:^",
+    "old": "workspace:~",
+    "copy": "workspace:*",
+    "lib": "workspace:*"
+  }
+}
+'''
+"source/api/package.json" = '{"name":"@team/api","version":"1.0.0","private":true}'
+"source/old/package.json" = '{"name":"new","version":"1.0.0"}'
+"source/a/package.json" = '{"name":"copy","version":"1.0.0"}'
+"source/b/package.json" = '{"name":"copy","private":true}'
+"source/lib/package.json" = '{"name":"lib"}'
+
+[expect]
+"npm.workspace_links" = { fail = [
+  ["source/ui/package.json#dependencies/@team/api"],
+  ["source/ui/package.json#dependencies/old"],
+  ["source/ui/package.json#dependencies/copy"],
+  ["source/ui/package.json#dependencies/lib"]
+] }

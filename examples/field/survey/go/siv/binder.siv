@@ -1,0 +1,1 @@
+binder testing { bind functions: GoSource.TestingFunction as Discovery.Function }

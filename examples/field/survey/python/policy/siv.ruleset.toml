@@ -1,0 +1,9 @@
+[package]
+name = "test-discovery"
+version = "0.1.0"
+description = "Preserve distinct names for tests in one namespace"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = ["rules/unique_names.siv"]

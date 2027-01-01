@@ -1,0 +1,2 @@
+{"kind":"header","schema_version":1}
+{"kind": "entity", "type": "py.Function", "id": "sample.py:test_size:1", "attrs": {"name": "test_size"}, "source_file": "sample.py", "line": 1}

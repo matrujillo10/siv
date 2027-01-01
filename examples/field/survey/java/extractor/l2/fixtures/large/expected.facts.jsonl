@@ -1,0 +1,6 @@
+{"kind":"entity","type":"maven.Dependency","id":"api/pom.xml#other:app","source_file":"api/pom.xml","line":5,"attrs":{"owner":"demo:api:${revision}","target":"other:app:${revision}","local":false}}
+{"kind":"entity","type":"maven.Dependency","id":"app/pom.xml#demo:service","source_file":"app/pom.xml","line":5,"attrs":{"owner":"demo:app:${revision}","target":"demo:service:${revision}","local":true}}
+{"kind":"entity","type":"maven.Dependency","id":"app/pom.xml#demo:service#2","source_file":"app/pom.xml","line":6,"attrs":{"owner":"demo:app:${revision}","target":"demo:service:${revision}","local":true}}
+{"kind":"entity","type":"maven.Dependency","id":"service/pom.xml#demo:api","source_file":"service/pom.xml","line":5,"attrs":{"owner":"demo:service:${revision}","target":"demo:api:${revision}","local":true}}
+{"kind":"relation","name":"maven.Dependency.precedes","from":"app/pom.xml#demo:service","to":"service/pom.xml#demo:api","source_file":"app/pom.xml","line":5}
+{"kind":"relation","name":"maven.Dependency.precedes","from":"app/pom.xml#demo:service#2","to":"service/pom.xml#demo:api","source_file":"app/pom.xml","line":6}

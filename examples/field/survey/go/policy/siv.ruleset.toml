@@ -1,0 +1,7 @@
+[package]
+name = "go-test-discovery"
+version = "0.1.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = ["files.siv"]

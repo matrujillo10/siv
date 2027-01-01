@@ -1,0 +1,33 @@
+# Maven can obtain this version through dependency management. The static
+# graph has no matching declarations and the verdict has zero subjects.
+[files]
+"source/pom.xml" = """
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>demo</groupId><artifactId>root</artifactId><version>1</version>
+  <packaging>pom</packaging>
+  <modules><module>app</module><module>api</module></modules>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>demo</groupId><artifactId>api</artifactId><version>1</version></dependency>
+  </dependencies></dependencyManagement>
+</project>
+"""
+"source/app/pom.xml" = """
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>demo</groupId><artifactId>root</artifactId><version>1</version></parent>
+  <artifactId>app</artifactId>
+  <dependencies>
+    <dependency><groupId>demo</groupId><artifactId>api</artifactId></dependency>
+  </dependencies>
+</project>
+"""
+"source/api/pom.xml" = """
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>demo</groupId><artifactId>api</artifactId><version>1</version>
+</project>
+"""
+
+[expect]
+"build.no_cycles" = "pass"

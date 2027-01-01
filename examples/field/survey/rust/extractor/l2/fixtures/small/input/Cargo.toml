@@ -1,0 +1,7 @@
+lints.workspace = true
+
+[package]
+name = "store"
+
+[workspace.lints.rust]
+unused_qualifications = "warn"

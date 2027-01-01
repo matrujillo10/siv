@@ -1,0 +1,3 @@
+{"kind":"entity","type":"GoSource.TestingFunction","id":"helper.go#Test","attrs":{"filename":"helper.go","entry_name":true},"source_file":"helper.go","line":8}
+{"kind":"entity","type":"GoSource.TestingFunction","id":"helper.go#Testé","attrs":{"filename":"helper.go","entry_name":false},"source_file":"helper.go","line":9}
+{"kind":"entity","type":"GoSource.TestingFunction","id":"helper.go#TestWrong","attrs":{"filename":"helper.go","entry_name":false},"source_file":"helper.go","line":14}

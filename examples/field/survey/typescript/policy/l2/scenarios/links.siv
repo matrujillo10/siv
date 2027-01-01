@@ -1,0 +1,48 @@
+scenario ready on Workspace expect pass {
+  Package app { name: "app", version: "2.0.0", private: false }
+  Package lib { name: "lib", version: "1.0.0", private: false }
+  Dependency link { name: "lib", spec: "workspace:*", optional: false, bundled: false }
+  app.declares(link)
+}
+
+scenario withheld on Workspace expect { npm.workspace_links: fail } {
+  Package app { name: "app", version: "2.0.0", private: false }
+  Package lib { name: "lib", version: "1.0.0", private: true }
+  Dependency link { name: "lib", spec: "workspace:*", optional: false, bundled: false }
+  app.declares(link)
+}
+
+scenario renamed on Workspace expect { npm.workspace_links: fail } {
+  Package app { name: "app", version: "2.0.0", private: false }
+  Package lib { name: "new-lib", version: "1.0.0", private: false }
+  Dependency link { name: "lib", spec: "workspace:^", optional: false, bundled: false }
+  app.declares(link)
+}
+
+scenario unversioned on Workspace expect { npm.workspace_links: fail } {
+  Package app { name: "app", version: "2.0.0", private: false }
+  Package lib { name: "lib", private: false }
+  Dependency link { name: "lib", spec: "workspace:~", optional: false, bundled: false }
+  app.declares(link)
+}
+
+scenario ambiguous on Workspace expect { npm.workspace_links: fail } {
+  Package app { name: "app", version: "2.0.0", private: false }
+  Package lib { name: "lib", version: "1.0.0", private: false }
+  Package copy { name: "lib", version: "1.0.0", private: true }
+  Dependency link { name: "lib", spec: "workspace:*", optional: false, bundled: false }
+  app.declares(link)
+}
+
+scenario other_links on Workspace expect pass {
+  Package app { name: "app", version: "2.0.0", private: false }
+  Package demo { name: "demo", version: "2.0.0", private: true }
+  Dependency opt { name: "opt", spec: "workspace:*", optional: true, bundled: false }
+  Dependency embedded { name: "vendor", spec: "workspace:^", optional: false, bundled: true }
+  Dependency tool { name: "tool", spec: "workspace:~", optional: false, bundled: false }
+  Dependency alias { name: "other", spec: "workspace:lib@*", optional: false, bundled: false }
+  app.declares(opt)
+  app.declares(embedded)
+  demo.declares(tool)
+  app.declares(alias)
+}

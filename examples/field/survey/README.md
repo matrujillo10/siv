@@ -1,0 +1,156 @@
+# Five checks on 49 open source repositories
+
+One edit in a temporary copy of TanStack Query marked a package private.
+**Six unchanged consumers** still needed that package at release time.
+A rule looking only at the changed file would have missed where to fix it.
+
+Try one check on a small local example, then replay the same check against
+a real source tree. These are independent experiments on pinned commits.
+The projects have not endorsed the policies or claimed to run SIV.
+
+## Choose a starting point
+
+| If you have seen this problem | Start with | Repositories | What SIV checked | Original findings | Added by edits |
+|---|---|---:|---:|---:|---:|
+| A passing suite lost a test | [Python duplicate test names](python/README.md) | 10 | 140,020 definitions | 4 | 10 |
+| A test compiles but the runner skips its file | [Go test filenames](go/README.md) | 8 | 35,815 entry points | 0 | 8 |
+| A new crate missed the shared lint policy | [Rust workspace lints](rust/README.md) | 9 | 793 members | 29 | 9 |
+| An internal release dependency cannot be resolved uniquely | [JS and TS workspace links](typescript/README.md) | 14 | 2,263 declarations | 0 | 20 |
+| A test dependency closes a build cycle | [Java and Maven dependency cycles](java/README.md) | 8 | 3,999 local dependencies | 0 | 24 |
+| The same cycle policy across a different build system | [Cargo path dependencies](rust-cycles/README.md) | 2 | 358 local dependencies | 0 | 6 |
+
+[The results](results.md) include the revision, repository size, selected
+files, findings and cost. The [measurement table](measurements.csv) also
+gives the input digest and all five timings. Cargo and Ruff each ran two
+different checks. That gives **51 trials on 49 distinct repositories**.
+SIV reported the expected subjects on all 51 one-file edits.
+One edit can have more than one consequence. The 77 added findings come
+from experiments. **They are not upstream defects.**
+
+## Try the smallest case
+
+Use the [source CLI](../README.md#select-the-source-cli), Python 3.12 and Z3.
+Review the example extractors before running them. Run from the SIV root.
+
+```bash
+python3 examples/field/survey/run.py python
+```
+
+In the [cart tests](python/fixture/test_cart.py), rename
+`TestCart.test_total` to `test_empty`. Both of the remaining tests
+pass, but the original empty-cart test has vanished from discovery.
+The driver makes that change in a temporary copy. SIV points at
+`source/test_cart.py:8`. Renaming a test in a different class to
+the same name is fine.
+
+Here is the [rule](python/policy/rules/unique_names.siv). The
+[extractor](python/extractor/extract.py) records declarations and edges
+between repeated definitions. The rule chooses which names matter.
+
+```siv
+rule tests.unique_names on Suite {
+  summary "Give each test in a module or class a distinct name"
+  docs "./docs/unique_names.md"
+
+  invariant {
+    for f: Function
+    when starts_with(f.name, "test_")
+    forbid exists prior: Function where f.redefines(prior)
+  }
+}
+```
+
+To see the actual CLI before making a policy decision, copy the package
+and sample into an empty directory. This block leaves that directory
+available for inspection.
+
+```bash
+work="$(mktemp -d)"
+cp -R examples/field/survey/python/{siv,extractor,policy} "$work/"
+cp -R examples/field/survey/python/fixture "$work/source"
+siv --project "$work" check --strict
+siv --project "$work" run --profile
+```
+
+Expect one matched file, three applicable definitions and zero findings.
+Replace the sample with a copy of a small test directory. Review the
+[file patterns](python/extractor/siv.extractor.toml) and inspect the
+actual population. Compare names against test discovery in your usual
+test runner. A definition may never run, and a test generated at runtime
+may have no declaration.
+
+## Replay the evidence
+
+With Go 1.20+ also available, run all six local examples offline.
+The Maven example reads XML and the JS and TS example reads manifests.
+Neither builds an application.
+
+```bash
+python3 examples/field/survey/run.py
+```
+
+To opt into network access, name one project from the table of results.
+Try a package change or close a cycle in a project with hundreds of modules.
+
+```bash
+python3 examples/field/survey/run.py --repo TanStack/query
+python3 examples/field/survey/run.py --repo apache/druid
+```
+
+Use `--archive PATH` alongside `--repo` for a local copy of the
+corresponding GitHub tar.gz. To stream all snapshots, allow time and
+bandwidth for several large projects. Add a language before `--all`
+to limit the run.
+
+```bash
+python3 examples/field/survey/run.py --all --json > survey.jsonl
+```
+
+The [driver](run.py) keeps only the selected inputs in temporary
+directories. It runs SIV and the reviewed local extractors. It never
+installs, builds or executes code from the downloaded trees.
+Each successful line represents a strict model check, two package
+certifications, applicable integration tests and five verified executions.
+A driver exit of 0 includes the expected SIV rejections. On a normal
+project, use the exit code from `siv run` itself for enforcement.
+
+## Which rules transfer?
+
+- **Tests need stable identities.** Four duplicate names in the sampled
+  CPython and PyTorch trees covered distinct bodies. Review whether
+  decorators or custom discovery preserve both. Compare against the
+  [Go example](go/README.md), where the invisible test is in the wrong file.
+  If a linter already enforces the exact convention, keep it.
+- **Workspace boundaries are policy.** The generic Cargo check flagged
+  29 Rerun examples. Rerun's own checker deliberately excludes them.
+  [Narrowing the binder](rust/README.md) left 145 subjects and still caught
+  the edit. In the other direction, omitting one pnpm provider created
+  two false positives. Check both selected files and subjects.
+- **Trace the effect across files.** Start with the
+  [workspace dependency rule](typescript/policy/rules/workspace_links.siv)
+  to match a consumer to a provider. Use [reachability](java/policy/rules/no_cycles.siv)
+  when the reason a change fails can be several files away. The Maven
+  example omits dependencies with managed versions. On Maven's own tree
+  it checked zero subjects, so that run is outside the 49.
+- **Keep the model stable across languages.** The very same
+  [cycle rule](java/policy/rules/no_cycles.siv) accepts two kinds of input.
+  The Maven adapter includes test dependencies. The
+  [Cargo adapter](rust-cycles/README.md) omits development edges because
+  Cargo allows cycles through them. Try
+  `python3 examples/field/survey/run.py --repo rust-lang/cargo`
+  to see the cycle and lint checks applied to one tree.
+
+## Apply the same process with an agent
+
+Use [discover-rules](../../../skills/discover-rules/SKILL.md) to identify
+an existing decision in documentation, a test, or a review. Ask the agent
+to show a counterexample before turning a convention into a requirement.
+[Create the rule](../../../skills/create-rule/SKILL.md) with an allowed
+case and a rejection naming the exact subject. [Extract the facts](../../../skills/create-extractor/SKILL.md)
+from the narrowest reliable source. [Apply the rule](../../../skills/apply-rule/SKILL.md)
+on one target. Show the names of excluded subjects, try a fault in a
+disposable copy and restore it. Decide with the owner which findings should
+block CI.
+
+For the cost of scaling that process beyond one check, see the
+[45-check migration](../migration/README.md).

@@ -1,0 +1,8 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <groupId>demo</groupId><artifactId>single</artifactId><version>1</version>
+  <dependencies>
+    <dependency>
+      <groupId>outside</groupId><artifactId>lib</artifactId><version>1</version>
+    </dependency>
+  </dependencies>
+</project>

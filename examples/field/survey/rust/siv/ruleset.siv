@@ -1,0 +1,3 @@
+ruleset workspace {
+  use cargo.workspace_lints
+}

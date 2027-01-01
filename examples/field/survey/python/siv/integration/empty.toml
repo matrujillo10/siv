@@ -1,0 +1,9 @@
+[files]
+"source/empty.py" = """
+def make():
+    def test_nested(): pass
+    def test_nested(): pass
+"""
+
+[expect]
+"tests.unique_names" = "pass"

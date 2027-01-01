@@ -1,0 +1,17 @@
+[files]
+"source/Cargo.toml" = """
+[workspace]
+members = ["api"]
+[package]
+name = "client"
+[dependencies]
+api = { path = "api" }
+"""
+"source/api/Cargo.toml" = """
+[package]
+name = "api"
+[dev-dependencies]
+client = { path = ".." }
+"""
+[expect]
+"build.no_cycles" = "pass"

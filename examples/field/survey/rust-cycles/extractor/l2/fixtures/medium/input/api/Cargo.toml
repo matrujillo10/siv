@@ -1,0 +1,6 @@
+[package]
+name = "api"
+[dev-dependencies]
+tool = { path = "../tool" }
+[dependencies]
+tool = { path = "../tool", optional = true }
