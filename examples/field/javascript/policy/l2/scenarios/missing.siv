@@ -1,0 +1,5 @@
+scenario missing on Packages expect { packages.declare_runtime_loads: fail } {
+  RuntimeLoad first { name: "parser" }
+  RuntimeLoad second { name: "logger" }
+  ProductionDependency declared_parser { name: "parser" }
+}

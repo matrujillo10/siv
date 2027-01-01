@@ -1,0 +1,8 @@
+scenario domain_imports_allowed_package on CodeGraph expect pass {
+  // forbidden_external_imports: a domain module imports `decimal`.
+  Namespace ns_domain { name: "domain", language: "python", package: "shop" }
+  Module orders { name: "domain.orders", language: "python", package: "shop" }
+  ExternalModule decimal_ext { name: "decimal", language: "python", package: "decimal" }
+  ns_domain.contains(orders)
+  orders.imports_external(decimal_ext)
+}

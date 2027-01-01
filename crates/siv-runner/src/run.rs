@@ -15,7 +15,7 @@ use crate::evidence::{EvaluationOptions, RunEvidence, evaluation_db_path};
 use crate::formal::{FormalEnvironment, run_formal_backend_in};
 use crate::profile::{RuleTiming, Timings};
 use crate::projector::{data_quality_verdict_for_rule, project_binder};
-use crate::tolerances::{EntityExemptions, Exceptions};
+use crate::tolerances::Exceptions;
 use crate::wasm::{WasmRunOptions, run_wasm_backend, run_wasm_backend_with};
 use siv_ir::ast::{Declaration, OpaqueRuleDecl, RuleDecl};
 use siv_ir::manifest::BackendExecution;
@@ -483,7 +483,7 @@ pub(crate) fn run_loaded_project(
         )
         .map_err(RunProjectError::error)?;
         timer.backends.push(start.elapsed());
-        let (declarative, exemptions) = exceptions
+        let declarative = exceptions
             .declarative(
                 store.connection(),
                 comparable.then_some(&mut evidence),
@@ -492,28 +492,6 @@ pub(crate) fn run_loaded_project(
             )
             .map_err(RunProjectError::error)?;
         backend_verdicts.push(declarative);
-        if let Some(lbs) = custom_backends.get(&rule.name) {
-            for (backend, elapsed) in run_custom_backends(
-                opts,
-                subprocess_tmp.as_deref(),
-                &store,
-                lbs,
-                RuleSubject::Formal(rule),
-                &merged.env,
-                &rule.params,
-            ) {
-                timer.backends.push(elapsed);
-                let backend = exceptions
-                    .external(
-                        store.connection(),
-                        comparable.then_some(&mut evidence),
-                        backend,
-                        &exemptions,
-                    )
-                    .map_err(RunProjectError::error)?;
-                backend_verdicts.push(backend);
-            }
-        }
         metas.push(meta);
         timer.finish(timings);
     }
@@ -562,7 +540,6 @@ pub(crate) fn run_loaded_project(
                     store.connection(),
                     comparable.then_some(&mut evidence),
                     backend,
-                    &EntityExemptions::default(),
                 )
                 .map_err(RunProjectError::error)?;
             backend_verdicts.push(backend);
@@ -1007,7 +984,6 @@ mod tests {
                 },
                 regime: Regime::ExactStatic,
                 blind_spots: Vec::new(),
-                error_direction: None,
                 timeout_ms: 1000,
                 memory_limit_mb: None,
             },

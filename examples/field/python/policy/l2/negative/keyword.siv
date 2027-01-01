@@ -1,3 +1,0 @@
-scenario keyword on Web expect fail {
-  Wrapper app { async_call: true, positional: "self,scope,receive,send", required_keywords: 1 }
-}

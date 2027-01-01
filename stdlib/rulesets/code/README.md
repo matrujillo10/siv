@@ -68,5 +68,5 @@ tuples: `siv run` shows `PASS (0 tuples evaluated)`. Check the count and test a 
 ## Certification
 
 `siv certify stdlib/rulesets/code` (on a copy outside the repository: it writes artifacts) certifies the package:
-`l2/positive` and `l2/negative` scenarios plus Z3-synthesised worlds cross-checked against the SQL oracle.
+`l2/scenarios/` scenarios plus Z3-synthesised worlds cross-checked against the SQL oracle.
 `siv check --strict` over a project that uses it passes L0/L1.

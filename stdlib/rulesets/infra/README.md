@@ -92,7 +92,7 @@ distinctively. Exceptions on a rule the project's `ruleset.siv` does not use are
 ## Certification
 
 `siv certify stdlib/rulesets/infra` certifies the package (run it on a copy, it writes scratch
-data): 7 positive and 11 negative scenarios (`l2/`), each negative violating exactly one rule
+data): 7 positive and 11 negative scenarios (`l2/scenarios/`), each negative violating exactly one rule
 (`crates/siv-cli/tests/stdlib_infra_rules.rs` checks that attribution), plus Z3 worlds per rule
 against the SQL oracle. L2 certifies the rules with their **default** parameters; the example and
 the test suite exercise the other values (`require_digest: true`, `require_cpu_limit: true`,

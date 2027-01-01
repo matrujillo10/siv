@@ -780,7 +780,7 @@ fn extractor_blind_spots_are_attributed_only_to_rules_their_facts_can_reach() {
     assert_eq!(of("timeout_chain.ordered"), ["topology-json-extractor"]);
     // No extractor of this project emits anything the retention rule ranges over.
     assert!(of("retention.purge_expired").is_empty());
-    // The optional checker affects the aggregate tier only when activated.
+    // A declarative rule has a single built-in implementation.
     let chain = json["verdicts"]
         .as_array()
         .unwrap()
@@ -802,20 +802,8 @@ fn extractor_blind_spots_are_attributed_only_to_rules_their_facts_can_reach() {
         tiers.contains(&("declarative:timeout_chain.ordered", "declarative_exact")),
         "{tiers:?}"
     );
-    let active = tmp
-        .join("packages/timeout-chain/backends/wasm-timeout-checker/backend.toml")
-        .is_file();
-    if active {
-        assert!(tiers.contains(&("wasm-timeout-checker", "uncertified")));
-        assert_eq!(tiers.len(), 2);
-    } else {
-        assert_eq!(tiers.len(), 1);
-    }
-    let tier = if active {
-        "uncertified"
-    } else {
-        "declarative_exact"
-    };
+    assert_eq!(tiers.len(), 1);
+    let tier = "declarative_exact";
     assert_eq!(chain["l2_tier"], tier);
     let human_out = Command::new(siv_bin())
         .env("PATH", &path_env)
@@ -829,10 +817,7 @@ fn extractor_blind_spots_are_attributed_only_to_rules_their_facts_can_reach() {
         human.contains(&format!("timeout_chain.ordered (L2: {tier},")),
         "{human}"
     );
-    assert_eq!(human.contains("wasm-timeout-checker"), active, "{human}");
-    if active {
-        assert!(human.contains("L2=uncertified"), "{human}");
-    }
+    assert!(!human.contains("wasm-timeout-checker"), "{human}");
     let _ = std::fs::remove_dir_all(tmp);
 }
 
