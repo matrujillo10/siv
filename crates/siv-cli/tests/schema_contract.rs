@@ -294,3 +294,119 @@ fn agent_guide_tracks_producer_changes_without_a_binder_edit() {
         p.cli(&["emit-rules", "--check"], 0);
     }
 }
+
+#[test]
+fn warm_verdict_tracks_forwarded_inputs_without_disclosing_values() {
+    let p = Project::new("env");
+    p.automatic();
+    p.write("siv/extractors/jobs/schema.siv", SCHEMA);
+    p.write(
+        "siv/runtime.toml",
+        "[extractors.jobs]\ntargets=['data']\npass_env=['JOB_MODE']\n",
+    );
+    p.write(
+        "siv/extractors/jobs/emit.py",
+        r#"import json, os, sys
+sys.stdin.read()
+changed = (os.getenv("TZ") == "Etc/GMT+1" or os.getenv("LANG") == "POSIX" or
+           os.getenv("LANGUAGE") == "fr" or os.getenv("LC_MESSAGES") == "POSIX" or
+           os.getenv("SIV_JOB_INPUT") == "large" or "JOB_MODE" in os.environ or
+           "GLOBAL_JOB_MODE" in os.environ or "FILTERED_JOB_MODE" in os.environ)
+print(json.dumps({"kind":"entity","type":"source.Job","id":"job",
+                  "attrs":{"active":True,"cost":30 if changed else 3},
+                  "source_file":"data/jobs.jsonl","line":1}))
+"#,
+    );
+    const VALUE: &str = "test-only-value-not-for-reports";
+    let command = |name: &str, value: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_siv"));
+        cmd.current_dir(&p.0)
+            .env("TZ", "UTC")
+            .env("LANG", "C")
+            .env("LANGUAGE", "en")
+            .env("LC_MESSAGES", "C")
+            .env("SIV_JOB_INPUT", "small")
+            .env("SIV_SUBPROCESS_ENV_PASSTHROUGH", "GLOBAL_JOB_MODE")
+            .env_remove("GLOBAL_JOB_MODE")
+            .env_remove("JOB_MODE")
+            .env_remove("FILTERED_JOB_MODE")
+            .env(name, value);
+        cmd
+    };
+    let run = |name: &str, value: &str, forced: bool, exit: i32| {
+        let mut cmd = command(name, value);
+        cmd.args(["--format", "json", "run", "--profile"]);
+        if forced {
+            cmd.arg("--no-cache");
+        }
+        let output = cmd.output().unwrap();
+        for stream in [&output.stdout, &output.stderr] {
+            assert!(!String::from_utf8_lossy(stream).contains(VALUE));
+        }
+        assert_eq!(output.status.code(), Some(exit), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    for (name, value) in [
+        ("TZ", "Etc/GMT+1"),
+        ("LANG", "POSIX"),
+        ("LANGUAGE", "fr"),
+        ("LC_MESSAGES", "POSIX"),
+        ("SIV_JOB_INPUT", "large"),
+        ("GLOBAL_JOB_MODE", VALUE),
+        ("JOB_MODE", ""),
+    ] {
+        let initial = run("FILTERED_JOB_MODE", "a", false, 0);
+        let inputs = &initial["profile"]["extractors"][0]["cache_env"];
+        assert_eq!(inputs["JOB_MODE"], false);
+        assert!(inputs.get("FILTERED_JOB_MODE").is_none());
+        let warm = run("FILTERED_JOB_MODE", "b", false, 0);
+        assert_eq!(warm["profile"]["extractors"][0]["cache_hits"], 1);
+        let changed = run(name, value, false, 1);
+        let row = &changed["profile"]["extractors"][0];
+        assert_eq!(row["scopes_extracted"], 1, "{name}");
+        assert_eq!(row["cache_env"][name], true);
+        assert_eq!(changed["verdicts"], run(name, value, true, 1)["verdicts"]);
+    }
+    let output = command("JOB_MODE", VALUE)
+        .args(["run", "--profile"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("\"JOB_MODE\" (set)"));
+    assert!(!text.contains(VALUE));
+    p.write(
+        "siv/runtime.toml",
+        &format!("[extractors.jobs]\ntargets=['data']\npass_env=['JOB_MODE={VALUE}']\n"),
+    );
+    assert!(
+        run("JOB_MODE", VALUE, false, 3)
+            .to_string()
+            .contains("pass_env[0]")
+    );
+}
+
+#[test]
+fn output_schema_changes_refresh_automatic_scopes_even_outside_the_package_digest() {
+    let p = Project::new("schema-refresh");
+    p.automatic();
+    // L2 fixtures are excluded from the package code hash. This isolates
+    // schema identity from incidental invalidation by package file changes.
+    let manifest = "siv/extractors/jobs/siv.extractor.toml";
+    let mut contents = fs::read_to_string(p.0.join(manifest)).unwrap();
+    contents.push_str("schema='l2/output.siv'\n");
+    p.write(manifest, &contents);
+    let path = "siv/extractors/jobs/l2/output.siv";
+    let run = || p.cli(&["run", "--profile"], 1)["profile"]["extractors"][0].clone();
+    p.write(path, SCHEMA);
+    assert_eq!(run()["scopes_extracted"], 1);
+    assert_eq!(run()["cache_hits"], 1);
+    p.write(path, &SCHEMA.replace("note?:", "extra?: Bool note?:"));
+    assert_eq!(run()["scopes_extracted"], 1);
+    assert_eq!(run()["cache_hits"], 1);
+    p.write(path, &SCHEMA.replace("note?:", "extra: Bool note?:"));
+    let rejected = p.cli(&["run"], 3);
+    assert_eq!(rejected["phase"], "extraction");
+    assert!(rejected.to_string().contains("extra"));
+    assert!(rejected.get("verdicts").is_none());
+}
