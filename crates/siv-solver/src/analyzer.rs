@@ -540,7 +540,7 @@ fn analyze(
                 premises.push((idx, name));
             }
         }
-        for i in 0..encoded_rules.len() {
+        for (i, (_, candidate, _)) in encoded_rules.iter().enumerate() {
             let start = enabled.then(Instant::now);
             z3.push()?;
             for &(j, name) in &premises {
@@ -549,15 +549,15 @@ fn analyze(
                 }
             }
             z3.send(&format!("(assert (not siv_sweep_{i}))"))?;
-            match check(&mut z3, start, "redundancy", &encoded_rules[i].1)? {
+            match check(&mut z3, start, "redundancy", candidate)? {
                 SatStatus::Unsat => {
                     findings.push(AnalysisFinding {
                         kind: FindingKind::RedundantRule,
                         severity: FindingSeverity::Warn,
-                        subject: encoded_rules[i].1.clone(),
+                        subject: candidate.clone(),
                         message: format!(
                             "Rule '{}' is already implied by the remaining active rules (within scope {})",
-                            encoded_rules[i].1, cfg.scope
+                            candidate, cfg.scope
                         ),
                         unsat_core: z3.get_unsat_core()?.into_iter().map(|s| enc.human_label(&s)).collect(),
                     });
@@ -566,8 +566,8 @@ fn analyze(
                     // An unknown implication cannot establish redundancy.
                     // Consistency was determined independently above.
                     let mut warning = inconclusive_finding(
-                        &encoded_rules[i].1,
-                        &format!("redundancy check for rule '{}'", encoded_rules[i].1),
+                        candidate,
+                        &format!("redundancy check for rule '{}'", candidate),
                         cfg,
                     );
                     warning.severity = FindingSeverity::Warn;
