@@ -34,7 +34,6 @@ Minimal extractor::
 from __future__ import annotations
 
 import copy
-import io
 import json
 import re
 import sys
@@ -355,10 +354,9 @@ class ExtractorContext:
     def __init__(self, project_root: str, options: dict[str, Any] | None = None) -> None:
         self.project_root = project_root
         self.options: dict[str, Any] = options if options is not None else {}
-        self._entities: list[dict[str, Any]] = []
-        self._relations: list[dict[str, Any]] = []
-        self._seen_entities: set[str] = set()
-        self._seen_relations: set[str] = set()
+        # Each canonical line is both the immutable snapshot and the deduplication key.
+        self._entities: dict[str, tuple[str, str, str, int, str]] = {}
+        self._relations: dict[str, tuple[str, str, str, str, int]] = {}
 
     @classmethod
     def from_payload(cls, payload: Payload) -> ExtractorContext:
@@ -402,17 +400,21 @@ class ExtractorContext:
         except ExtractionError as e:
             raise ExtractionError(e.message, file=None, line=rec["line"]) from None
         if rec["kind"] == "entity":
-            rec["attrs"] = copy.deepcopy(rec.get("attrs") or {})
-            key = json.dumps(rec, sort_keys=True, allow_nan=False)
-            if key not in self._seen_entities:
-                self._seen_entities.add(key)
-                self._entities.append(rec)
-        else:
-            rec["to"] = list(rec["to"]) if isinstance(rec["to"], list) else rec["to"]
-            key = json.dumps(rec, sort_keys=True, allow_nan=False)
-            if key not in self._seen_relations:
-                self._seen_relations.add(key)
-                self._relations.append(rec)
+            rec.setdefault("attrs", {})
+        line = json.dumps(rec, sort_keys=True, allow_nan=False)
+        if rec["kind"] == "entity":
+            if line not in self._entities:
+                # On a tie only attrs can differ. A complete JSON object cannot be a
+                # strict prefix of another, so comparing the lines orders attrs exactly
+                # as their serialized forms would, without a second copy of large attrs.
+                self._entities[line] = (
+                    rec["type"], rec["id"], rec["source_file"], rec["line"], line
+                )
+        elif line not in self._relations:
+            # Targets precede the location in the protocol order.
+            self._relations[line] = (
+                rec["name"], rec["from"], json.dumps(rec["to"]), rec["source_file"], rec["line"]
+            )
 
     def entity(
         self,
@@ -456,42 +458,22 @@ class ExtractorContext:
             }
         )
 
-    def flush(self, stream=None) -> None:
-        """Emits the Fact IR v1 header and all collected facts in deterministic order."""
-        out = stream or sys.stdout
+    def _render(self) -> str:
         lines = [
             json.dumps(
                 {"kind": "header", "schema_version": FACT_IR_SCHEMA_VERSION},
                 sort_keys=True,
             )
         ]
-        # Total order (ties broken on the serialized attrs / targets) so incremental and clean
-        # runs produce byte-identical streams regardless of handler/insertion order.
-        entities = sorted(
-            self._entities,
-            key=lambda e: (
-                e["type"],
-                e["id"],
-                e["source_file"],
-                e["line"],
-                json.dumps(e["attrs"], sort_keys=True),
-            ),
-        )
-        relations = sorted(
-            self._relations,
-            key=lambda r: (
-                r["name"],
-                r["from"],
-                json.dumps(r["to"]),
-                r["source_file"],
-                r["line"],
-            ),
-        )
-        for rec in entities:
-            lines.append(json.dumps(rec, sort_keys=True, allow_nan=False))
-        for rec in relations:
-            lines.append(json.dumps(rec, sort_keys=True, allow_nan=False))
-        out.write("\n".join(lines) + "\n")
+        lines.extend(sorted(self._entities, key=self._entities.__getitem__))
+        lines.extend(sorted(self._relations, key=self._relations.__getitem__))
+        lines.append("")
+        return "\n".join(lines)
+
+    def flush(self, stream=None) -> None:
+        """Emits the Fact IR v1 header and all collected facts in deterministic order."""
+        out = stream or sys.stdout
+        out.write(self._render())
 
 
 # ── Entry point ──────────────────────────────────────────────────────────────
@@ -534,7 +516,6 @@ def run_extractor(
     err_stream = err if err is not None else sys.stderr
     ctx: ExtractorContext | None = None
     current_rel: str | None = None
-    buf = io.StringIO()
     try:
         payload = read_payload(stream)
         ctx = ExtractorContext.from_payload(payload)
@@ -545,7 +526,7 @@ def run_extractor(
                 raise PayloadError(f"invalid payload: {e}") from None
             handler(ctx, abs_path, current_rel)
         current_rel = None
-        ctx.flush(buf)
+        output = ctx._render()
     except PayloadError as e:
         err_stream.write(_format_error(str(e), None, None, ctx) + "\n")
         return 1
@@ -562,7 +543,7 @@ def run_extractor(
         return 1
 
     target = out if out is not None else sys.stdout
-    target.write(buf.getvalue())
+    target.write(output)
     try:
         target.flush()
     except AttributeError:
