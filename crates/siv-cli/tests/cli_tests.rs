@@ -1682,6 +1682,8 @@ fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios()
     let pkg = tmp.join("pkg");
     let proj = tmp.join("project");
     write_opaque_pkg(&pkg);
+    // Trust the backend for the consumer's run even before its manifest exists.
+    std::fs::create_dir_all(pkg.join("backends/min-checker")).unwrap();
     write_project(&proj, &pkg, "opq-pkg", "use opq_pkg.min_val");
 
     let (code, out) = test_l2(&proj, &pkg);
@@ -1707,6 +1709,7 @@ fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios()
     );
     assert!(artifact_files(&proj).is_empty());
 
+    ingest_item(&proj, &tmp, 20);
     let negative = pkg.join("l2/negative");
     std::fs::create_dir_all(&negative).unwrap();
     let scenario = negative.join("low.siv");
@@ -1720,11 +1723,21 @@ fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios()
     assert!(out.contains("expected=FAIL, actual=FAIL"), "{out}");
     assert_eq!(artifact_files(&proj).len(), 1);
 
-    // Removing all evidence must revoke the empirical artifact.
+    // Changing the suite selects a new key even before the next certification.
+    // An artifact for the previous content remains inert.
+    let original = artifact_files(&proj);
+    let assert_uncertified = || {
+        let (_, report, _) = run_json(&proj);
+        assert_eq!(
+            verdict_of(&report, "opq_pkg.min_val")["l2_tier"],
+            "uncertified"
+        );
+    };
     std::fs::remove_file(&scenario).unwrap();
+    assert_uncertified();
     let (code, out) = test_l2(&proj, &pkg);
     assert_eq!(code, Some(1), "{out}");
-    assert!(artifact_files(&proj).is_empty());
+    assert_eq!(artifact_files(&proj), original);
 
     // A real PASS cannot satisfy an expected failure.
     std::fs::write(
@@ -1732,13 +1745,14 @@ fn cli_l2_requires_opaque_evidence_and_uses_the_backend_for_negative_scenarios()
         "scenario low on M expect fail { Item a { v: 20 } }",
     )
     .unwrap();
+    assert_uncertified();
     let (code, out) = test_l2(&proj, &pkg);
     assert_eq!(code, Some(1), "{out}");
     assert!(
         out.contains("expected=FAIL, actual=PASS") && out.contains("FN=1"),
         "{out}"
     );
-    assert!(artifact_files(&proj).is_empty());
+    assert_eq!(artifact_files(&proj), original);
     std::fs::remove_dir_all(tmp).unwrap();
 }
 
@@ -1802,6 +1816,85 @@ fn cli_opaque_rule_backend_is_uncertified_until_test_l2_writes_empirical_artifac
     );
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_l2_tier_follows_shared_scenarios_scope_and_schema() {
+    if !require_z3() {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("siv_shared_tier_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("pkg");
+    let proj = tmp.join("project");
+    write_opaque_pkg(&pkg);
+    let dir = pkg.join("backends/min-checker");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("backend.toml"),
+        backend_toml("min-checker", "opq_pkg.min_val"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("check.py"), MIN_CHECKER_PY).unwrap();
+    write_project(&proj, &pkg, "opq-pkg", "use opq_pkg.min_val");
+    ingest_item(&proj, &tmp, 20);
+
+    let scenarios = pkg.join("l2/scenarios");
+    std::fs::create_dir_all(&scenarios).unwrap();
+    let example = scenarios.join("minimum.siv");
+    let source = "scenario ok on M expect pass { Item a { v: 20 } }\n\
+        scenario low on M expect { opq_pkg.min_val: fail } { Item b { v: 1 } }";
+    std::fs::write(&example, source).unwrap();
+    let tier = |expected: &str| {
+        let (code, report, stderr) = run_json(&proj);
+        assert_eq!(code, Some(0), "{report} {stderr}");
+        assert_eq!(
+            verdict_of(&report, "opq_pkg.min_val")["l2_tier"],
+            expected,
+            "{report} {stderr}"
+        );
+        stderr
+    };
+    let (code, out) = test_l2(&proj, &pkg);
+    assert_eq!(code, Some(0), "{out}");
+    let files = artifact_files(&proj);
+    let artifact: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&files[0]).unwrap()).unwrap();
+    let evidence = &artifact["inputs"]["evidence"];
+    assert_eq!(evidence["solver_scope"], 6);
+    assert_eq!(
+        evidence["models_per_polarity"],
+        siv_runner::L2_MODELS_PER_POLARITY
+    );
+    assert_eq!(evidence["scenario_digest"].as_str().unwrap().len(), 64);
+    tier("empirical");
+
+    std::fs::write(scenarios.join("README.md"), "review notes").unwrap();
+    std::fs::write(pkg.join("rules/min_val.siv"), format!("\n{OPAQUE_RULES}")).unwrap();
+    tier("empirical");
+    std::fs::write(&example, source.replace(": fail", ": pass")).unwrap();
+    tier("uncertified");
+    std::fs::write(&example, source.replace("v: 20", "v: 21")).unwrap();
+    tier("uncertified");
+    let (code, out) = test_l2(&proj, &pkg);
+    assert_eq!(code, Some(0), "{out}");
+    assert_eq!(artifact_files(&proj).len(), 2);
+    tier("empirical");
+
+    let runtime = proj.join("siv/runtime.toml");
+    let config = std::fs::read_to_string(&runtime).unwrap();
+    std::fs::write(&runtime, format!("{config}\n[solver]\ndefault_scope = 3\n")).unwrap();
+    tier("uncertified");
+    std::fs::write(&runtime, config).unwrap();
+    let schema = pkg.join("metamodel.siv");
+    let mm = std::fs::read_to_string(&schema).unwrap();
+    std::fs::write(&schema, mm.replace("v: Int", "v: Int g?: Int")).unwrap();
+    tier("uncertified");
+    std::fs::write(&schema, mm).unwrap();
+    tier("empirical");
+    std::fs::write(&example, [0xff]).unwrap();
+    assert!(tier("uncertified").contains("cannot read L2 scenario evidence"));
+    std::fs::remove_dir_all(tmp).unwrap();
 }
 
 /// Integer semantics: arithmetic is exact over `i64`, so a rule whose arithmetic overflows is an

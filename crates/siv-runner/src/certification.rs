@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use siv_ir::manifest::{BackendExecution, BackendManifest};
 use siv_ir::verdict::L2Tier;
 use siv_lang::TypeEnv;
+use siv_pkg::loader::ScenarioSuite;
 use siv_process::{EnvPolicy, SubprocessError, SubprocessSpec, resolve_program};
 use siv_solver::merger::MergedRule;
 use siv_store::{StoreError, fingerprint_package_dir, sha256_hex};
@@ -38,11 +39,12 @@ use thiserror::Error;
 ///   when both SIV version and dependency lock match a native JIT build.
 /// * `5` / `6`: replay all sibling subset memberships during differential
 ///   certification. Keep the separate Apple Silicon interpreter key.
+/// * `7` / `8`: bind the actual scenario suite, scope and synthesis budget.
 pub const CERTIFICATION_FORMAT_VERSION: u32 =
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        6
+        8
     } else {
-        5
+        7
     };
 
 fn lock_digest() -> &'static str {
@@ -100,6 +102,42 @@ impl RuleSubject<'_> {
     }
 }
 
+/// Single CLI policy for issuing and looking up package certificates.
+pub const L2_MODELS_PER_POLARITY: usize = 6;
+
+/// Evidence common to every custom Back-end in one package certification run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CertificationEvidence {
+    pub scenario_digest: String,
+    pub solver_scope: usize,
+    pub models_per_polarity: usize,
+}
+
+impl CertificationEvidence {
+    pub fn new(suite: &ScenarioSuite, solver_scope: usize, models_per_polarity: usize) -> Self {
+        // Preserve source lines and bucket/filename, which affect facts and replay.
+        // Keep checkout paths, mtimes, documentation and generated files out of the key.
+        let files: Vec<_> = suite
+            .files
+            .iter()
+            .map(|file| {
+                (
+                    file.bucket,
+                    file.path.file_name().unwrap_or_default().as_encoded_bytes(),
+                    sha256_hex(file.source.as_bytes()),
+                )
+            })
+            .collect();
+        let encoded = serde_json::to_vec(&(suite.per_rule, files))
+            .expect("scenario digest inputs always serialize");
+        Self {
+            scenario_digest: sha256_hex(&encoded),
+            solver_scope,
+            models_per_polarity,
+        }
+    }
+}
+
 /// Everything a certification is bound to. The artifact key is the SHA-256 of the canonical
 /// JSON encoding of this struct (field order is fixed, maps are sorted), so changing any field
 /// yields a different key and therefore invalidates the artifact.
@@ -111,6 +149,7 @@ pub struct CertificationInputs {
     pub siv_version: String,
     /// SHA-256 of the build's workspace Cargo.lock. No lockfile needed at runtime.
     pub lock_digest: String,
+    pub evidence: CertificationEvidence,
     /// Dotted rule name the Back-end is attached to.
     pub rule: String,
     pub rule_kind: RuleKind,
@@ -147,15 +186,17 @@ struct OpaqueRuleSemantics<'a> {
 impl CertificationInputs {
     /// Computes the inputs for `manifest`'s Back-end living in `backend_dir`, attached to `subject`.
     pub fn compute(
+        evidence: &CertificationEvidence,
         backend_dir: &Path,
         manifest: &BackendManifest,
         subject: RuleSubject<'_>,
         env: &TypeEnv,
     ) -> Result<Self, CertificationError> {
-        Self::compute_in(backend_dir, manifest, subject, env, None)
+        Self::compute_in(evidence, backend_dir, manifest, subject, env, None)
     }
 
     fn compute_in(
+        evidence: &CertificationEvidence,
         backend_dir: &Path,
         manifest: &BackendManifest,
         subject: RuleSubject<'_>,
@@ -189,6 +230,7 @@ impl CertificationInputs {
             format_version: CERTIFICATION_FORMAT_VERSION,
             siv_version: env!("CARGO_PKG_VERSION").to_string(),
             lock_digest: lock_digest().to_owned(),
+            evidence: evidence.clone(),
             rule: subject.name().to_string(),
             rule_kind,
             backend_id: manifest.id.clone(),
@@ -423,7 +465,7 @@ pub struct TierResolution {
 }
 
 impl TierResolution {
-    fn uncertified(warning: Option<String>) -> Self {
+    pub(crate) fn uncertified(warning: Option<String>) -> Self {
         Self {
             tier: L2Tier::Uncertified,
             warning,
@@ -438,16 +480,26 @@ impl TierResolution {
 ///   checks (format version, matching key and inputs, valid tier for the rule kind). Note that
 ///   this cache is not cryptographically signed.
 pub fn resolve_backend_tier(
+    evidence: &CertificationEvidence,
     project_root: &Path,
     backend_dir: &Path,
     manifest: &BackendManifest,
     subject: RuleSubject<'_>,
     env: &TypeEnv,
 ) -> TierResolution {
-    resolve_backend_tier_in(project_root, backend_dir, manifest, subject, env, None)
+    resolve_backend_tier_in(
+        evidence,
+        project_root,
+        backend_dir,
+        manifest,
+        subject,
+        env,
+        None,
+    )
 }
 
 pub(crate) fn resolve_backend_tier_in(
+    evidence: &CertificationEvidence,
     project_root: &Path,
     backend_dir: &Path,
     manifest: &BackendManifest,
@@ -461,16 +513,22 @@ pub(crate) fn resolve_backend_tier_in(
             warning: None,
         };
     }
-    let inputs =
-        match CertificationInputs::compute_in(backend_dir, manifest, subject, env, environment) {
-            Ok(i) => i,
-            Err(e) => {
-                return TierResolution::uncertified(Some(format!(
-                    "cannot compute L2 certification key for Back-end '{}': {e}",
-                    manifest.id
-                )));
-            }
-        };
+    let inputs = match CertificationInputs::compute_in(
+        evidence,
+        backend_dir,
+        manifest,
+        subject,
+        env,
+        environment,
+    ) {
+        Ok(i) => i,
+        Err(e) => {
+            return TierResolution::uncertified(Some(format!(
+                "cannot compute L2 certification key for Back-end '{}': {e}",
+                manifest.id
+            )));
+        }
+    };
     let key = inputs.key();
     let path = artifact_path(project_root, &key);
     let raw = match fs::read_to_string(&path) {
@@ -531,6 +589,10 @@ mod tests {
     use siv_ir::ir::CoreFormula;
     use siv_ir::verdict::Regime;
 
+    fn evidence() -> CertificationEvidence {
+        CertificationEvidence::new(&ScenarioSuite::default(), 6, L2_MODELS_PER_POLARITY)
+    }
+
     fn env() -> TypeEnv {
         TypeEnv::default()
     }
@@ -581,24 +643,80 @@ mod tests {
     }
 
     #[test]
+    fn evidence_binds_the_snapshot_and_policy_without_checkout_noise() {
+        let a = tmp("suite_a");
+        let b = tmp("suite_b");
+        let suite = |root: &Path| ScenarioSuite::load(root).unwrap();
+        let digest = |root: &Path| CertificationEvidence::new(&suite(root), 3, 4);
+        let read = |root: &Path, file: &str| root.join("l2/positive").join(file);
+        for root in [&a, &b] {
+            fs::create_dir_all(root.join("l2/positive")).unwrap();
+        }
+        let source = "scenario ok on M expect pass {}";
+        for name in ["a.siv", "b.siv"] {
+            fs::write(read(&a, name), source).unwrap();
+        }
+        for name in ["b.siv", "a.siv"] {
+            fs::write(read(&b, name), source).unwrap();
+        }
+        fs::write(read(&b, "notes.md"), "not a scenario").unwrap();
+        let original = digest(&a);
+        assert_eq!(original, digest(&b));
+        assert_ne!(original, CertificationEvidence::new(&suite(&a), 4, 4));
+        assert_ne!(original, CertificationEvidence::new(&suite(&a), 3, 3));
+
+        // An empty opt-in directory changes the package certification requirements.
+        fs::create_dir_all(a.join("l2/scenarios")).unwrap();
+        assert_ne!(original, digest(&a));
+        fs::remove_dir(a.join("l2/scenarios")).unwrap();
+        let tested = suite(&a);
+        fs::write(read(&a, "a.siv"), "changed after discovery").unwrap();
+        assert!(tested.files[0].parse().is_ok());
+        assert_eq!(original, CertificationEvidence::new(&tested, 3, 4));
+        assert_ne!(original, digest(&a));
+
+        fs::create_dir_all(b.join("l2/mutants")).unwrap();
+        fs::rename(read(&b, "b.siv"), b.join("l2/mutants/b.siv")).unwrap();
+        assert_ne!(original, digest(&b));
+    }
+
+    #[test]
     fn key_is_deterministic_and_location_independent() {
         let (a, b) = (backend_dir("det_a"), backend_dir("det_b"));
         let r = rule(CoreFormula::BoolLit(true), &[("floor", 1)]);
-        let ka = CertificationInputs::compute(&a, &manifest(), RuleSubject::Formal(&r), &env())
-            .unwrap()
-            .key();
+        let ka = CertificationInputs::compute(
+            &evidence(),
+            &a,
+            &manifest(),
+            RuleSubject::Formal(&r),
+            &env(),
+        )
+        .unwrap()
+        .key();
         assert_eq!(ka.len(), 64);
         assert_eq!(
             ka,
-            CertificationInputs::compute(&a, &manifest(), RuleSubject::Formal(&r), &env())
-                .unwrap()
-                .key()
+            CertificationInputs::compute(
+                &evidence(),
+                &a,
+                &manifest(),
+                RuleSubject::Formal(&r),
+                &env()
+            )
+            .unwrap()
+            .key()
         );
         assert_eq!(
             ka,
-            CertificationInputs::compute(&b, &manifest(), RuleSubject::Formal(&r), &env())
-                .unwrap()
-                .key()
+            CertificationInputs::compute(
+                &evidence(),
+                &b,
+                &manifest(),
+                RuleSubject::Formal(&r),
+                &env()
+            )
+            .unwrap()
+            .key()
         );
     }
 
@@ -619,6 +737,7 @@ mod tests {
         };
         let key = |f: CoreFormula| {
             CertificationInputs::compute(
+                &evidence(),
                 &d,
                 &manifest(),
                 RuleSubject::Formal(&rule(f, &[])),
@@ -697,7 +816,7 @@ mod tests {
         let d = backend_dir("schema");
         let r = rule(CoreFormula::BoolLit(true), &[]);
         let key = |env: &TypeEnv| {
-            CertificationInputs::compute(&d, &manifest(), RuleSubject::Formal(&r), env)
+            CertificationInputs::compute(&evidence(), &d, &manifest(), RuleSubject::Formal(&r), env)
                 .unwrap()
                 .key()
         };
@@ -733,7 +852,7 @@ mod tests {
         };
         let r = rule(CoreFormula::BoolLit(true), &[]);
         let key = || {
-            CertificationInputs::compute(&d, &m, RuleSubject::Formal(&r), &env())
+            CertificationInputs::compute(&evidence(), &d, &m, RuleSubject::Formal(&r), &env())
                 .unwrap()
                 .key()
         };
@@ -750,14 +869,21 @@ mod tests {
     fn key_changes_with_every_bound_input() {
         let d = backend_dir("inval");
         let r = rule(CoreFormula::BoolLit(true), &[("floor", 1)]);
-        let base =
-            CertificationInputs::compute(&d, &manifest(), RuleSubject::Formal(&r), &env()).unwrap();
+        let base = CertificationInputs::compute(
+            &evidence(),
+            &d,
+            &manifest(),
+            RuleSubject::Formal(&r),
+            &env(),
+        )
+        .unwrap();
         let base_key = base.key();
 
         let mut prohibition = r.clone();
         prohibition.is_prohibition = true;
         assert_ne!(
             CertificationInputs::compute(
+                &evidence(),
                 &d,
                 &manifest(),
                 RuleSubject::Formal(&prohibition),
@@ -771,18 +897,30 @@ mod tests {
 
         // Backend module edit
         fs::write(d.join("m.wasm"), b"module-v2").unwrap();
-        let k = CertificationInputs::compute(&d, &manifest(), RuleSubject::Formal(&r), &env())
-            .unwrap()
-            .key();
+        let k = CertificationInputs::compute(
+            &evidence(),
+            &d,
+            &manifest(),
+            RuleSubject::Formal(&r),
+            &env(),
+        )
+        .unwrap()
+        .key();
         assert_ne!(k, base_key, "module edit must invalidate");
         fs::write(d.join("m.wasm"), b"module-v1").unwrap();
 
         // Extra file in the package
         fs::write(d.join("helper.py"), b"x").unwrap();
         assert_ne!(
-            CertificationInputs::compute(&d, &manifest(), RuleSubject::Formal(&r), &env())
-                .unwrap()
-                .key(),
+            CertificationInputs::compute(
+                &evidence(),
+                &d,
+                &manifest(),
+                RuleSubject::Formal(&r),
+                &env()
+            )
+            .unwrap()
+            .key(),
             base_key,
             "added helper file must invalidate"
         );
@@ -791,18 +929,30 @@ mod tests {
         // Formula edit
         let r2 = rule(CoreFormula::BoolLit(false), &[("floor", 1)]);
         assert_ne!(
-            CertificationInputs::compute(&d, &manifest(), RuleSubject::Formal(&r2), &env())
-                .unwrap()
-                .key(),
+            CertificationInputs::compute(
+                &evidence(),
+                &d,
+                &manifest(),
+                RuleSubject::Formal(&r2),
+                &env()
+            )
+            .unwrap()
+            .key(),
             base_key,
             "formula edit must invalidate"
         );
         // Param override
         let r3 = rule(CoreFormula::BoolLit(true), &[("floor", 2)]);
         assert_ne!(
-            CertificationInputs::compute(&d, &manifest(), RuleSubject::Formal(&r3), &env())
-                .unwrap()
-                .key(),
+            CertificationInputs::compute(
+                &evidence(),
+                &d,
+                &manifest(),
+                RuleSubject::Formal(&r3),
+                &env()
+            )
+            .unwrap()
+            .key(),
             base_key,
             "param change must invalidate"
         );
@@ -810,9 +960,15 @@ mod tests {
         let mut r4 = r.clone();
         r4.name = "pkg.other".into();
         assert_ne!(
-            CertificationInputs::compute(&d, &manifest(), RuleSubject::Formal(&r4), &env())
-                .unwrap()
-                .key(),
+            CertificationInputs::compute(
+                &evidence(),
+                &d,
+                &manifest(),
+                RuleSubject::Formal(&r4),
+                &env()
+            )
+            .unwrap()
+            .key(),
             base_key,
             "rule rename must invalidate"
         );
@@ -820,7 +976,7 @@ mod tests {
         let mut m2 = manifest();
         m2.id = "b2".into();
         assert_ne!(
-            CertificationInputs::compute(&d, &m2, RuleSubject::Formal(&r), &env())
+            CertificationInputs::compute(&evidence(), &d, &m2, RuleSubject::Formal(&r), &env())
                 .unwrap()
                 .key(),
             base_key,
@@ -836,6 +992,7 @@ mod tests {
         // Rule kind: same name as opaque rule is a different subject
         let mms = vec!["M".to_string()];
         let opaque = CertificationInputs::compute(
+            &evidence(),
             &d,
             &manifest(),
             RuleSubject::Opaque {
@@ -855,7 +1012,7 @@ mod tests {
         let d = backend_dir("resolve");
         let r = rule(CoreFormula::BoolLit(true), &[]);
         let subject = RuleSubject::Formal(&r);
-        let resolve = || resolve_backend_tier(&proj, &d, &manifest(), subject, &env());
+        let resolve = || resolve_backend_tier(&evidence(), &proj, &d, &manifest(), subject, &env());
 
         assert_eq!(
             resolve(),
@@ -865,7 +1022,8 @@ mod tests {
             }
         );
 
-        let inputs = CertificationInputs::compute(&d, &manifest(), subject, &env()).unwrap();
+        let inputs =
+            CertificationInputs::compute(&evidence(), &d, &manifest(), subject, &env()).unwrap();
         let art = CertificationArtifact::new(inputs.clone(), L2Tier::Differential).unwrap();
         let path = write_artifact(&proj, &art).unwrap();
         assert_eq!(path, artifact_path(&proj, &inputs.key()));
@@ -893,14 +1051,15 @@ mod tests {
         let d = backend_dir("v1");
         let r = rule(CoreFormula::BoolLit(true), &[]);
         let subject = RuleSubject::Formal(&r);
-        let mut v1 = CertificationInputs::compute(&d, &manifest(), subject, &env()).unwrap();
+        let mut v1 =
+            CertificationInputs::compute(&evidence(), &d, &manifest(), subject, &env()).unwrap();
         v1.format_version = 1;
         let mut art = CertificationArtifact::new(v1.clone(), L2Tier::Differential).unwrap();
         art.format_version = 1;
         art.key = v1.key();
         write_artifact(&proj, &art).unwrap();
 
-        let res = resolve_backend_tier(&proj, &d, &manifest(), subject, &env());
+        let res = resolve_backend_tier(&evidence(), &proj, &d, &manifest(), subject, &env());
         assert_eq!(res.tier, L2Tier::Uncertified);
     }
 
@@ -910,8 +1069,9 @@ mod tests {
         let d = backend_dir("engine");
         let r = rule(CoreFormula::BoolLit(true), &[]);
         let subject = RuleSubject::Formal(&r);
-        let inputs = CertificationInputs::compute(&d, &manifest(), subject, &env()).unwrap();
-        let resolve = || resolve_backend_tier(&proj, &d, &manifest(), subject, &env());
+        let inputs =
+            CertificationInputs::compute(&evidence(), &d, &manifest(), subject, &env()).unwrap();
+        let resolve = || resolve_backend_tier(&evidence(), &proj, &d, &manifest(), subject, &env());
         let current = artifact_path(&proj, &inputs.key());
         let mut other = inputs.clone();
         other.lock_digest = sha256_hex(b"different dependency resolution");
@@ -942,14 +1102,15 @@ mod tests {
         let d = backend_dir("tamper");
         let r = rule(CoreFormula::BoolLit(true), &[]);
         let subject = RuleSubject::Formal(&r);
-        let inputs = CertificationInputs::compute(&d, &manifest(), subject, &env()).unwrap();
+        let inputs =
+            CertificationInputs::compute(&evidence(), &d, &manifest(), subject, &env()).unwrap();
         let key = inputs.key();
         let path = artifact_path(&proj, &key);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
 
         // Corrupt JSON
         fs::write(&path, "{ not json").unwrap();
-        let res = resolve_backend_tier(&proj, &d, &manifest(), subject, &env());
+        let res = resolve_backend_tier(&evidence(), &proj, &d, &manifest(), subject, &env());
         assert_eq!(res.tier, L2Tier::Uncertified);
         assert!(res.warning.unwrap().contains("corrupt JSON"));
 
@@ -958,14 +1119,14 @@ mod tests {
         other.rule = "pkg.other".into();
         let mut forged = CertificationArtifact::new(other, L2Tier::FormalVerified).unwrap();
         fs::write(&path, serde_json::to_string(&forged).unwrap()).unwrap();
-        let res = resolve_backend_tier(&proj, &d, &manifest(), subject, &env());
+        let res = resolve_backend_tier(&evidence(), &proj, &d, &manifest(), subject, &env());
         assert_eq!(res.tier, L2Tier::Uncertified);
         assert!(res.warning.unwrap().contains("key does not match"));
 
         // Inputs tampered but key rewritten to match the file name
         forged.key = key.clone();
         fs::write(&path, serde_json::to_string(&forged).unwrap()).unwrap();
-        let res = resolve_backend_tier(&proj, &d, &manifest(), subject, &env());
+        let res = resolve_backend_tier(&evidence(), &proj, &d, &manifest(), subject, &env());
         assert_eq!(res.tier, L2Tier::Uncertified);
         assert!(res.warning.is_some());
 
@@ -973,7 +1134,7 @@ mod tests {
         let mut bogus = CertificationArtifact::new(inputs.clone(), L2Tier::Empirical).unwrap();
         bogus.tier = L2Tier::DeclarativeExact;
         fs::write(&path, serde_json::to_string(&bogus).unwrap()).unwrap();
-        let res = resolve_backend_tier(&proj, &d, &manifest(), subject, &env());
+        let res = resolve_backend_tier(&evidence(), &proj, &d, &manifest(), subject, &env());
         assert_eq!(res.tier, L2Tier::Uncertified);
         assert!(res.warning.unwrap().contains("not a certifiable tier"));
 
@@ -981,7 +1142,7 @@ mod tests {
         let mut future = CertificationArtifact::new(inputs, L2Tier::Empirical).unwrap();
         future.format_version = 99;
         fs::write(&path, serde_json::to_string(&future).unwrap()).unwrap();
-        let res = resolve_backend_tier(&proj, &d, &manifest(), subject, &env());
+        let res = resolve_backend_tier(&evidence(), &proj, &d, &manifest(), subject, &env());
         assert!(res.warning.unwrap().contains("format_version"));
     }
 
@@ -992,10 +1153,12 @@ mod tests {
         let mut m = manifest();
         m.execution = BackendExecution::Declarative;
         let r = rule(CoreFormula::BoolLit(true), &[]);
-        let res = resolve_backend_tier(&proj, &d, &m, RuleSubject::Formal(&r), &env());
+        let res = resolve_backend_tier(&evidence(), &proj, &d, &m, RuleSubject::Formal(&r), &env());
         assert_eq!(res.tier, L2Tier::DeclarativeExact);
 
-        let inputs = CertificationInputs::compute(&d, &m, RuleSubject::Formal(&r), &env()).unwrap();
+        let inputs =
+            CertificationInputs::compute(&evidence(), &d, &m, RuleSubject::Formal(&r), &env())
+                .unwrap();
         for t in [L2Tier::Uncertified, L2Tier::DeclarativeExact] {
             assert!(matches!(
                 CertificationArtifact::new(inputs.clone(), t),
@@ -1008,8 +1171,14 @@ mod tests {
     fn artifact_json_schema_is_stable() {
         let d = backend_dir("artifact_schema");
         let r = rule(CoreFormula::BoolLit(true), &[("floor", 7)]);
-        let inputs =
-            CertificationInputs::compute(&d, &manifest(), RuleSubject::Formal(&r), &env()).unwrap();
+        let inputs = CertificationInputs::compute(
+            &evidence(),
+            &d,
+            &manifest(),
+            RuleSubject::Formal(&r),
+            &env(),
+        )
+        .unwrap();
         let art = CertificationArtifact::new(inputs, L2Tier::Empirical).unwrap();
         let v = serde_json::to_value(&art).unwrap();
         assert_eq!(v["format_version"], CERTIFICATION_FORMAT_VERSION);
@@ -1020,6 +1189,7 @@ mod tests {
         for f in [
             "format_version",
             "siv_version",
+            "evidence",
             "rule",
             "rule_kind",
             "backend_id",
@@ -1074,7 +1244,8 @@ mod tests {
             name: "pkg.op",
             metamodels: &mms,
         };
-        let inputs = CertificationInputs::compute(&d, &manifest(), subject, &env()).unwrap();
+        let inputs =
+            CertificationInputs::compute(&evidence(), &d, &manifest(), subject, &env()).unwrap();
         assert_eq!(inputs.rule_kind, RuleKind::Opaque);
 
         for forbidden in [L2Tier::Differential, L2Tier::FormalVerified] {
@@ -1085,7 +1256,7 @@ mod tests {
             let mut forged = CertificationArtifact::new(inputs.clone(), L2Tier::Empirical).unwrap();
             forged.tier = forbidden;
             write_artifact(&proj, &forged).unwrap();
-            let res = resolve_backend_tier(&proj, &d, &manifest(), subject, &env());
+            let res = resolve_backend_tier(&evidence(), &proj, &d, &manifest(), subject, &env());
             assert_eq!(res.tier, L2Tier::Uncertified);
             assert!(
                 res.warning
@@ -1099,7 +1270,7 @@ mod tests {
         // Empirical remains valid for opaque rules.
         let ok = CertificationArtifact::new(inputs, L2Tier::Empirical).unwrap();
         write_artifact(&proj, &ok).unwrap();
-        let res = resolve_backend_tier(&proj, &d, &manifest(), subject, &env());
+        let res = resolve_backend_tier(&evidence(), &proj, &d, &manifest(), subject, &env());
         assert_eq!(res.tier, L2Tier::Empirical);
         assert!(res.warning.is_none());
     }

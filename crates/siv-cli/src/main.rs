@@ -1170,7 +1170,8 @@ fn cmd_test_l2(pkg_dir: &Path, project_root: &Path, format: OutputFormat) -> Exi
                     return ExitCode::Error;
                 }
             };
-            match certify_ruleset_package(pkg_dir, &solver_cfg, 6) {
+            match certify_ruleset_package(pkg_dir, &solver_cfg, siv_runner::L2_MODELS_PER_POLARITY)
+            {
                 Ok(report) => {
                     // Persist (or revoke) artifacts before printing anything, so that a failure
                     // yields a single structured error document under `--format json`.
