@@ -10,6 +10,7 @@ use siv_ir::{
     manifest::BackendExecution,
 };
 use siv_pkg::LoadedProject;
+use siv_process::VerifierPart;
 use siv_runner::InputScope;
 use siv_runner::formal::FormalEnvironment;
 use siv_store::fingerprint::CommandFile;
@@ -248,9 +249,14 @@ fn command_inputs(
         local(&program)?;
     }
     let mut digests = vec![CommandFile::resolved(package, 0, name, &program)?.fingerprint()?];
+    let argument = if extractor.is_some() {
+        VerifierPart::ExtractorArg(package)
+    } else {
+        VerifierPart::FormalArg(package)
+    };
     for (position, arg) in args.iter().enumerate() {
-        if let Some(file) = CommandFile::resolve(env.verification_root, package, position + 1, arg)?
-        {
+        let part = argument.resolve(env.verification_root, arg);
+        if let Some(file) = CommandFile::from_arg(package, position + 1, arg, part)? {
             local(&file.path)?;
             digests.push(file.fingerprint()?);
         } else if Path::new(arg).is_absolute()
