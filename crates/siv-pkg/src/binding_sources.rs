@@ -195,7 +195,7 @@ fn resolve<'a>(
         1 => Ok(matches.pop().unwrap()),
         0 => {
             let hint = if examples.is_empty() {
-                "check the active extractor aliases in siv/runtime.toml and schemas in siv/ingest/"
+                "check active extractors in siv/runtime.toml or provide siv/ingest/<producer>.siv (default: siv/ingest/manual.siv)"
                     .to_owned()
             } else {
                 format!("declared sources include {}", examples.join(", "))
