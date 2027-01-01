@@ -58,6 +58,8 @@ jobs:
           export PATH="$PWD/target/debug:$PATH"
           siv --project examples/golden-set/project check --strict --scope 4
           siv --project examples/golden-set/project run --static --no-cache
+          # Verify the benchmark's index/worktree controls without a timing gate.
+          python3 crates/siv-cli/benches/worktree.py --binary target/debug/siv --files 5 --runs 1 --staged
 
       - name: Exercise focused tests and whole-package certification
         run: |

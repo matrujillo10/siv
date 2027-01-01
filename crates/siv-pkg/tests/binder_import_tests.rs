@@ -222,6 +222,47 @@ fn diamond_of_same_preset_imported_from_two_sub_binders() {
 }
 
 #[test]
+fn misspelled_producer_lists_active_aliases_without_redirecting_the_binding() {
+    let root = new_project("unknown_alias");
+    write(
+        &root,
+        "siv/ingest/legacy.siv",
+        "metamodel pg { entity Table { v: Int } }",
+    );
+    for (selector, pin) in [
+        ("legcy.pg.Table", ""),
+        ("pg.Table", "[binding_sources]\n'pg.Table' = 'legcy'\n"),
+    ] {
+        write(
+            &root,
+            "siv/binder.siv",
+            &format!("binder root {{ bind tables: {selector} as M.T }}"),
+        );
+        write(&root, "siv/runtime.toml", pin);
+        let error = load_project(&root).unwrap_err().to_string();
+        for expected in ["unknown producer 'legcy'", "legacy", "manual", selector] {
+            assert!(error.contains(expected), "{error}");
+        }
+        if !pin.is_empty() {
+            assert!(error.contains("siv/runtime.toml"), "{error}");
+        }
+    }
+    // A known producer with a bad type still gets examples from its own schema.
+    write(&root, "siv/runtime.toml", "");
+    write(
+        &root,
+        "siv/binder.siv",
+        "binder root { bind tables: legacy.pg.Tabl as M.T }",
+    );
+    let error = load_project(&root).unwrap_err().to_string();
+    assert!(
+        error.contains("pg.Table") && !error.contains("manual"),
+        "{error}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn real_import_cycles_still_fail_with_readable_chain() {
     let root = new_project("cycle");
     write(

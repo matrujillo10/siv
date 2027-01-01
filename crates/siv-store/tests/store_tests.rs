@@ -1824,22 +1824,18 @@ fn per_file_symlink_target_honours_root_intermediate_and_child_gitignore_uniform
 
 /// An extractor whose escaped descendant keeps stdout open past the leader's exit may have been
 /// cut off mid-stream: its (possibly valid-looking) prefix is never accepted or cached.
+#[cfg(unix)]
 #[test]
 fn extractor_with_abandoned_output_pipes_fails_closed() {
     use siv_store::run_cli_extractor;
-    if std::process::Command::new("setsid")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        return; // util-linux `setsid` not installed: nothing to test on this host
-    }
     let (ext, proj, manifest) = host_fixture(
         "abandoned",
         r#"import json, subprocess, sys
 print(json.dumps({"kind": "entity", "id": "a:1", "type": "T", "attrs": {},
     "source_file": "db/a.sql", "line": 1}), flush=True)
-subprocess.Popen(["setsid", "sleep", "4"])  # inherits stdout, outlives the process group
+# Create the session before exec. A separate setsid utility could still be
+# in the extractor group at teardown, closing the pipe before the test began.
+subprocess.Popen(["sleep", "4"], start_new_session=True)
 "#,
     );
     let mut store = FactStore::open_in_memory().unwrap();

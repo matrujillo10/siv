@@ -21,6 +21,7 @@ use crate::tolerances::Exceptions;
 use crate::wasm::{WasmRunOptions, run_wasm_backend, run_wasm_backend_with};
 use siv_ir::ast::{Declaration, OpaqueRuleDecl, RuleDecl};
 use siv_ir::manifest::BackendExecution;
+use siv_ir::profile::CacheReason;
 use siv_ir::verdict::{
     BackendVerdict, ErrorDetail, ErrorKind, ExitCode, ExtractorReport, GuaranteeReport, L1Finding,
     L1Report, L1Severity, L1State, VerdictStatus,
@@ -268,7 +269,10 @@ pub(crate) enum Input<'a> {
     Staged(&'a Path, Option<&'a TemporalSnapshot>),
     Temporal(&'a TemporalSnapshot),
     Governance(&'a Path),
-    Fixture(&'a Path),
+    Fixture {
+        scratch: &'a Path,
+        previous: Option<&'a Path>,
+    },
 }
 
 pub(crate) fn run_loaded_project(
@@ -286,22 +290,35 @@ pub(crate) fn run_loaded_project(
         Input::Local => (None, None, None),
         Input::Staged(repo, roots) => (None, roots, Some(repo)),
         Input::Temporal(roots) => (None, Some(roots), None),
-        Input::Governance(path) | Input::Fixture(path) => (Some(path), None, None),
+        Input::Governance(path) | Input::Fixture { scratch: path, .. } => (Some(path), None, None),
     };
     let staged = indexed_repo.is_some();
     let comparable = matches!(input, Input::Governance(_));
-    let fixture = matches!(input, Input::Fixture(_));
+    let fixture = matches!(input, Input::Fixture { .. });
     let project_exceptions = if fixture {
         None
     } else {
         project.exceptions.as_ref()
     };
-    if fixture && paired::configured(project) {
-        return Err(RunProjectError::at(
-            "integration",
-            "a single-snapshot integration case cannot supply previous inputs for a temporal extractor",
-        ));
-    }
+    let fixture_base = if let Input::Fixture { previous, .. } = input {
+        match (paired::configured(project), previous) {
+            (true, None) => {
+                return Err(RunProjectError::at(
+                    "integration",
+                    "a temporal extractor requires an explicit [previous_files] table in every integration case",
+                ));
+            }
+            (false, Some(_)) => {
+                return Err(RunProjectError::at(
+                    "integration",
+                    "[previous_files] requires a configured temporal extractor",
+                ));
+            }
+            _ => previous,
+        }
+    } else {
+        None
+    };
     if comparable && paired::configured(project) {
         return Err(RunProjectError::at(
             "governance",
@@ -384,12 +401,25 @@ pub(crate) fn run_loaded_project(
             let start = Instant::now();
             let schema = ExtractorSchema::new(ext_pkg.schema.clone());
             let prepared = if ext_pkg.manifest.extractor.temporal {
-                let roots = roots.ok_or_else(|| {
-                    RunProjectError::at("snapshot", "temporal extraction requires a comparison")
-                })?;
-                roots
-                    .prepare_extractor(&ext_pkg.root, &ext_pkg.manifest, rt_cfg, &schema)
-                    .map(paired::Plan::Both)
+                if let Some(roots) = roots {
+                    roots.prepare_extractor(&ext_pkg.root, &ext_pkg.manifest, rt_cfg, &schema)
+                } else if let (Some(base), Some(temp)) = (fixture_base, subprocess_tmp.as_deref()) {
+                    siv_store::extractor::PreparedTemporal::prepare_integration(
+                        (&opts.system_root, base),
+                        &ext_pkg.root,
+                        &ext_pkg.manifest,
+                        rt_cfg,
+                        &schema,
+                        project_root,
+                        temp,
+                    )
+                } else {
+                    return Err(RunProjectError::at(
+                        "snapshot",
+                        "temporal extraction requires a comparison",
+                    ));
+                }
+                .map(paired::Plan::Both)
             } else {
                 let ordinary_plan = if let Some(preflight) = &mut ordinary {
                     preflight.prepare(&ext_pkg.root, &ext_pkg.manifest, rt_cfg)
@@ -432,8 +462,8 @@ pub(crate) fn run_loaded_project(
     drop(ordinary);
     check_extraction_phase("preflight", failures)?;
     timings.preflight(hashing);
-    let mut previous = roots
-        .map(paired::Previous::new)
+    let mut previous = (roots.is_some() || fixture_base.is_some())
+        .then(|| paired::Previous::new(roots))
         .transpose()
         .map_err(|e| RunProjectError::at("store_open", e))?;
     let mut store = match scratch {
@@ -690,24 +720,34 @@ pub(crate) fn run_loaded_project(
     };
     // A verifier-local launch changes program/argument resolution, cwd, PATH,
     // and child environment. Reuse is restricted to the ordinary project.
-    let mut reuse = if !no_cache
+    let reuse_enabled = !no_cache
         && previous.is_none() // Dual-snapshot verification needs both sets of facts and their pairing.
         && !comparable
         && execution.scratch.is_none()
         && opts.verification_root == project.root
         && opts.system_root == project.root
-        && opts.path.is_none()
-    {
+        && opts.path.is_none();
+    let mut reuse = if reuse_enabled {
         crate::reuse::Reuse::prepare(
             &store,
             project,
             &merged,
             &meta_map,
             opts.explain.then_some((&exceptions, &baseline_state)),
+            timings.detailed.then_some(&mut timings.cache_misses),
         )
     } else {
         None
     };
+    if timings.detailed && reuse_enabled {
+        timings.cache_miss_default = if reuse.is_none() {
+            CacheReason::Unavailable
+        } else if invalidate_cache {
+            CacheReason::Invalidated
+        } else {
+            CacheReason::NoValidEntry
+        };
+    }
     // Every uncached opaque backend needs a live projection. Keep hits
     // even if another backend must execute (for example, a dynamic check).
     let mut all_cached = true;
@@ -753,10 +793,20 @@ pub(crate) fn run_loaded_project(
         )
         .map_err(|err| RunProjectError::at("binding", err))?;
         if let Some(cache) = &mut reuse {
-            cache.projected(&projection);
+            cache.projected(
+                &projection,
+                timings.detailed.then_some(&mut timings.cache_misses),
+            );
             if !projection.data_quality_errors.is_empty() {
-                for b in custom_backends.values_mut().flatten() {
-                    b.cached = None;
+                for (name, backends) in &mut custom_backends {
+                    for b in backends {
+                        if timings.detailed && b.cached.is_some() {
+                            timings
+                                .cache_misses
+                                .insert(name.clone(), CacheReason::ProjectionInvalid);
+                        }
+                        b.cached = None;
+                    }
                 }
             }
         }
@@ -868,6 +918,18 @@ pub(crate) fn run_loaded_project(
                 "opaque",
                 "active opaque rule has no backend".to_string(),
             );
+        }
+        if timings.detailed && reuse_enabled && !custom.is_empty() {
+            let configured = &custom_backends[op];
+            if configured.iter().any(|b| !b.backend.manifest.cacheable) {
+                timings
+                    .cache_misses
+                    .insert(op.clone(), CacheReason::BackendNotCacheable);
+            } else if configured.iter().any(|b| b.key.is_none()) {
+                timings
+                    .cache_misses
+                    .insert(op.clone(), CacheReason::Unavailable);
+            }
         }
         timer.cache_hit = !custom.is_empty();
         for (i, (backend, elapsed)) in custom.into_iter().enumerate() {

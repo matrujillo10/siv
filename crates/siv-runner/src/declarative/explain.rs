@@ -229,8 +229,17 @@ impl Trace<'_, '_> {
             }
             F::Exists { var, ty, body } | F::Forall { var, ty, body } => {
                 let exists = matches!(f, F::Exists { .. });
+                // acyclic has no user-written variable. Keep its generated
+                // binding for SQL, and name the relation in the report.
+                let variable = if var.starts_with("__acyclic_x__")
+                    && let Some((relation, _)) = super::acyclic_relation(f)
+                {
+                    format!("acyclic({relation})")
+                } else {
+                    var.clone()
+                };
                 let evidence = QuantifierEvidence {
-                    variable: var.clone(),
+                    variable,
                     entity_type: ty.clone(),
                     quantifier: if exists {
                         QuantifierKind::Exists
@@ -243,7 +252,7 @@ impl Trace<'_, '_> {
                 // No satisfying binding for a false existential. Dually,
                 // a true universal has no counterexamples.
                 if exists == truth {
-                    self.enumerate(body, scope, out.last_mut().unwrap())?;
+                    self.enumerate(var, body, scope, out.last_mut().unwrap())?;
                 }
             }
             _ => {}
@@ -253,6 +262,7 @@ impl Trace<'_, '_> {
 
     fn enumerate(
         &mut self,
+        name: &str,
         body: &F,
         scope: &Scope,
         result: &mut QuantifierEvidence,
@@ -261,9 +271,8 @@ impl Trace<'_, '_> {
             self.incomplete = Some(limit_message());
             return Ok(());
         }
-        let name = &result.variable;
         let ty = &result.entity_type;
-        let (domain, columns, types) = self.ctx.domains_of(&[(name.clone(), ty.clone())]);
+        let (domain, columns, types) = self.ctx.domains_of(&[(name.to_owned(), ty.clone())]);
         let mut local = scope.clone();
         local.columns.extend(columns);
         local.types.extend(types);

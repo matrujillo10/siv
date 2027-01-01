@@ -35,4 +35,4 @@ Dynamic checks verify runtime properties during controlled pre-deploy test runs 
 
 ## Amendments (`v1` / `v2` Rollout)
 
-- Dynamic Probes are deferred to **`v2`** and nothing in this ADR is implemented in `v1`. The `siv run --dynamic` flag does not exist (the argument parser rejects it), and a `[probes]` / `[probes.dynamic]` table in `siv/runtime.toml` fails to load with an explicit `unsupported in v1` error rather than being silently ignored. `siv ingest` still accepts Fact IR / Event IR JSONL, while `siv-ir` and the architecture keep clean extension seams for `Event IR` v1 (`header`, `event`, `coverage`, `done`).
+- Dynamic Probes are deferred to **`v2`** and nothing in this ADR is implemented in `v1`. The `siv run --dynamic` flag does not exist (the argument parser rejects it), and a `[probes]` / `[probes.dynamic]` table in `siv/runtime.toml` fails to load with an explicit `unsupported in v1` error rather than being silently ignored. For manual observations, declare a producer schema and feed `siv ingest` Fact IR entities and relations. Event IR records and automatic dynamic coverage checks are deferred to `v2`.

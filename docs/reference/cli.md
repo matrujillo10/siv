@@ -9,11 +9,34 @@ This page follows the source revision you are reading. Run `siv --version`, `siv
 | Probe | Packaged v0.1.1 | This checkout |
 |---|---|---|
 | `siv --version` | `siv 0.1.1` | Includes build identity |
+| Installed command inventory | Use `siv --help` | `siv reference --format json` |
 | Project governance | Absent | `siv govern` |
 | Coverage flag | `--strict-coverage` | Required targets and graph integrity checked automatically |
 | Refresh and store | `siv run --no-cache` | `siv run --invalidate-cache` |
 
 Use the bundled examples with a packaged binary. For this guide, build from the same checkout with `cargo build --locked -p siv-cli` and invoke `./target/debug/siv`. Rebuild companions and update copied SDK files together. Maintainers can regenerate the index with `python3 .github/scripts/cli_reference.py target/debug/siv`.
+
+### Inspect the installed CLI
+
+Run `siv reference` from any directory to list commands, usage and options.
+The command reads the installed argument parser without loading a project,
+starting Z3 or invoking an extractor. For automation, use
+`siv reference --format json`. The response has its own `schema_version` (1),
+`build.version`, an optional `build.revision` and a flat `commands` list.
+
+Select a command by its full `path`, such as `siv baseline freeze`. Each entry
+includes `usage`, `about` and `arguments`. Match a long option by `long`, such as
+`--allow-grow`. Match positional arguments by their one-based `position` in the
+command. For example, the package in `siv test` has `position: 1` and no long
+or short flag. Options have `position: null`. The root
+entry `siv` lists inherited options once with `global: true`. Use `syntax` and `help` for display.
+`defaults` and `choices` contain values declared by the parser. An empty list
+does not rule out runtime defaults or additional validation. For example,
+`--format` is global but SARIF is only available for a run.
+
+CI checks the [generated index](#generated-command-index) against this JSON.
+When the installed release lacks `reference`, inspect its own `--help` output
+and use the corresponding release documentation.
 
 ## From a package to an active rule
 
@@ -37,6 +60,7 @@ For a single known finding, use a named exception with the full fingerprint from
 
 | Command | Purpose |
 |---|---|
+| `siv reference` | List installed commands, flags and usage without loading a project. |
 | `siv init` | Create the initial project configuration. |
 | `siv doctor` | Inspect the local environment and extractor availability. |
 | `siv run` | Check composed consistency with Z3, evaluate configured rules against extracted facts and print a Guarantee Report. |
@@ -60,6 +84,24 @@ For a single known finding, use a named exception with the full fingerprint from
 This source build requires Z3 for `siv run`, `siv run --govern`, `siv govern evaluate`, `siv baseline freeze` and `siv baseline prune`. Install it on the local and CI paths or set `[solver].binary` in `siv/runtime.toml`. Remove the former `--l1` flag from `siv run`. Passing it now returns usage error 2. Existing protected workflows may still pass `--l1` to `siv govern evaluate`. It has no effect because consistency is mandatory. A logical contradiction blocks verification even if no current facts match the conflicting rules.
 
 The human report marks reused L1 evidence with `(cached)`. JSON exposes `l1.cache_hit` and SARIF exposes `runs[0].properties.siv.l1.cacheHit`. They are available without `--profile`. To require a fresh solver pass, run `siv run --no-cache` and check that L1 passed with the flag false.
+
+### Check whether one scenario can exist
+
+Use `siv check --can-exist FILE` to ask whether the active declarative rules
+admit a model containing the scenario's facts. Z3 may add more facts within
+the selected scope. For example, from this checkout with Z3 available, run
+
+```bash
+pkg=examples/golden-set/packages/timeout-chain
+siv --project "$pkg" check --scope 4 --can-exist "$pkg/l2/scenarios/valid_timeouts.siv"
+```
+
+This returns 0 for a possible scenario. Using `inverted_timeouts.siv` returns
+1 and identifies the blocking rule. The file must contain exactly one
+`scenario`. Zero or multiple scenarios return 3. The probe ignores the
+expected outcome and replaces the consistency and redundancy sweep.
+Run `siv check --strict` separately for that analysis. Use `siv test "$pkg"`
+to evaluate all shared scenarios against their expected outcomes.
 
 ### Test a rule and certify its package
 
@@ -124,6 +166,15 @@ makes the same call in two places and expects only the service call to violate t
   The `from` name must be a single regular file beside the TOML document.
   Directories and symlinks are rejected. Pick a suffix excluded by your real
   extraction patterns to keep test data out of production facts.
+- When the project configures a temporal extractor, include `[previous_files]`
+  in every case. It uses the same format as `[files]`. Both tables must be
+  explicit. For an addition leave `[previous_files]` empty. For a deletion
+  leave `[files]` empty. A temporal target can select files on either side.
+  Ordinary extractors read only `[files]`. Projects without temporal extractors
+  reject `[previous_files]`. No Git history or comparison revision is needed.
+  Run `siv --project examples/field/python-api test --integration` to try a
+  [new required keyword](../../examples/field/python-api/siv/integration/required-keyword.toml)
+  and a [deleted module](../../examples/field/python-api/siv/integration/deleted-module.toml).
 - Include inputs for all required targets. Adding a target requires updating
   cases that omit it. The same binary fixture can serve multiple cases.
   This catches mistakes in the complete configuration, including a missing
@@ -176,7 +227,7 @@ For a failed top-level `acyclic` assertion, `evidence.cycles[]` contains the rel
 
 Use `siv --format json run --explain` to investigate a violation without rewriting the rule. For example, a rule that forbids an operation when a matching call exists reports one violation for that operation. The finding's `evidence.quantifiers[]` lists each matching call under `matches`, ordered by entity ID. A universal assertion reports counterexamples. If a required witness is absent, the match list is empty.
 
-- Each entry names the quantifier, the variable and its canonical entity type. Matches carry `entity_id`, any compared attribute `values` and any `nested` evidence for that match. A presence test alone never includes the value. Treat the output as project data.
+- Each entry names the quantifier, the variable and its canonical entity type. An `acyclic` assertion has no variable in the rule text, so its `variable` label shows the relation, for example `acyclic(Graph.Node.calls)`. Its matches are the nodes that belong to cycles. Matches carry `entity_id`, any compared attribute `values` and any `nested` evidence for that match. A presence test alone never includes the value. Treat the output as project data.
 - Human and SARIF messages show up to 12 matches per finding across all nested quantifiers and include counts for omitted matches. Use `--format json` for all collected evidence. Each rule can collect up to 16,384 matches across all findings and nested quantifiers. Blocking findings receive this budget before exempted or baselined findings. Check `evidence.incomplete` before interpreting a list as exhaustive. Reaching the limit preserves all violations and the exit code. With `--govern` this detail applies to the candidate report. The approval inputs stay the same.
 - Ordinary queries can stop at the first decisive witness. Expanding a finding can cost more time and memory, especially for nested quantifiers. A decisive witness still counts when another candidate overflows. Read `evidence.incomplete` for the reason and treat the listed matches as partial. An overflow that prevents the original decision remains an error with either command.
 
@@ -188,7 +239,7 @@ SIV checks each exception against raw violations. Suppose a predicate covers A a
 
 - `exception_usage[]` identifies each declaration by `rule`, `name`, `kind`, `source_file` and `line`. Read `matched_violations` as a partial count when `conclusive` is false. An unmatched exception on an inconclusive rule cannot establish staleness.
 - `exempted_violations` counts distinct fingerprints. `exempted_findings[]` preserves individual backend findings and lists every matching exception.
-- `stale_exceptions[]` blocks the run. A predicate needs a nonempty raw domain for SIV to call it stale. A fingerprint can be checked even on an empty domain.
+- `stale_exceptions[]` blocks the run. A predicate needs a nonempty raw domain for SIV to call it stale. For example, a rule over delete operations may finish conclusively with zero operations. A retention predicate then shows `conclusive: true` and `matched_violations: 0` without appearing in `stale_exceptions`. A fingerprint can be checked even on an empty domain.
 
 For a predicate, `where` identifies an existing filtered binding. Its expression must match the binding filter exactly. Use the binding label instead to avoid repeating that expression. A `when` guard further restricts the bound subject and can cover future violations. Use a [fingerprint](baselines.md) to accept only a specific rule and ordered tuple of IDs. A new measurement or line number for that same tuple keeps the fingerprint.
 
@@ -306,9 +357,25 @@ The default output stays unchanged. With `--profile`, the human report lists all
 | `l1_overlap_ms` | Wall time counted in both extraction and L1 when concurrent. Subtract it once from their sum to get the combined time. |
 | `projection_skipped` | All required evidence was reusable, so the runner skipped reconstruction of the model. |
 | `rules[].cache_hit` | The runner reused raw results for every backend of this rule and applied current project policy. A cached query has no SQL timings. |
+| `rules[].cache_reason` | Why raw verification evidence was reused or evaluated again. The human profile shows this for the ten slowest rules. |
 | `binding_ms.fact_fingerprints` | Time spent checking the current verification inputs, including hashing raw facts and looking up prior evidence. |
 | `l1_cache_hit` | True when the last complete consistency success applies to this run. |
 | `solver_queries[]` | On a miss, each incremental probe from pushing its frame through the satisfiability reply. Includes kind, subject and result. Encoding, startup, unsat-core retrieval and teardown contribute to the overall L1 stage. The human report lists the ten slowest probes. |
+
+Look up `cache_reason` in the JSON profile for each rule. A rule with several backends reports one reason for a miss, even if some backends had hits. Check each verdict's `backends[].cache_hit` for the individual results.
+
+| Reason | Meaning |
+|---|---|
+| `reused` | All required raw evidence was reusable. |
+| `disabled` | This invocation bypasses verification reuse, for example with `--no-cache`. |
+| `invalidated` | `--invalidate-cache` cleared the previous evidence. |
+| `no_valid_entry` | No valid entry matched. This covers a cold cache, damaged records and opaque backend identity changes. |
+| `key_changed` | A previous declarative rule entry had a different key. SIV cannot tell which input changed from the digest alone. |
+| `explanation_unavailable` | The verdict matched but its saved witnesses could not satisfy `--explain`. |
+| `backend_not_cacheable` | An opaque backend requires fresh execution by default. |
+| `unavailable` | SIV could not establish safe reuse, for example when a backend argument has no file identity. |
+| `projection_invalid` | A data-quality error during projection discarded otherwise reusable evidence. The rule ran again. |
+| `not_evaluated` | No backend ran or supplied evidence for this rule. This includes rules directly blocked by a data-quality error. |
 
 On an unchanged project, `siv run` can skip binding and evaluation even if it had to extract a file whose facts stayed identical. File paths and line numbers count as changes to facts. A fact change rebuilds and validates the model. If only one rule reads the affected types or relations, other rules can still reuse their evidence. The runner follows subset ancestors and chains of relationship bindings. It checks all inputs when it cannot separate producers or a typed exception adds dependencies. A changed rule parameter triggers fresh evaluation of that rule. Project exceptions and baselines are always applied to the current evidence. A change to a typed exception guard can require a new query. Opaque backends run each time by default. Protected governance evaluation uses a separate store.
 
@@ -322,16 +389,19 @@ These breakdowns are included in the corresponding stage and backend durations. 
 
 A failing run that produces a Guarantee Report includes timings for completed work. A fatal error before report construction retains the ordinary error response. Profiling reuses extraction and coverage counters and does not persist measurements.
 
-To benchmark end-to-end CLI latency in a temporary Git worktree, run the following from the repository root. The benchmark checks report equivalence and prints median and p95 latency for warm runs, one unstaged edit, one staged edit, three edited files, a change in rule order and cold SIV starts. The edits change JSON whitespace so the facts should remain identical. It prints warm profiles in both rule orders to expose first-use costs. Each build has its own worktree and cache. Git staging happens outside the timed interval. Add `--compare path/to/siv` to include a compatible reference build with its SQL companion alongside it.
+To benchmark end-to-end CLI latency in a temporary Git worktree, run the following from the repository root. The benchmark checks report equivalence and prints median and p95 latency for warm runs, one unstaged edit, a working tree after `git add`, three edited files, a change in rule order and cold SIV starts. The `worktree-after-add` measurement runs ordinary `siv run`. The edits change JSON whitespace so the facts should remain identical. For each rule order the benchmark primes the cache, records a warm profile, then runs with `--no-cache` to expose first-use costs. Uncached profiles must include SQL timings for every rule. The benchmark primes the original order again before timing warm runs so Z3 sees the original logical model. Each build has its own worktree and cache. Git staging happens outside the timed interval. Add `--compare path/to/siv` to include a compatible reference build with its SQL companion alongside it.
 
 ```sh
 cargo build --release --locked -p siv-cli -p siv-extract-sql
 python3 crates/siv-cli/benches/worktree.py --files 1000 --runs 25
 python3 crates/siv-cli/benches/worktree.py --files 5000 --padding 4096 --runs 11
 python3 crates/siv-cli/benches/worktree.py --files 1000 --runs 11 --memory --l1
+python3 crates/siv-cli/benches/worktree.py --files 1000 --runs 11 --staged
 ```
 
-`--memory` samples the process tree in a separate run per scenario on Linux. Summed RSS can count shared pages more than once and miss short peaks between samples. `--l1` asks the benchmark to profile an additional uncached run with individual solver queries and compare it to the ordinary report. Record the fixture revision along with the reported binary hashes, workload, Z3 version and scope when comparing builds. These synthetic measurements exercise the golden set and make no claim about other project sizes.
+`--staged` adds a separate `index` scenario that calls `siv run --staged`. The full golden set allows manual facts, which Git cannot supply. This scenario uses the timeout rule with automatic extractors. It stages a valid timeout and leaves a violation in the working copy. The benchmark checks the working copy fails, the index passes, the reported tree matches Git, and the two versions stay separate. Snapshot materialization is timed. Staging and the control run are outside the timed interval. Compare this series across builds using the same fixture.
+
+`--memory` samples the process tree in a separate run per scenario on Linux. Summed RSS can count shared pages more than once and miss short peaks between samples. `--l1` prints the individual solver queries from both uncached profiles. The benchmark compares the verdicts to the ordinary report with either setting. Record the fixture revision along with the reported binary hashes, workload, Z3 version and scope when comparing builds. These synthetic measurements exercise the golden set and make no claim about other project sizes.
 
 ## Comparing source snapshots
 
@@ -357,7 +427,7 @@ For ordinary rules in a project with a temporal extractor, `siv baseline freeze 
 
 A pre-commit hook can use `siv run --staged` even for ordinary projects. This reads the entire staged project, including rules, exceptions, baselines and runtime settings. Stage all local dependencies. Declare local package paths relative to `siv/deps.toml` and keep them in the indexed repository. A staged sibling package can use `../../checks` from a nested project. Keep links in verifier packages, exceptions, baselines, command scripts and declared extractor helpers inside the snapshot. Use bare command names such as `python3` for tools installed on `PATH`. Pin Git dependencies to full commit SHAs, using all 40 or 64 hex digits of the repository’s object format. A path to the live working tree would let an unstaged edit change the result. The index and the reference use Git's stored bytes. Working-tree comparisons preserve local bytes and apply Git's built-in text and ident checkout conversions to the base. For a selected input with a custom filter or `working-tree-encoding`, use a staged comparison. SIV never launches a checkout filter to build the base.
 
-For a repository-local solver wrapper set `[solver].binary` in `siv/runtime.toml` to an explicit relative path such as `./tools/solver`. Project `check`, `run` and `certify` resolve it from the selected project root, even when invoked from another directory. A staged run uses the indexed wrapper. Each governance verifier uses its own checkout and search path. A bare `z3` uses PATH. Absolute paths stay absolute.
+For a repository-local solver wrapper set `[solver].binary` in `siv/runtime.toml` to an explicit relative path such as `./tools/solver`. Project `check`, `run` and `certify` resolve it from the selected project root, even when invoked from another directory. For staged checks and governance, a relative wrapper must resolve to a file inside the selected repository. A staged run uses the indexed wrapper. Governance compares the wrapper bytes in the protected and proposed checkouts and requests review when they change. A bare `z3` uses PATH. Absolute paths stay absolute. Manage installed tools and any additional files read by the wrapper separately.
 
 Staged verification reads local L2 certificates from the original project’s `.siv/cache/l2/`. It computes each key from the indexed package, backend, scenarios and settings. An unstaged edit cannot change this key. If no certificate matches, the backend reports `uncertified`.
 
@@ -463,7 +533,7 @@ The default `behavioral` policy looks for lost evidence and other protected chan
 
 In the JSON evaluation, each `affected` row reports the effective `protection`. A rule can change while all observed violations and covered tuples survive. For example, raising a limit from 10 to 12 leaves a system containing only values 5 and 20 unchanged. The `rule_edit_without_observed_loss` marker describes this observation. It cannot prove equivalence on future inputs. Check the separate approval requests for replay losses and other reasons.
 
-For lost violations, `lost_examples` links sample fingerprints back to subjects and source locations available in the reference run. Hybrid rules omit location hints when the merged finding cannot identify the reporting backend. Paths and lines are hints on the candidate code inspected by the old verifier. The full counts and digests still determine the evidence. If a local package cannot be resolved, check the named snapshot, alias and configured path in `siv/deps.toml` on that side.
+For lost violations, `lost_examples` links sample fingerprints back to subjects and source locations available in the reference run. If several backends contributed to a rule, merged findings omit location hints when the reporting backend is ambiguous. Paths and lines are hints on the candidate code inspected by the old verifier. The full counts and digests still determine the evidence. If a local package cannot be resolved, check the named snapshot, alias and configured path in `siv/deps.toml` on that side.
 
 ### Before requiring the status
 
@@ -473,11 +543,12 @@ Test the templates on a PR and require `siv/governance` from the expected GitHub
 
 ## Generated command index
 
-Generated from `siv 0.1.1` help for this checkout. Global options appear once. Use `siv <command> --help` for defaults, accepted values and short forms.
+Generated by `siv reference` for this checkout (version 0.1.1). Global options appear once. Use `siv <command> --help` for defaults, accepted values and short forms.
 
 ```text
 siv [OPTIONS] <COMMAND>
   --project <PROJECT> --format <FORMAT> --help --version
+siv reference [OPTIONS]
 siv doctor [OPTIONS]
 siv init [OPTIONS]
   --ci <CI>

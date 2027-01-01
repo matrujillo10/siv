@@ -40,7 +40,7 @@ cargo build --locked -p siv-cli
 ./target/debug/siv --version
 ```
 
-The last command prints `siv 0.1.1`. You'll use that local executable below.
+The version starts with `siv 0.1.1` and includes the revision when available. You'll use that local executable below.
 
 ## 2. Find the bug
 

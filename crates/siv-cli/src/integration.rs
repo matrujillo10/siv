@@ -11,6 +11,7 @@ use std::path::Path;
 #[serde(deny_unknown_fields)]
 struct Case {
     files: BTreeMap<String, Source>,
+    previous_files: Option<BTreeMap<String, Source>>,
     expect: BTreeMap<String, Expect>,
 }
 
@@ -125,6 +126,12 @@ impl CaseResult {
             .extractors
             .iter()
             .flat_map(|e| &e.targets)
+            .chain(
+                report
+                    .snapshots
+                    .iter()
+                    .flat_map(|s| s.previous_targets.values().flatten()),
+            )
             .any(|t| t.matched_files > 0)
         {
             self.error(
@@ -179,7 +186,9 @@ impl CaseResult {
 fn read_case(path: &Path) -> Result<Case, String> {
     let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
     let case: Case = toml::from_str(&text).map_err(|e| e.to_string())?;
-    if case.files.is_empty() || case.expect.is_empty() {
+    if (case.files.is_empty() && case.previous_files.as_ref().is_none_or(BTreeMap::is_empty))
+        || case.expect.is_empty()
+    {
         return Err("a case needs source files and at least one explicit rule expectation".into());
     }
     for (rule, expected) in &case.expect {
@@ -234,12 +243,19 @@ fn evaluate(root: &Path) -> Result<Vec<CaseResult>, String> {
         };
         let run_case = || -> Result<_, CaseError> {
             let case = read_case(&path)?;
-            let inputs = case
-                .files
-                .iter()
-                .map(|(key, src)| Ok((key.clone(), src.bytes(&dir)?)))
-                .collect::<Result<_, String>>()?;
-            let report = siv_runner::evaluate_fixture(&project, &inputs)?;
+            let load = |files: &BTreeMap<String, Source>| {
+                files
+                    .iter()
+                    .map(|(key, src)| Ok((key.clone(), src.bytes(&dir)?)))
+                    .collect::<Result<_, String>>()
+            };
+            let inputs = load(&case.files)?;
+            let previous = case.previous_files.as_ref().map(load).transpose()?;
+            let report = siv_runner::evidence::evaluate_fixture_with_previous(
+                &project,
+                &inputs,
+                previous.as_ref(),
+            )?;
             Ok((case, report))
         };
         match run_case() {

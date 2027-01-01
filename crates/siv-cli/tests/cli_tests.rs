@@ -208,6 +208,66 @@ fn cli_check_l1_l0_and_can_exist() {
 }
 
 #[test]
+fn cli_can_exist_requires_one_scenario_instead_of_checking_only_the_first() {
+    let pkg = repo_root().join("examples/python-layers/policy");
+    let probe = |path: &std::path::Path, code: i32| {
+        let out = Command::new(siv_bin())
+            .arg("--project")
+            .arg(&pkg)
+            .args(["--format", "json", "check", "--scope", "4", "--can-exist"])
+            .arg(path)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+
+    // The first example is satisfiable, while the next two are blocked.
+    let suite = pkg.join("l2/scenarios/database.siv");
+    let many = probe(&suite, 3);
+    assert_eq!(many["status"], "ERROR");
+    assert_eq!(many["exit_code"], 3);
+    assert!(many.get("can_exist").is_none());
+    let message = many["message"].as_str().unwrap();
+    for text in ["contains 3", "own_database", "inline_sql", "siv test"] {
+        assert!(message.contains(text), "{message}");
+    }
+
+    let empty = probe(&pkg.join("metamodel.siv"), 3);
+    assert!(
+        empty["message"]
+            .as_str()
+            .unwrap()
+            .contains("contains no `scenario`")
+    );
+
+    let path = std::env::temp_dir().join(format!("siv_can_exist_{}.siv", std::process::id()));
+    let allowed = r#"scenario allowed on Layers expect { arch.queries_in_db: fail } {
+        Query q { layer: "db", method: "execute" }
+    }"#;
+    let blocked = r#"scenario blocked on Layers expect pass {
+        Query q { layer: "service", method: "execute" }
+    }"#;
+    for (a, b) in [(allowed, blocked), (blocked, allowed)] {
+        std::fs::write(&path, format!("{a}\n{b}")).unwrap();
+        let result = probe(&path, 3);
+        assert!(result["message"].as_str().unwrap().contains("contains 2"));
+    }
+    if require_z3() {
+        // Satisfiability answers are independent of package expectations.
+        for (case, name, status) in [(allowed, "allowed", 0), (blocked, "blocked", 1)] {
+            std::fs::write(&path, case).unwrap();
+            let result = probe(&path, status);
+            assert_eq!(result["scenario"], name);
+            assert_eq!(result["can_exist"], status == 0);
+            assert_eq!(result["inconclusive"], false);
+            assert_eq!(result["scope"], 4);
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn cli_ingest_run_and_emit_rules_check_workflow() {
     // Use an isolated temp copy of the golden-set project so `.siv/cache/facts.db` and `rules.siv.md` stay clean
     let tmp = std::env::temp_dir().join(format!("siv_slice3_e2e_{}", std::process::id()));
@@ -1162,6 +1222,13 @@ fn ingest_item(proj: &std::path::Path, tmp: &std::path::Path, v: i64) {
 
 /// `siv --project <proj> --format json run --static`, returning (exit code, parsed report, stderr).
 fn run_json(proj: &std::path::Path) -> (Option<i32>, serde_json::Value, String) {
+    run_json_extra(proj, &[])
+}
+
+fn run_json_extra(
+    proj: &std::path::Path,
+    flags: &[&str],
+) -> (Option<i32>, serde_json::Value, String) {
     let out = Command::new(siv_bin())
         .args([
             "--project",
@@ -1171,6 +1238,7 @@ fn run_json(proj: &std::path::Path) -> (Option<i32>, serde_json::Value, String) 
             "run",
             "--static",
         ])
+        .args(flags)
         .output()
         .unwrap();
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
@@ -1602,16 +1670,17 @@ fn opaque_cache_rechecks_command_files_environment_and_current_authorization() {
         assert!(!out.contains(value) && !stderr.contains(value));
         let db = fs::read(proj.join(".siv/cache/facts.db")).unwrap();
         assert!(!db.windows(value.len()).any(|s| s == value.as_bytes()));
+        report["profile"]["rules"][0]["cache_reason"].clone()
     };
     let check = |v: &str, args: &[&str], code, hit| probe(v, args, code, hit, "2048");
     let a = "override_for_first_probe";
     let b = "override_for_second_probe";
-    check(a, &[], 0, false);
+    assert_eq!(check(a, &[], 0, false), "backend_not_cacheable");
     check(a, &[], 0, false);
     fs::write(&manifest, format!("{base}cacheable = true\n")).unwrap();
-    check(a, &[], 0, false);
-    check(a, &[], 0, true);
-    check(a, &["--no-cache"], 0, false);
+    assert_eq!(check(a, &[], 0, false), "no_valid_entry");
+    assert_eq!(check(a, &[], 0, true), "reused");
+    assert_eq!(check(a, &["--no-cache"], 0, false), "disabled");
     check(a, &[], 0, true);
     probe(a, &[], 0, false, "1024");
     probe(a, &[], 0, true, "1024");
@@ -1628,7 +1697,7 @@ fn opaque_cache_rechecks_command_files_environment_and_current_authorization() {
     .unwrap();
     check(a, &[], 1, false);
     check(a, &[], 1, true);
-    check(b, &[], 0, false);
+    assert_eq!(check(b, &[], 0, false), "no_valid_entry");
     check(b, &[], 0, true);
     // An ignored build subdirectory can still carry an execution dependency.
     fs::create_dir_all(backend.join("target")).unwrap();
@@ -1649,7 +1718,7 @@ fn opaque_cache_rechecks_command_files_environment_and_current_authorization() {
     // A directory argument has no file identity. A live run can still succeed.
     let ambiguous = base.replace("external.py\"]", "external.py\", \".\"]");
     fs::write(&manifest, format!("{ambiguous}cacheable = true\n")).unwrap();
-    check(b, &[], 0, false);
+    assert_eq!(check(b, &[], 0, false), "unavailable");
     check(b, &[], 0, false);
     fs::write(&manifest, format!("{base}cacheable = true\n")).unwrap();
     check(b, &[], 0, false);
@@ -3354,13 +3423,27 @@ fn explain_reuses_sufficient_decisions_in_both_directions() {
     .unwrap();
     fx.ingest(&[("a", 2, 0, "src/a", 1), ("b", 4, 0, "src/b", 2)]);
     let check = |flags: &[&str], min_hit: bool, pair_hit: bool| {
-        let (code, r, e) = fx.run(flags);
+        let (code, r, e) = fx.run(&[flags, &["--profile"]].concat());
         assert_eq!(code, Some(1), "{r} {e}");
         assert_eq!(r["projection_skipped"], min_hit && pair_hit);
         let v = verdict_of(&r, "base.min");
         let pair = verdict_of(&r, "base.pair");
         assert_eq!(v["backends"][0]["cache_hit"], min_hit);
         assert_eq!(pair["backends"][0]["cache_hit"], pair_hit);
+        let rules = r["profile"]["rules"].as_array().unwrap();
+        let reason = |name: &str| {
+            let row = rules.iter().find(|row| row["rule"] == name).unwrap();
+            row["cache_reason"].as_str().unwrap()
+        };
+        if !min_hit && pair_hit {
+            assert_eq!(reason("base.min"), "explanation_unavailable");
+            assert_eq!(reason("base.pair"), "reused");
+        } else if min_hit && !pair_hit {
+            assert_eq!(reason("base.min"), "reused");
+            assert_eq!(reason("base.pair"), "key_changed");
+        } else if flags.contains(&"--invalidate-cache") {
+            assert_eq!(reason("base.min"), "invalidated");
+        }
         let finding = &v["findings"][0];
         if flags.contains(&"--explain") {
             assert_eq!(
@@ -3779,6 +3862,18 @@ fn global_evidence_reaches_json_human_and_sarif_without_becoming_identity() {
     let (code, text, err) = fx.cmd(&["run", "--static"]);
     assert_eq!(code, Some(1), "{err}");
     assert!(text.contains("observed 43 <= 40, expected true"), "{text}");
+    let (code, explained, err) = fx.run(&["--static", "--explain"]);
+    assert_eq!(code, Some(1), "{err}");
+    let q = &verdict_of(&explained, "base.pair")["findings"][0]["evidence"]["quantifiers"][0];
+    assert_eq!(q["variable"], "acyclic(M.Item.calls)");
+    assert_eq!(q["matches"][0]["entity_id"], "a");
+    let (code, text, err) = fx.cmd(&["run", "--static", "--explain"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        text.contains("counterexamples for acyclic(M.Item.calls)"),
+        "{text}"
+    );
+    assert!(!text.contains("__acyclic_x"), "{text}");
     let (code, out, err) = fx.cmd(&["--format", "sarif", "run", "--static"]);
     assert_eq!(code, Some(1), "{err}");
     let log: serde_json::Value = serde_json::from_str(&out).unwrap();
@@ -5070,9 +5165,12 @@ fn baseline_custom_backend_findings_are_fingerprinted_by_entity_id_and_deduplica
     std::fs::write(&exceptions,format!(
         r#"exceptions consumer {{ except by_id on check.min fingerprint "{fp}" because "Legacy" }}"#
     )).unwrap();
-    let (code, report, _) = run_json(&proj);
+    let (code, report, _) = run_json_extra(&proj, &["--profile"]);
     assert_eq!(code, Some(0), "{report}");
     assert_eq!(report["exempted_violations"], 1);
+    let profile = &report["profile"]["rules"][0];
+    assert_eq!(profile["cache_hit"], false);
+    assert_eq!(profile["cache_reason"], "backend_not_cacheable");
     let v = verdict_of(&report, "check.min");
     for b in v["backends"].as_array().unwrap() {
         assert_eq!(b["cache_hit"], b["backend_id"] == "min-checker", "{v}");
@@ -5878,6 +5976,13 @@ fn integration_cases_observe_real_binding_and_exact_subjects_in_isolation() {
 
     let bad = cases.join("inline-query.toml");
     let input = fs::read_to_string(&bad).unwrap();
+    fs::write(&bad, format!("{input}\n[previous_files]\n")).unwrap();
+    assert!(
+        run(3)
+            .to_string()
+            .contains("requires a configured temporal extractor")
+    );
+
     fs::write(
         &bad,
         input.replace("service.py:Query", "db/lookup.py:Query"),
@@ -5941,5 +6046,94 @@ fn integration_cases_observe_real_binding_and_exact_subjects_in_isolation() {
     fs::remove_dir_all(&cases).unwrap();
     fs::create_dir(&cases).unwrap();
     assert!(run(3).to_string().contains("no integration cases"));
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn integration_pairs_sources_without_reading_git_or_live_inputs() {
+    use std::fs;
+    let tmp = std::env::temp_dir().join(format!("siv_integration_pairs_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    copy_tree(&repo_root().join("examples/field/python-api"), &tmp);
+    let cases = tmp.join("siv/integration");
+    fs::create_dir(tmp.join("src")).unwrap();
+    fs::write(tmp.join("src/broken.py"), "broken syntax (").unwrap();
+    let run = |code: i32| {
+        let out = Command::new(siv_bin())
+            .arg("--project")
+            .arg(&tmp)
+            .args(["test", "--integration", "--format", "json"])
+            .output()
+            .unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(code), "{doc}");
+        assert!(!tmp.join(".siv").exists());
+        doc
+    };
+    let passed = run(0);
+    assert_eq!(passed["cases"][0]["case"], "deleted-module.toml");
+    assert_eq!(passed["cases"][1]["case"], "required-keyword.toml");
+    assert!(!tmp.join(".git").exists());
+    let change = cases.join("required-keyword.toml");
+    let example = fs::read_to_string(&change).unwrap();
+    fs::write(
+        &change,
+        example.replace("routes.py:lookup", "routes.py:list_all"),
+    )
+    .unwrap();
+    let wrong = run(1);
+    let mismatch = &wrong["cases"][1]["mismatches"][0];
+    assert_eq!(mismatch["rule"], "api.required_inputs");
+    assert_eq!(mismatch["unexpected"][0][0], "routes.py:lookup");
+    assert_eq!(mismatch["missing"][0][0], "routes.py:list_all");
+
+    // A missing table must never mean an empty tree or fall back to origin/main.
+    let removed = cases.join("deleted-module.toml");
+    fs::write(
+        &removed,
+        "[files]\n'src/new.py'='pass'\n[expect]\n'api.removal'='pass'",
+    )
+    .unwrap();
+    let missing = run(3);
+    assert!(
+        missing["cases"][0]["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("[previous_files]")
+    );
+    assert_eq!(missing["cases"][1]["exit_code"], 1);
+    fs::remove_file(&change).unwrap();
+
+    let added = "[previous_files]\n[files]\n'src/new.py'='def fresh(): pass'\n[expect]\n'api.removal'='pass'";
+    fs::write(&removed, added).unwrap();
+    run(0);
+    fs::write(
+        &removed,
+        added.replace("[previous_files]", "[previous_files]\n'../bad.py'='pass'"),
+    )
+    .unwrap();
+    assert!(run(3).to_string().contains("invalid fixture file path"));
+    fs::write(
+        &removed,
+        added.replace(
+            "[previous_files]",
+            "[previous_files]\n'src/old.py'={from='old.bin'}",
+        ),
+    )
+    .unwrap();
+    fs::write(cases.join("old.bin"), "broken syntax (").unwrap();
+    assert_eq!(run(3)["cases"][0]["errors"][0]["phase"], "extraction");
+    fs::write(cases.join("old.bin"), "pass").unwrap();
+    run(0);
+
+    // Both trees together still have to meet the configured target policy.
+    fs::write(&removed, added.replace("new.py", "notes.txt")).unwrap();
+    assert_eq!(run(3)["cases"][0]["errors"][0]["phase"], "preflight");
+    fs::write(
+        tmp.join("siv/runtime.toml"),
+        "[extractors.python-api]\ntargets=[{path='src',optional=true}]",
+    )
+    .unwrap();
+    assert!(run(3).to_string().contains("no extractor selected"));
     fs::remove_dir_all(tmp).unwrap();
 }

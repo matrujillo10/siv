@@ -1208,6 +1208,7 @@ fn profile_is_opt_in_and_preserves_the_failing_report() {
     assert_eq!(profile["solver_queries"][0]["kind"], "global");
     assert_eq!(profile["projection_skipped"], false);
     assert_eq!(profile["rules"][0]["cache_hit"], false);
+    assert_eq!(profile["rules"][0]["cache_reason"], "no_valid_entry");
     let binding = &profile["binding_ms"];
     for phase in [
         "fact_fingerprints",
@@ -1241,6 +1242,7 @@ fn profile_is_opt_in_and_preserves_the_failing_report() {
     assert!(warm["profile"].get("solver_queries").is_none());
     assert_eq!(warm["profile"]["projection_skipped"], true);
     assert_eq!(warm["profile"]["rules"][0]["cache_hit"], true);
+    assert_eq!(warm["profile"]["rules"][0]["cache_reason"], "reused");
     assert!(warm["profile"]["rules"][0].get("sql_ms").is_none());
     assert!(warm["profile"]["binding_ms"].get("read_entities").is_none());
     let e = &warm["profile"]["extractors"][0];
@@ -1249,16 +1251,19 @@ fn profile_is_opt_in_and_preserves_the_failing_report() {
     assert_eq!(e["entities"], actual["extractors"][0]["entities"]);
     let forced = stdout_json(&run(&proj, Some("json"), &["--profile", "--no-cache"]));
     assert_eq!(forced["profile"]["extractors"][0]["hit_rate"], 0.0);
+    assert_eq!(forced["profile"]["rules"][0]["cache_reason"], "disabled");
     let human = run(&proj, None, &["--profile"]);
     let text = String::from_utf8(human.stdout).unwrap();
     assert!(text.contains("Execution profile"));
     assert!(text.contains("projection skipped"), "{text}");
+    assert!(text.contains("Raw verification cache: reused"), "{text}");
     assert!(!text.contains("Declarative SQL breakdown"));
     assert!(text.contains("L1 consistency cache hit"));
     assert!(!text.contains("Slowest solver queries"));
     let fresh = run(&proj, None, &["--profile", "--no-cache"]);
     let text = String::from_utf8(fresh.stdout).unwrap();
     let (_, profile) = text.split_once("Execution profile").unwrap();
+    assert!(profile.contains("Raw verification cache: disabled"));
     let (binding, sql) = profile.split_once("Declarative SQL breakdown").unwrap();
     assert!(binding.find("read_entities").unwrap() < binding.find("schema_and_indexes").unwrap());
     assert!(binding.find("attributes_and_validation").unwrap() < binding.find("commit").unwrap());
@@ -1307,8 +1312,10 @@ fn profile_attributes_queries_to_their_rules_and_solver_probes() {
     for (r, v) in rules.iter().zip(actual["verdicts"].as_array().unwrap()) {
         assert_eq!(r["rule"], v["rule"]);
         if r["rule"] == "mix_pkg.heuristic" {
+            assert_eq!(r["cache_reason"], "not_evaluated");
             assert!(r.get("sql_ms").is_none());
         } else {
+            assert_eq!(r["cache_reason"], "no_valid_entry");
             assert!(r["sql_ms"]["violations"].is_number());
             assert_within(&r["sql_ms"], &r["backends"][0]["elapsed_ms"]);
         }

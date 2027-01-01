@@ -27,7 +27,7 @@ pub struct RunArgs {
     /// Use an independent executable search path for the proposed verifier.
     #[arg(long)]
     proposed_path: Option<OsString>,
-    /// Skip automatic extraction and L1 cache reads and writes. Governance always uses independent stores.
+    /// Skip automatic extraction, verification and L1 cache reads and writes. Governance always uses independent stores.
     #[arg(long)]
     pub no_cache: bool,
 }

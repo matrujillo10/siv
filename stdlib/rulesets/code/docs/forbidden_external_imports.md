@@ -27,7 +27,7 @@ exact `name` and `package` strings emitted, check `siv-extract-scip`'s JSONL out
 
 So forbid a whole distribution by its **package** name (`SQLAlchemy`, with the distribution's own
 capitalisation), and one standard-library or sub-module by its exact **name** (`socket`, `sqlalchemy.orm`).
-There is no prefix matching on module names: `sqlalchemy` alone matches `import sqlalchemy` but not
+This rule checks exact names. For example, `sqlalchemy` alone matches `import sqlalchemy` but not
 `from sqlalchemy.orm import ...`; list the package instead.
 
 ## What it decides

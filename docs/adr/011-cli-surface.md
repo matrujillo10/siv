@@ -13,6 +13,7 @@
 
 ```bash
 # Onboarding
+siv reference [--format json]         # Inspect the installed command inventory outside a project
 siv init                              # Scaffolds siv/ directory + adds .siv/ to .gitignore
 
 # Daily execution (local, pre-commit, CI, agents)
@@ -29,7 +30,7 @@ siv ingest <file | ->                 # Writes manual Fact IR JSONL to .siv/data
 
 # Rule & Binder consistency (L0 inside a package, L1 inside a project)
 siv check [--strict] [--scope <k>]   # Runs Model Merger + L0/L1 consistency checks (k >= 1; k = 0 is an error)
-siv check --can-exist <scenario.siv> # Checks derived obligations (Question #5)
+siv check --can-exist <scenario.siv> # Checks one scenario for satisfiability (Question #5)
 siv binder --resolved                 # Prints flattened effective Binder for debugging
 
 # Baselines for gradual adoption (ADR-013)
@@ -40,6 +41,7 @@ siv baseline check --against <git-ref>               # Fail if any baseline gain
 
 # Package authoring & L2 certification
 siv test [package] [--rule <name>]     # Author examples or extractor fixtures, no artifacts
+siv test --integration                # Project source fixtures without waivers or baselines
 siv certify [package]                    # Certifies rulesets (L0 + scenarios + Z3 diff) or extractors
 ```
 
@@ -57,7 +59,7 @@ siv certify [package]                    # Certifies rulesets (L0 + scenarios + 
 | **`2`** | Blocking `NO_EVIDENCE` (active `opaque` rule with no Back-end, missing dynamic coverage in `v2`, or unclassified entity under `unclassified => fail`) | Fix missing extracted facts, configure a Back-end, or classify entity in Binder |
 | **`3`** | Technical `ERROR` (`.siv` syntax/type error, Back-end/Extractor crash or timeout, missing solver) | Debug tooling, package, or runtime configuration |
 
-**Planned producer validation.** Once automatic and manual sources declare schemas, a statically impossible mapping for a required rule input will be a configuration error (exit `3`). See [ADR-010](010-verdict-aggregator.md#planned-validation-of-producer-bindings). A valid mapping can produce zero tuples. The table above still governs missing evidence at runtime. The proposed preflight is pending and does not apply to existing projects.
+**Producer validation.** A missing supply path for a required declarative rule input is a configuration error (exit `3`). See [ADR-010](010-verdict-aggregator.md#validation-of-producer-bindings). A valid mapping can produce zero tuples.
 
 ## Consequences
 
@@ -82,7 +84,7 @@ siv certify [package]                    # Certifies rulesets (L0 + scenarios + 
    - `siv certify <ruleset-package>` writes (or revokes) certification artifacts under `<--project>/.siv/cache/l2/` (ADR-007 Amendment 1); `siv --project <proj> run` reads them from the same place. Run `certify` with the consumer's `--project` so the project's `run` sees the result; extractor packages do not produce artifacts.
    - Exit code `2` also covers an active `opaque` rule with zero configured Back-ends (ADR-010 Amendment 2). `siv run` human output shows `L2: <tier>` per rule (`uncertified`, `empirical`, `differential`, `formal_verified`, `declarative_exact`, or `none` when no Back-end ran); the JSON `l2_tier` uses the same snake_case names.
 4. **Baseline commands (ADR-013):**
-   - `siv run [--allow-stale]` reads `siv/baselines/<rule>.json` (`schema_version = 2` written; legacy `schema_version = 1` accepted on read when non-empty and homogeneous under one of the two historical `v1` preimages, emitting a migration warning in `baseline_warnings` pointing to `siv baseline migrate`). A violation matching by canonical `v2` `(rule_name, tuple)` fingerprint is `BASELINED` (exit `0`, still listed), any other is `FAIL`, and a recorded violation that no longer occurs is a stale entry that fails the run (exit `1`, message names `siv baseline prune`) unless `--allow-stale`. Header `params_hash` drift emits a `baseline_warnings` notice while keeping `(rule_name, tuple)` matching. Unknown top-level fields, empty/mixed/tampered `v1` files, or unsupported `schema_version` values fail closed with exit `3`; additional per-entry metadata fields (`BaselineEntry.extra`) are preserved.
+   - `siv run [--allow-stale]` reads `siv/baselines/<rule>.json` (`schema_version = 2` written; legacy `schema_version = 1` accepted on read when non-empty and homogeneous under one of the two historical `v1` preimages, emitting a migration warning in `baseline_warnings` pointing to `siv baseline migrate`). A matching canonical `v2` `(rule_name, tuple)` fingerprint requires author permission and any frozen ceiling to hold (ADR-013) before it can be `BASELINED`. A breach still blocks verification. A recorded violation that no longer occurs is a stale entry that fails the run (exit `1`, message names `siv baseline prune`) unless `--allow-stale`. Header `params_hash` drift emits a `baseline_warnings` notice while keeping `(rule_name, tuple)` matching. Unknown top-level fields, empty/mixed/tampered `v1` files, or unsupported `schema_version` values fail closed with exit `3`; additional per-entry metadata fields (`BaselineEntry.extra`) are preserved.
    - `siv baseline migrate [--rule <name>]` is the pure, evaluation-free, idempotent `v1` → `v2` format conversion: it does not run extractors or rules, never creates baseline files for unbaselined rules, and never adds or removes recorded debt; it rewrites committed `schema_version = 1` files to `schema_version = 2` preserving every rule, historical `params_hash` header, `tuple`, `source_hint`, and `BaselineEntry.extra`, leaving existing `schema_version = 2` files unchanged.
    - `siv baseline freeze` and `siv baseline prune` are evaluation-based commands, **not** neutral format migrations: `freeze` evaluates the project, creates new baseline files for unbaselined rules without `--allow-grow` (refusing exit `1` to add entries to an existing baseline unless `--allow-grow`), and refreshes `params_hash`; `prune` re-evaluates the project, removes stale entries and refreshes `params_hash` without adding entries. Both commands require conclusive evidence for each selected baseline (ADR-013). An inactive rule with a baseline or inconclusive evaluation of a selected baseline causes exit `3` with no writes. A conclusive update that removes the last entry deletes the file.
    - `siv baseline check --against <git-ref>` reads each working-tree baseline and its version at the ref with `git show <ref>:./siv/baselines/<rule>.json` (through `siv-process`, from the project directory, so a project in a sub-directory of the repository works), validating both historical `schema_version = 1` preimages (including mixed `siv/baselines/` directories) and `schema_version = 2`, and comparing canonical `v2` `(rule_name, tuple)` identities. It exits `1` and lists what grew if a file gained tuples or a baseline file is new; clean `siv baseline migrate` conversions, parameter-hash refreshes without new tuples, and removals pass. An unresolvable ref or a non-git directory is exit `3`.
@@ -107,10 +109,20 @@ siv certify [package]                    # Certifies rulesets (L0 + scenarios + 
    about whether to change certification state.
 8. **Consumer tests.** `siv test --integration` runs each source fixture in
    isolation with the project's producers, real binder and active rules.
+   Cases supply `[files]` and, for configured temporal producers, an explicit
+   `[previous_files]`. Both snapshots use the consumer's verifier. Neither
+   requires a Git checkout. Ordinary producers read only the candidate.
    The command cannot select a package or rule. Every unexpected failure
    blocks the case. Missing inputs or inconclusive checks are errors.
    Order cases by file name and prefer exit 3 over mismatch exit 1.
    Running the suite never writes a certificate.
+
+9. **Installed command inventory.** `siv reference` derives its command paths,
+   usage and arguments directly from the installed parser. It runs without
+   project discovery. Its JSON schema has its own version and reuses the
+   build identity of `siv run`. [Agents and the documentation build](../reference/cli.md#inspect-the-installed-cli)
+   can inspect flags even when a packaged release and a development build
+   share a version string.
 
 ## Amendment — Revision selection for temporal source comparisons
 

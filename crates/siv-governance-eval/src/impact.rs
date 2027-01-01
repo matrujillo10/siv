@@ -88,8 +88,23 @@ pub fn catalog(p: &LoadedProject) -> PolicyCatalog {
     catalog
 }
 
-pub fn gate_changes(a: &LoadedProject, b: &LoadedProject) -> Value {
+pub fn gate_changes(a: &LoadedProject, b: &LoadedProject) -> Result<Value> {
     let mut out = BTreeMap::new();
+    // Both packages are already contained by the snapshot loader. Hash the
+    // local solver bytes without including the random checkout location.
+    let solver = |project: &LoadedProject| {
+        project
+            .runtime
+            .solver
+            .project_relative_binary()
+            .map(|path| siv_store::hash_file_streaming(&project.root.join(path)))
+            .transpose()
+    };
+    let old = solver(a).context("base solver")?;
+    let new = solver(b).context("candidate solver")?;
+    if old != new {
+        out.insert("solver_executable".to_owned(), json!([old, new]));
+    }
     if a.runtime.solver != b.runtime.solver {
         out.insert(
             "solver".to_owned(),
@@ -134,7 +149,7 @@ pub fn gate_changes(a: &LoadedProject, b: &LoadedProject) -> Value {
             out.insert(format!("trusted:backend:{id}"), json!(true));
         }
     }
-    json!(out)
+    Ok(json!(out))
 }
 
 pub fn exception_changes(a: &LoadedProject, b: &LoadedProject) -> BTreeMap<String, Vec<Value>> {

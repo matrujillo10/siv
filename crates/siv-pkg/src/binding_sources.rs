@@ -219,7 +219,18 @@ fn resolve<'a>(
     match matches.len() {
         1 => Ok(matches.pop().unwrap()),
         0 => {
-            let hint = if examples.is_empty() {
+            let hint = if let Some(alias) = alias
+                && !producers.is_empty()
+                && !producers.iter().any(|p| p.alias == alias)
+            {
+                let active = producers
+                    .iter()
+                    .take(6)
+                    .map(|p| format!("{:?}", p.alias))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("unknown producer '{alias}'. Active aliases include {active}")
+            } else if examples.is_empty() {
                 "check active extractors in siv/runtime.toml or provide siv/ingest/<producer>.siv (default: siv/ingest/manual.siv)"
                     .to_owned()
             } else {

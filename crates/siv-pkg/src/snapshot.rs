@@ -61,9 +61,31 @@ fn command_files(
         .collect()
 }
 
+/// A project-relative solver is part of the selected verifier. A sibling
+/// tool in the same repository is valid, including in a nested project.
+fn check_solver(project: &LoadedProject, repo: &Path) -> Result<()> {
+    let Some(relative) = project.runtime.solver.project_relative_binary() else {
+        return Ok(());
+    };
+    let binary = project.root.join(relative).canonicalize().map_err(|err| {
+        PkgError::SnapshotDependency(format!(
+            "solver {} cannot be resolved in the Git snapshot: {err}",
+            relative.display()
+        ))
+    })?;
+    if !binary.starts_with(repo) || !binary.is_file() {
+        return Err(PkgError::SnapshotDependency(format!(
+            "solver {} must resolve to a file inside the Git snapshot",
+            relative.display()
+        )));
+    }
+    Ok(())
+}
+
 /// A pinned Git dependency has its own checkout. It can share files across
 /// subpackages in that checkout, but cannot use a different dependency's files.
 pub(crate) fn check_files(project: &LoadedProject, repo: &Path, cache: &Path) -> Result<()> {
+    check_solver(project, repo)?;
     let mut visited = BTreeSet::new();
     check_tree(repo, &project.root.join("siv"), &mut visited)?;
     let git_cache = cache.join(".siv/git-cache");

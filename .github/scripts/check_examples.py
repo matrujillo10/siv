@@ -18,8 +18,8 @@ def blocks(path, language):
     return [textwrap.dedent(body) for _, body in re.findall(pattern, source, re.M | re.S)]
 
 
-def run(root, *argv, code=0):
-    p = subprocess.run(argv, cwd=root, text=True, capture_output=True, timeout=120)
+def run(root, *argv, code=0, stdin=None):
+    p = subprocess.run(argv, cwd=root, input=stdin, text=True, capture_output=True, timeout=120)
     if p.returncode != code:
         raise RuntimeError(f"{root.name}: {argv} expected {code}, got {p.returncode}\n"
                            f"{p.stdout[-2500:]}\n{p.stderr[-2500:]}")
@@ -95,6 +95,11 @@ def controllers(root):
     for part in ["app", "extractor"]:
         copy("examples/python-layers/" + part, root / part)
     copy("skills/create-rule/assets/controller-imports", root / "policy")
+    verify((ROOT / "skills/apply-rule/SKILL.md").read_text(), "`siv reference --format json`")
+    inventory = json.loads(run(root, "siv", "reference", "--format", "json"))
+    test, = (c for c in inventory["commands"] if c["path"] == "siv test")
+    if not any(arg["long"] == "--integration" for arg in test["arguments"]):
+        raise ValueError("Installed SIV lacks the integration test option")
     doctor = json.loads(run(root, "siv", "doctor", "--format", "json"))
     if "stdlib_recommendations" not in doctor:
         raise ValueError("Missing extractor recommendations from doctor")
@@ -140,11 +145,62 @@ def put(path, text):
     path.write_text(text)
 
 
+def sdk(root, scip):
+    root.mkdir(parents=True)
+    for name in ("siv_extractor.py", "siv_scip.py"):
+        shutil.copy(ROOT / "sdk/python" / name, root)
+    guide = "sdk/python/README.md"
+    script, = blocks(guide, "python")
+    put(root / "inventory.py", script)
+    per_target, per_file = blocks(guide, "json")
+    for payload, names in [(per_target, ["001_init.sql", "002_add.sql"]), (per_file, ["001_init.sql"])]:
+        output = run(root, "python3", "inventory.py", stdin=payload)
+        expected = [{"kind": "header", "schema_version": 1}]
+        for name in names:
+            path = f"db/migrations/{name}"
+            expected.append(dict(kind="entity", id=f"file:{path}", type="demo.File",
+                                 attrs={"path": path}, source_file=path, line=1))
+        if list(map(json.loads, output.splitlines())) != expected:
+            raise ValueError(f"Unexpected SDK inventory: {output}")
+
+    unsupported = dict(json.loads(per_file), options={"typo": True})
+    if run(root, "python3", "inventory.py", stdin=json.dumps(unsupported), code=1):
+        raise ValueError("An invalid option must fail without emitting facts")
+
+    # Only the index named by the host belongs to this target.
+    put(root / ".siv/index.scip", "stale")
+    fixture = ROOT / "stdlib/scip/l2/fixtures/small/input"
+    for name in ("selected.scip", "other.scip"):
+        shutil.copy(fixture / "index.scip", root / name)
+    shutil.copy(fixture / "main.py", root)
+    put(root / "lookup.py", scip + """
+from siv_extractor import read_payload
+try:
+    index = load_index(read_payload().targets[0])
+except ValueError as error:
+    print(error)
+    raise SystemExit(1)
+print(index.symbol_in_span("main.py", 1, 26, 39))
+""")
+    for count in (0, 1, 2):
+        names = sorted(["main.py"] + ["selected.scip", "other.scip"][:count])
+        payload = json.dumps(dict(project_root=str(root), cache_scope="per_target", options={},
+                                  targets=[dict(scope_key="src", path=str(root),
+                                                files=[str(root / name) for name in names])]))
+        if count == 1:
+            verify(run(root, "python3", "lookup.py", stdin=payload), "EmailNotifier#")
+        else:
+            verify(run(root, "python3", "lookup.py", stdin=payload, code=1),
+                   f"src: expected one .scip file, got {count}")
+    print("SDK inventory and target-scoped SCIP lookup passed")
+
+
 def sample(root):
     skill = "skills/create-extractor/SKILL.md"
     schema, = blocks(skill, "siv")
     manifest, _template = blocks(skill, "toml")
-    python, _scip = blocks(skill, "python")
+    python, scip = blocks(skill, "python")
+    sdk(root / "sdk", scip)
     package = root / "siv/extractors/sample"
     put(package / "schema.siv", schema)
     put(package / "siv.extractor.toml", manifest)

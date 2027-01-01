@@ -11,6 +11,7 @@ use crate::declarative::{DeclarativeEvaluation, Witnesses, witness_formula, witn
 use crate::projector::ProjectionResult;
 use crate::{InputScope, attribution::Group};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use siv_ir::profile::CacheReason;
 use siv_ir::verdict::{BackendVerdict, L2Tier, QuantifierEvidence, Regime, VerdictStatus};
 use siv_lang::TypeEnv;
 use siv_pkg::LoadedProject;
@@ -80,6 +81,11 @@ struct SavedWitnesses {
 }
 
 impl SavedWitnesses {
+    // A change to witness labels only invalidates the saved expansion.
+    fn key(saved: &SavedRule) -> Option<String> {
+        digest(&("witnesses-v2", saved))
+    }
+
     fn take(saved: &mut SavedRule) -> Option<Self> {
         let evidence = &mut saved.evidence;
         if matches!(evidence.witnesses, Witnesses::Missing) {
@@ -98,7 +104,7 @@ impl SavedWitnesses {
             })
             .collect();
         Some(Self {
-            raw_digest: digest(saved)?,
+            raw_digest: Self::key(saved)?,
             status,
             findings,
         })
@@ -106,7 +112,7 @@ impl SavedWitnesses {
 
     fn attach(self, saved: &mut SavedRule) {
         if self.findings.len() != saved.evidence.raw.findings.len()
-            || digest(saved).as_ref() != Some(&self.raw_digest)
+            || Self::key(saved).as_ref() != Some(&self.raw_digest)
         {
             return;
         }
@@ -214,6 +220,7 @@ impl Reuse {
             &crate::tolerances::Exceptions,
             &crate::baseline::BaselineState,
         )>,
+        mut misses: Option<&mut BTreeMap<String, CacheReason>>,
     ) -> Option<Self> {
         if model.rules.is_empty()
             && !project
@@ -325,12 +332,23 @@ impl Reuse {
         }
         record.rules.retain(|name, _| keys.contains_key(name));
         for rule in &model.rules {
-            if let Some(saved) = record.rules.get(&rule.name)
-                && (!saved.valid(rule, &keys[&rule.name])
-                    || explain.is_some_and(|(exceptions, baselines)| {
-                        !saved.can_explain(rule, exceptions, baselines)
-                    }))
+            let Some(saved) = record.rules.get(&rule.name) else {
+                continue;
+            };
+            let key = &keys[&rule.name];
+            let valid = saved.valid(rule, key);
+            if !valid
+                || explain.is_some_and(|(exceptions, baselines)| {
+                    !saved.can_explain(rule, exceptions, baselines)
+                })
             {
+                if let Some(misses) = misses.as_deref_mut() {
+                    if valid {
+                        misses.insert(rule.name.clone(), CacheReason::ExplanationUnavailable);
+                    } else if saved.key != *key {
+                        misses.insert(rule.name.clone(), CacheReason::KeyChanged);
+                    }
+                }
                 record.rules.remove(&rule.name);
             }
         }
@@ -352,13 +370,24 @@ impl Reuse {
         }
     }
 
-    pub fn projected(&mut self, projection: &ProjectionResult) {
+    pub fn projected(
+        &mut self,
+        projection: &ProjectionResult,
+        misses: Option<&mut BTreeMap<String, CacheReason>>,
+    ) {
         if projection.data_quality_errors.is_empty() {
             if self.record.projection.is_none() {
                 self.record.projection = Some(projection.clone());
                 self.changed = true;
             }
         } else {
+            // Only rows that passed the key, validity and witness checks
+            // reached this point. Preserve the reason for earlier misses.
+            if let Some(misses) = misses {
+                for name in self.record.rules.keys() {
+                    misses.insert(name.clone(), CacheReason::ProjectionInvalid);
+                }
+            }
             self.record = Record::default();
         }
     }
