@@ -95,7 +95,11 @@ impl<'a> Sources<'a> {
             .iter()
             .map(|e| {
                 (
-                    (e.extractor_id.as_str(), e.id.as_str()),
+                    (
+                        e.extractor_id.as_str(),
+                        self.is_manual(&e.extractor_id, &e.scope_key),
+                        e.id.as_str(),
+                    ),
                     e.fact_type.as_str(),
                 )
             })
@@ -103,11 +107,12 @@ impl<'a> Sources<'a> {
         for r in relations {
             let mut failure = None;
             let schema = self.schema(&r.extractor_id, &r.scope_key)?;
+            let manual = self.is_manual(&r.extractor_id, &r.scope_key);
             schema.check_relation(
                 &r.name,
                 &r.from_id,
                 &r.to_ids,
-                |id| types.get(&(r.extractor_id.as_str(), id)).copied(),
+                |id| types.get(&(r.extractor_id.as_str(), manual, id)).copied(),
                 |msg| {
                     failure.get_or_insert_with(|| {
                         StoreError::FactSchema(format!(

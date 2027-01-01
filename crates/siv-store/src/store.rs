@@ -961,6 +961,10 @@ impl FactStore {
         // later duplicate. No second copy of the entire entity inventory is needed.
         let mut out: Vec<RawEntity> = Vec::new();
         let mut previous_attrs = String::new();
+        // Equal rows can coalesce across scopes of one producer. An ingest
+        // contract and a same-named automatic producer have different bindings.
+        // Consult ownership only for duplicate IDs, once per package.
+        let mut manual_by_package: HashMap<String, HashSet<String>> = HashMap::new();
         for r in rows {
             let (ent, attrs_str) = r?;
             check(&ent)?;
@@ -968,22 +972,44 @@ impl FactStore {
                 && prev.extractor_id == ent.extractor_id
                 && prev.id == ent.id
             {
-                if prev.fact_type != ent.fact_type || previous_attrs != attrs_str {
+                let scopes = if let Some(scopes) = manual_by_package.get(&ent.extractor_id) {
+                    scopes
+                } else {
+                    let scopes = self
+                        .manual_scope_keys(&ent.extractor_id)?
+                        .into_iter()
+                        .collect();
+                    manual_by_package
+                        .entry(ent.extractor_id.clone())
+                        .or_insert(scopes)
+                };
+                let manual = scopes.contains(&ent.scope_key);
+                let difference = if scopes.contains(&prev.scope_key) != manual {
+                    let (manual, automatic) = if manual {
+                        (&ent.scope_key, &prev.scope_key)
+                    } else {
+                        (&prev.scope_key, &ent.scope_key)
+                    };
+                    Some(format!(
+                        "manual scope '{manual}' and automatic scope '{automatic}' have distinct producers; use a unique ID per producer"
+                    ))
+                } else if prev.fact_type != ent.fact_type || previous_attrs != attrs_str {
+                    Some(payload_difference(
+                        (&prev.fact_type, &previous_attrs),
+                        (&ent.fact_type, &attrs_str),
+                    ))
+                } else {
+                    None
+                };
+                if let Some(difference) = difference {
                     return Err(StoreError::EntityIdCollision {
                         extractor: ent.extractor_id,
                         id: ent.id,
                         scope_a: prev.scope_key.clone(),
                         scope_b: ent.scope_key,
                         detail: format!(
-                            "{}:{} vs {}:{}, {}",
-                            prev.source_file,
-                            prev.line,
-                            ent.source_file,
-                            ent.line,
-                            payload_difference(
-                                (&prev.fact_type, &previous_attrs),
-                                (&ent.fact_type, &attrs_str)
-                            )
+                            "{}:{} vs {}:{}, {difference}",
+                            prev.source_file, prev.line, ent.source_file, ent.line
                         )
                         .into(),
                     });

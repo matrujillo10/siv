@@ -788,3 +788,147 @@ print(Path('data/jobs.jsonl').read_text())
     assert_eq!(warm["profile"]["l1_cache_hit"], true);
     assert!(warm["profile"].get("l1_overlap_ms").is_none());
 }
+
+#[test]
+fn automatic_and_manual_owners_cannot_hide_a_violation_by_scope_order() {
+    for scope in ["aaa", "zzz"] {
+        let p = Project::new(scope);
+        p.automatic();
+        p.write("siv/extractors/jobs/schema.siv", SCHEMA);
+        p.write("siv/ingest/jobs-source.siv", SCHEMA);
+        p.write(
+            "siv/binder.siv",
+            "binder jobs { bind jobs.source.Job as M.Job }",
+        );
+        // Only the automatic producer supplies the model. Previously a manual
+        // scope sorting before data hid the automatic row from the binder.
+        p.cli(&["run"], 1);
+        p.write(
+            "manual.jsonl",
+            &format!("{}\n", VALID.lines().nth(1).unwrap()),
+        );
+        let ingest = || {
+            p.cli(
+                &[
+                    "ingest",
+                    "manual.jsonl",
+                    "--extractor",
+                    "jobs-source",
+                    "--scope",
+                    scope,
+                ],
+                0,
+            )
+        };
+        ingest();
+        for args in [
+            &["run"][..],
+            &["run", "--no-cache"],
+            &["run", "--invalidate-cache"],
+        ] {
+            let r = p.cli(args, 3);
+            let msg = r["message"].as_str().unwrap();
+            for part in ["jobs-source", "bad", scope, "data", "manual", "automatic"] {
+                assert!(msg.contains(part), "{msg}");
+            }
+            assert!(r.get("verdicts").is_none());
+        }
+        p.write(
+            "manual.jsonl",
+            &VALID
+                .replace("bad", "manual-bad")
+                .replace("good", "manual-good"),
+        );
+        ingest();
+        let r = p.cli(&["run"], 1);
+        assert_eq!(r["verdicts"][0]["findings"][0]["entity_id"], "bad");
+    }
+}
+
+#[test]
+fn same_package_name_does_not_impose_another_producers_raw_type() {
+    let p = Project::new("mixed-sources");
+    p.automatic();
+    p.write("siv/extractors/jobs/schema.siv", SCHEMA);
+    p.write(
+        "siv/ingest/jobs-source.siv",
+        "metamodel other { entity Task { cost: Int } relation Task.calls(Task) }",
+    );
+    p.write(
+        "pkg/model.siv",
+        "metamodel M { entity Job { cost: Int } relation Job.calls(Job) }",
+    );
+    p.write(
+        "siv/binder.siv",
+        "binder jobs {
+        bind jobs.source.Job as M.Job
+        bind other.Task as M.Job
+        bind relation other.Task.calls as M.Job.calls
+    }",
+    );
+    // Manual Task and automatic Job share only a model type. Their raw
+    // schemas remain separate even though the package names are identical.
+    p.write(
+        "manual.jsonl",
+        r#"{"kind":"entity","type":"other.Task","id":"origin","attrs":{"cost":0}}
+{"kind":"relation","name":"other.Task.calls","from":"origin","to":"bad"}
+"#,
+    );
+    p.cli(
+        &[
+            "ingest",
+            "manual.jsonl",
+            "--extractor",
+            "jobs-source",
+            "--scope",
+            "outgoing",
+        ],
+        0,
+    );
+    for args in [&["run"][..], &["run"], &["run", "--no-cache"]] {
+        let r = p.cli(args, 1);
+        assert_eq!(r["verdicts"][0]["findings"][0]["entity_id"], "bad");
+    }
+    // Each raw endpoint still has to resolve after assembling producers.
+    p.write("data/jobs.jsonl", &VALID.replace("bad", "moved"));
+    let r = p.cli(&["run"], 3);
+    assert!(r["message"].as_str().unwrap().contains("missing"), "{r}");
+}
+
+#[test]
+fn reference_only_change_revalidates_stored_manual_entities_even_if_unbound() {
+    let p = Project::new("reference-change");
+    let ingest = "[ingest.manual]\nschema='siv/schemas/input.siv'\n";
+    p.write(
+        "siv/schemas/input.siv",
+        "metamodel source { entity Job { active: Bool cost: Int note?: String } entity Owner {} }",
+    );
+    p.write("siv/runtime.toml", ingest);
+    p.write(
+        "manual.jsonl",
+        &format!(
+            "{}\n{}\n",
+            VALID.trim_end(),
+            r#"{"kind":"entity","type":"source.Owner","id":"owner"}"#
+        ),
+    );
+    p.cli(&["ingest", "manual.jsonl"], 0);
+    // A predicate makes reuse rely on the complete projection key.
+    p.write("siv/exceptions.siv",r#"exceptions project { except legacy on jobs.limit for active_jobs when cost == 30 because "legacy" }"#);
+    p.cli(&["run"], 0);
+    assert_eq!(p.cli(&["run"], 0)["projection_skipped"], true);
+    p.write(
+        "siv/runtime.toml",
+        &format!("{ingest}reference_types=['source.Owner']\n"),
+    );
+    for args in [&["run"][..], &["run", "--no-cache"]] {
+        let r = p.cli(args, 3);
+        assert!(
+            r["message"].as_str().unwrap().contains("source.Owner"),
+            "{r}"
+        );
+        assert!(r.get("verdicts").is_none());
+    }
+    p.write("siv/runtime.toml", ingest);
+    p.cli(&["run"], 0);
+}

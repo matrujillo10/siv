@@ -20,7 +20,8 @@ use siv_store::{FactStore, sha256_hex};
 use std::collections::{BTreeMap, BTreeSet};
 
 // Bump on changes to schema validation, projection, SQL or evidence semantics.
-const FORMAT: &str = "raw-verification-v6";
+// v6 could discard automatic subjects behind a same-named manual producer.
+const FORMAT: &str = "raw-verification-v7";
 
 #[derive(Serialize, Deserialize)]
 struct SavedRule {
@@ -150,6 +151,15 @@ fn schema(env: &TypeEnv) -> String {
     metamodel_schema_digest(env, &env.metamodels.keys().cloned().collect::<Vec<_>>())
 }
 
+// Reference-only types keep their declaration for relation signatures but
+// lose emission rights. Include the effective, ordered set of allowed names.
+fn producer_schema(env: &TypeEnv) -> (String, Vec<&str>) {
+    (
+        schema(env),
+        env.entity_fields.keys().map(String::as_str).collect(),
+    )
+}
+
 fn digest(value: &impl Serialize) -> Option<String> {
     serde_json::to_vec(value)
         .ok()
@@ -237,12 +247,12 @@ impl Reuse {
             .extractors
             .iter()
             .filter(|(alias, _)| project.runtime.extractors.contains_key(*alias))
-            .map(|(alias, p)| (alias, &p.manifest.package.name, schema(&p.schema)))
+            .map(|(alias, p)| (alias, &p.manifest.package.name, producer_schema(&p.schema)))
             .collect();
         let manual: Vec<_> = project
             .ingest_schemas
             .iter()
-            .map(|(id, env)| (id, schema(env)))
+            .map(|(id, env)| (id, producer_schema(env)))
             .collect();
         let model_key = digest(&(
             FORMAT,
