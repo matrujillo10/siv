@@ -432,49 +432,43 @@ esac
 #[cfg(unix)]
 #[test]
 fn ci_authorization_applies_opt_in_validation_to_the_compared_candidate() {
-    // With no entities both rules pass vacuously. Strict coverage catches the empty
-    // domain, while L1 detects the contradictory constraints without needing any facts.
-    for (flag, code, status) in [
-        ("--strict-coverage", 2, "INCONCLUSIVE"),
-        ("--l1", 1, "DENIED"),
-    ] {
-        let r = Repo::new(flag);
-        r.package();
-        r.rule("first", "==", "forbidden");
-        let (mut cmd, base, head, merge) = merge_evaluation(&r, |r| r.file("README.md", "docs"));
-        let options = json!({
-            "strict_coverage": flag == "--strict-coverage",
-            "l1": flag == "--l1",
-            "allow_stale": false,
-        });
-        let plain = r.evaluate();
-        assert_eq!(plain["validation_exit_code"], 0, "{plain}");
-        assert_eq!(
-            plain["validation_options"],
-            json!({"strict_coverage":false,"l1":false,"allow_stale":false})
-        );
-        let evaluated = checked(
-            cmd.args([flag, "--format", "json", "--report", "evaluation.json"])
-                .output()
-                .unwrap(),
-            0,
-        );
-        assert_eq!(evaluated["validation_exit_code"], code, "{evaluated}");
-        assert_eq!(evaluated["requests"], json!([]));
-        assert_eq!(evaluated["validation_options"], options);
-        let result = mock_authorizer(&r, base, head, merge)(code);
-        assert_eq!(result["status"], status, "{result}");
-        assert_eq!(result["validation_options"], options);
-        assert_eq!(result["validation_exit_code"], code);
+    // Both rules pass on an empty domain. L1 still detects the contradiction.
+    let (flag, code, status) = ("--l1", 1, "DENIED");
+    let r = Repo::new(flag);
+    r.package();
+    r.rule("first", "==", "forbidden");
+    let (mut cmd, base, head, merge) = merge_evaluation(&r, |r| r.file("README.md", "docs"));
+    let options = json!({
+        "l1": true,
+        "allow_stale": false,
+    });
+    let plain = r.evaluate();
+    assert_eq!(plain["validation_exit_code"], 0, "{plain}");
+    assert_eq!(
+        plain["validation_options"],
+        json!({"l1":false,"allow_stale":false})
+    );
+    let evaluated = checked(
+        cmd.args([flag, "--format", "json", "--report", "evaluation.json"])
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert_eq!(evaluated["validation_exit_code"], code, "{evaluated}");
+    assert_eq!(evaluated["requests"], json!([]));
+    assert_eq!(evaluated["validation_options"], options);
+    let result = mock_authorizer(&r, base, head, merge)(code);
+    assert_eq!(result["status"], status, "{result}");
+    assert_eq!(result["validation_options"], options);
+    assert_eq!(result["validation_exit_code"], code);
 
-        let alias = r.cli(&["govern", flag, "--against", "HEAD"], 0);
-        assert_eq!(alias["validation_exit_code"], code);
-        let combined = r.cli(&["run", "--govern", flag, "--against", "HEAD"], code);
-        assert_eq!(combined["validation_options"], options);
-        assert_eq!(combined["validation"]["exit_code"], code);
-        assert_eq!(combined["validation"]["status"], "completed");
-        assert_eq!(combined["exit_code"], code);
-    }
+    let alias = r.cli(&["govern", flag, "--against", "HEAD"], 0);
+    assert_eq!(alias["validation_exit_code"], code);
+    let combined = r.cli(&["run", "--govern", flag, "--against", "HEAD"], code);
+    assert_eq!(combined["validation_options"], options);
+    assert_eq!(combined["validation"]["exit_code"], code);
+    assert_eq!(combined["validation"]["status"], "completed");
+    assert_eq!(combined["exit_code"], code);
 }
 
 #[cfg(unix)]
@@ -501,14 +495,11 @@ fn ci_authorization_enforces_the_compared_run_even_when_a_later_run_passes() {
         serde_json::from_slice(&fs::read(r.0.join("evaluation.json")).unwrap()).unwrap();
     assert_eq!(default["validation_exit_code"], 1);
     assert_eq!(default["requests"], json!([]));
-    let out = cmd
-        .args(["--strict-coverage", "--l1", "--format", "markdown"])
-        .output()
-        .unwrap();
+    let out = cmd.args(["--l1", "--format", "markdown"]).output().unwrap();
     assert!(out.status.success(), "{out:?}");
     let summary = String::from_utf8_lossy(&out.stdout);
     assert!(summary.contains("Candidate validation · FAIL"));
-    assert!(summary.contains("Strict coverage: true · L1: true"));
+    assert!(summary.contains("L1: true"));
     let mut report: Value =
         serde_json::from_slice(&fs::read(r.0.join("evaluation.json")).unwrap()).unwrap();
     assert_eq!(report["requests"], json!([]), "{report}");
@@ -529,7 +520,7 @@ fn ci_authorization_enforces_the_compared_run_even_when_a_later_run_passes() {
     assert_eq!(result["validation_exit_code"], 1);
     assert_eq!(
         result["validation_options"],
-        json!({"strict_coverage": true, "l1": true, "allow_stale": false})
+        json!({"l1": true, "allow_stale": false})
     );
 
     let mut missing_options = report.clone();
@@ -1290,4 +1281,49 @@ fn unclassified_gate_follows_the_producer_across_pins_and_qualification() {
         "binder p { unclassified api.raw.Node => warn }",
     );
     assert_eq!(r.evaluate()["requests"][0]["operation"], "project_settings");
+}
+
+#[test]
+fn identical_invalid_graphs_do_not_supply_governance_evidence() {
+    let r = extracted_project("invalid-both");
+    r.file(
+        "extractor/schema.siv",
+        "metamodel raw { entity Thing { name: String } relation Thing.link(Thing) }",
+    );
+    r.file(
+        "pkg/metamodel.siv",
+        "metamodel M { entity T { name: String } relation T.link(T) }",
+    );
+    r.file(
+        "siv/binder.siv",
+        "binder p { bind things: raw.Thing as M.T bind relation raw.Thing.link as M.T.link }",
+    );
+    let mut rows = fs::read_to_string(r.0.join("data/rows.jsonl")).unwrap();
+    rows.push_str(r#"{"kind":"relation","name":"raw.Thing.link","from":"x","to":["absent"],"source_file":"data/rows.jsonl","line":3}"#);
+    r.file("data/rows.jsonl", &rows);
+    r.commit();
+    for report in [
+        r.evaluate(),
+        r.cli(&["run", "--govern", "--against", "HEAD"], 3),
+    ] {
+        assert_eq!(report["complete"], false, "{report}");
+        assert_eq!(report["status"], "INCONCLUSIVE");
+        assert_eq!(report["validation_exit_code"], Value::Null);
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        for side in ["reference execution", "candidate execution"] {
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.as_str().is_some_and(|msg| msg.contains(side)
+                        && msg.contains("absent")
+                        && msg.contains("raw.Thing.link"))),
+                "{report}"
+            );
+        }
+        assert!(report["requests"].as_array().unwrap().is_empty());
+        if let Some(validation) = report.get("validation") {
+            assert_eq!(validation["phase"], "binding");
+            assert!(validation.get("verdicts").is_none());
+        }
+    }
 }

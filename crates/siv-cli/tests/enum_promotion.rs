@@ -16,7 +16,7 @@ for i in bad:
 print(json.dumps({"kind": "done", "status": "fail" if bad else "pass"}))
 "#;
 
-/// Runs `for i: Item assert i.a != i.b` with `--strict-coverage` over one `raw.Item` fact.
+/// Runs `for i: Item assert i.a != i.b` over one `raw.Item` fact.
 fn run(tag: &str, binder: &str, a: &str, b: &str) -> (Option<i32>, Value) {
     let root = std::env::temp_dir().join(format!("siv_enum_promo_{tag}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
@@ -78,7 +78,7 @@ fn run(tag: &str, binder: &str, a: &str, b: &str) -> (Option<i32>, Value) {
     let facts_path: PathBuf = root.join("facts.jsonl");
     let ingest = siv(&["ingest", facts_path.to_str().unwrap()]);
     assert!(ingest.status.success(), "{tag}: {ingest:?}");
-    let out = siv(&["run", "--static", "--strict-coverage", "--format", "json"]);
+    let out = siv(&["run", "--static", "--format", "json"]);
     let report = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
     let _ = fs::remove_dir_all(&root);
     (out.status.code(), report)

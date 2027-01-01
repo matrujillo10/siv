@@ -264,8 +264,7 @@ fn passing_project_is_a_valid_sarif_log_with_no_results_and_vacuous_pass_is_anno
         "{human}"
     );
 
-    // Dropping the transaction leaves nothing to evaluate: PASS, annotated; NO_EVIDENCE under
-    // --strict-coverage, which SARIF reports as a notification (no finding to annotate).
+    // A zero-count PASS stays successful across report formats.
     std::fs::write(&file, fixed.replace("@transaction.atomic\n", "")).unwrap();
     let human = String::from_utf8(run(&proj, None, &[]).stdout).unwrap();
     assert!(
@@ -274,17 +273,11 @@ fn passing_project_is_a_valid_sarif_log_with_no_results_and_vacuous_pass_is_anno
         ),
         "{human}"
     );
-    let strict = run(&proj, Some("sarif"), &["--strict-coverage"]);
-    assert_eq!(strict.status.code(), Some(2));
-    let doc = stdout_json(&strict);
+    let empty = run(&proj, Some("sarif"), &[]);
+    assert_eq!(empty.status.code(), Some(0));
+    let doc = stdout_json(&empty);
     assert_valid_sarif(&doc);
-    let n = &doc["runs"][0]["invocations"][0]["toolExecutionNotifications"][0];
-    assert_eq!(n["level"], "error");
-    assert_eq!(n["associatedRule"]["id"], "reliability.no_io_in_tx");
-    assert!(
-        n["message"]["text"].as_str().unwrap().contains("0 tuples"),
-        "{n}"
-    );
+    assert!(doc["runs"][0]["results"].as_array().unwrap().is_empty());
     assert_eq!(
         doc["runs"][0]["invocations"][0]["executionSuccessful"],
         true
@@ -1073,7 +1066,7 @@ fn sarif_omits_baselined_findings_by_default_and_emits_them_with_include_baselin
 }
 
 #[test]
-fn dangling_endpoints_abort_before_verdicts_in_all_formats_even_without_strict_coverage() {
+fn dangling_endpoints_abort_before_verdicts_in_all_formats() {
     let tmp = temp("strict_dangling");
     let pkg = tmp.join("pkg");
     let proj = tmp.join("project");
@@ -1129,7 +1122,7 @@ fn dangling_endpoints_abort_before_verdicts_in_all_formats_even_without_strict_c
         .unwrap();
     assert!(ing.status.success(), "{ing:?}");
 
-    for flags in [&[][..], &["--strict-coverage"]] {
+    for flags in [&[][..], &["--no-cache"]] {
         let json = run(&proj, Some("json"), flags);
         assert_eq!(json.status.code(), Some(3));
         let report = stdout_json(&json);
@@ -1310,7 +1303,7 @@ fn a_missing_selection_aborts_before_opening_the_cache_even_with_other_targets()
         .unwrap();
     };
     configure("'more'");
-    for args in [&[][..], &["--no-cache"], &["--strict-coverage"]] {
+    for args in [&[][..], &["--no-cache"]] {
         let out = run(&proj, Some("json"), args);
         assert_eq!(out.status.code(), Some(3), "{out:?}");
         let doc = stdout_json(&out);
@@ -1406,11 +1399,7 @@ fn rule_counts_describe_the_domain_independently_of_file_selection() {
         );
         let text = String::from_utf8(run(&proj, None, &[]).stdout).unwrap();
         assert!(text.contains(label), "{text}");
-        let strict = run(&proj, Some("json"), &["--strict-coverage"]);
-        assert_eq!(
-            strict.status.code(),
-            Some(if count.unwrap_or(0) == 0 { 2 } else { 0 })
-        );
+        assert_eq!(doc["verdicts"][0]["status"], "PASS");
     }
     std::fs::remove_dir_all(tmp).unwrap();
 }

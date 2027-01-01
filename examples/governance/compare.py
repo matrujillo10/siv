@@ -29,7 +29,7 @@ def demo(root, siv):
 
     def check(case, code, operation=None):
         report = json.loads(run(siv, "govern", "evaluate", "--against", "HEAD",
-                                "--strict-coverage", "--format", "json"))
+                                "--format", "json"))
         status = "PENDING_APPROVAL" if operation else "PASSED"
         requests = {(q["rule"], q["operation"]) for q in report["requests"]}
         expected = {(RULE, operation)} if operation else set()

@@ -20,7 +20,6 @@ pub struct RevisionContext {
 /// Application checks selected for the candidate run, separate from governance policy.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct ValidationOptions {
-    pub strict_coverage: bool,
     pub l1: bool,
     pub allow_stale: bool,
 }

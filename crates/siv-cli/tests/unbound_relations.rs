@@ -203,18 +203,11 @@ for target in json.load(sys.stdin)["targets"]:
     root
 }
 
-fn strict_run(root: &Path) -> Output {
+fn profiled_run(root: &Path) -> Output {
     Command::new(siv_bin())
         .arg("--project")
         .arg(root)
-        .args([
-            "--format",
-            "json",
-            "run",
-            "--static",
-            "--strict-coverage",
-            "--profile",
-        ])
+        .args(["--format", "json", "run", "--static", "--profile"])
         .output()
         .unwrap()
 }
@@ -223,7 +216,7 @@ fn strict_run(root: &Path) -> Output {
 fn a_forbidden_edge_resolves_across_per_file_outputs() {
     let root = cross_file_project("cross_file");
     let check = |cache_hits| {
-        let out = strict_run(&root);
+        let out = profiled_run(&root);
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         let doc = json(&out);
         assert_eq!(
@@ -252,7 +245,7 @@ fn a_forbidden_edge_resolves_across_per_file_outputs() {
     let b = root.join("data/b.txt");
     let destination = fs::read(&b).unwrap();
     fs::remove_file(&b).unwrap();
-    for out in [strict_run(&root), run(&root, Some("json"))] {
+    for out in [profiled_run(&root), run(&root, Some("json"))] {
         assert_eq!(out.status.code(), Some(3), "{out:?}");
         let doc = json(&out);
         assert_eq!(doc["phase"], "binding", "{doc}");
@@ -265,7 +258,7 @@ fn a_forbidden_edge_resolves_across_per_file_outputs() {
     fs::write(&b, destination).unwrap();
     // Reintroducing a file can change the target inventory. Assert the
     // recovered finding first, then verify reuse on an unchanged target.
-    let recovered = strict_run(&root);
+    let recovered = profiled_run(&root);
     assert_eq!(recovered.status.code(), Some(1), "{recovered:?}");
     assert_eq!(
         json(&recovered)["verdicts"][0]["findings"][0]["tuple"],
@@ -278,14 +271,14 @@ fn a_forbidden_edge_resolves_across_per_file_outputs() {
 #[test]
 fn omitting_the_only_binding_of_a_required_relation_is_an_error() {
     let root = cross_file_project("missing_binding");
-    assert_eq!(strict_run(&root).status.code(), Some(1));
+    assert_eq!(profiled_run(&root).status.code(), Some(1));
     fs::write(
         root.join("siv/binder.siv"),
         "binder b { bind w: toy.W as M.W bind c: toy.C as M.C }\n",
     )
     .unwrap();
     for out in [
-        strict_run(&root),
+        profiled_run(&root),
         run(&root, Some("json")),
         Command::new(siv_bin())
             .arg("--project")
@@ -362,7 +355,7 @@ targets = ["more"]
             ),
         )
         .unwrap();
-        let out = strict_run(&root);
+        let out = profiled_run(&root);
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         let doc = json(&out);
         let verdict = &doc["verdicts"][0];
@@ -482,13 +475,13 @@ fn a_reference_type_cannot_supply_or_emit_the_other_producers_entities() {
     };
     configure("toy.Missing");
     assert!(
-        json(&strict_run(&root))["message"]
+        json(&profiled_run(&root))["message"]
             .as_str()
             .unwrap()
             .contains("toy.Missing")
     );
     configure("toy.C");
-    let missing = strict_run(&root);
+    let missing = profiled_run(&root);
     assert_eq!(missing.status.code(), Some(3));
     assert!(
         json(&missing)["message"]
@@ -504,7 +497,7 @@ fn a_reference_type_cannot_supply_or_emit_the_other_producers_entities() {
         "metamodel toy { entity C { name: String } }",
     )
     .unwrap();
-    let illegal = strict_run(&root);
+    let illegal = profiled_run(&root);
     assert_eq!(illegal.status.code(), Some(3));
     assert_eq!(json(&illegal)["phase"], "extraction");
     assert!(
@@ -524,7 +517,7 @@ fn a_reference_type_cannot_supply_or_emit_the_other_producers_entities() {
     assert!(ingest.status.success(), "{ingest:?}");
     fs::remove_file(path).unwrap();
     for _ in 0..2 {
-        let out = strict_run(&root);
+        let out = profiled_run(&root);
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         assert_eq!(
             json(&out)["verdicts"][0]["findings"][0]["tuple"],

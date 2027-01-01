@@ -2,9 +2,7 @@
 //! the Binder, evaluate every rule (declarative + custom Back-ends) and aggregate the Guarantee
 //! Report. The CLI is a thin wrapper around [`run_project`]; embedders and tests call it directly.
 
-use crate::aggregator::{
-    InvariantMeta, aggregate_verdicts, apply_strict_coverage, build_guarantee_report,
-};
+use crate::aggregator::{InvariantMeta, aggregate_verdicts, build_guarantee_report};
 use crate::attribution;
 use crate::backend_input::build_least_privilege_input;
 use crate::baseline::{BaselineState, apply_baselines, load_baselines, params_hash};
@@ -37,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
-/// Inputs of [`run_project`] (`siv --project <root> run [--no-cache] [--invalidate-cache] [--strict-coverage] [--l1]`).
+/// Inputs of [`run_project`] (`siv --project <root> run [--no-cache] [--invalidate-cache] [--l1]`).
 #[derive(Debug, Clone)]
 pub struct RunOptions {
     /// Consumer project root (the directory containing `siv/deps.toml`).
@@ -46,8 +44,6 @@ pub struct RunOptions {
     pub no_cache: bool,
     /// Clear automatic facts after successful preflight, even when bypassing the cache.
     pub invalidate_cache: bool,
-    /// Treat 0-entity / unknown-coverage rules as blocking `NO_EVIDENCE`.
-    pub strict_coverage: bool,
     /// Do not fail a rule because its baseline has stale entries (ADR-013). The entries are
     /// still listed in the report.
     pub allow_stale: bool,
@@ -62,7 +58,6 @@ impl RunOptions {
             project_root: project_root.into(),
             no_cache: false,
             invalidate_cache: false,
-            strict_coverage: false,
             allow_stale: false,
             l1: false,
         }
@@ -80,8 +75,17 @@ pub struct RunProjectError {
     pub message: String,
     /// Stable pipeline stage for machine-readable diagnostics.
     pub phase: &'static str,
-    /// Configured extractor alias when a failure belongs to one extractor.
-    pub extractor: Option<String>,
+    /// Independent extractor failures in deterministic alias order.
+    pub diagnostics: Vec<ExtractorDiagnostic>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct ExtractorDiagnostic {
+    pub extractor: String,
+    pub message: String,
+    /// Dotted path in siv/runtime.toml for extractor timeouts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_key: Option<String>,
 }
 
 impl RunProjectError {
@@ -96,7 +100,7 @@ impl RunProjectError {
     fn at(phase: &'static str, message: impl ToString) -> Self {
         Self {
             phase,
-            extractor: None,
+            diagnostics: Vec::new(),
             exit_code: ExitCode::Error,
             message: message.to_string(),
         }
@@ -146,7 +150,6 @@ fn run_project_inner(
     })?;
 
     let mut evaluation = EvaluationOptions::new(project_root, project_root);
-    evaluation.strict_coverage = opts.strict_coverage;
     evaluation.allow_stale = opts.allow_stale;
     evaluation.l1 = opts.l1;
     let (mut report, baseline, _, _) = run_loaded_project(
@@ -218,6 +221,7 @@ pub(crate) fn run_loaded_project(
     timings.stage("project_loading");
     let mut hashing = Duration::ZERO;
     let mut prepared_extractors = Vec::new();
+    let mut failures = Vec::new();
     let mut ordinary = (!comparable && !project.runtime.extractors.is_empty())
         .then(|| ExtractorPreflight::new(project_root, no_cache));
     for (ext_name, ext_pkg) in &project.extractors {
@@ -236,14 +240,13 @@ pub(crate) fn run_loaded_project(
                     opts.path.as_deref(),
                 )
             };
-            let mut prepared = prepared.map_err(|err| {
-                format_extractor_store_error(
-                    "preflight",
-                    ext_name,
-                    &ext_pkg.manifest.package.name,
-                    err,
-                )
-            })?;
+            let mut prepared = match prepared {
+                Ok(prepared) => prepared,
+                Err(err) => {
+                    failures.push(extractor_diagnostic(ext_name, err));
+                    continue;
+                }
+            };
             prepared.set_schema(ExtractorSchema::new(ext_pkg.schema.clone()));
             if let Some(temp_dir) = &subprocess_tmp {
                 prepared.set_temp_dir(temp_dir);
@@ -259,6 +262,7 @@ pub(crate) fn run_loaded_project(
     }
 
     drop(ordinary);
+    check_extraction_phase("preflight", failures)?;
     timings.preflight(hashing);
     let mut store = match scratch {
         Some(dir) => FactStore::open(&evaluation_db_path(dir)),
@@ -277,12 +281,14 @@ pub(crate) fn run_loaded_project(
         .filter_map(|k| project.extractors.get(k))
         .map(|pkg| pkg.manifest.package.name.as_str())
         .collect();
+    let mut failures = Vec::new();
     for (_, ext_name, pkg_name, prepared) in &prepared_extractors {
         let active_scopes = prepared.active_scope_keys();
-        store
-            .check_automatic_manual_collisions(pkg_name, &active_scopes)
-            .map_err(|err| format_extractor_store_error("store_open", ext_name, pkg_name, err))?;
+        if let Err(err) = store.check_automatic_manual_collisions(pkg_name, &active_scopes) {
+            failures.push(extractor_diagnostic(ext_name, err));
+        }
     }
+    check_extraction_phase("store_open", failures)?;
     store
         .check_unconfigured_manual_collisions(&active_extractor_ids)
         .map_err(|err| RunProjectError::at("store_open", err))?;
@@ -303,15 +309,31 @@ pub(crate) fn run_loaded_project(
     // Run configured external CLI extractors (per-extractor atomic commits via `replace_scopes_and_prune`)
     timings.stage("store_open");
     let mut selections = BTreeMap::new();
-    for (preflight, ext_name, pkg_name, prepared) in prepared_extractors {
+    let mut failures = Vec::new();
+    for (preflight, ext_name, _, prepared) in prepared_extractors {
         let start = Instant::now();
-        let mut stats = execute_prepared_extractor(prepared, &mut store, no_cache)
-            .map_err(|err| format_extractor_store_error("extraction", ext_name, pkg_name, err))?;
+        let mut stats = match execute_prepared_extractor(prepared, &mut store, no_cache) {
+            Ok(stats) => stats,
+            Err(err) => {
+                // A shared storage failure invalidates further writes. An individual
+                // producer failure leaves other extractors independent.
+                let shared = err.is_store_wide();
+                failures.push(extractor_diagnostic(ext_name, err));
+                if shared {
+                    break;
+                }
+                continue;
+            }
+        };
         selections.insert(ext_name, std::mem::take(&mut stats.targets));
         timings
             .extractors
             .push((stats, preflight + start.elapsed()));
     }
+
+    // Failed producers may still have rows from an earlier run. Never bind
+    // those rows or infer that an exception is unused from a partial run.
+    check_extraction_phase("extraction", failures)?;
 
     // Prune stale facts from CLI extractors that are no longer configured in runtime.toml
     // after active extractors succeed (preserving manual `siv ingest` scopes).
@@ -558,9 +580,6 @@ pub(crate) fn run_loaded_project(
     }
 
     let mut consolidated = aggregate_verdicts(&metas, &backend_verdicts);
-    if opts.strict_coverage {
-        apply_strict_coverage(&mut consolidated);
-    }
     apply_baselines(
         &mut consolidated,
         &backend_verdicts,
@@ -871,29 +890,48 @@ fn run_custom_backends(
     out
 }
 
-fn format_extractor_store_error(
-    phase: &'static str,
-    ext_name: &str,
-    package_name: &str,
-    err: siv_store::StoreError,
-) -> RunProjectError {
-    let message = match err {
-        siv_store::StoreError::TargetEscapesProject { .. }
-        | siv_store::StoreError::TargetInaccessible { .. }
-        | siv_store::StoreError::EmptyTarget { .. }
-        | siv_store::StoreError::OverlappingTargets { .. }
-        | siv_store::StoreError::ReservedExtractorVersion { .. }
-        | siv_store::StoreError::ManualScopeCollision { .. }
-            if ext_name != package_name =>
-        {
-            format!("[extractors.{ext_name}]: {err}")
-        }
-        other => other.to_string(),
+fn extractor_diagnostic(alias: &str, error: siv_store::StoreError) -> ExtractorDiagnostic {
+    // Preserve a copyable TOML key, including aliases containing dots or slashes.
+    let key = if !alias.is_empty()
+        && alias
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        alias.to_owned()
+    } else {
+        serde_json::Value::from(alias).to_string()
     };
-    RunProjectError {
-        extractor: Some(ext_name.to_owned()),
-        ..RunProjectError::at(phase, message)
+    let timeout_key = matches!(error, siv_store::StoreError::ExtractorTimeout { .. })
+        .then(|| format!("extractors.{key}.timeout_ms"));
+    let mut message = format!("[extractors.{key}] {error}");
+    if let Some(path) = &timeout_key {
+        message.push_str(&format!(". Check {path} in siv/runtime.toml"));
     }
+    ExtractorDiagnostic {
+        extractor: alias.to_owned(),
+        message,
+        timeout_key,
+    }
+}
+
+fn check_extraction_phase(
+    phase: &'static str,
+    diagnostics: Vec<ExtractorDiagnostic>,
+) -> Result<(), RunProjectError> {
+    if diagnostics.is_empty() {
+        return Ok(());
+    }
+    let message = diagnostics
+        .iter()
+        .map(|d| d.message.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    Err(RunProjectError {
+        phase,
+        exit_code: ExitCode::Error,
+        message,
+        diagnostics,
+    })
 }
 
 #[cfg(test)]
@@ -902,6 +940,21 @@ mod tests {
     use siv_ir::manifest::BackendManifest;
     use siv_ir::verdict::{L2Tier, Regime};
     use std::fs;
+
+    #[test]
+    fn timeout_uses_the_runtime_alias_as_a_single_toml_key() {
+        let diagnostic = extractor_diagnostic(
+            "bundle/a.b",
+            siv_store::StoreError::ExtractorTimeout {
+                extractor: "package-name".into(),
+                timeout_ms: 10,
+            },
+        );
+        let key = r#"extractors."bundle/a.b".timeout_ms"#;
+        assert_eq!(diagnostic.timeout_key.as_deref(), Some(key));
+        assert!(diagnostic.message.contains(key));
+        assert!(diagnostic.message.contains("package-name"));
+    }
 
     #[test]
     fn unbuildable_backend_input_is_an_error_verdict_not_a_dropped_backend() {

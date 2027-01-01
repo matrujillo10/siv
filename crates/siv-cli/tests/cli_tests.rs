@@ -605,7 +605,7 @@ fn cli_full_v0_golden_set_end_to_end_without_manual_jsonl() {
 }
 
 #[test]
-fn cli_rejects_runtime_typo_and_missing_extractor_and_supports_stats_clear_and_strict_coverage() {
+fn cli_checks_extractor_configuration_reports_empty_domains_and_preserves_ingest() {
     let tmp = std::env::temp_dir().join(format!("siv_cfg_honesty_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let proj = tmp.join("project");
@@ -668,7 +668,7 @@ fn cli_rejects_runtime_typo_and_missing_extractor_and_supports_stats_clear_and_s
 
     // 3. Remove extractor from deps.toml so 0 entities exist:
     //    - default `siv run` -> PASS annotated with `0 entities`
-    //    - `siv run --strict-coverage` -> exit 2 (blocking NO_EVIDENCE)
+    // The retired option must be rejected by the CLI, never silently ignored.
     let deps_no_ext = format!(
         "[rulesets]\nmulti-tenant = {{ path = \"{0}/packages/multi-tenant\" }}\n\n[presets]\npostgres-multi-tenant = {{ path = \"{0}/packages/postgres-multi-tenant-preset\" }}\n",
         gs_root.display()
@@ -701,12 +701,8 @@ fn cli_rejects_runtime_typo_and_missing_extractor_and_supports_stats_clear_and_s
         ])
         .output()
         .unwrap();
-    assert_eq!(
-        run_strict_cov.status.code(),
-        Some(2),
-        "strict-coverage must turn 0-entity PASS into exit 2, stdout={}",
-        String::from_utf8_lossy(&run_strict_cov.stdout)
-    );
+    assert_eq!(run_strict_cov.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&run_strict_cov.stderr).contains("--strict-coverage"));
 
     std::fs::create_dir_all(proj.join("siv/ingest")).unwrap();
     std::fs::write(
@@ -984,15 +980,16 @@ fn cli_rejects_flags_removed_from_v1_surface() {
 }
 
 #[test]
-fn cli_help_does_not_advertise_v2_flags() {
-    for sub in ["run", "verify", "test-l2"] {
+fn cli_help_omits_retired_and_deferred_flags() {
+    for sub in ["run", "verify", "test-l2", "govern", "govern evaluate"] {
         let out = Command::new(siv_bin())
-            .args([sub, "--help"])
+            .args(sub.split_whitespace())
+            .arg("--help")
             .output()
             .expect("failed to execute siv");
         assert_eq!(out.status.code(), Some(0));
         let help = String::from_utf8(out.stdout).unwrap();
-        for removed in ["--dynamic", "--diff", "--formal"] {
+        for removed in ["--dynamic", "--diff", "--formal", "--strict-coverage"] {
             assert!(
                 !help.contains(removed),
                 "`siv {sub} --help` must not list {removed}:\n{help}"
@@ -2231,12 +2228,11 @@ def send_mail(address):
 
 fn check_checkout(project: &std::path::Path, call: &str, callback: &str, io: [&str; 2]) {
     use siv_store::FactStore;
-    let check = |strict: bool, code: i32, status: &str, pairs: u64| {
+    let check = |code: i32, status: &str, pairs: u64| {
         let mut cmd = Command::new(siv_bin());
-        cmd.arg("--project").arg(project).arg("run");
-        if strict {
-            cmd.arg("--strict-coverage");
-        }
+        cmd.arg("--project")
+            .arg(project)
+            .args(["run", "--invalidate-cache"]);
         let out = cmd.args(["--format", "json"]).output().unwrap();
         assert_eq!(out.status.code(), Some(code), "{out:?}");
         let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -2257,7 +2253,7 @@ fn check_checkout(project: &std::path::Path, call: &str, callback: &str, io: [&s
     };
 
     assert_eq!(
-        check(true, 1, "FAIL", 2),
+        check(1, "FAIL", 2),
         vec![(
             "app.checkout.place#tx@6".into(),
             "app/checkout.py".into(),
@@ -2270,9 +2266,7 @@ fn check_checkout(project: &std::path::Path, call: &str, callback: &str, io: [&s
         .unwrap()
         .replace(call, &format!("transaction.on_commit(lambda: {call})"));
     std::fs::write(&file, &fixed).unwrap();
-    assert!(check(true, 0, "PASS", 2).is_empty());
-    // Only an ordinary run stores the fixed graph for inspection below.
-    assert!(check(false, 0, "PASS", 2).is_empty());
+    assert!(check(0, "PASS", 2).is_empty());
 
     // Losing the callback also gives PASS with two pairs. Check the deferred path itself.
     let relations = FactStore::open(&FactStore::default_db_path(project))
@@ -2290,24 +2284,22 @@ fn check_checkout(project: &std::path::Path, call: &str, callback: &str, io: [&s
     }
 
     std::fs::write(&file, fixed.replace("@transaction.atomic\n", "")).unwrap();
-    assert!(check(false, 0, "PASS", 0).is_empty());
-    assert!(check(true, 2, "NO_EVIDENCE", 0).is_empty());
+    assert!(check(0, "PASS", 0).is_empty());
 }
 
 /// Keep the inventory-sync tutorial reproducible: FAIL -> move read before atomic -> PASS,
-/// verifying the extracted call edges and vacuous-pass / strict-coverage behavior.
+/// verifying the extracted call edges and visible coverage counts.
 #[test]
 fn cli_no_io_in_tx_inventory_sync_fails_then_passes_with_coverage() {
     use siv_store::FactStore;
 
     let (tmp, _) = no_io_in_tx_copy("inventory_sync");
     let project = tmp.join("inventory-sync");
-    let check = |strict: bool, code: i32, status: &str, pairs: u64| {
+    let check = |code: i32, status: &str, pairs: u64| {
         let mut cmd = Command::new(siv_bin());
-        cmd.arg("--project").arg(&project).arg("run");
-        if strict {
-            cmd.arg("--strict-coverage");
-        }
+        cmd.arg("--project")
+            .arg(&project)
+            .args(["run", "--invalidate-cache"]);
         let out = cmd.args(["--format", "json"]).output().unwrap();
         assert_eq!(out.status.code(), Some(code), "{out:?}");
         let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -2325,7 +2317,7 @@ fn cli_no_io_in_tx_inventory_sync_fails_then_passes_with_coverage() {
     };
 
     assert_eq!(
-        check(true, 1, "FAIL", 1),
+        check(1, "FAIL", 1),
         vec![(
             "app.inventory.sync_stock#tx@16".into(),
             "app/inventory.py".into(),
@@ -2341,9 +2333,7 @@ fn cli_no_io_in_tx_inventory_sync_fails_then_passes_with_coverage() {
     );
     assert_ne!(orig, fixed, "expected inventory-sync snippet to match");
     std::fs::write(&file, &fixed).unwrap();
-    assert!(check(true, 0, "PASS", 1).is_empty());
-    // Only an ordinary run stores the fixed graph for inspection below.
-    assert!(check(false, 0, "PASS", 1).is_empty());
+    assert!(check(0, "PASS", 1).is_empty());
 
     // Confirm the transaction scope shifted to line 17, still calls apply_snapshot, no longer
     // reaches fetch_stock, and sync_stock still reaches io:app:requests.get outside the tx.
@@ -2381,8 +2371,7 @@ fn cli_no_io_in_tx_inventory_sync_fails_then_passes_with_coverage() {
     );
     assert_ne!(fixed, no_tx);
     std::fs::write(&file, &no_tx).unwrap();
-    assert!(check(false, 0, "PASS", 0).is_empty());
-    assert!(check(true, 2, "NO_EVIDENCE", 0).is_empty());
+    assert!(check(0, "PASS", 0).is_empty());
     let _ = std::fs::remove_dir_all(tmp);
 }
 

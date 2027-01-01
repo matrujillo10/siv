@@ -10,7 +10,6 @@ Run SIV at the project root or use `siv --project <path>` before a subcommand. U
 | `siv doctor` | Inspect the local environment and extractor availability. |
 | `siv run` | Evaluate configured rules against extracted facts and print a Guarantee Report. Static analysis is the default. |
 | `siv run --profile` | Include timings, scope reuse and fact counts in the Guarantee Report. |
-| `siv run --strict-coverage` | Make zero or unknown coverage block a successful run. |
 | `siv run --no-cache` | Re-extract without reading or storing automatic results. |
 | `siv run --invalidate-cache` | Clear automatic facts after preflight and repopulate them. |
 | `siv ingest <file-or-dash> [--extractor <id>] [--scope <key>]` | Validate Fact IR JSONL against the declared manual producer schema and replace one manual scope. |
@@ -50,7 +49,15 @@ For `run --govern`, the outer `status` remains the governance decision. The cand
 
 When combining validation and governance, technical errors take precedence over violations, then missing evidence, then success. The combined `exit_code` can differ from the individual `validation.exit_code`. Closing a report pipe early preserves the computed exit code.
 
+## Extraction failures
+
+SIV checks all active extractors before opening the cache. Any failed preflight blocks all launches. During extraction, a failed producer leaves the others free to finish unless the shared store fails. A successful producer can refresh its own cached rows. SIV aborts before binding or evaluating rules if any producer fails. It cannot use a failed producer’s old facts to supply a verdict.
+
+Both the human report and the JSON `diagnostics` array list the failures in alias order. A timed-out extractor includes `timeout_key`, for example `extractors.billing.timeout_ms` in `siv/runtime.toml`. Check that extractor's input and runtime budget. The solver has its own timeout.
+
 ## Verdicts and coverage
+
+**Migration.** Remove `--strict-coverage` from local hooks, CI and governance jobs. Required target selection and endpoint integrity are enforced on every run. If a nonempty population is a project requirement, state it in a rule or check your expected domain in a fixture. Test a known violation to catch an empty filter or extractor regression. The solver’s `verify --strict` and governance’s strict protection level are independent settings.
 
 Each configured target must select at least one file. If a required target selects zero, SIV aborts preflight (exit 3) before opening the cache or running extractors. Check the pattern base first. A pattern containing `/` is relative to the project root for `per_file` and the target for `per_target`.
 
@@ -73,7 +80,7 @@ Rules evaluate the resulting model. In JSON, each verdict and each entry in its 
 | `global` | The expression has no enumerable outer domain. A subject count is inapplicable (`null`). |
 | `unknown` | No measurement is available. |
 
-Files can match even if a rule has no applicable subjects. The rule's formula determines its ordinary verdict. For example, a prohibition can pass on an empty domain, while a requirement that at least one subject exist will fail. The existing `--strict-coverage` gate still turns a pass with zero or no count into blocking `NO_EVIDENCE`, including global formulas.
+Files can match even if a rule has no applicable subjects. The rule's formula determines its ordinary verdict. For example, a prohibition can pass on an empty domain, while a requirement that at least one subject exist will fail. Counts do not override the result. A global formula can have no applicable count. Missing evidence still blocks an active opaque rule without a backend.
 
 ### Migrating relation bindings
 
@@ -91,7 +98,7 @@ binder app {
 
 A rule can now quantify over public functions while following calls through the entire graph. If a relationship instead requires two public functions, a private destination aborts binding. An override that removes a required endpoint has the same effect. Add the missing entity binding, narrow the emitted edge set, or broaden the relationship's declared types to match the intended model. Emit typed external entities when a producer can identify them. For distinct connection kinds, use separate relation names. Model a connection with attributes as an entity linked to its participants.
 
-A binding failure exits with code 3 before any verdict, with or without `--strict-coverage`. The diagnostic groups failures by relation and reason, with counts and up to five examples each. A cross-file reference is valid when the other file supplies the endpoint. If no connection exists, omit the fact instead of emitting an empty destination list.
+A binding failure exits with code 3 before any verdict. The diagnostic groups failures by relation and reason, with counts and up to five examples each. A cross-file reference is valid when the other file supplies the endpoint. If no connection exists, omit the fact instead of emitting an empty destination list.
 
 ## Profiling an ordinary run
 
@@ -192,10 +199,10 @@ Use a source build that includes `siv govern`. The packaged 0.1.1 CLI predates g
 
 `siv init` creates the project policy in `siv/governance.siv`. In a Git checkout, run `siv govern --against origin/main` to see which changes require approval. Both verifiers inspect the same candidate code. Use `siv run --govern` to include this check in local validation. Ordinary `siv run` skips governance.
 
-For CI, `siv init --ci github` installs two optional workflow templates. Keep approval credentials in the authorization workflow. Add any required validation flags directly to the protected evaluation command. The following example requires strict coverage and L1 consistency. Install Z3 in the evaluation job first.
+For CI, `siv init --ci github` installs two optional workflow templates. Keep approval credentials in the authorization workflow. Add any required validation flags directly to the protected evaluation command. The following example requires L1 consistency. Install Z3 in the evaluation job first.
 
 ```sh
-siv govern evaluate --strict-coverage --l1 --report governance-report.json
+siv govern evaluate --l1 --report governance-report.json
 ```
 
 Both flags are optional and work with `siv govern` and `siv run --govern` too. A separate run can give a different verdict. Only the checks selected during evaluation contribute to the application verdict used for authorization.

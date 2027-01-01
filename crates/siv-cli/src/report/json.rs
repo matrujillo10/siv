@@ -34,9 +34,14 @@ pub fn completed(report: &GuaranteeReport) -> impl Serialize + '_ {
 pub fn aborted(
     code: ExitCode,
     phase: &str,
-    extractor: Option<&str>,
+    diagnostics: &[siv_runner::ExtractorDiagnostic],
     message: &str,
 ) -> serde_json::Value {
+    let diagnostics = if diagnostics.is_empty() {
+        serde_json::json!([{"extractor": null, "message": message}])
+    } else {
+        serde_json::json!(diagnostics)
+    };
     serde_json::json!({
         "schema_version": REPORT_SCHEMA_VERSION,
         "status": "aborted",
@@ -44,6 +49,6 @@ pub fn aborted(
         "phase": phase,
         "exit_code": code,
         "message": message,
-        "diagnostics": [{"extractor": extractor, "message": message}],
+        "diagnostics": diagnostics,
     })
 }

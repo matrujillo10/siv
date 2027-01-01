@@ -21,7 +21,7 @@ tenant_id  uuid NOT NULL REFERENCES organizations (id),
 </div>
 <p>From the repository root, run the same command before and after the edit with <code>siv-extract-sql</code> installed alongside SIV. The full report goes from seven findings to six. Both runs exit with code 1.</p>
 {{code:bash}}
-siv --project stdlib/examples/data run --static --strict-coverage
+siv --project stdlib/examples/data run --static
 {{/code}}
 <p><a href="repo:stdlib/rulesets/data/docs/tenant_column.md">Read the rule and fix</a></p>
 <h2 id="project">Example project</h2>

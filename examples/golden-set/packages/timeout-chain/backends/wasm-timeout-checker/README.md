@@ -8,8 +8,7 @@ manifest is shipped in this directory.
 Earlier copies with an active checker ran two implementations by default.
 The new default drops that comparison. Its `declarative_exact` tier describes
 the remaining implementation. Neither mode can check a chain missing a link.
-With no matching chains, `run --strict-coverage` makes this rule report
-`NO_EVIDENCE`. Check the rule itself because other rules can also cause exit 2.
+With no matching chains this rule passes with a count of zero. Test both a valid chain and a violating chain to exercise the comparison.
 
 ## Try the second implementation
 

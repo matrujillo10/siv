@@ -159,11 +159,11 @@ class BuildTest(unittest.TestCase):
             offsets = [example.index(f'<h2 id="{step}">') for step in sections]
             self.assertEqual(offsets, sorted(offsets))
             visible = re.sub(r"</?span[^>]*>", "", example)  # Syntax highlighting splits SQL tokens.
-            for text in (rule, fix, "Before ·", "After ·", "--strict-coverage"):
+            for text in (rule, fix, "Before ·", "After ·", "siv --project"):
                 self.assertIn(text, visible)
         overview = (docs / "overview.html").read_text()
         self.assertIn("How SIV works</h1>", overview)
-        self.assertIn("siv run --strict-coverage", overview)
+        self.assertIn("siv run", overview)
         sections = ["invariants", "evaluation", "coverage", "fixture", "simulation", "shop"]
         positions = [overview.index(f'<h2 id="{anchor}">') for anchor in sections]
         self.assertEqual(positions, sorted(positions))
@@ -241,7 +241,7 @@ class BuildTest(unittest.TestCase):
         visible = html.unescape(re.sub(r"</?span[^>]*>", "", architecture))
         for term in ("app/users/service.py:5", "arch.queries_in_db", "arch.module_imports",
                      "siv --project policy verify --strict", "siv verify --strict",
-                     "siv run --l1 --strict-coverage", "siv test-l2 policy", "siv test-l2 extractor",
+                     "siv run --l1", "siv test-l2 policy", "siv test-l2 extractor",
                      "L2 CERTIFIED · policy", "L2 FAILED · extractor"):
             self.assertIn(term, visible)
         fixture = visible.split('data-lang="jsonl"', 1)[1].split("<code>", 1)[1].split("</code>", 1)[0]

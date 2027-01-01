@@ -3,7 +3,7 @@
 <h2 id="1-command-surface">Check the corrected service</h2>
 <p>Continue in <code>examples/python-layers</code> with the <a href="apply-a-rule.html#change">corrected service</a> in place. In an interactive shell, read the status immediately after the check. A later command replaces it.</p>
 {{code:bash}}
-siv run --strict-coverage
+siv run
 echo $?
 {{/code}}
 <p>SIV returns one verdict per rule and one exit code for the whole run. Both rules pass in the corrected project, so the shell prints <code>0</code>.</p>
@@ -22,11 +22,11 @@ siv binder --resolved
 <dt>Binder</dt><dd>The resolved binder maps <code>py.Query</code> to <code>Layers.Query</code> and <code>py.Dependency</code> to <code>Layers.Dependency</code>. If facts exist but a rule sees no input, check these mappings.</dd>
 </dl>
 <h2 id="3-semantic-exit-codes">Interpret the exit code</h2>
-<p>These four outcomes come from separate copies of the same application. The last two illustrate what happens when SIV cannot establish a result for the query rule.</p>
+<p>These codes distinguish a completed check from missing evidence and technical failures.</p>
 <dl>
 <dt>0 · Clear</dt><dd>The corrected service passes both rules. A run can also return 0 with <a href="baselines.html#workflow">known violations</a>. Check the verdicts before concluding that every rule passed.</dd>
 <dt>1 · Blocked</dt><dd>The original service calls <code>conn.execute()</code> directly. The query rule fails even though <code>arch.module_imports</code> passes. A stale baseline or a consistency conflict can also block a check.</dd>
-<dt>2 · Missing evidence</dt><dd>With only <code>app/users/controller.py</code> in the input, SIV finds one import and zero queries. Strict coverage reports <code>NO_EVIDENCE</code> for the query rule. Check the target before accepting the result.</dd>
+<dt>2 · Missing evidence</dt><dd>An active opaque rule without a backend reports <code>NO_EVIDENCE</code>. A rule with zero applicable subjects can still pass.</dd>
 <dt>3 · Technical error</dt><dd>A syntax error in <code>get_user()</code> stops the Python extractor. Fix the Python source and run the check again.</dd>
 </dl>
 <p>Exit 2 can also indicate an unclassified entity under a blocking policy or an invalid command line. Read the diagnostic alongside the status. See <a href="cli-reference.html#2-output-formats---format">output formats and flags</a> for automation.</p>
@@ -45,7 +45,7 @@ siv binder --resolved
 <h2 id="governance-review">Review a change in your project</h2>
 <p>Run this in a Git checkout with the protected branch available as <code>origin/main</code>. Add <code>--l1</code> if CI requires consistency checks with Z3.</p>
 {{code:bash}}
-siv govern evaluate --against origin/main --strict-coverage --format json
+siv govern evaluate --against origin/main --format json
 {{/code}}
 <p>Exit 0 means SIV produced a report. Read <code>validation_exit_code</code> for application failures and <code>status</code> for review requirements. Even a <code>PASSED</code> comparison can accompany a failing application.</p>
 <p>The protected <code>siv/governance.siv</code> decides who can approve. The example requires one repository writer other than the PR author. For explicit approval, the reviewer puts <code>/siv approve</code> followed by the full request ID on the first line of a PR comment. Use the ID from the CI report for that PR. A local preview cannot authorize a merge.</p>

@@ -166,3 +166,62 @@ pub enum StoreError {
     )]
     ManualScopeCollision { extractor: String, scope: String },
 }
+
+impl StoreError {
+    /// A shared storage failure stops independent extractors from attempting
+    /// further writes. Keep this match exhaustive when adding a failure mode.
+    pub fn is_store_wide(&self) -> bool {
+        match self {
+            Self::Sqlite(_) | Self::IncompatibleSchema { .. } | Self::ManualMigration(_) => true,
+            Self::InvalidPassEnv { .. }
+            | Self::FactSchema(_)
+            | Self::InvalidId { .. }
+            | Self::Io { .. }
+            | Self::TargetEscapesProject { .. }
+            | Self::TargetInaccessible { .. }
+            | Self::OverlappingTargets { .. }
+            | Self::InvalidJsonl { .. }
+            | Self::UnsupportedSchemaVersion { .. }
+            | Self::ExtractorFailed { .. }
+            | Self::ExtractorTimeout { .. }
+            | Self::UnattributableFact { .. }
+            | Self::EntityIdCollision { .. }
+            | Self::DuplicateEntityInScope { .. }
+            | Self::EmptyTarget { .. }
+            | Self::InvalidFilePattern { .. }
+            | Self::ExtractorOutputLimit { .. }
+            | Self::ExtractorLaunch { .. }
+            | Self::MissingExtractorCommand { .. }
+            | Self::ReservedExtractorVersion { .. }
+            | Self::ManualScopeCollision { .. } => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StoreError;
+
+    #[test]
+    fn store_failures_stop_writes_but_producer_failures_are_local() {
+        assert!(StoreError::Sqlite(rusqlite::Error::InvalidQuery).is_store_wide());
+        assert!(StoreError::ManualMigration("invalid data".into()).is_store_wide());
+        assert!(
+            StoreError::IncompatibleSchema {
+                location: "facts.db".into(),
+                found: 2,
+                supported: 1,
+                reason: "newer schema".into(),
+            }
+            .is_store_wide()
+        );
+        assert!(!StoreError::FactSchema("missing attribute".into()).is_store_wide());
+        assert!(
+            !StoreError::ExtractorTimeout {
+                extractor: "jobs".into(),
+                timeout_ms: 100,
+            }
+            .is_store_wide()
+        );
+    }
+}

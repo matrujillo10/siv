@@ -243,7 +243,7 @@ cargo build --locked -p siv-cli
         <p><a href="repo:examples/no-io-in-tx/extractors/python-transactions/l2/fixtures/large">Checkout fixture</a> · <a href="repo:examples/no-io-in-tx/extractors/python-transactions/l2/fixtures/large/expected.facts.jsonl">Expected facts</a></p></li>
       <li><h3>Check the shop project</h3>
 {{code:bash}}
-./target/debug/siv --project examples/no-io-in-tx/example-project run --strict-coverage
+./target/debug/siv --project examples/no-io-in-tx/example-project run
 {{/code}}
         <p>Expected exit <code>1</code> · 7 findings across 3 transactions.</p>
         <p><a href="repo:examples/no-io-in-tx/example-project">Shop source</a> · <a href="repo:examples/no-io-in-tx/example-project/app/exports.py">Invoice export</a> · <a href="docs/tutorial.html#try-the-three-case-shop">Fixes</a></p></li>

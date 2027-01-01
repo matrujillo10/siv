@@ -3,13 +3,13 @@
 <h2 id="workflow">1. Review the existing query</h2>
 <p>This is an alternative to fixing the service immediately. Keep your corrected copy from <a href="apply-a-rule.html#change">Apply the rule</a>. Start in a fresh copy of <code>examples/python-layers</code> with the original service and no baseline.</p>
 {{code:bash}}
-siv run --strict-coverage
+siv run
 {{/code}}
 <p><strong class="fail-text">Exit 1.</strong> Confirm that the only violation is <code>app/users/service.py:5</code> under <code>arch.queries_in_db</code>. If you see other findings, review them before recording anything. The freeze command captures every current violation of the selected rule.</p>
 <h2 id="freeze">2. Record the known violation</h2>
 {{code:bash}}
 siv baseline freeze --rule arch.queries_in_db
-siv run --strict-coverage
+siv run
 {{/code}}
 <p>Review the single entry in <code>siv/baselines/arch.queries_in_db.json</code>. The service still contains the query. The run now exits with code 0 because the finding matches the reviewed entry.</p>
 <div class="code"><pre tabindex="0" role="group" aria-label="Rule verdicts after freezing"><code>[BASELINED] arch.queries_in_db
@@ -25,7 +25,7 @@ def get_user(conn, user_id):
     return user_profile(conn, user_id)
 {{/code}}
 {{code:bash}}
-siv run --strict-coverage
+siv run
 {{/code}}
 <p><strong class="fail-text">Exit 1.</strong> The report distinguishes two calls on line 5 of different files.</p>
 <dl>
@@ -41,12 +41,12 @@ siv run --strict-coverage
 {{lines:examples/python-layers/app/users/controller.py:4-5|Original get_user() in app/users/controller.py}}
 <p>Now replace <code>app/users/service.py</code> with the contents of <code>fixed/service.py</code>, as in <a href="apply-a-rule.html#change">the earlier fix</a>. The service calls <code>find_user()</code> and the database package owns the lookup.</p>
 {{code:bash}}
-siv run --strict-coverage
+siv run
 {{/code}}
 <p><strong class="fail-text">Exit 1 · stale entry.</strong> The original violation is gone. By default, SIV blocks the run until the baseline reflects the fix. Confirm that the report lists one stale entry and no new violation.</p>
 {{code:bash}}
 siv baseline prune --rule arch.queries_in_db
-siv run --strict-coverage
+siv run
 {{/code}}
 <p><strong class="success-label">Exit 0 · both rules pass.</strong> Pruning removes the last entry and deletes this rule’s baseline file. Review the deletion with the service change. A new query that the extractor detects in the service or controller will block the build.</p>
 <p>Continue with <a href="rules-code.html#imports">imports between modules</a> to see why the users service may call the sites service directly but cannot import its database queries.</p>

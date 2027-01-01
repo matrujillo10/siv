@@ -50,12 +50,9 @@ def certify(active):
     print(backend["backend_id"], backend["tier"], "scenarios 2/2, differential worlds", count)
 
 
-def run(tier, status, *, strict=False):
-    # Other golden-set rules already have zero coverage, even with a valid chain.
-    # Strict runs exit 2 in both cases. Inspect this rule to distinguish them.
-    flags = ["--strict-coverage"] if strict else []
-    code = 2 if strict else {"PASS": 0, "FAIL": 1}[status]
-    result = siv("run", "--static", "--no-cache", *flags, code=code)
+def run(tier, status):
+    code = {"PASS": 0, "FAIL": 1}[status]
+    result = siv("run", "--static", "--no-cache", code=code)
     rule, = [v for v in result["verdicts"] if v["rule"] == RULE]
     require(rule["status"] == status and rule["l2_tier"] == tier, rule)
     want = {DECL: "declarative_exact"}
@@ -64,19 +61,13 @@ def run(tier, status, *, strict=False):
     backends = rule["backends"]
     require(len(backends) == len(want), rule)
     require({b["backend_id"]: b["l2_tier"] for b in backends} == want, rule)
-    require(rule["blocking_no_evidence"] == (status == "NO_EVIDENCE"), rule)
-    if status == "NO_EVIDENCE":
-        require(rule["entities_evaluated"] == 0, rule)
-    else:
-        require(all(b["status"] == status for b in backends), rule)
-    if strict:
-        print(tier, "strict", RULE, status, "evaluated", rule["entities_evaluated"])
+    require(not rule["blocking_no_evidence"], rule)
+    require(all(b["status"] == status for b in backends), rule)
     return rule["entities_evaluated"]
 
 
 def exercise(tier):
     require(run(tier, "PASS") > 0, "valid chain never evaluated")
-    require(run(tier, "PASS", strict=True) > 0, "strict check lost the valid chain")
     for name, field in [("worker", "timeout_ms"), ("gateway", "fronts"), ("ingress", "exposes")]:
         path = PROJECT / "topology" / (name + ".json")
         original = path.read_bytes()
@@ -89,7 +80,6 @@ def exercise(tier):
             del data[field]
             path.write_text(json.dumps(data))
             require(run(tier, "PASS") == 0, field)
-            run(tier, "NO_EVIDENCE", strict=True)
         path.write_bytes(original)
     print(tier, "valid and tied timeouts, missing fronts and exposes OK")
 

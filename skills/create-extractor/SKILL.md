@@ -304,7 +304,7 @@ siv test-l2 <path/to/extractor-dir>
 3. Bind both endpoint types explicitly. A relationship never adds membership. A missing, excluded or incompatible endpoint stops the run after assembly. If another producer supplies an endpoint type, declare its canonical name in the extractor manifest's `reference_types` list. When several producers emit the same name, qualify the source with the producer alias.
 4. Map its technology types and relations in `siv/binder.siv` (or a reusable Preset), then run:
    ```bash
-   siv verify --strict && siv run --static --strict-coverage
+   siv verify --strict && siv run --static
    siv facts --stats   # raw counts only
    ```
    If the project tracks generated instructions, run `siv emit-rules`
