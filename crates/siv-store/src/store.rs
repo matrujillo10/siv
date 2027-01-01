@@ -606,29 +606,8 @@ impl FactStore {
         batches: &[(&str, &str, &[FactRecord])],
         active_scopes: Option<&[String]>,
     ) -> Result<(usize, usize)> {
-        let validate_id = |id: &str| {
-            if id.trim().is_empty() || id == "__system__" || id.chars().any(char::is_control) {
-                Err(StoreError::InvalidId {
-                    extractor: extractor_id.to_owned(),
-                    id: id.to_owned(),
-                })
-            } else {
-                Ok(())
-            }
-        };
         for (_, _, records) in batches {
-            for record in *records {
-                match record {
-                    FactRecord::Entity { id, .. } => validate_id(id)?,
-                    FactRecord::Relation { from, to, .. } => {
-                        validate_id(from)?;
-                        for endpoint in to {
-                            validate_id(endpoint)?;
-                        }
-                    }
-                    FactRecord::Header { .. } => {}
-                }
-            }
+            validate_record_ids(extractor_id, records)?;
         }
         let tx = self.conn.transaction()?;
 
@@ -1213,4 +1192,30 @@ fn prune_missing_scopes_in_tx(
 /// extractor reads only `targets[].files`. Patterns are matched against paths relative to `dir`.
 pub fn compute_dir_hash_filtered(dir: &Path, patterns: &[String]) -> Result<String> {
     hash_scope_files(&scope_files_filtered(dir, patterns)?)
+}
+
+pub(crate) fn validate_record_ids(extractor_id: &str, records: &[FactRecord]) -> Result<()> {
+    let validate_id = |id: &str| {
+        if id.trim().is_empty() || id == "__system__" || id.chars().any(char::is_control) {
+            Err(StoreError::InvalidId {
+                extractor: extractor_id.to_owned(),
+                id: id.to_owned(),
+            })
+        } else {
+            Ok(())
+        }
+    };
+    for record in records {
+        match record {
+            FactRecord::Entity { id, .. } => validate_id(id)?,
+            FactRecord::Relation { from, to, .. } => {
+                validate_id(from)?;
+                for endpoint in to {
+                    validate_id(endpoint)?;
+                }
+            }
+            FactRecord::Header { .. } => {}
+        }
+    }
+    Ok(())
 }

@@ -6,6 +6,8 @@ mod git;
 pub mod ingest;
 mod schema;
 pub mod store;
+mod temporal;
+pub use temporal::TemporalSnapshot;
 pub mod walk;
 
 pub use error::{Result, StoreError};

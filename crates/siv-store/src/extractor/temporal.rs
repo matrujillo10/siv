@@ -1,0 +1,378 @@
+//! The temporal process protocol stops at typed, independent batches. Never
+//! send either half to the ordinary single-snapshot Fact Store.
+use super::*;
+use crate::{TemporalSnapshot, store::validate_record_ids};
+use serde::{Deserialize, Deserializer};
+use siv_ir::manifest::ExtractorTarget;
+use std::path::Component;
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EntityPair {
+    pub previous_id: String,
+    pub modified: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct TemporalScope {
+    pub scope_key: String,
+    /// Covers both file sets, program, options, environment and declared schema.
+    pub fingerprint: String,
+    pub current: Vec<FactRecord>,
+    pub previous: Vec<FactRecord>,
+    /// Explicit current ID → previous ID and semantic change. Equal IDs alone
+    /// never identify a pair.
+    pub pairs: BTreeMap<String, EntityPair>,
+}
+
+impl TemporalSnapshot {
+    /// Low-level process host for an already trusted producer. Callers must use the
+    /// candidate's verifier configuration, including its producer schema.
+    pub fn extract(
+        &self,
+        extractor_dir: &Path,
+        manifest: &ExtractorManifest,
+        runtime: &ExtractorRuntimeConfig,
+        schema: &ExtractorSchema,
+    ) -> Result<Vec<TemporalScope>> {
+        if manifest.extractor.cache_scope != CacheScope::PerTarget {
+            return Err(invalid("temporal extractors require per_target"));
+        }
+        if runtime.targets.is_empty() {
+            return Err(invalid("temporal extraction requires a target"));
+        }
+        let mut digests = ProgramDigests::new();
+        let mut side = |root: &Path| -> Result<_> {
+            // Check emptiness on the union of each target's two file lists.
+            let mut cfg = runtime.clone();
+            cfg.targets.clear();
+            for target in &runtime.targets {
+                if present(root, target.path())? {
+                    cfg.targets.push(ExtractorTarget::optional(target.path()));
+                }
+            }
+            let mut plan = prepare(
+                extractor_dir,
+                manifest,
+                &cfg,
+                root,
+                Some(&mut digests),
+                (self.candidate(), None),
+                &mut Index::default(),
+            )?;
+            plan.set_schema(schema.clone());
+            let scopes = cfg
+                .targets
+                .iter()
+                .zip(std::mem::take(&mut plan.scopes))
+                .map(|(target, scope)| (normalize_rel_path(target.path()), scope))
+                .collect::<BTreeMap<_, _>>();
+            Ok((plan, scopes))
+        };
+        let (plan, current) = side(self.candidate())?;
+        let (_, previous) = side(self.previous())?;
+        let mut inputs = BTreeMap::new();
+        let producer = &manifest.package.name;
+        for target in &runtime.targets {
+            let key = normalize_rel_path(target.path());
+            if let Some(other) = inputs
+                .keys()
+                .find(|k: &&String| scope_keys_overlap(k, &key))
+            {
+                return Err(StoreError::OverlappingTargets {
+                    extractor: producer.clone(),
+                    target_a: other.clone(),
+                    target_b: key,
+                });
+            }
+            let new = Input::from_scope(self.candidate(), &key, current.get(&key))?;
+            let old = Input::from_scope(self.previous(), &key, previous.get(&key))?;
+            if new.files.is_empty() && old.files.is_empty() {
+                if target.is_optional() {
+                    continue;
+                }
+                return Err(StoreError::EmptyTarget {
+                    extractor: producer.clone(),
+                    target: key,
+                    patterns: manifest.extractor.file_patterns.clone(),
+                    base: "previous and current target",
+                });
+            }
+            inputs.insert(key, (new, old));
+        }
+
+        // One isolated pair per invocation. A move across independent targets is
+        // a deletion and an addition. Group dependent files in one target.
+        let mut results = Vec::new();
+        let mut current_ids = HashSet::new();
+        let mut previous_ids = HashSet::new();
+        for (key, (new, old)) in inputs {
+            let payload = serde_json::json!({
+                "project_root": self.candidate(),
+                "previous_project_root": self.previous(),
+                "cache_scope": "per_target",
+                "options": runtime.options,
+                "targets": [{
+                    "scope_key": key, "path": new.path, "files": new.files,
+                    "previous": { "path": old.path, "files": old.files }
+                }]
+            });
+            let stdout = launch(&plan, &payload)?;
+            let fingerprint = combine_hashes(
+                &combine_hashes("temporal/v1", &key),
+                &combine_hashes(old.digest, new.digest),
+            );
+            let mut scope = decode(&stdout, key, fingerprint)?;
+            validate_side(&mut scope.current, &new, producer, schema, &mut current_ids)?;
+            validate_side(
+                &mut scope.previous,
+                &old,
+                producer,
+                schema,
+                &mut previous_ids,
+            )?;
+            validate_pairs(&scope)?;
+            results.push(scope);
+        }
+        Ok(results)
+    }
+}
+
+fn invalid(message: impl std::fmt::Display) -> StoreError {
+    StoreError::FactSchema(format!("temporal extractor: {message}"))
+}
+
+/// A missing component is a legitimate addition or deletion. A broken symlink,
+/// inaccessible directory or path escape must still fail preflight.
+fn present(root: &Path, target: &str) -> Result<bool> {
+    if target.is_empty()
+        || Path::new(target).components().any(|p| {
+            !matches!(p, Component::Normal(_) | Component::CurDir) || p.as_os_str() == ".git"
+        })
+    {
+        return Err(invalid(format!(
+            "expected a project-relative target, got {target:?}"
+        )));
+    }
+    let mut path = root.to_path_buf();
+    for component in Path::new(target).components() {
+        path.push(component);
+        match path.symlink_metadata() {
+            Ok(meta) if meta.is_symlink() => {
+                validate_target_contained(&path, root)?;
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(source) => return Err(StoreError::Io { path, source }),
+        }
+    }
+    Ok(true)
+}
+
+struct Input<'a> {
+    root: &'a Path,
+    path: PathBuf,
+    files: &'a [PathBuf],
+    digest: &'a str,
+}
+impl<'a> Input<'a> {
+    fn from_scope(root: &'a Path, key: &str, scope: Option<&'a ScopeEntry>) -> Result<Self> {
+        let (path, files, digest) = match scope {
+            Some((_, path, hash, files)) => (path.clone(), files.as_slice(), hash.as_str()),
+            None => (root.join(key), [].as_slice(), "absent"),
+        };
+        if root.to_str().is_none()
+            || path.to_str().is_none()
+            || files.iter().any(|file| file.to_str().is_none())
+        {
+            return Err(invalid(
+                "the JSON extractor protocol requires UTF-8 input paths",
+            ));
+        }
+        if files.iter().any(|file| file.starts_with(root.join(".git"))) {
+            return Err(invalid(
+                "narrow temporal file_patterns to exclude .git metadata",
+            ));
+        }
+        Ok(Self {
+            root,
+            path,
+            files,
+            digest,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Side {
+    Current,
+    Previous,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Row {
+    snapshot: Side,
+    #[serde(default, deserialize_with = "pair_if_present")]
+    pair: Option<EntityPair>,
+    #[serde(deserialize_with = "temporal_fact")]
+    fact: FactRecord,
+}
+
+/// A value-only intermediate would quietly take the last of two entity IDs.
+/// Keep the shared Fact IR decoder, but close the row shape around the fact.
+fn temporal_fact<'de, D: Deserializer<'de>>(input: D) -> std::result::Result<FactRecord, D::Error> {
+    use serde::de::{Error, MapAccess, Visitor};
+    use serde_json::Value;
+    struct Fact;
+    impl<'de> Visitor<'de> for Fact {
+        type Value = FactRecord;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a temporal entity or relation")
+        }
+        fn visit_map<A: MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> std::result::Result<FactRecord, A::Error> {
+            let mut fields = serde_json::Map::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if fields.contains_key(&key) {
+                    return Err(A::Error::custom(format!(
+                        "duplicate temporal fact field {key:?}"
+                    )));
+                }
+                fields.insert(key, map.next_value()?);
+            }
+            let allowed: &[&str] = match fields.get("kind").and_then(Value::as_str) {
+                Some("entity") => &["kind", "id", "type", "attrs", "source_file", "line"],
+                Some("relation") => &["kind", "from", "to", "name", "source_file", "line"],
+                _ => return Err(A::Error::custom("expected a temporal entity or relation")),
+            };
+            if let Some(key) = fields.keys().find(|k| !allowed.contains(&k.as_str())) {
+                return Err(A::Error::custom(format!(
+                    "unknown temporal fact field {key:?}"
+                )));
+            }
+            serde_json::from_value(Value::Object(fields)).map_err(A::Error::custom)
+        }
+    }
+    input.deserialize_map(Fact)
+}
+
+fn pair_if_present<'de, D: Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<EntityPair>, D::Error> {
+    EntityPair::deserialize(input).map(Some)
+}
+
+fn decode(bytes: &[u8], scope_key: String, fingerprint: String) -> Result<TemporalScope> {
+    let mut scope = TemporalScope {
+        scope_key,
+        fingerprint,
+        ..Default::default()
+    };
+    for (i, line) in bytes.split(|b| *b == b'\n').enumerate() {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let json_error = |e: serde_json::Error| StoreError::InvalidJsonl {
+            line: i + 1,
+            message: e.to_string(),
+        };
+        let row: Row = serde_json::from_slice(line).map_err(json_error)?;
+        let fact = row.fact;
+        if let Some(pair) = row.pair {
+            let (Side::Current, FactRecord::Entity { id, .. }) = (&row.snapshot, &fact) else {
+                return Err(invalid("only a current entity may carry a pair"));
+            };
+            scope.pairs.insert(id.clone(), pair);
+        }
+        match row.snapshot {
+            Side::Current => scope.current.push(fact),
+            Side::Previous => scope.previous.push(fact),
+        }
+    }
+    Ok(scope)
+}
+
+fn validate_side(
+    facts: &mut [FactRecord],
+    input: &Input<'_>,
+    producer: &str,
+    schema: &ExtractorSchema,
+    seen: &mut HashSet<String>,
+) -> Result<()> {
+    validate_record_ids(producer, facts)?;
+    schema.check_batch(producer, facts)?;
+    if input.files.is_empty() && !facts.is_empty() {
+        return Err(invalid("cannot emit facts for an empty snapshot target"));
+    }
+    let files = input.files.iter().collect::<HashSet<_>>();
+    for record in facts {
+        let source = match record {
+            FactRecord::Entity {
+                id, source_file, ..
+            } => {
+                if !seen.insert(id.clone()) {
+                    return Err(invalid(format!(
+                        "duplicate entity ID {id:?} within one snapshot"
+                    )));
+                }
+                source_file
+            }
+            FactRecord::Relation { source_file, .. } => source_file,
+            FactRecord::Header { .. } => unreachable!(),
+        };
+        if !source.is_empty() {
+            let relative =
+                normalize_source_file(source, &input.root.to_string_lossy().replace('\\', "/"));
+            if is_abs_normalized(&relative)
+                || has_parent_traversal(&relative)
+                || !files.contains(&input.root.join(&relative))
+            {
+                return Err(invalid(format!(
+                    "source {source:?} is outside its snapshot target"
+                )));
+            }
+            *source = relative;
+        }
+    }
+    Ok(())
+}
+
+fn validate_pairs(scope: &TemporalScope) -> Result<()> {
+    let previous = scope
+        .previous
+        .iter()
+        .filter_map(|e| match e {
+            FactRecord::Entity { id, fact_type, .. } => Some((id, fact_type)),
+            _ => None,
+        })
+        .collect::<HashMap<_, _>>();
+    let mut used = HashSet::new();
+    for record in &scope.current {
+        if let FactRecord::Entity { id, fact_type, .. } = record
+            && let Some(pair) = scope.pairs.get(id)
+        {
+            let prior = &pair.previous_id;
+            if previous.get(prior).copied() != Some(fact_type) || !used.insert(prior) {
+                return Err(invalid(format!(
+                    "current entity {id:?} needs a unique previous {fact_type} entity, got {prior:?}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn repeated_entity_id_is_not_silently_overwritten() {
+    let row = br#"{"snapshot":"current","fact":{"kind":"entity","type":"raw.Function","id":"a","id":"b"}}"#;
+    assert!(
+        decode(row, String::new(), String::new())
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate temporal fact field")
+    );
+}

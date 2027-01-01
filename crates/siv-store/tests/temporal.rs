@@ -1,0 +1,526 @@
+use siv_store::TemporalSnapshot;
+use std::{fs, path::PathBuf, process::Command};
+
+struct Repo(PathBuf);
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Repo {
+    fn new(label: &str) -> Self {
+        let path = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("snapshot-{label}-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        let r = Self(path);
+        r.git(&["init", "-q", "-b", "main"]);
+        r.file("module/a file", "common");
+        r.file("module/siv/ruleset.siv", "protect");
+        r.commit();
+        r
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let mut command = Command::new("git");
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("GIT_") {
+                command.env_remove(key);
+            }
+        }
+        let result = command
+            .current_dir(&self.0)
+            .args([
+                "-c",
+                "user.name=SIV",
+                "-c",
+                "user.email=ci@example.org",
+                "-c",
+                "commit.gpgSign=false",
+                "-c",
+                "core.autocrlf=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap().trim_end().into()
+    }
+    fn file(&self, name: &str, bytes: &str) {
+        let path = self.0.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    fn commit(&self) {
+        self.git(&["add", "."]);
+        self.git(&["commit", "-qm", "snapshot"]);
+    }
+    fn project(&self) -> PathBuf {
+        self.0.join("module")
+    }
+}
+
+#[test]
+fn branch_and_commit_use_the_same_base_with_a_detached_head() {
+    let repo = Repo::new("base");
+    let common = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["branch", "topic"]);
+    repo.file("module/a file", "upstream");
+    repo.commit();
+    let target = repo.git(&["rev-parse", "main"]);
+    repo.git(&["switch", "-q", "topic"]);
+    repo.file("module/a file", "topic");
+    repo.commit();
+    repo.git(&["checkout", "-q", "--detach", "HEAD"]);
+    repo.file("module/a file", "dirty");
+    repo.file("module/untracked", "local");
+    for reference in ["main", &target] {
+        let s = TemporalSnapshot::prepare(&repo.project(), reference, false).unwrap();
+        assert_eq!(s.base_commit(), common);
+        assert_eq!(s.candidate_tree(), None);
+        assert_eq!(s.candidate(), repo.project());
+        assert_eq!(fs::read(s.previous().join("a file")).unwrap(), b"common");
+        assert_eq!(fs::read(s.candidate().join("a file")).unwrap(), b"dirty");
+        assert!(s.candidate().join("untracked").is_file());
+        assert!(!s.previous().join("untracked").exists());
+    }
+}
+
+#[test]
+fn staged_is_pinned_before_unstaged_edits_including_verifier_changes() {
+    let repo = Repo::new("staged");
+    repo.file("module/siv/ruleset.siv", "index policy");
+    repo.file("module/siv/exceptions.siv", "index exception");
+    repo.file("module/siv/baselines/a.json", "index debt");
+    repo.file("module/addition", "index bytes");
+    repo.git(&["mv", "module/a file", "module/renamed"]);
+    repo.git(&["add", "."]);
+    repo.file("module/a file", "resurrected locally");
+    repo.file("module/renamed", "unstaged rename contents");
+    repo.file("module/siv/ruleset.siv", "unstaged policy");
+    repo.file("module/untracked", "local");
+    repo.file("module/intent", "pending");
+    repo.git(&["add", "-N", "module/intent"]);
+    let before = repo.git(&["status", "--porcelain"]);
+    let index = fs::read(repo.0.join(".git/index")).unwrap();
+    let worktrees = repo.git(&["worktree", "list", "--porcelain"]);
+    let objects = repo.git(&["count-objects", "-v"]);
+    let staged = TemporalSnapshot::prepare(&repo.project(), "HEAD", true).unwrap();
+    let root = staged.candidate().to_path_buf();
+    assert!(staged.candidate_tree().is_some());
+    assert_eq!(
+        fs::read(staged.previous().join("a file")).unwrap(),
+        b"common"
+    );
+    assert!(!staged.previous().join("addition").exists());
+    assert!(!staged.previous().join("renamed").exists());
+    for (path, bytes) in [
+        ("renamed", "common"),
+        ("addition", "index bytes"),
+        ("siv/ruleset.siv", "index policy"),
+        ("siv/exceptions.siv", "index exception"),
+        ("siv/baselines/a.json", "index debt"),
+    ] {
+        assert_eq!(fs::read(root.join(path)).unwrap(), bytes.as_bytes());
+    }
+    for absent in ["a file", "untracked", "intent"] {
+        assert!(!root.join(absent).exists());
+    }
+    assert_eq!(index, fs::read(repo.0.join(".git/index")).unwrap());
+    assert_eq!(before, repo.git(&["status", "--porcelain"]));
+    assert_eq!(worktrees, repo.git(&["worktree", "list", "--porcelain"]));
+    assert_eq!(objects, repo.git(&["count-objects", "-v"]));
+    repo.file("module/addition", "later index bytes");
+    repo.git(&["add", "module/addition"]);
+    assert_eq!(fs::read(root.join("addition")).unwrap(), b"index bytes");
+    drop(staged);
+    assert!(!root.exists());
+}
+
+#[test]
+fn checkout_reads_stored_bytes_even_with_export_and_checkout_attributes() {
+    let repo = Repo::new("bytes");
+    repo.file(
+        ".gitattributes",
+        "*.txt text eol=crlf ident export-ignore\n*.raw -text\n",
+    );
+    repo.file("module/deep/tab name.txt", "first\n$Id$\n");
+    repo.file("module/raw.raw", "CRLF\r\n");
+    repo.commit();
+    repo.file("module/deep/tab name.txt", "second\n$Id$\n");
+    repo.git(&["add", "."]);
+    repo.file("module/deep/tab name.txt", "unstaged");
+    let s = TemporalSnapshot::prepare(&repo.project(), "HEAD", true).unwrap();
+    for (root, content) in [(s.previous(), "first"), (s.candidate(), "second")] {
+        assert_eq!(
+            fs::read(root.join("deep/tab name.txt")).unwrap(),
+            format!("{content}\n$Id$\n").as_bytes()
+        );
+        assert_eq!(fs::read(root.join("raw.raw")).unwrap(), b"CRLF\r\n");
+    }
+}
+
+#[test]
+fn missing_revisions_and_missing_history_are_errors() {
+    let repo = Repo::new("shallow");
+    for reference in ["", "missing", "--all"] {
+        assert!(TemporalSnapshot::prepare(&repo.project(), reference, false).is_err());
+    }
+    repo.git(&["branch", "topic"]);
+    repo.file("module/a file", "upstream");
+    repo.commit();
+    repo.git(&["switch", "-q", "topic"]);
+    repo.file("module/a file", "topic");
+    repo.commit();
+    repo.git(&[
+        "clone",
+        "--no-local",
+        "--depth=1",
+        "--no-single-branch",
+        ".",
+        "copy",
+    ]);
+    let result = TemporalSnapshot::prepare(&repo.0.join("copy/module"), "origin/main", true);
+    assert!(result.err().unwrap().to_string().contains("no merge base"));
+}
+
+#[test]
+fn split_index_keeps_pinned_deletions_and_unchanged_files() {
+    let repo = Repo::new("split");
+    repo.git(&["update-index", "--split-index"]);
+    repo.git(&["rm", "--quiet", "module/a file"]);
+    repo.file("module/a file", "unstaged copy");
+    repo.file("module/new file", "staged bytes");
+    repo.git(&["add", "module/new file"]);
+    repo.git(&["update-index", "--split-index"]);
+    let s = TemporalSnapshot::prepare(&repo.project(), "main", true).unwrap();
+    assert!(!s.candidate().join("a file").exists());
+    assert_eq!(
+        fs::read(s.candidate().join("new file")).unwrap(),
+        b"staged bytes"
+    );
+    assert_eq!(
+        fs::read(s.candidate().join("siv/ruleset.siv")).unwrap(),
+        b"protect"
+    );
+}
+
+#[test]
+fn an_unmerged_index_cannot_be_certified_as_a_candidate_tree() {
+    let repo = Repo::new("conflict");
+    repo.git(&["branch", "topic"]);
+    repo.file("module/a file", "main");
+    repo.commit();
+    let main = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["switch", "-q", "topic"]);
+    repo.file("module/a file", "topic");
+    repo.commit();
+    repo.git(&["read-tree", "-m", "HEAD~1", "HEAD", &main]);
+    let conflict = repo.git(&["ls-files", "--unmerged"]);
+    assert!(!conflict.is_empty());
+    assert!(TemporalSnapshot::prepare(&repo.project(), "main", true).is_err());
+    assert_eq!(conflict, repo.git(&["ls-files", "--unmerged"]));
+}
+
+#[cfg(unix)]
+#[test]
+fn preserves_filesystem_paths_and_executable_mode_without_parsing_line_lists() {
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+    let repo = Repo::new("paths");
+    let name = std::ffi::OsStr::from_bytes(b"line\nbreak\tand-\xff");
+    fs::write(repo.project().join(name), [0, 1, 255]).unwrap();
+    let script = repo.project().join("script");
+    fs::write(&script, "example").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink("script", repo.project().join("link")).unwrap();
+    repo.commit();
+    let s = TemporalSnapshot::prepare(&repo.project(), "main", true).unwrap();
+    for root in [s.previous(), s.candidate()] {
+        assert_eq!(fs::read(root.join(name)).unwrap(), [0, 1, 255]);
+        assert_eq!(
+            fs::read_link(root.join("link")).unwrap(),
+            PathBuf::from("script")
+        );
+        assert_ne!(
+            fs::metadata(root.join("script"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o100,
+            0
+        );
+    }
+}
+
+#[test]
+fn unavailable_gitlinks_fail_inside_the_project_only() {
+    let repo = Repo::new("submodule");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{head},outside/link"),
+    ]);
+    let s = TemporalSnapshot::prepare(&repo.project(), "main", true).unwrap();
+    assert_eq!(fs::read(s.candidate().join("a file")).unwrap(), b"common");
+    repo.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{head},module/inside"),
+    ]);
+    let result = TemporalSnapshot::prepare(&repo.project(), "main", true);
+    let diagnostic = result.err().unwrap().to_string();
+    assert!(
+        diagnostic.contains("submodule") && diagnostic.contains("module/inside"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn available_shallow_base_and_uncommitted_index_blobs_are_both_readable() {
+    let repo = Repo::new("shallow-staged");
+    repo.git(&["clone", "--no-local", "--depth=1", ".", "copy"]);
+    repo.file("copy/module/a file", "staged only");
+    repo.git(&["-C", "copy", "add", "module/a file"]);
+    repo.file("copy/module/a file", "unstaged");
+    let s = TemporalSnapshot::prepare(&repo.0.join("copy/module"), "HEAD", true).unwrap();
+    assert_eq!(fs::read(s.previous().join("a file")).unwrap(), b"common");
+    assert_eq!(
+        fs::read(s.candidate().join("a file")).unwrap(),
+        b"staged only"
+    );
+}
+
+use serde_json::{Value, json};
+use siv_ir::{
+    fact::FactRecord,
+    manifest::{CacheScope, ExtractorManifest, ExtractorRuntimeConfig, ExtractorTarget},
+};
+use siv_store::ExtractorSchema;
+
+fn extractor() -> ExtractorManifest {
+    serde_json::from_value(json!({
+        "package":{"name":"changes","version":"1.0.0"},
+        "extractor":{"dependencies": [], "command":["python3", "emit.py"], "file_patterns":["*.fn"], "cache_scope":"per_target"}
+    })).unwrap()
+}
+
+fn schema() -> ExtractorSchema {
+    let file = siv_lang::parse_file(
+        "schema.siv",
+        "metamodel raw {
+        entity Function { complexity: Int }
+        entity Module { complexity: Int }
+        relation Function.calls(Function)
+    }",
+    )
+    .unwrap();
+    ExtractorSchema::new(std::sync::Arc::new(
+        siv_lang::typecheck_files(&[file]).unwrap(),
+    ))
+}
+
+fn runtime() -> ExtractorRuntimeConfig {
+    ExtractorRuntimeConfig {
+        targets: vec!["src".into()],
+        ..Default::default()
+    }
+}
+
+// The extractor, rather than the host, knows how to recognize a renamed function.
+// Each source line specifies its id, complexity, and an optional previous id.
+const EXTRACT: &str = r#"
+import json,sys,pathlib
+payload = json.load(sys.stdin)
+assert payload['cache_scope'] == 'per_target'
+current, = payload['targets']
+previous = current['previous']
+prior = {}
+for tag, side, root in [('previous', previous, payload['previous_project_root']), ('current', current, payload['project_root'])]:
+    assert pathlib.Path(side['path']).parent == pathlib.Path(root)
+    for file in side['files']:
+        p = pathlib.Path(file)
+        assert p.parent == pathlib.Path(side['path'])
+        assert p.suffix == '.fn'
+        for line, row in enumerate(p.read_text().splitlines(), 1):
+            symbol, complexity, *pair = row.split()
+            data = {'snapshot':tag,'fact':{'kind':'entity','id':symbol,'type':'raw.Function',
+                    'attrs':{'complexity':int(complexity)},'source_file':file,'line':line}}
+            if tag == 'previous':
+                prior[symbol] = complexity
+            elif pair:
+                data['pair'] = {'previous_id':pair[0], 'modified':prior[pair[0]] != complexity}
+            print(json.dumps(data))
+"#;
+
+#[test]
+fn a_real_process_can_compare_a_rename_and_both_sides_affect_the_key() {
+    let r = Repo::new("process");
+    r.file("module/extractor/emit.py", EXTRACT);
+    r.file("module/src/a.fn", "formerly 12\nreused 3\n");
+    r.commit();
+    let original = r.git(&["rev-parse", "HEAD"]);
+    r.file("module/src/a.fn", "formerly 14\nreused 3\n");
+    r.commit();
+    r.git(&["mv", "module/src/a.fn", "module/src/b.fn"]);
+    r.file("module/src/b.fn", "renamed 12 formerly\nreused 3\n");
+    r.file("module/src/unrelated.txt", "not an input");
+    r.git(&["add", "."]);
+    r.file("module/src/b.fn", "renamed 18 formerly\n");
+    let run = |against, staged| {
+        let s = TemporalSnapshot::prepare(&r.project(), against, staged).unwrap();
+        let mut scopes = s
+            .extract(
+                &s.candidate().join("extractor"),
+                &extractor(),
+                &runtime(),
+                &schema(),
+            )
+            .unwrap();
+        assert_eq!(scopes.len(), 1);
+        scopes.pop().unwrap()
+    };
+    let staged = run(&original, true);
+    assert_eq!(staged.current.len(), 2);
+    assert_eq!(staged.previous.len(), 2);
+    assert!(
+        matches!(&staged.current[0], FactRecord::Entity{id,source_file,..} if id=="renamed" && source_file == "src/b.fn")
+    );
+    assert!(
+        matches!(&staged.previous[0], FactRecord::Entity{id,source_file,..} if id=="formerly" && source_file == "src/a.fn")
+    );
+    assert_eq!(staged.pairs.len(), 1);
+    assert_eq!(staged.pairs["renamed"].previous_id, "formerly");
+    assert!(!staged.pairs["renamed"].modified);
+    assert_eq!(staged.fingerprint, run(&original, true).fingerprint);
+    let changed_previous = run("HEAD", true);
+    assert_ne!(staged.fingerprint, changed_previous.fingerprint);
+    assert!(changed_previous.pairs["renamed"].modified);
+    let changed_current = run(&original, false);
+    assert_ne!(staged.fingerprint, changed_current.fingerprint);
+    assert!(changed_current.pairs["renamed"].modified);
+    assert_eq!(changed_current.current.len(), 1);
+    r.file("module/src/unrelated.txt", "still irrelevant");
+    assert_eq!(
+        changed_current.fingerprint,
+        run(&original, false).fingerprint
+    );
+    assert!(!r.project().join(".siv").exists());
+}
+
+#[test]
+fn temporal_targets_check_the_union_and_never_join_independent_scopes() {
+    let r = Repo::new("union");
+    r.file("module/extractor/emit.py", EXTRACT);
+    r.file("module/old/a.fn", "deleted 1");
+    r.commit();
+    r.git(&["rm", "-qr", "module/old"]);
+    r.file("module/added/b.fn", "created 2");
+    let s = TemporalSnapshot::prepare(&r.project(), "HEAD", false).unwrap();
+    let run = |m: &ExtractorManifest, cfg: &ExtractorRuntimeConfig| {
+        s.extract(&s.candidate().join("extractor"), m, cfg, &schema())
+    };
+    let mut cfg = runtime();
+    cfg.targets = vec![
+        "old".into(),
+        "added".into(),
+        ExtractorTarget::optional("never"),
+    ];
+    let mut m = extractor();
+    let scopes = run(&m, &cfg).unwrap();
+    assert_eq!(scopes.len(), 2);
+    assert_eq!(scopes[0].scope_key, "added");
+    assert_eq!((scopes[0].previous.len(), scopes[0].current.len()), (0, 1));
+    assert_eq!((scopes[1].previous.len(), scopes[1].current.len()), (1, 0));
+    cfg.targets.push("missing".into());
+    assert!(matches!(
+        run(&m, &cfg),
+        Err(siv_store::StoreError::EmptyTarget { .. })
+    ));
+    cfg.targets = vec![ExtractorTarget::optional("../absent")];
+    assert!(run(&m, &cfg).is_err());
+    m.extractor.cache_scope = CacheScope::PerFile;
+    assert!(
+        run(&m, &runtime())
+            .unwrap_err()
+            .to_string()
+            .contains("per_target")
+    );
+}
+
+#[test]
+fn malformed_snapshots_and_ambiguous_pairs_cannot_appear_as_ordinary_facts() {
+    let r = Repo::new("strict");
+    r.file("module/src/a.fn", "present 1");
+    r.file("module/extractor/emit.py", "import sys,json\nfor row in json.load(sys.stdin)['options']['rows']: print(json.dumps(row))\n");
+    r.commit();
+    let s = TemporalSnapshot::prepare(&r.project(), "HEAD", false).unwrap();
+    let run = |rows: Vec<Value>| {
+        let mut cfg = runtime();
+        cfg.options.insert("rows".into(), json!(rows));
+        s.extract(
+            &s.candidate().join("extractor"),
+            &extractor(),
+            &cfg,
+            &schema(),
+        )
+    };
+    let entity = |side, id| json!({"snapshot":side, "fact":{"kind":"entity","type":"raw.Function","id":id,"attrs":{"complexity":12}}});
+    let old = entity("previous", "a");
+    let mut current = entity("current", "a");
+    current["pair"] = json!({"previous_id":"a","modified":false});
+    let pair = current["pair"].clone();
+    let mut link = json!({"snapshot":"current","fact":{"kind":"relation","from":"a","to":"a","name":"raw.Function.calls"}});
+    let valid = run(vec![old.clone(), current.clone(), link.clone()]).unwrap();
+    assert_eq!(valid[0].previous.len(), 1);
+    assert_eq!(valid[0].current.len(), 2);
+    assert!(serde_json::from_value::<FactRecord>(old.clone()).is_err());
+    link["pair"] = pair.clone();
+    let mut second = current.clone();
+    second["fact"]["id"] = json!("b");
+    for rows in [
+        vec![old["fact"].clone()],
+        vec![current.clone()],
+        vec![old.clone(), old.clone()],
+        vec![old.clone(), current.clone(), second],
+        vec![old.clone(), current.clone(), link],
+    ] {
+        assert!(run(rows.clone()).is_err(), "{rows:?}");
+    }
+    for (side, key, value) in [
+        ("current", "/snapshot", json!("other")),
+        ("current", "/pair", Value::Null),
+        ("current", "/pair", json!({"previous_id":"a"})),
+        (
+            "current",
+            "/pair",
+            json!({"previous_id":"a","modified":false,"typo":0}),
+        ),
+        ("current", "/fact/type", json!("raw.Module")),
+        ("current", "/fact/source_file", json!("../other")),
+        ("current", "/fact/snapshot", json!("previous")),
+        ("current", "/fact/previous_id", json!("a")),
+        ("current", "/fact/modified", json!(true)),
+        ("current", "/fact/pair", pair.clone()),
+        ("previous", "/pair", pair),
+        ("previous", "/fact/attrs", json!({})),
+        ("previous", "/fact/type", json!("raw.Unknown")),
+        ("current", "/fact/id", json!("__system__")),
+    ] {
+        let mut rows = vec![old.clone(), current.clone()];
+        let mut field = &mut rows[usize::from(side == "current")];
+        for part in key.trim_start_matches('/').split('/') {
+            field = &mut field[part];
+        }
+        *field = value;
+        assert!(run(rows.clone()).is_err(), "{rows:?}");
+    }
+}
