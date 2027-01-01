@@ -298,3 +298,147 @@ fn available_shallow_base_and_uncommitted_index_blobs_are_both_readable() {
         b"staged only"
     );
 }
+
+#[test]
+fn staged_honors_only_the_calling_worktrees_alternate_index() {
+    // A child process lets us exercise Git hook environments without changing
+    // the environment of concurrently running tests.
+    if let Some(project) = std::env::var_os("SIV_SNAPSHOT_TEST_PROJECT") {
+        let expected = std::env::var("SIV_SNAPSHOT_TEST_EXPECTED").unwrap();
+        let snapshot = TemporalSnapshot::prepare(&PathBuf::from(project), "HEAD", true);
+        if expected == "missing" {
+            assert!(snapshot.is_err());
+        } else {
+            let actual = fs::read(snapshot.unwrap().candidate().join("a file")).unwrap();
+            assert_eq!(actual, expected.as_bytes());
+        }
+        return;
+    }
+
+    let repo = Repo::new("hook");
+    repo.file("module/a file", "partial");
+    repo.git(&["add", "module/a file"]);
+    repo.git(&["update-index", "--split-index"]);
+    let index = repo.0.join(".git/next index");
+    let alternate = fs::read(repo.0.join(".git/index")).unwrap();
+    fs::write(&index, &alternate).unwrap();
+    repo.git(&["update-index", "--no-split-index"]);
+    repo.file("module/a file", "normal");
+    repo.git(&["add", "module/a file"]);
+    repo.file("module/a file", "unstaged");
+    repo.git(&["worktree", "add", "--quiet", "--detach", "second", "HEAD"]);
+    let original = fs::read(repo.0.join(".git/index")).unwrap();
+
+    let child = |root: &std::path::Path, path: &std::path::Path, expected: &str| {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("GIT_") {
+                cmd.env_remove(key);
+            }
+        }
+        let output = cmd
+            .current_dir(&repo.0)
+            .arg("staged_honors_only_the_calling_worktrees_alternate_index")
+            .env("SIV_SNAPSHOT_TEST_PROJECT", root)
+            .env("SIV_SNAPSHOT_TEST_EXPECTED", expected)
+            .env("GIT_INDEX_FILE", path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    };
+    child(&repo.project(), &index, "partial");
+    child(
+        &repo.project(),
+        index.strip_prefix(&repo.0).unwrap(),
+        "partial",
+    );
+    child(&repo.0.join("second/module"), &index, "common");
+    child(&repo.project(), &repo.0.join(".git/missing"), "missing");
+    assert_eq!(fs::read(index).unwrap(), alternate);
+    assert_eq!(fs::read(repo.0.join(".git/index")).unwrap(), original);
+}
+
+#[test]
+fn both_snapshots_keep_their_own_tracked_but_ignored_files() {
+    let repo = Repo::new("ignored");
+    repo.file("module/ignored/previous", "tracked");
+    repo.git(&["add", "module/ignored/previous"]);
+    repo.file("module/.gitignore", "ignored/\n");
+    repo.commit();
+    repo.git(&["rm", "--quiet", "module/ignored/previous"]);
+    repo.file("module/ignored/current", "staged");
+    repo.git(&["add", "--force", "module/ignored/current"]);
+    repo.file("module/ignored/local", "unstaged");
+    for staged in [false, true] {
+        let snapshot = TemporalSnapshot::prepare(&repo.project(), "HEAD", staged).unwrap();
+        for (root, file) in [
+            (snapshot.previous(), "previous"),
+            (snapshot.candidate(), "current"),
+        ] {
+            let inputs = siv_store::walk_target_files(root, root).unwrap();
+            assert!(
+                inputs.contains(&root.join("ignored").join(file)),
+                "{inputs:?}"
+            );
+            assert!(!inputs.contains(&root.join("ignored/local")));
+            assert!(!inputs.iter().any(|p| p.starts_with(root.join(".git"))));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn git_paths_keep_repository_bytes_outside_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let mut repo = Repo::new("bytes-root");
+    let name = [
+        format!("siv-path-{}-", std::process::id()).as_bytes(),
+        b"\xff",
+    ]
+    .concat();
+    let path = repo.0.with_file_name(std::ffi::OsStr::from_bytes(&name));
+    fs::rename(&repo.0, &path).unwrap();
+    repo.0 = path;
+    repo.file("module/a file", "new");
+    repo.git(&["add", "module/a file"]);
+    for staged in [false, true] {
+        let snap = TemporalSnapshot::prepare(&repo.project(), "HEAD", staged).unwrap();
+        assert_eq!(fs::read(snap.previous().join("a file")).unwrap(), b"common");
+        assert_eq!(fs::read(snap.candidate().join("a file")).unwrap(), b"new");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_survive_even_when_global_git_settings_disable_them() {
+    if let Some(project) = std::env::var_os("SIV_SNAPSHOT_LINK_TEST") {
+        let s = TemporalSnapshot::prepare(&PathBuf::from(project), "HEAD", true).unwrap();
+        for root in [s.previous(), s.candidate()] {
+            assert_eq!(
+                fs::read_link(root.join("link")).unwrap(),
+                PathBuf::from("a file")
+            );
+            assert_eq!(fs::read(root.join("link")).unwrap(), b"common");
+        }
+        return;
+    }
+    let repo = Repo::new("link-settings");
+    std::os::unix::fs::symlink("a file", repo.project().join("link")).unwrap();
+    repo.commit();
+    repo.file("home/.gitconfig", "[core]\nsymlinks = false\n");
+    let output = Command::new(std::env::current_exe().unwrap())
+        .arg("symlinks_survive_even_when_global_git_settings_disable_them")
+        .env("SIV_SNAPSHOT_LINK_TEST", repo.project())
+        .env("HOME", repo.0.join("home"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
