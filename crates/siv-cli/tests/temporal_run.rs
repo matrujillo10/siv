@@ -1161,6 +1161,7 @@ fn staged_verifier_links_must_stay_in_the_snapshot_even_for_nested_helpers() {
     )
     .unwrap();
     let nested = r.0.join("helpers/link");
+    let named_like_cache = r.0.join("helpers/.siv");
     fs::create_dir(nested.parent().unwrap()).unwrap();
     symlink("../shared/flag", &nested).unwrap();
     // The repository may contain unrelated links that are not verifier inputs.
@@ -1177,6 +1178,7 @@ fn staged_verifier_links_must_stay_in_the_snapshot_even_for_nested_helpers() {
         (&exceptions, "exceptions.siv"),
         (&ceiling, "ceiling.json"),
         (&nested, "flag"),
+        (&named_like_cache, "flag"),
     ] {
         let original = fs::read_link(link).ok();
         if original.is_some() {
