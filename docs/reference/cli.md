@@ -109,6 +109,7 @@ The default output stays unchanged. With `--profile`, the human report lists all
 | `total_ms` | Runner wall time from loading the project through report construction, excluding CLI startup, formatting and printing. |
 | `stages` | Project loading, discovery, hashing, store opening and validation, extraction, model merge, binding, evaluation, reporting and optional L1. Hashing includes extractor fingerprints and resolving physical input paths. |
 | `extractors[]` | Name, elapsed time including discovery and hashing, matched files, cached, extracted and removed scopes, current entity and relation counts, and counts written this run. Totals can include manual scopes sharing the package name. |
+| `extractors[].cache_env` | Environment inputs to the cache key, sorted by name. A present name maps to `true` even when its value is empty. An unset name requested in `pass_env` maps to `false`. Values are never included in this field. See [environment inputs](extractor-contract.md#environment-inputs). |
 | `extractors[].git_fingerprints` | Legacy counter, always zero. SIV hashes worktree bytes for every matched file. |
 | `hit_rate` | Hits divided by hits plus extracted scopes, or `null` for no active scopes. A directory can cover many files with one scope. |
 | `rules[]` | Name, elapsed time, reported subject count (possibly unknown), findings after exemptions and baselines, and timings for each backend that ran. Backend times are included in rule time. |

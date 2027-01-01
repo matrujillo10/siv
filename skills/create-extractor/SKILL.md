@@ -289,6 +289,8 @@ siv test-l2 <path/to/extractor-dir>
    ```toml
    [extractors."<name-or-ruleset/stack>"]
    targets = ["src"]
+   # If the extractor reads a custom environment input, list only the name.
+   # pass_env = ["JOB_MODE"]
    # Review external code first. Git packages, links outside the project,
    # packages in .siv/git-cache and bundles from external rulesets require consent.
    # trusted = true
@@ -297,6 +299,7 @@ siv test-l2 <path/to/extractor-dir>
    io_calls = ["mycorp.http.*"]
    ```
    Check `extractors[].targets[].matched_files` in the JSON report for every target, including on cache hits. A path must select at least one file. For an existing directory that may legitimately have no matching files, use `{ path = "src", optional = true }` in the array. Patterns with a slash are anchored at the project root for `per_file` and at the target for `per_target`.
+   The environment is filtered. Use `pass_env` under the extractor table for additional inputs, outside `options`. Their values affect reuse. Check `profile.extractors[].cache_env` in `siv --format json run --profile` for names and presence. Test a changed input against a forced run and avoid printing sensitive values. See [environment inputs](../../docs/reference/extractor-contract.md#environment-inputs).
    Options must be representable as JSON: TOML datetimes, `nan` and `inf` are rejected when the project loads.
 3. Bind both endpoint types explicitly. A relationship never adds membership. A missing, excluded or incompatible endpoint stops the run after assembly. If another producer supplies an endpoint type, declare its canonical name in the extractor manifest's `reference_types` list. When several producers emit the same name, qualify the source with the producer alias.
 4. Map its technology types and relations in `siv/binder.siv` (or a reusable Preset), then run:

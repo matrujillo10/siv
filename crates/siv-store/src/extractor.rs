@@ -48,6 +48,8 @@ pub struct ExtractorRunStats {
     pub extractor_id: String,
     pub files: usize,
     pub targets: Vec<TargetReport>,
+    /// Names and presence only, captured while hashing the cache inputs.
+    pub cache_env: BTreeMap<String, bool>,
     /// Always zero. Retained for consumers of the original profile format.
     pub git_fingerprints: usize,
     pub scopes_removed: usize,
@@ -75,6 +77,7 @@ pub struct PreparedExtractor {
     schema: Option<ExtractorSchema>,
     verification_root: PathBuf,
     env_policy: EnvPolicy,
+    cache_env: BTreeMap<String, bool>,
 }
 
 impl PreparedExtractor {
@@ -129,6 +132,15 @@ pub fn validate_extractor_targets(
     if manifest.extractor.command.is_empty() {
         return Err(StoreError::MissingExtractorCommand {
             extractor: extractor_id.clone(),
+        });
+    }
+    // Fail without echoing a value accidentally supplied as NAME=value.
+    if let Some(index) = runtime_cfg.pass_env.iter().position(|name| {
+        name.is_empty() || name.contains('=') || name.chars().any(char::is_control)
+    }) {
+        return Err(StoreError::InvalidPassEnv {
+            extractor: extractor_id.clone(),
+            index,
         });
     }
     let _ = FilePatterns::new(&manifest.extractor.file_patterns)?;
@@ -294,7 +306,8 @@ fn prepare(
 
     // Older cache entries cannot tell us whether pass_env used to be set. Include the
     // policy version even for an empty list so removing it also invalidates old entries.
-    let code_hash = combine_hashes(&code_hash, &environment_fingerprint(&runtime_cfg.pass_env));
+    let (env_hash, cache_env) = environment_fingerprint(&runtime_cfg.pass_env);
+    let code_hash = combine_hashes(&code_hash, &env_hash);
 
     // Fold the host cache-semantics generation and cache_scope kind into the automatic scope hash
     // so historical caches written under older host target/overlap/attribution semantics refresh
@@ -450,6 +463,7 @@ fn prepare(
         project_root,
         verification_root,
         env_policy,
+        cache_env,
         scopes,
         hashing,
         files,
@@ -519,6 +533,7 @@ pub fn execute_prepared_extractor(
         project_root,
         verification_root,
         env_policy,
+        cache_env,
         scopes,
         files,
         targets,
@@ -555,6 +570,7 @@ pub fn execute_prepared_extractor(
     let mut stats = ExtractorRunStats {
         files,
         targets,
+        cache_env,
         scopes_removed,
         extractor_id: extractor_id.clone(),
         ..Default::default()
@@ -1202,13 +1218,16 @@ fn combine_hashes(a: &str, b: &str) -> String {
 /// `SIV_SUBPROCESS_ENV_PASSTHROUGH`), without storing their values.
 /// Names are a set. Native bytes distinguish non-Unicode values and an empty value
 /// remains distinct from a variable missing from the parent environment.
-fn environment_fingerprint(names: &[String]) -> String {
+fn environment_fingerprint(names: &[String]) -> (String, BTreeMap<String, bool>) {
+    let mut presence = BTreeMap::new();
     let mut hash = Sha256::new();
     hash.update(b"pass_env/v3");
     for name in names.iter().collect::<BTreeSet<_>>() {
         hash.update((name.len() as u64).to_le_bytes());
         hash.update(name.as_bytes());
-        if let Some(value) = std::env::var_os(name) {
+        let value = std::env::var_os(name);
+        presence.insert(name.clone(), value.is_some());
+        if let Some(value) = value {
             let bytes = value.as_encoded_bytes();
             hash.update([1]);
             hash.update((bytes.len() as u64).to_le_bytes());
@@ -1249,6 +1268,7 @@ fn environment_fingerprint(names: &[String]) -> String {
             }
         });
         if matches_prefix || matches_extra {
+            presence.insert(name.to_owned(), true);
             forwarded.insert(k.as_encoded_bytes().to_vec(), v.as_encoded_bytes().to_vec());
         }
     }
@@ -1260,7 +1280,7 @@ fn environment_fingerprint(names: &[String]) -> String {
         hash.update((v.len() as u64).to_le_bytes());
         hash.update(&v);
     }
-    hex_encode(&hash.finalize())
+    (hex_encode(&hash.finalize()), presence)
 }
 
 // A made-up stale hash would miss even if the host generation were accidentally removed.
@@ -1291,7 +1311,7 @@ fn prepared_scopes_invalidate_real_pre_generation_keys() {
         false,
     )
     .unwrap();
-    let legacy = combine_hashes(&code, &environment_fingerprint(&rt.pass_env));
+    let legacy = combine_hashes(&code, &environment_fingerprint(&rt.pass_env).0);
     let file = root.join("src/lib.rs");
     for (kind, key, raw) in [
         (

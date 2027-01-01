@@ -24,6 +24,9 @@ pub struct ExtractorProfile {
     /// Legacy counter, always zero since all input fingerprints use file bytes.
     #[serde(default)]
     pub git_fingerprints: usize,
+    /// Environment inputs keyed by name. False marks an unset pass_env name.
+    #[serde(default)]
+    pub cache_env: BTreeMap<String, bool>,
     pub cache_hits: usize,
     pub scopes_extracted: usize,
     pub scopes_removed: usize,

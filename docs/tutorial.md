@@ -168,6 +168,8 @@ uses `targets = ["app"]`. With the original bug still present, splitting
 Strict coverage catches an empty or unknown evaluation count, but cannot detect
 every missing edge.
 
+**Check environment inputs.** If your own extractor needs a variable such as `JOB_MODE`, declare `pass_env = ["JOB_MODE"]` under its extractor table in `siv/runtime.toml`. SIV filters inherited environment variables. Changing a forwarded input can trigger extraction even without a file edit. The [extractor contract](reference/extractor-contract.md#environment-inputs) shows how to inspect names and presence with `--profile`.
+
 Before relying on a check, try a known violation in your own test project.
 Review [the extractor's blind spots](../examples/no-io-in-tx/extractors/python-transactions/README.md#known-blind-spots),
 including implicit transactions, unresolved calls and unrecognized I/O wrappers.
