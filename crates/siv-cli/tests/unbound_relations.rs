@@ -263,7 +263,15 @@ fn a_forbidden_edge_resolves_across_per_file_outputs() {
         }
     }
     fs::write(&b, destination).unwrap();
-    check(1);
+    // Reintroducing a file can change the target inventory. Assert the
+    // recovered finding first, then verify reuse on an unchanged target.
+    let recovered = strict_run(&root);
+    assert_eq!(recovered.status.code(), Some(1), "{recovered:?}");
+    assert_eq!(
+        json(&recovered)["verdicts"][0]["findings"][0]["tuple"],
+        serde_json::json!(["w1", "c1"])
+    );
+    check(2);
     let _ = fs::remove_dir_all(root);
 }
 
