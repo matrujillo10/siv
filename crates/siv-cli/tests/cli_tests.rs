@@ -4257,6 +4257,7 @@ fn l1_reuses_only_complete_logical_consistency_and_honors_cache_controls() {
         assert_eq!(actual, Some(code), "{report}");
         assert_eq!(report["l1"]["status"], "pass", "{report}");
         assert_eq!(report["profile"]["l1_cache_hit"], hit, "{report}");
+        assert_eq!(report["l1"]["cache_hit"], hit, "{report}");
         assert_eq!(
             report["profile"].get("solver_queries").is_none(),
             hit,

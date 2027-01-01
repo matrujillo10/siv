@@ -103,7 +103,11 @@ def comparable(report):
         raise RuntimeError("Expected a v2 or v3 verification report")
     if report.get("status", "completed" if version == 2 else None) != "completed":
         raise RuntimeError("Expected a completed verification")
-    return {k: v for k, v in report.items() if k not in ("build", "status", "schema_version")}
+    comparable = {k: v for k, v in report.items() if k not in ("build", "status", "schema_version")}
+    # Evidence provenance varies by design between warm and uncached runs.
+    if "l1" in comparable:
+        comparable["l1"] = {k: v for k, v in report["l1"].items() if k != "cache_hit"}
+    return comparable
 
 
 def check(result, expected, label):

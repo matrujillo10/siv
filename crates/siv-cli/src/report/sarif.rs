@@ -838,6 +838,7 @@ fn run_properties(report: &GuaranteeReport) -> PropertyBag {
             },
             "l1": {
                 "status": report.l1.status,
+                "cacheHit": report.l1.cache_hit,
                 "reason": report.l1.reason,
                 "scope": report.l1.scope,
                 "rulesChecked": report.l1.rules_checked,

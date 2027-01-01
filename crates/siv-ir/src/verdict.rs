@@ -454,6 +454,10 @@ pub struct L1Finding {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct L1Report {
     pub status: L1State,
+    /// Whether this run reused the local consistency marker. A missing
+    /// field in an older report conveys no evidence of a fresh solver run.
+    #[serde(default)]
+    pub cache_hit: bool,
     /// Why the status is `not_run`, or the technical failure when it is `error` without findings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -470,6 +474,7 @@ impl L1Report {
     pub fn not_run() -> Self {
         Self {
             status: L1State::NotRun,
+            cache_hit: false,
             reason: Some("L1 consistency was not evaluated for this report".into()),
             scope: None,
             rules_checked: None,

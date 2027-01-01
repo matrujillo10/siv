@@ -52,6 +52,12 @@ For a single known finding, use a named exception with the full fingerprint from
 | `siv test [PACKAGE] [--rule NAME]` | Run author examples or extractor fixtures. A fully qualified rule name selects a single rule in a ruleset. |
 | `siv certify [PACKAGE]` | Certify an entire ruleset or extractor package. |
 
+### Migrating verification scripts
+
+This source build requires Z3 for `siv run`, `siv run --govern`, `siv baseline freeze` and `siv baseline prune`. Install it on the local and CI paths or set `[solver].binary` in `siv/runtime.toml`. Remove the former `--l1` flag from `siv run`. Passing it now returns usage error 2. Keep `siv govern evaluate --l1` when a standalone comparison must include consistency checks. A logical contradiction blocks verification even if no current facts match the conflicting rules.
+
+The human report marks reused L1 evidence with `(cached)`. JSON exposes `l1.cache_hit` and SARIF exposes `runs[0].properties.siv.l1.cacheHit`. They are available without `--profile`. To require a fresh solver pass, run `siv run --no-cache` and check that L1 passed with the flag false.
+
 ### Test a rule and certify its package
 
 Use a source build from this checkout. Migrate scripts from `siv verify` to

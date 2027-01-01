@@ -114,7 +114,7 @@ In the Python profile example, the users service imports the sites service and i
 | **L1 — Composed consistency** | The project's active rules after binding and composition. | `siv check --strict` includes the mappings from `py.Query` and `py.Dependency` to the Layers model. The configured rules remain consistent. |
 | **L2 — Fidelity** | Evidence for each rule implementation or extractor. | `siv certify policy` reports both rules as `declarative_exact`. The separate `siv certify extractor` check certifies the import and query fixture. |
 
-**Reading the results.** With SIV 0.1.1 and Z3 5.5.0, L0 and L1 passed at scope 6. This bounds the solver's model. The original application had 14 extracted entities. Running `siv run --l1` reported L1 passing and `arch.queries_in_db` failing at `app/users/service.py:5`. After the service delegated to `find_user()`, both rules passed with the same L1 result.
+**Reading the results.** With SIV 0.1.1 and Z3 5.5.0, L0 and L1 passed at scope 6. This bounds the solver's model. The original application had 14 extracted entities. Running `siv run` reported L1 passing and `arch.queries_in_db` failing at `app/users/service.py:5`. After the service delegated to `find_user()`, both rules passed with the same L1 result.
 
 **Author feedback.** From `examples/python-layers`, run `siv test policy --rule arch.queries_in_db`. The focused test checks the allowed database query and rejected service query. Use `siv test policy` to include imports. Neither test issues or revokes a certificate.
 

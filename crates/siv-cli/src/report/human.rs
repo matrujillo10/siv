@@ -204,7 +204,7 @@ fn header(out: &mut String, report: &GuaranteeReport) {
             }
         );
     }
-    // L1 consistency: only a computed status is shown as such.
+    // Distinguish a successful local replay from a fresh solver run.
     let l1 = &report.l1;
     match l1.status {
         L1State::NotRun => {
@@ -220,7 +220,8 @@ fn header(out: &mut String, report: &GuaranteeReport) {
                 .rules_checked
                 .map(|n| format!(", rules={n}"))
                 .unwrap_or_default();
-            let _ = writeln!(out, "  L1 consistency: {}{scope}{rules}", l1.status);
+            let source = if l1.cache_hit { " (cached)" } else { "" };
+            let _ = writeln!(out, "  L1 consistency: {}{scope}{rules}{source}", l1.status);
             if let Some(reason) = &l1.reason {
                 let _ = writeln!(out, "    ! {reason}");
             }
@@ -725,6 +726,7 @@ mod tests {
         let mut r = report(Vec::new());
         r.l1 = L1Report {
             status: L1State::Fail,
+            cache_hit: false,
             reason: None,
             scope: Some(4),
             rules_checked: Some(2),

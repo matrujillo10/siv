@@ -754,6 +754,7 @@ fn run_l1(
         timings.l1_cache_hit = true;
         return L1Report {
             status: L1State::Pass,
+            cache_hit: true,
             scope: Some(cfg.scope),
             rules_checked: Some(merged.rules.len()),
             ..L1Report::default()
@@ -794,6 +795,7 @@ fn run_l1(
             };
             L1Report {
                 status,
+                cache_hit: false,
                 reason: None,
                 scope: Some(analysis.scope),
                 rules_checked: Some(analysis.rules_checked),
@@ -802,6 +804,7 @@ fn run_l1(
         }
         Err(e) => L1Report {
             status: L1State::Error,
+            cache_hit: false,
             reason: Some(e.to_string()),
             scope: Some(cfg.scope),
             rules_checked: None,

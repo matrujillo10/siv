@@ -46,8 +46,8 @@ Every part of `siv` fits into five plain concepts:
    - **Modular & importable:** teams import reusable stack presets and split local overrides by layer or service.
 
 3. **The Law Judge (`Composer & L1 Engine`):**
-   - Merges imported metamodels via the project's Binder and checks **L0** (intrinsic consistency inside a package) and **L1** (composed consistency across packages after binding) *before* inspecting project code.
-   - Detects contradictions, redundancies, dead rules, and derived obligations—surfacing gaps in the engineer's model so they explicitly resolve them (adjust bindings, drop a rule, or add a typed exception).
+   - Merges imported metamodels via the project's Binder and checks **L0** (intrinsic consistency inside a package) and **L1** (composed consistency across packages after binding). Use `siv check` to analyze the model without running extractors. Ordinary verification also requires a successful L1 result.
+   - Detects contradictions, redundancies, dead rules, and derived obligations—surfacing gaps in the engineer's model so they explicitly resolve them (adjust bindings or refine a conflicting rule).
 
 4. **The Eyes & Judgment (`Extractors`, `Probes`, `Fact Store`, `Runner`):**
    - **Extractors** (static) read declared artifacts (code, SQL, IaC, manifests); **Probes** (`v2`) observe test executions (*dynamic*) or existing production telemetry (*live*). Both are shareable per technology stack and form the system's **Trusted Computing Base (TCB)**.

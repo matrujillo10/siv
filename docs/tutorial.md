@@ -136,7 +136,7 @@ sed -i.bak 's|^    upload(f"audit/{order[.]id}", b"")$|    transaction.on_commit
 
 ```text
 Guarantee Report (checkout) — total=1 pass=1 fail=0 error=0 no_evidence=0 skipped=0 unclassified=0
-  L1 consistency: PASS, scope=6, rules=1
+  L1 consistency: PASS, scope=6, rules=1 (cached)
   Extractors (1):
     - python-transactions 0.3.0 — 6 entities, 5 relations, 8 declared blind spot(s)
       target app (required): 2 matched files

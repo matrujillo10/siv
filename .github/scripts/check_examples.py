@@ -199,6 +199,7 @@ def extractor(root):
     put(src, "def work():\n    def legacy(): pass\n    return legacy\n")
     verify(shell(root, consumer), "[PASS] jobs.limit", "entities=2 relations=1")
     expected = report(root)
+    expected["l1"].pop("cache_hit")
     for flags, hits in [
         ([], 1),
         (["--no-cache"], 0),
@@ -209,7 +210,10 @@ def extractor(root):
         ([], 0),
     ]:
         result = report(root, "--profile", *flags)
-        stats, = result.pop("profile")["extractors"]
+        profile = result.pop("profile")
+        stats, = profile["extractors"]
+        if result["l1"].pop("cache_hit") != profile["l1_cache_hit"]:
+            raise ValueError(f"Inconsistent L1 provenance with {flags}")
         if (stats["cache_hits"], stats["scopes_extracted"]) != (hits, 1 - hits):
             raise ValueError(f"Unexpected scope reuse with {flags}: {stats}")
         if result != expected:

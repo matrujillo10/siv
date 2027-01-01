@@ -538,9 +538,19 @@ fn l1_status_includes_consistency_by_default() {
     assert_eq!(json["l1"]["status"], "pass", "{json}");
     assert_eq!(json["l1"]["scope"], 6);
     assert_eq!(json["l1"]["rules_checked"], 2);
+    assert_eq!(json["l1"]["cache_hit"], false);
+    let cached = stdout_json(&run(&proj, Some("json"), &[]));
+    assert_eq!(cached["l1"]["cache_hit"], true);
+    assert!(cached.get("profile").is_none());
+    for (flags, hit) in [(&[][..], true), (&["--no-cache"][..], false)] {
+        let sarif = stdout_json(&run(&proj, Some("sarif"), flags));
+        let l1 = &sarif["runs"][0]["properties"]["siv"]["l1"];
+        assert_eq!(l1["status"], "pass");
+        assert_eq!(l1["cacheHit"], hit);
+    }
     let human = String::from_utf8(run(&proj, None, &[]).stdout).unwrap();
     assert!(
-        human.contains("L1 consistency: PASS, scope=6, rules=2"),
+        human.contains("L1 consistency: PASS, scope=6, rules=2 (cached)"),
         "{human}"
     );
     let _ = std::fs::remove_dir_all(tmp);
@@ -1157,6 +1167,9 @@ fn profile_is_opt_in_and_preserves_the_failing_report() {
     let mut actual = stdout_json(&cold);
     let profile = actual.as_object_mut().unwrap().remove("profile").unwrap();
     let ordinary = stdout_json(&run(&proj, Some("json"), &[]));
+    assert_eq!(actual["l1"]["cache_hit"], false);
+    assert_eq!(ordinary["l1"]["cache_hit"], true);
+    actual["l1"]["cache_hit"] = ordinary["l1"]["cache_hit"].clone();
     assert_eq!(actual, ordinary);
     assert!(ordinary.get("profile").is_none());
     assert_eq!(profile["extractors"][0]["scopes_extracted"], 1);
@@ -1251,7 +1264,7 @@ fn profile_attributes_queries_to_their_rules_and_solver_probes() {
     }
     let (tmp, proj) = mix_project("profile_l1", &[("item:1", "x.py", 7, 1)], "");
     let detailed = run(&proj, Some("json"), &["--profile"]);
-    let ordinary = run(&proj, Some("json"), &[]);
+    let ordinary = run(&proj, Some("json"), &["--invalidate-cache"]);
     assert_eq!(ordinary.status.code(), detailed.status.code());
     let mut actual = stdout_json(&detailed);
     let profile = actual.as_object_mut().unwrap().remove("profile").unwrap();
