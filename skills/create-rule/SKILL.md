@@ -106,7 +106,9 @@ parameters, relations, subsets and graph predicates.
 
 ## 3. Prove the rule catches the intended case
 
-Write scenarios in `l2/scenarios/*.siv`. Use `expect pass` for a clean
+Use `l2/scenarios/*.siv` only for `scenario` declarations. Put metamodels,
+predicates and rules in files listed in `siv.ruleset.toml` so the consumer
+can load them without the test suite. Use `expect pass` for a clean
 model or list explicit outcomes, for example
 `expect { arch.controller_imports: fail }`. The same input may legitimately
 violate multiple rules. Name every expected failure and add a passing example

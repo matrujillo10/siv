@@ -5,7 +5,7 @@ use crate::certifier::{
     empty_binder, eval_single_rule_on_facts, run_custom_backend_on_facts,
     run_custom_backend_on_facts_in,
 };
-use crate::scenario::{expectations, matches_rules, scenario_files, scenario_world};
+use crate::scenario::{expectations, matches_rules, scenario_world};
 use crate::{L2Error, Result};
 use serde::{Deserialize, Serialize};
 use siv_ir::ast::{Declaration, ScenarioDecl, ScenarioExpect, SivFile};
@@ -136,16 +136,14 @@ pub fn replay_ruleset_scenarios_for_active_in(
 fn original_scenarios(root: &Path) -> Result<Vec<(String, ScenarioDecl)>> {
     let mut out = Vec::new();
     for (category, suite) in siv_pkg::loader::ScenarioSuite::load_original(root)? {
-        let files = if category == "scenarios" {
-            scenario_files(suite)?
-        } else {
-            suite
-                .files
-                .into_iter()
-                .map(|entry| entry.parse())
-                .collect::<std::result::Result<_, _>>()?
-        };
-        for file in files {
+        // Protected suites can predate the scenario-only restriction. Preserve their
+        // named expectations without importing any helper as verifier code.
+        for entry in suite.files {
+            let file = if category == "scenarios" {
+                entry.parse_with_named_expectations()?
+            } else {
+                entry.parse()?
+            };
             for decl in file.declarations {
                 if let Declaration::Scenario(sc) = decl {
                     out.push((category.into(), sc));

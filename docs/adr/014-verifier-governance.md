@@ -224,6 +224,14 @@ Separate loading a suite, replaying it and certifying a package in `siv-l2`. Sha
 
 Count negative evidence only for a rule and backend that actually failed on the protected base. In `l2/scenarios/`, the case must also specify FAIL for that rule. During migration, a case in the retired `negative/` or `mutants/` bucket needs only that observed failure. A package-wide failure alone gives no credit to any individual rule.
 
+A protected `l2/scenarios/` file may predate the scenario-only package
+check. Replay still parses the file and requires named failing rules. It
+keeps only the original scenario declarations. Each verifier supplies
+its own production definitions, so an old helper cannot enter scope via
+a fixture. A change that moves an unused helper out of that directory
+can be evaluated in one review. Testing and certifying the active package
+still reject any helper left in the suite.
+
 Replay affected packages and extractors, widening when impact is uncertain. Protect edits and deletions of existing `l2/scenarios/` files, including author-supplied regression mutants. During migration, read the protected base’s retired `positive/`, `negative/` and `mutants/` buckets for replay only. Preserve their paths and replay the same original facts on both verifiers. Compare the original finding fingerprints for each failing rule/backend pair. Moving or removing a witness remains reviewable. New test and certification runs still reject retired buckets and bare failures. Protection includes pass-only shared scenarios because editing one file can change expectations across the package. A pass-only scenario supplies no negative evidence. Validate named expectations against the original declarations. When replaying the original facts on the candidate, retain the expectations for surviving rules even if another rule was removed. Use the original failing rule/backend pairs to attribute the edit. When attribution is ambiguous, include all possible consumers. A deliberately removed rule or backend loses its original evidence and can be reviewed. A missing result for a still-active check remains inconclusive. Allow additional scenarios. A recognized incompatible metamodel change that prevents replay needs explicit review. Unexpected replay errors are inconclusive. Keep synthetic Z3 worlds in ordinary certification only.
 
 **Extractor fixtures.** Partition comparisons by extractor and fixture identity. Replay the original inputs and options against both extractors. Retain complete fact records temporarily so the comparison can explain changes to IDs, types, attributes and relations, including their endpoints. Compare by content independently of emission order. Added facts can also weaken a check. Under behavioral protection, any such addition, removal or modification requires review. For example, changing `requests.post` from `external_io` to `function` can hide an I/O violation while preserving every entity ID and both counts.

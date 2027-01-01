@@ -1,36 +1,9 @@
 use crate::error::Result;
-use siv_ir::ast::{
-    Declaration, ExpectedStatus, Literal, ScenarioDecl, ScenarioExpect, ScenarioItem, SivFile,
-};
+use siv_ir::ast::{ExpectedStatus, Literal, ScenarioDecl, ScenarioExpect, ScenarioItem};
 use siv_ir::fact::FactRecord;
 use siv_ir::verdict::VerdictStatus;
 use siv_lang::TypeEnv;
-use siv_pkg::loader::ScenarioSuite;
 use std::collections::{BTreeMap, HashMap};
-
-/// Share discovery and migration checks between certification and protected replay.
-pub(crate) fn scenario_files(suite: ScenarioSuite) -> Result<Vec<SivFile>> {
-    let mut files = Vec::new();
-    for entry in suite.files {
-        let file = entry.parse()?;
-        for declaration in &file.declarations {
-            let Declaration::Scenario(sc) = declaration else {
-                continue;
-            };
-            if matches!(sc.expect, ScenarioExpect::Fail) {
-                return Err(siv_lang::LangError::Type {
-                    span: sc.span.clone(),
-                    message:
-                        "name the failing rules with 'expect { rule.name: fail }' in l2/scenarios/"
-                            .into(),
-                }
-                .into());
-            }
-        }
-        files.push(file);
-    }
-    Ok(files)
-}
 
 /// Named expectations constrain each backend independently of the package verdict.
 pub(crate) fn expectations(

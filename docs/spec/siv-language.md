@@ -363,6 +363,7 @@ scenario both_bad on M expect { app.v_positive: fail, app.w_positive: fail } {
 }
 ```
 
+- Only `scenario` declarations belong in `l2/scenarios/*.siv`. Define models, predicates and rules in the package files listed in `siv.ruleset.toml`. A helper in a test file cannot supply missing production definitions.
 - `expect pass` asserts PASS for every rule. A map must contain at least one entry. Duplicate and unknown names are errors.
 - An unlisted PASS earns no credit. Any unlisted failure or technical error blocks certification. Multiple rules can share a failing example.
 - The shared suite must demonstrate both outcomes for every rule. An ordinary rule with a `for` domain needs a passing example that selects at least one subject. A global rule, a `prohibition rule` or an opaque rule can pass without a subject count. An opaque backend must match the author's answers.

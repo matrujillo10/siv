@@ -2102,6 +2102,11 @@ fn shared_suite_requires_an_exercised_pass_only_for_ordinary_subject_rules() {
             .all(|m| m.ends_with("needs a FAIL"))
     );
     std::fs::write(&path, "scenario ambiguous on M expect fail {}").unwrap();
+    let replay = siv_l2::replay_ruleset_scenarios(&tmp, &tmp).unwrap_err();
+    assert!(
+        replay.to_string().contains("name the failing rules"),
+        "{replay}"
+    );
     let error = certify_ruleset_package(&tmp, &cfg, 0).unwrap_err();
     assert!(
         error.to_string().contains("name the failing rules"),

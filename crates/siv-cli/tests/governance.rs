@@ -1809,6 +1809,51 @@ fn scenario_cli_identifies_unlisted_failures_even_when_the_package_verdict_match
 }
 
 #[test]
+fn governance_can_replay_an_old_suite_during_a_helper_move() {
+    let r = Repo::new("old-helper");
+    r.package();
+    let path = "pkg/l2/scenarios/bad.siv";
+    let helper = r#"predicate helper(t: T) = t.name != "unused""#;
+    let case = fs::read_to_string(r.0.join(path)).unwrap();
+    r.file(path, &format!("{helper}\n{case}"));
+    r.commit();
+    let err = r.cli(&["test", "pkg"], 3);
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap()
+            .contains("only scenario declarations")
+    );
+
+    r.file(path, &case);
+    let rule = fs::read_to_string(r.0.join("pkg/first.siv")).unwrap();
+    r.file("pkg/first.siv", &format!("{rule}\n{helper}"));
+    let moved = r.evaluate();
+    assert_eq!(moved["complete"], true, "{moved}");
+
+    // Moving the helper cannot erase the old failing example.
+    r.file(
+        "pkg/first.siv",
+        &format!("{}\n{helper}", rule.replace("\"bad\"", "\"other\"")),
+    );
+    let changed = r.evaluate();
+    assert_eq!(changed["complete"], true, "{changed}");
+    let request = changed["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["rule"] == "app.first")
+        .unwrap();
+    let evidence = &request["evidence"]["l2"]["scenarios"];
+    assert_eq!(evidence["negative_evidence"], true, "{changed}");
+    assert_eq!(
+        evidence["losses"].as_object().unwrap().len(),
+        1,
+        "{changed}"
+    );
+}
+
+#[test]
 fn migrated_legacy_witness_still_protects_the_original_failing_rule() {
     let r = Repo::new("legacy-witness");
     r.package();

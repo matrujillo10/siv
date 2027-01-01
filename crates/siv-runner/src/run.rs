@@ -525,12 +525,15 @@ pub(crate) fn run_loaded_project(
             }
             let evidence = evidence.get_or_init(|| {
                 siv_pkg::loader::ScenarioSuite::load(&rs.root)
-                    .map(|suite| {
-                        CertificationEvidence::new(
+                    .and_then(|suite| {
+                        // An older producer could certify an invalid suite. A
+                        // matching digest alone cannot restore that tier.
+                        suite.parse_current()?;
+                        Ok(CertificationEvidence::new(
                             &suite,
                             project.runtime.solver.default_scope,
                             L2_MODELS_PER_POLARITY,
-                        )
+                        ))
                     })
                     .map_err(|err| err.to_string())
             });
