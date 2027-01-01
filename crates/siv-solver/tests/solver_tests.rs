@@ -25,10 +25,12 @@ fn require_z3() -> bool {
     true
 }
 
-fn load_golden_model(with_exceptions: bool) -> siv_solver::MergedModel {
+fn golden_project() -> siv_pkg::LoadedProject {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/golden-set/project");
-    let project = siv_pkg::load_project(&root).expect("golden set should load");
+    siv_pkg::load_project(&root).expect("golden set should load")
+}
 
+fn golden_model(project: &siv_pkg::LoadedProject) -> siv_solver::MergedModel {
     let mut all_rules: Vec<RuleDecl> = Vec::new();
     let mut all_opaques: Vec<OpaqueRuleDecl> = Vec::new();
     for rs in project.rulesets.values() {
@@ -43,21 +45,40 @@ fn load_golden_model(with_exceptions: bool) -> siv_solver::MergedModel {
         }
     }
 
-    let excs = if with_exceptions {
-        project.exceptions.as_ref()
-    } else {
-        None
-    };
-
     merge_l1_project(
         &project.type_env,
         &all_rules,
         &all_opaques,
         project.ruleset.as_ref(),
         &project.resolved_binder,
-        excs,
+        project.exceptions.as_ref(),
     )
     .expect("model merge should succeed")
+}
+
+// Under ADR-008, L1 looks for *some* witness for the purge guard. Probe two
+// specific invoices too, since only one may be allowed by the exception.
+fn assert_expired_invoices(
+    model: &siv_solver::MergedModel,
+    cfg: &SolverConfig,
+    expected: [bool; 2],
+) {
+    for (path, allowed) in ["only-one.pdf", "other.pdf"].into_iter().zip(expected) {
+        let source = format!(
+            r#"
+scenario expired on StorageAsset expect pass {{
+  StoredFile invoice {{ path: "invoices/{path}", status: Lifecycle.ExpiredRetention }}
+}}
+"#
+        );
+        let file = parse_file("expired.siv", &source).unwrap();
+        let Declaration::Scenario(scenario) = &file.declarations[0] else {
+            panic!("expected scenario");
+        };
+        let result = check_can_exist(model, scenario, cfg).unwrap();
+        assert!(!result.inconclusive, "{path}: {result:?}");
+        assert_eq!(result.can_exist, allowed, "{path}: {result:?}");
+    }
 }
 
 #[test]
@@ -65,13 +86,23 @@ fn golden_set_without_exception_catches_l1_collision_on_invoice_pdfs() {
     if !require_z3() {
         return;
     }
-    let model = load_golden_model(false);
+    let mut project = golden_project();
+    project.exceptions = None;
+    let model = golden_model(&project);
     let cfg = SolverConfig {
         scope: 4,
         ..Default::default()
     };
     let report = analyze_model(&model, VerificationLevel::L1, &cfg).expect("Z3 should run");
     assert!(report.has_failures(false));
+
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.kind == FindingKind::GlobalUnsat)
+    );
+    assert_expired_invoices(&model, &cfg, [false, false]);
 
     let collision = report
         .findings
@@ -111,7 +142,7 @@ fn golden_set_with_exception_passes_l1_cleanly() {
     if !require_z3() {
         return;
     }
-    let model = load_golden_model(true);
+    let model = golden_model(&golden_project());
     let cfg = SolverConfig {
         scope: 4,
         ..Default::default()
@@ -123,7 +154,70 @@ fn golden_set_with_exception_passes_l1_cleanly() {
         report.findings
     );
     assert_eq!(report.rules_checked, 4);
+    assert_expired_invoices(&model, &cfg, [true, true]);
     assert_eq!(report.exceptions_checked, 1);
+}
+
+#[test]
+fn golden_set_distinguishes_a_dead_guard_from_a_single_allowed_witness() {
+    if !require_z3() {
+        return;
+    }
+    let cfg = SolverConfig {
+        scope: 4,
+        ..Default::default()
+    };
+    let mut project = golden_project();
+    for (guard, expected) in [
+        ("status == Lifecycle.Active", [false, false]),
+        (
+            r#"status == Lifecycle.ExpiredRetention and path == "invoices/only-one.pdf""#,
+            [true, false],
+        ),
+    ] {
+        let source = format!(
+            r#"
+exceptions acme_billing {{
+  except multi_tenant.no_physical_delete
+    for storage.BucketObject where prefix == "invoices/"
+    when {guard}
+    because "Limit the purge permission"
+}}
+"#
+        );
+        let file = parse_file("exceptions.siv", &source).unwrap();
+        let Declaration::Exceptions(exceptions) = &file.declarations[0] else {
+            panic!("expected exceptions");
+        };
+        project.exceptions = Some(exceptions.clone());
+        let model = golden_model(&project);
+        let report = analyze_model(&model, VerificationLevel::L1, &cfg).unwrap();
+        assert!(!report.has_errors(), "{guard}: {report:?}");
+        assert!(
+            !report
+                .findings
+                .iter()
+                .any(|f| f.kind == FindingKind::GlobalUnsat),
+            "{guard}: {report:?}"
+        );
+        let reachable = expected.contains(&true);
+        assert_eq!(
+            report.has_failures(false),
+            !reachable,
+            "{guard}: {report:?}"
+        );
+        assert_eq!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.kind == FindingKind::DeadAntecedent
+                    && f.subject.contains("invoice_pdfs")
+                    && f.severity == FindingSeverity::Fail),
+            !reachable,
+            "{guard}: {report:?}"
+        );
+        assert_expired_invoices(&model, &cfg, expected);
+    }
 }
 
 #[test]
@@ -131,7 +225,7 @@ fn can_exist_blocks_inverted_timeouts_and_allows_valid_chain() {
     if !require_z3() {
         return;
     }
-    let model = load_golden_model(true);
+    let model = golden_model(&golden_project());
     let cfg = SolverConfig {
         scope: 4,
         ..Default::default()

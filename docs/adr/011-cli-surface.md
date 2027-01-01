@@ -54,11 +54,13 @@ siv test-l2 [path]                    # Certifies rulesets (L0 + scenarios + Z3 
 | **`2`** | Blocking `NO_EVIDENCE` (0-entity / unknown-coverage rules or dangling relation endpoints under `--strict-coverage`, active `opaque` rule with no Back-end, missing dynamic coverage in `v2`, or unclassified entity under `unclassified => fail`) | Fix missing extracted facts/endpoints, configure a Back-end, or classify entity in Binder |
 | **`3`** | Technical `ERROR` (`.siv` syntax/type error, Back-end/Extractor crash or timeout, missing solver) | Debug tooling, package, or runtime configuration |
 
+**Planned producer validation.** Once automatic and manual sources declare schemas, a statically impossible mapping for a required rule input will be a configuration error (exit `3`). See [ADR-010](010-verdict-aggregator.md#planned-validation-of-producer-bindings). A valid mapping can produce zero tuples. The table above still governs missing evidence at runtime. The proposed preflight is pending and does not apply to existing projects.
+
 ## Consequences
 
 ### Positive
 - `siv verify` works intuitively for both package authors (L0) and project consumers (L1) without requiring users to memorize level numbers in CLI commands.
-- Four semantic exit codes let AI agents and CI workflows branch cleanly between code fixes (`1`), missing tests/bindings (`2`), and tooling bugs (`3`) without brittle stdout parsing.
+- Four semantic exit codes let AI agents and CI workflows branch cleanly between code fixes (`1`), missing evidence (`2`), and invalid configuration or technical failures (`3`) without brittle stdout parsing.
 
 ### Negative / Trade-offs
 - Callers scripting around `siv` must handle non-zero codes `1`/`2`/`3` explicitly if they want to differentiate failures from technical errors (standard `!= 0` checks still treat all three as failing gates).

@@ -177,6 +177,29 @@ fn bootstrap_and_local_enforcement_are_distinct_from_ci_authorization() {
 }
 
 #[test]
+fn unsupported_reference_policy_cannot_silently_bootstrap_a_valid_candidate() {
+    let r = Repo::new("unsupported-reference");
+    // Simulate a protection mode that this binary no longer understands. Only the
+    // committed reference uses it. The working tree already contains the migration.
+    let path = "siv/governance.siv";
+    r.file(path, "governance p { default { protection retired_mode } }");
+    r.commit();
+    r.file(path, "governance p { default { protection behavioral } }");
+    let v = r.cli(&["govern", "evaluate", "--against", "HEAD"], 3);
+    assert_eq!(v["status"], "ERROR", "{v}");
+    assert!(
+        v["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("retired_mode")),
+        "{v}"
+    );
+
+    // With both sides readable the same candidate can be evaluated normally.
+    r.commit();
+    assert_eq!(r.evaluate()["complete"], true);
+}
+
+#[test]
 fn original_negative_must_witness_the_exact_rule_and_mutants_are_protected() {
     let r = Repo::new("negative");
     r.package();
