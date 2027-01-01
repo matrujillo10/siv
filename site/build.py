@@ -553,7 +553,8 @@ class Site:
                 if not (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", repo)
                         and re.fullmatch(r"[0-9a-f]{40}", rev)):
                     raise BuildError(f"Invalid repository snapshot for {title}")
-                pin = f'<a href="https://github.com/{repo}/tree/{rev}">{repo}</a>'
+                label = repo.replace("/", "/<wbr>")
+                pin = f'<a href="https://github.com/{repo}/tree/{rev}">{label}</a>'
                 cells = "".join(f"<td>{int(row[k]):,}</td>" for k in
                                 ("archive_files", "files", "subjects", "observed", "planted"))
                 times = "".join(f"<td>{float(row[k]):,.0f}</td>" for k in ("cold_ms", "warm_ms", "edit_ms"))

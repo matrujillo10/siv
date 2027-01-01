@@ -30,7 +30,7 @@ SIV is a verification engine. Its core is independent of your programming langua
 In a copy of TanStack Query, marking one package private made SIV flag **six unchanged manifests** that still required it. In a Python test suite, renaming one method kept the suite green while another test disappeared.
 
 - [Try five rules on 49 open source projects](examples/field/survey/README.md). Run local fixtures or [replay real fixes](examples/field/survey/history.md). See how one change in Apache Dubbo cleared eight findings on four dependency cycles.
-- [Follow a 45-check migration](examples/field/migration/README.md). A team compared two gates on 523 cases in an 11,549-file monorepo. See the [cost and remaining differences](examples/field/migration/measurements.md), then run nine example rules on a public sample.
+- [Follow a 45-check migration](examples/field/migration/README.md). A team compared two gates in a private, 11,549-file monorepo. See the [cost and remaining differences](examples/field/migration/measurements.md), then run nine related rules on a public photo gallery.
 
 ## One use case · Keeping SQL in the database layer
 
