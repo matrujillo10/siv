@@ -1,6 +1,8 @@
 //! Collect monotonic durations on the hot path. Only materialize report rows on request.
 use siv_ir::{
-    profile::{BackendProfile, ExtractorProfile, RuleProfile, RunProfile, SolverQueryProfile},
+    profile::{
+        BackendProfile, CacheReason, ExtractorProfile, RuleProfile, RunProfile, SolverQueryProfile,
+    },
     verdict::GuaranteeReport,
 };
 use siv_store::ExtractorRunStats;
@@ -43,8 +45,8 @@ pub(crate) struct Timings {
     pub solver_queries: Vec<SolverQueryProfile>,
     pub extractors: Vec<(ExtractorRunStats, Duration)>,
     pub rules: Vec<RuleTiming>,
-    pub cache_miss_default: &'static str,
-    pub cache_misses: BTreeMap<String, &'static str>,
+    pub cache_miss_default: CacheReason,
+    pub cache_misses: BTreeMap<String, CacheReason>,
 }
 
 pub(crate) struct RuleTiming {
@@ -87,7 +89,7 @@ impl Timings {
             solver_queries: Vec::new(),
             extractors: Vec::new(),
             rules: Vec::new(),
-            cache_miss_default: "disabled",
+            cache_miss_default: CacheReason::Disabled,
             cache_misses: BTreeMap::new(),
         }
     }
@@ -175,19 +177,16 @@ impl Timings {
                     rule: v.rule.clone(),
                     sql_ms: t.sql.values,
                     cache_hit: t.cache_hit,
-                    cache_reason: Some(
-                        if t.cache_hit {
-                            "reused"
-                        } else if t.backends.is_empty() {
-                            "not_evaluated"
-                        } else {
-                            self.cache_misses
-                                .get(&v.rule)
-                                .copied()
-                                .unwrap_or(self.cache_miss_default)
-                        }
-                        .to_owned(),
-                    ),
+                    cache_reason: Some(if t.cache_hit {
+                        CacheReason::Reused
+                    } else if t.backends.is_empty() {
+                        CacheReason::NotEvaluated
+                    } else {
+                        self.cache_misses
+                            .get(&v.rule)
+                            .copied()
+                            .unwrap_or(self.cache_miss_default)
+                    }),
                     elapsed_ms: ms(t.elapsed),
                     subjects: v.entities_evaluated,
                     coverage_kind: v.coverage_kind,

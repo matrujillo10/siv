@@ -374,7 +374,8 @@ Look up `cache_reason` in the JSON profile for each rule. A rule with several ba
 | `explanation_unavailable` | The verdict matched but its saved witnesses could not satisfy `--explain`. |
 | `backend_not_cacheable` | An opaque backend requires fresh execution by default. |
 | `unavailable` | SIV could not establish safe reuse, for example when a backend argument has no file identity. |
-| `not_evaluated` | No backend ran or supplied evidence for this rule. |
+| `projection_invalid` | A data-quality error during projection discarded otherwise reusable evidence. The rule ran again. |
+| `not_evaluated` | No backend ran or supplied evidence for this rule. This includes rules directly blocked by a data-quality error. |
 
 On an unchanged project, `siv run` can skip binding and evaluation even if it had to extract a file whose facts stayed identical. File paths and line numbers count as changes to facts. A fact change rebuilds and validates the model. If only one rule reads the affected types or relations, other rules can still reuse their evidence. The runner follows subset ancestors and chains of relationship bindings. It checks all inputs when it cannot separate producers or a typed exception adds dependencies. A changed rule parameter triggers fresh evaluation of that rule. Project exceptions and baselines are always applied to the current evidence. A change to a typed exception guard can require a new query. Opaque backends run each time by default. Protected governance evaluation uses a separate store.
 
