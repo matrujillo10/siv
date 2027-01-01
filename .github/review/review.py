@@ -50,7 +50,7 @@ AGENTS = {
         verdict=enum("justified", "unclear", "not_justified"), problem=TEXT,
         evidence=array(TEXT, 5), scope=TEXT, questions=array(TEXT, 3))),
     "verify": ("opus", "high", ["verify"], obj(verdicts=array(
-        obj(id=TEXT, verdict=enum("confirmed", "rejected", "duplicate"),
+        obj(id=TEXT, verdict=enum("confirmed", "rejected", "duplicate", "already_posted"),
             severity=enum("important", "nit", "pre_existing"), reason=TEXT), 64))),
 }
 
@@ -103,6 +103,19 @@ def linked_issues(repo, number, text):
     return found
 
 
+def previous_findings(repo, number):
+    """What earlier runs of this review posted, newest first."""
+    def ours(path):
+        return [item for item in api(f"repos/{repo}/pulls/{number}/{path}")
+                if item["user"] and item["user"]["login"] == "github-actions[bot]"]
+    found = [f"## {c['path']}:{c['line'] or c['original_line']}\n\n{c['body']}"
+             for c in ours("comments?per_page=100&sort=created&direction=desc") if "reviewer</sub>" in c["body"]]
+    for posted in reversed(ours("reviews?per_page=100")):
+        if MARKER in posted["body"]:
+            found.append("## In a review body\n\n" + posted["body"].partition("### Findings")[2].strip())
+    return "\n\n".join(found)
+
+
 def changed_files(git, base, head):
     """Yield (status, old path, new path)."""
     fields = run(*git, "diff", "-M", "--name-status", "-z", base, head).split("\0")
@@ -142,6 +155,8 @@ def context(repo, number, base, head, tree):
         parts += [f"## Issue #{issue['number']} ({issue['state']}): {issue['title']}", issue["body"] or "(empty)"]
     CONTEXT.mkdir(exist_ok=True)
     (CONTEXT / "pr.md").write_text("\n\n".join(parts) + "\n")
+
+    (CONTEXT / "previous.md").write_text(previous_findings(repo, number) or "No earlier review.\n")
 
     rows, lines = ["status\tadded\tdeleted\tpath"], {}
     for status, old, new in changed_files(git, base, head):
@@ -236,13 +251,15 @@ def build_review(results, meta):
     missing = [name for name in expected if load(results / f"{name}.json") is None]
 
     verdicts = {v["id"]: v for v in (load(results / "verify.json") or {"verdicts": []})["verdicts"]}
-    confirmed, unverified = [], []
+    confirmed, unverified, posted = [], [], 0
     for finding in found:
         verdict = verdicts.get(finding["id"])
         if verdict is None:
             unverified.append(finding)
         elif verdict["verdict"] == "confirmed":
             confirmed.append({**finding, "severity": verdict["severity"], "reason": verdict["reason"]})
+        elif verdict["verdict"] == "already_posted":
+            posted += 1
     confirmed.sort(key=lambda f: list(ICONS).index(f["severity"]))
 
     comments, loose = [], []
@@ -276,6 +293,8 @@ def build_review(results, meta):
         body += ["### Architecture", "Skipped because the change is low risk."]
 
     body += ["### Findings", f"{counts}. {len(found)} reported by the reviewers before verification."]
+    if posted:
+        body.append(f"{posted} more were already posted by an earlier review and still apply.")
     for finding in loose:
         body.append(f"`{finding['file']}:{finding['line']}`\n\n{finding_text(finding)}")
     if unverified:

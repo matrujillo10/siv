@@ -1,7 +1,13 @@
 # Claude pull request review
 
 `.github/workflows/claude-review.yml` reviews each pull request when it is opened, reopened or marked ready.
-To review one again after new commits, run **Claude review** from the Actions tab with its number.
+New commits do not start another review by default. There are two ways to get one:
+
+- Add the `claude-review` label. The pull request is reviewed right away and again after every push, until you remove
+  the label. A new push cancels a review in progress.
+- Run **Claude review** from the Actions tab with its number, for a single review.
+
+Each run reviews the whole pull request, and does not post findings again that an earlier run already posted.
 
 | Stage | Model | Task |
 | --- | --- | --- |

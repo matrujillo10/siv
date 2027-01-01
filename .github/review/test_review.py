@@ -54,6 +54,26 @@ class ReviewTest(unittest.TestCase):
             self.assertEqual(result["comments"], [])
             self.assertNotIn("a.rs", result["body"])
 
+    def test_already_posted_finding_is_counted_but_not_repeated(self):
+        self.complete(verify=self.verdict("already_posted"))
+        result, missing = review.build_review("results", META)
+        self.assertEqual((result["comments"], missing), ([], []))
+        self.assertIn("1 more were already posted", result["body"])
+        self.assertNotIn("Not verified", result["body"])
+
+    def test_previous_findings_only_include_this_review(self):
+        bot, person = {"login": "github-actions[bot]"}, {"login": "someone"}
+        finding = "bug\n\n<sub>logic reviewer</sub>"
+        comments = [{"user": bot, "path": "a.rs", "line": None, "original_line": 4, "body": finding},
+                    {"user": person, "path": "b.rs", "line": 1, "original_line": 1, "body": finding}]
+        reviews = [{"user": bot, "body": review.MARKER + "\nintro\n### Findings\nloose"}, {"user": bot, "body": "other"}]
+        with mock.patch.object(review, "api", side_effect=[comments, reviews]):
+            text = review.previous_findings("o/r", 1)
+        self.assertIn("## a.rs:4", text)
+        self.assertIn("loose", text)
+        for absent in ("b.rs", "intro", "other"):
+            self.assertNotIn(absent, text)
+
     def test_finding_outside_the_diff_goes_to_the_body(self):
         self.complete(logic={"findings": [{**FINDING, "line": 99}]})
         result, _ = review.build_review("results", META)
@@ -130,6 +150,8 @@ class ReviewTest(unittest.TestCase):
         Path("tree/docs/ñ.md").write_text(old.replace("15\n", "fifteen\n"))
         git("add", "."), git("commit", "-qm", "two, fixes #7")
         answers = {"repos/o/r/pulls/1": {"title": "T", "body": "see #1 and x/y#9", "user": {"login": "u"}},
+                   "repos/o/r/pulls/1/comments?per_page=100&sort=created&direction=desc": [],
+                   "repos/o/r/pulls/1/reviews?per_page=100": [],
                    "repos/o/r/issues/7": {"number": 7, "state": "open", "title": "Seven", "body": None}}
         with mock.patch.object(review, "api", side_effect=answers.__getitem__):
             review.context("o/r", 1, base, git("rev-parse", "HEAD"), "tree")

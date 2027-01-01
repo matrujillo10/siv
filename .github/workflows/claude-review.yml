@@ -1,11 +1,12 @@
 # Multi-agent pull request review. See .github/review/README.md.
 # The reviewers and their prompts come from the default branch, so a pull request cannot rewrite them.
+# A PR is reviewed once when it opens. The `claude-review` label also reviews it now and on every push.
 # Only `publish` can write to the pull request, and it runs no model.
 name: Claude review
 
 on:
   pull_request:
-    types: [opened, reopened, ready_for_review]
+    types: [opened, reopened, ready_for_review, synchronize, labeled]
   workflow_dispatch:
     inputs:
       pr:
@@ -16,7 +17,13 @@ on:
 permissions: {}
 
 concurrency:
-  group: claude-review-${{ github.event.pull_request.number || inputs.pr }}
+  # An event that starts no review gets its own group, so it cannot cancel a review in progress.
+  group: >-
+    claude-review-${{
+      ((github.event.action == 'labeled' && github.event.label.name != 'claude-review') ||
+       (github.event.action == 'synchronize' &&
+        !contains(github.event.pull_request.labels.*.name, 'claude-review')))
+      && github.run_id || github.event.pull_request.number || inputs.pr }}
   cancel-in-progress: true
 
 jobs:
@@ -27,7 +34,10 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
        (!github.event.pull_request.draft &&
         github.event.pull_request.head.repo.full_name == github.repository &&
-        github.event.pull_request.user.type != 'Bot'))
+        github.event.pull_request.user.type != 'Bot' &&
+        (github.event.action != 'labeled' || github.event.label.name == 'claude-review') &&
+        (github.event.action != 'synchronize' ||
+         contains(github.event.pull_request.labels.*.name, 'claude-review'))))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
