@@ -34,8 +34,9 @@ use siv_l2::{ExtractorL2Report, L2Report, certify_extractor_package, certify_rul
 use siv_pkg::{PkgError, detect_package_kind, load_project, load_ruleset_package};
 use siv_runner::{RunOptions, revoke_artifact, run_project, write_artifact};
 use siv_solver::{
-    AnalysisReport, CanExistResult, FindingSeverity, MergedModel, SolverConfig, VerificationLevel,
-    analyze_model, check_can_exist, merge_l0_package_with_params, merge_l1_project,
+    AnalysisReport, CanExistResult, FindingKind, FindingSeverity, MergedModel, SolverConfig,
+    VerificationLevel, analyze_model, check_can_exist, merge_l0_package_with_params,
+    merge_l1_project,
 };
 use siv_store::{FactStore, FactStoreStats, ingest::ingest_checked};
 use std::fs;
@@ -562,7 +563,16 @@ fn cmd_verify(
     }
 
     match analyze_model(&model, level, &solver_cfg) {
-        Ok(report) => {
+        Ok(mut report) => {
+            // Promote before rendering so a timeout has the same technical
+            // status in JSON, the human summary and the process exit code.
+            if strict {
+                for finding in &mut report.findings {
+                    if finding.kind == FindingKind::Inconclusive {
+                        finding.severity = FindingSeverity::Error;
+                    }
+                }
+            }
             print_analysis_report(&report, format, strict);
             if report.has_errors() {
                 ExitCode::Error

@@ -20,7 +20,7 @@ Use the bundled examples with a packaged binary. For this guide, build from the 
 1. The package's `siv.ruleset.toml` lists the metamodel and rule files. Declare the dependency in `siv/deps.toml`. Enable the individual rules with `use` in `siv/ruleset.siv`. Check the expected rule names in the run report. A package test can succeed before any consumer enables that rule.
 2. Each producer needs a [schema and runtime configuration](extractor-contract.md). Use `per_target` for analysis across files in one target and `per_file` only for independent files. Declare application environment inputs with `pass_env` in that extractor's `siv/runtime.toml` entry. Inspect `cache_env` with `siv --format json run --profile`. Keep executable lookup and host dependencies stable too.
 3. Inspect `siv --format json binder --resolved`. Qualify ambiguous raw selectors with their producer alias, e.g. `api.raw.Node`. For two classifications of the same selection, use one binding with multiple targets like `as DataModel.DataRecord, StorageAsset.StoredFile`. Use separate named bindings for distinct filters. A `bind relation` has no `where` clause. Bind its endpoints and scope the rule to a subset, or emit a distinct relation when the producer knows which edges qualify.
-4. Run `siv verify --strict` with Z3 to check the logical model. Run `siv run` to evaluate facts. Request both in one report with `siv run --l1`. An ordinary run does not invoke Z3 for consistency. Run `siv test-l2` against the package for fixture-based certification.
+4. Run `siv verify --strict` with Z3 to check the logical model. Run `siv run` to evaluate facts. Use `siv run --l1` to include consistency checks and skip the redundancy sweep. An ordinary run does not invoke Z3 for consistency. If Z3 answers `unknown` on a consistency probe, analysis fails. An `unknown` answer on a redundancy probe produces a warning that `verify --strict` treats as a failure. Run `siv test-l2` against the package for fixture-based certification.
 
 ### Choosing an exception selector
 
@@ -44,7 +44,7 @@ For a single known finding, use a named exception with the full fingerprint from
 | `siv binder --resolved` | Inspect the effective binder and its raw producers. JSON `binding_sources.entities` and `binding_sources.relations` map each flattened selector to its producer alias, extractor ID, manual flag and canonical name. Use the alias field directly, since aliases can contain punctuation. |
 | `siv emit-rules --check` | Check whether the generated rule documentation is current. |
 | `siv verify --strict` | Check rule consistency with Z3 and treat warnings as blocking. |
-| `siv run --l1` | Include the composed consistency analysis in the run report. |
+| `siv run --l1` | Check composed consistency. Use `siv verify` for redundancy diagnostics. |
 | `siv test-l2` | Run certification checks for a rule or extractor package. |
 
 Use the [baseline commands](baselines.md) to track known violations separately from new ones.
@@ -82,6 +82,8 @@ For a predicate, `where` identifies an existing filtered binding. Its expression
 | 1 | Violation, stale exception, stale baseline or consistency conflict | Inspect the reported rule and affected entities. |
 | 2 | Missing evidence, unclassified entities under a blocking policy or invalid command usage | Read the diagnostic and check inputs and arguments. |
 | 3 | Technical error | Inspect syntax, extractor failures, timeouts and solver availability. |
+
+An inconclusive redundancy check warns by default. In `verify --strict` it is a technical error (exit 3). A proven redundancy alone blocks strict verification with exit 1. An inconclusive consistency check always returns 3.
 
 When combining validation and governance, technical errors take precedence over violations, then missing evidence, then success. The combined `exit_code` can differ from the individual `validation.exit_code`. Closing a report pipe early preserves the computed exit code.
 
