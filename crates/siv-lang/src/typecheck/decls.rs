@@ -104,7 +104,7 @@ pub(super) fn check_predicate_cycles(
     }
 }
 
-/// Scope-independent checks of a predicate declaration (duplicate parameters). A predicate body
+/// Scope-independent checks of a predicate declaration (name and parameters). A predicate body
 /// is resolved where the predicate is *called*, in the caller's metamodels, so names inside it
 /// are checked by [`check_rule`] at each use; see [`check_unused_predicate`] for predicates that
 /// are never called.
@@ -120,6 +120,22 @@ pub(super) fn check_predicate_decl(pred: &PredicateDecl, errors: &mut Vec<LangEr
                 ),
             });
         }
+    }
+    let builtin = if super::expr::is_temporal_predicate(&pred.name) {
+        Some("temporal")
+    } else if siv_ir::ir::CoreCmpOp::text_predicate(&pred.name).is_some() {
+        Some("text")
+    } else {
+        None
+    };
+    if let Some(kind) = builtin {
+        errors.push(LangError::Type {
+            span: pred.span.clone(),
+            message: format!(
+                "'{}' is a built-in {kind} predicate. Rename this predicate and its calls",
+                pred.name
+            ),
+        });
     }
 }
 

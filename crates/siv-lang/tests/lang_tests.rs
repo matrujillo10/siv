@@ -1493,6 +1493,32 @@ fn predicate_field_guards_are_local_even_across_aliases_and_nested_calls() {
 }
 
 #[test]
+fn temporal_predicate_names_do_not_change_meaning_with_the_call_site() {
+    for name in ["added", "modified", "deleted"] {
+        let check = |source: &str| typecheck_files(&[parse_file("name.siv", source).unwrap()]);
+        let declarations = format!(
+            "metamodel M {{ entity File {{ {name}: Bool }} }}\npredicate {name}(x: File) = x.{name}\n"
+        );
+        for caller in ["", "rule", "temporal rule"] {
+            let mut source = declarations.clone();
+            if !caller.is_empty() {
+                source.push_str(&format!(
+                    r#"{caller} m.guard on M {{ summary "guard" docs "d" invariant {{ for f: File assert {name}(f) }} }}"#
+                ));
+            }
+            let err = check(&source).unwrap_err().to_string();
+            assert!(
+                err.contains(&format!("'{name}' is a built-in temporal predicate")),
+                "{err}"
+            );
+            assert!(err.contains("Rename"), "{err}");
+            // The matching field stays valid, including inside the renamed predicate.
+            check(&source.replace(&format!("{name}("), &format!("is_{name}("))).unwrap();
+        }
+    }
+}
+
+#[test]
 fn project_exceptions_cannot_exempt_temporal_rules() {
     for target in [
         "for functions",
@@ -1513,5 +1539,76 @@ fn project_exceptions_cannot_exempt_temporal_rules() {
         let error = check(&src).unwrap_err().to_string();
         assert!(error.contains("temporal rule 'code.limit'"), "{error}");
         check(&src.replace("temporal rule", "rule")).unwrap();
+    }
+}
+
+#[test]
+fn literal_text_predicates_resolve_after_inlining_and_require_optional_guards() {
+    let src = r#"
+metamodel M { entity T { tag?: String other: String n: Int } }
+predicate prefixed(value: String, needle: String) = starts_with(value, needle)
+rule filter(prefix: String = "test") on M {
+  summary "s" docs "d"
+  invariant { for t: T when has(t.tag) assert prefixed(t.tag,prefix) and ends_with(t.tag,"_fn") and not contains(t.tag,"_tmp") }
+}
+"#;
+    let file = parse_file("text.siv", src).unwrap();
+    let env = typecheck_files(std::slice::from_ref(&file)).unwrap();
+    let Declaration::Rule(rule) = file.declarations.last().unwrap() else {
+        panic!()
+    };
+    let lowered = lower_rule(
+        &env,
+        rule,
+        &HashMap::from([("prefix".into(), Literal::String("é".into()))]),
+    )
+    .unwrap()
+    .formula()
+    .to_string();
+    assert!(
+        lowered.contains("starts_with(") && lowered.contains("é") && !lowered.contains("prefixed"),
+        "{lowered}"
+    );
+    for (from, to, reason) in [
+        ("when has(t.tag) ", "", "has("),
+        (
+            "prefixed(t.tag,prefix)",
+            "prefixed(t.tag,t.other)",
+            "fixed rule parameter",
+        ),
+        (
+            "prefixed(t.tag,prefix)",
+            "starts_with(t.tag, t.tag)",
+            "fixed rule parameter",
+        ),
+        (
+            "prefixed(t.tag,prefix)",
+            "contains(t.n, prefix)",
+            "expects String",
+        ),
+        (
+            "prefixed(t.tag,prefix)",
+            "ends_with(t.tag, 1)",
+            "expects String",
+        ),
+        (
+            "prefixed(t.tag,prefix)",
+            "starts_with(t.tag)",
+            "two positional",
+        ),
+        (
+            "prefixed(t.tag,prefix)",
+            "contains(t.tag, needle: prefix)",
+            "two positional",
+        ),
+        (
+            "predicate prefixed",
+            "predicate contains(x: String) = true\npredicate prefixed",
+            "built-in text predicate",
+        ),
+    ] {
+        let file = parse_file("wrong.siv", &src.replace(from, to)).unwrap();
+        let err = typecheck_files(&[file]).unwrap_err().to_string();
+        assert!(err.contains(reason), "{to}: {err}");
     }
 }

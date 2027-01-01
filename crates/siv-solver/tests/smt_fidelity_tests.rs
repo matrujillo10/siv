@@ -895,3 +895,218 @@ fn a_temporal_prohibition_cannot_depend_on_a_modified_unpaired_entity() {
         }
     }
 }
+
+#[test]
+fn literal_text_constraints_are_exact_even_when_disjunctive() {
+    if !require_z3() {
+        return;
+    }
+    let check = |test: &str| {
+        let src = format!(
+            "metamodel M {{ entity X {{ name: String alias: String }} }}\n{}",
+            rule(
+                "m.test",
+                "M",
+                &format!(
+                    "for x: X when starts_with(x.name, \"ab\") or ends_with(x.name, \"ab\") assert {test}"
+                )
+            ),
+        );
+        let model = l0_model(&src);
+        !synthesize_models(&model, 1, false, &cfg(1))
+            .unwrap()
+            .is_empty()
+    };
+    assert!(check(
+        r#"contains(x.name, "a") and starts_with(x.name, "x")"#
+    ));
+    assert!(check(
+        r#"ends_with(x.name, "b") and starts_with(x.name, "abx")"#
+    ));
+    for impossible in [
+        r#"not contains(x.name, "b")"#,
+        r#"not starts_with(x.name, "a") and not ends_with(x.name, "b")"#,
+        r#"starts_with(x.name, "z") and starts_with(x.name, "y")"#,
+        r#"ends_with(x.name, "a") and ends_with(x.name, "b")"#,
+        r#"contains(x.name, "xyz") and not contains(x.name, "y")"#,
+        r#"x.name == x.alias and not contains(x.alias, "ab")"#,
+        r#"not starts_with(x.name, "") or not ends_with(x.name, "") or not contains(x.name, "")"#,
+        r#"not contains("abc", "bc")"#,
+    ] {
+        assert!(!check(impossible), "{impossible}");
+    }
+}
+
+#[test]
+fn text_predicates_pin_new_scenario_literals_on_both_snapshots() {
+    if !require_z3() {
+        return;
+    }
+    let src = format!(
+        "metamodel M {{ entity X {{ name: String }} }}\ntemporal {}",
+        rule(
+            "m.keep",
+            "M",
+            r#"for x: X when exists(previous.x) and starts_with(previous.x.name, "🚀") assert ends_with(x.name, "é") and contains(x.name, "𝄞")"#
+        ),
+    );
+    let model = l0_model(&src);
+    for (old, now, allowed) in [
+        ("🚀old", "new𝄞é", true),
+        ("🚀old", "new𝄞e\u{301}", false),
+        ("🚀old", "newé", false),
+        ("other", "new", true),
+        ("🚀𝄞é", "🚀𝄞é", true),
+        ("🚀!", "🚀!", false),
+    ] {
+        let scenario = format!(
+            r#"scenario s on M expect pass {{
+            previous {{ X before {{ name: "{old}" }} }}
+            current {{ X after {{ name: "{now}" }} }}
+            pair after with before modified true
+        }}"#
+        );
+        let f = parse_file("case.siv", &scenario).unwrap();
+        let Declaration::Scenario(sc) = &f.declarations[0] else {
+            unreachable!()
+        };
+        let result = check_can_exist(&model, sc, &cfg(1)).unwrap();
+        assert!(!result.inconclusive);
+        assert_eq!(result.can_exist, allowed, "{old:?} → {now:?}");
+    }
+}
+
+#[test]
+fn fresh_text_ids_decode_distinct_unicode_witnesses_and_check_their_bits() {
+    if !require_z3() {
+        return;
+    }
+    // Keep two fields equal and require every slot to hold a distinct string
+    // with the very same signature. No input literal satisfies all three tests.
+    let src = format!(
+        "metamodel M {{ entity X {{ name: String alias: String }} }}\n{}{}{}",
+        rule(
+            "m.names",
+            "M",
+            "for x: X assert x.name == x.alias and starts_with(x.name, \"a🚀\") and ends_with(x.name, \"🚀a\") and contains(x.name, \"\0\u{10ffff}\") and not contains(x.name, \"🚀🚀\")"
+        ),
+        rule(
+            "m.unique",
+            "M",
+            "for x: X, y: X when x != y assert x.name != y.name"
+        ),
+        rule("m.size", "M", "assert count(x: X) == 6"),
+    );
+    let model = l0_model(&src);
+    let mut enc = SmtEncoder::new(&model, 6);
+    let prelude = enc.emit_prelude().unwrap();
+    assert!(prelude.contains("(set-logic QF_LIA)"));
+    assert!(!prelude.contains("str."));
+    // Only 'name' is tested. 'alias' can still reuse its ID. Reserving
+    // signatures for every field would double this prelude's symbol count.
+    assert_eq!(prelude.matches("(declare-const text_").count(), 4 * 6);
+    let unrestricted = enc.strings.n_literals() as i64 + 6;
+    assert!(
+        enc.decode_string("name", unrestricted, &Default::default())
+            .is_err()
+    );
+    assert!(
+        enc.decode_string("alias", unrestricted, &Default::default())
+            .is_ok()
+    );
+    let worlds = synthesize_models(&model, 1, false, &cfg(6)).unwrap();
+    let values = &worlds[0].assignments;
+    let mut names = std::collections::BTreeSet::new();
+    for slot in 0..6 {
+        let id = values[&attr_sym("M.X", "name", slot)]
+            .parse::<i64>()
+            .unwrap();
+        assert_eq!(values[&attr_sym("M.X", "alias", slot)], id.to_string());
+        let name = enc.decode_string("name", id, values).unwrap();
+        assert!(
+            name.starts_with("a🚀")
+                && name.ends_with("🚀a")
+                && name.contains("\0\u{10ffff}")
+                && !name.contains("🚀🚀")
+        );
+        assert!(names.insert(name));
+        assert!(enc.decode_string("name", id, &Default::default()).is_err());
+    }
+}
+
+#[test]
+fn untested_fields_can_alias_distinct_fresh_text_ids_beyond_the_slot_count() {
+    if !require_z3() {
+        return;
+    }
+    // One slot requires three fresh IDs. Two carry text predicates and
+    // their aliases must decode identically. The third can use the remaining pool.
+    let src = format!(
+        "metamodel M {{ entity X {{ a: String b: String c: String d: String e: String }} }}\n{}",
+        rule(
+            "m.aliases",
+            "M",
+            r#"for f: X assert f.a == f.b and f.c == f.d
+                and starts_with(f.a, "x") and starts_with(f.c, "y")
+                and f.a != "x" and f.c != "y"
+                and f.e != f.b and f.e != f.d and f.e != "x" and f.e != "y""#
+        )
+    );
+    let model = l0_model(&src);
+    let enc = SmtEncoder::new(&model, 1);
+    let worlds = synthesize_models(&model, 1, false, &cfg(1)).unwrap();
+    let values = &worlds[0].assignments;
+    let decode = |field| {
+        let id = values[&attr_sym("M.X", field, 0)].parse().unwrap();
+        enc.decode_string(field, id, values).unwrap()
+    };
+    let [a, b, c, d, e] = ["a", "b", "c", "d", "e"].map(decode);
+    assert_eq!(a, b);
+    assert_eq!(c, d);
+    assert!(a.starts_with('x') && a != "x");
+    assert!(c.starts_with('y') && c != "y");
+    assert!(e != b && e != d && e != "x" && e != "y");
+}
+
+#[test]
+fn two_observable_signatures_on_one_fresh_id_produce_two_worlds() {
+    if !require_z3() {
+        return;
+    }
+    let src = format!(
+        "metamodel M {{ entity X {{ name: String }} }}\n{}",
+        rule(
+            "m.changes",
+            "M",
+            r#"for x: X assert x.name != "z" and (contains(x.name, "z") or not contains(x.name, "z"))"#
+        )
+    );
+    let model = l0_model(&src);
+    let enc = SmtEncoder::new(&model, 1);
+    let worlds = synthesize_models(&model, 4, false, &cfg(1)).unwrap();
+    assert_eq!(worlds.len(), 2, "{worlds:?}");
+    let values: Vec<_> = worlds
+        .iter()
+        .map(|w| enc.decode_string("name", 1, &w.assignments).unwrap())
+        .collect();
+    assert_ne!(values[0].contains('z'), values[1].contains('z'));
+    // Neither witness becomes a positive prefix/suffix by a missing gap.
+    let src = format!(
+        "metamodel M {{ entity X {{ name: String }} }}\n{}",
+        rule(
+            "m.inner",
+            "M",
+            r#"for x: X assert contains(x.name, "ab") and not starts_with(x.name, "a") and not ends_with(x.name, "b")"#
+        )
+    );
+    let model = l0_model(&src);
+    let enc = SmtEncoder::new(&model, 1);
+    let world = synthesize_models(&model, 1, false, &cfg(1)).unwrap();
+    let id = world[0].assignments[&attr_sym("M.X", "name", 0)]
+        .parse()
+        .unwrap();
+    let value = enc
+        .decode_string("name", id, &world[0].assignments)
+        .unwrap();
+    assert!(value.contains("ab") && !value.starts_with('a') && !value.ends_with('b'));
+}

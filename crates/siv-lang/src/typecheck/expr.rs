@@ -31,6 +31,10 @@ enum Binding {
     },
 }
 
+pub(super) fn is_temporal_predicate(name: &str) -> bool {
+    matches!(name, "modified" | "added" | "deleted")
+}
+
 /// Predicate declarations share the variable grammar. Only unqualified
 /// primitive names denote scalar parameters.
 pub(super) fn predicate_scalar(ty: &QualIdent) -> Option<PrimType> {
@@ -641,11 +645,7 @@ impl<'e> Resolver<'e> {
                 args,
             } => self.method_call(scope, receiver, method, args, &expr.span),
             ExprKind::Call { callee, args }
-                if scope.temporal
-                    && matches!(
-                        callee.as_dotted().as_str(),
-                        "modified" | "added" | "deleted"
-                    ) =>
+                if scope.temporal && is_temporal_predicate(&callee.as_dotted()) =>
             {
                 if let [arg] = args.as_slice()
                     && arg.name.is_none()
@@ -1102,6 +1102,43 @@ impl<'e> Resolver<'e> {
     ) -> Result<Typed> {
         let env = self.env;
         let pname = callee.as_dotted();
+        if let Some(op) = CoreCmpOp::text_predicate(&pname) {
+            let [text, pattern] = args else {
+                return Err(LangError::Type {
+                    span: span.clone(),
+                    message: format!("{pname} expects two positional String arguments"),
+                });
+            };
+            if text.name.is_some() || pattern.name.is_some() {
+                return Err(LangError::Type {
+                    span: span.clone(),
+                    message: format!("{pname} expects two positional String arguments"),
+                });
+            }
+            let string = |arg: &Arg| {
+                let value = self.expr(scope, &arg.value)?;
+                if value.ty != Ty::Prim(PrimType::String) {
+                    return Err(LangError::Type {
+                        span: arg.span.clone(),
+                        message: format!("{pname} expects String, found {}", value.ty),
+                    });
+                }
+                into_term(&value, &arg.span)
+            };
+            let left = string(text)?;
+            let right = string(pattern)?;
+            // Preserve the finite string domain. Predicate expansion has
+            // already resolved the supplied argument in the caller's scope.
+            if !matches!(right, RTerm::Lit(CoreLit::String(_)) | RTerm::Param(_)) {
+                return Err(LangError::Type {
+                    span: pattern.span.clone(),
+                    message: format!(
+                        "{pname} pattern must be a String literal or a fixed rule parameter"
+                    ),
+                });
+            }
+            return Ok(Typed::formula(RFormula::Cmp { op, left, right }));
+        }
         let pred = env.predicates.get(&pname).ok_or_else(|| LangError::Type {
             span: callee.span.clone(),
             message: format!("unknown predicate '{pname}'"),

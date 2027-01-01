@@ -10,7 +10,7 @@
 //! Supported (the evaluator implements exactly this):
 //!
 //! * boolean connectives `and`, `or`, `not` and the literals `true` / `false`;
-//! * `has(x.f)`;
+//! * `has(x.f)` and literal `starts_with`, `ends_with`, `contains` on a raw String field;
 //! * comparison chains `==`, `!=`, `<`, `<=`, `>`, `>=` (`a < b < c` means `a < b and b < c`) and
 //!   `x in [a, b, ...]` with a non-empty literal list;
 //! * comparison operands: attribute names (bare `f` or `x.f`), `String` / `Int` / `Bool` literals,
@@ -23,6 +23,29 @@
 
 use crate::error::LangError;
 use siv_ir::ast::{CmpOp, Expr, ExprKind, Literal};
+use siv_ir::ir::CoreCmpOp;
+
+/// Recognize the same raw predicate in the validator, producer resolver
+/// and projector. Rule calls may use parameters, raw filters have none.
+pub fn text_filter(expr: &Expr) -> Option<(CoreCmpOp, &str, &str)> {
+    let ExprKind::Call { callee, args } = &expr.kind else {
+        return None;
+    };
+    let op = CoreCmpOp::text_predicate(&callee.as_dotted())?;
+    let [attr, needle] = args.as_slice() else {
+        return None;
+    };
+    if attr.name.is_some() || needle.name.is_some() {
+        return None;
+    }
+    let (ExprKind::Var(field) | ExprKind::FieldAccess { field, .. }) = &attr.value.kind else {
+        return None;
+    };
+    let ExprKind::Literal(Literal::String(pattern)) = &needle.value.kind else {
+        return None;
+    };
+    Some((op, field, pattern))
+}
 
 /// Every problem that keeps `expr` from being a valid binder / exception filter, in source order.
 pub fn filter_shape_errors(expr: &Expr) -> Vec<LangError> {
@@ -31,7 +54,7 @@ pub fn filter_shape_errors(expr: &Expr) -> Vec<LangError> {
     errors
 }
 
-const ONLY: &str = "binder and exception filters are matched against raw extractor attributes and only support attribute comparisons (==, !=, <, <=, >, >=, in [..]), boolean connectives (and, or, not), has(), + / - / integer scaling on Int attributes, and true / false";
+const ONLY: &str = "binder and exception filters are matched against raw extractor attributes and only support attribute comparisons (==, !=, <, <=, >, >=, in [..]), boolean connectives (and, or, not), has(), starts_with(), ends_with(), contains(), + / - / integer scaling on Int attributes, and true / false";
 
 fn reject(errors: &mut Vec<LangError>, expr: &Expr, what: &str, hint: &str) {
     errors.push(LangError::Type {
@@ -70,6 +93,19 @@ fn reject_unsupported_kind(expr: &Expr, errors: &mut Vec<LangError>) -> bool {
             &format!("relation atom '{receiver}.{method}(..)'"),
             ONLY,
         ),
+        ExprKind::Call { callee, .. }
+            if CoreCmpOp::text_predicate(&callee.as_dotted()).is_some() =>
+        {
+            if text_filter(expr).is_some() {
+                return false;
+            }
+            reject(
+                errors,
+                expr,
+                &format!("invalid '{callee}' call"),
+                "use a raw String attribute and a literal String pattern",
+            );
+        }
         ExprKind::Call { callee, .. } => reject(
             errors,
             expr,
@@ -93,7 +129,7 @@ fn condition(expr: &Expr, errors: &mut Vec<LangError>) {
             condition(b, errors);
         }
         ExprKind::Not(a) => condition(a, errors),
-        ExprKind::Literal(Literal::Bool(_)) | ExprKind::Has { .. } => {}
+        ExprKind::Literal(Literal::Bool(_)) | ExprKind::Has { .. } | ExprKind::Call { .. } => {}
         ExprKind::CmpChain { first, rest } => comparison(first, rest, errors),
         ExprKind::Var(name) => reject(
             errors,
@@ -146,6 +182,7 @@ impl LitKind {
             | ExprKind::And(..)
             | ExprKind::Not(_)
             | ExprKind::Has { .. }
+            | ExprKind::Call { .. }
             | ExprKind::CmpChain { .. } => Some(Self::Bool),
             _ => None,
         }
@@ -252,6 +289,7 @@ fn operand(expr: &Expr, int_only: bool, errors: &mut Vec<LangError>) {
         | ExprKind::And(..)
         | ExprKind::Not(_)
         | ExprKind::Has { .. }
+        | ExprKind::Call { .. }
         | ExprKind::CmpChain { .. } => {
             if int_only {
                 errors.push(LangError::Type {

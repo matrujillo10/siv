@@ -1003,6 +1003,36 @@ fn scalar_cases() -> Vec<ScalarCase> {
         ),
         // --- strings -----------------------------------------------------------------------------
         scalar(
+            "text_exact_ends",
+            r#"has(t.s) and starts_with({t}s, "é") and ends_with({t}s, "_%")"#,
+            vec![
+                smp("both", &[("s", Str("é🙂_%"))], true),
+                smp("no normalization", &[("s", Str("e\u{301}_%"))], false),
+                smp("literal-wildcards", &[("s", Str("éxy"))], false),
+                smp("wrong-case", &[("s", Str("É_%"))], false),
+                smp("absent", ABSENT, false),
+            ],
+        ),
+        scalar(
+            "text_excludes",
+            r#"has(t.s) and not contains({t}s, "a'b")"#,
+            vec![
+                smp("middle", &[("s", Str("xa'by"))], false),
+                smp("end", &[("s", Str("xa'b"))], false),
+                smp("empty", &[("s", Str(""))], true),
+                smp("absent", ABSENT, false),
+            ],
+        ),
+        scalar(
+            "text_empty_pattern",
+            r#"has(t.s) and ends_with({t}s, "") and starts_with({t}s, "") and contains({t}s, "")"#,
+            vec![
+                smp("present", &[("s", Str("value"))], true),
+                smp("empty", &[("s", Str(""))], true),
+                smp("absent", ABSENT, false),
+            ],
+        ),
+        scalar(
             "string_with_dots_eq",
             r#"has(t.s) and {t}s == "db.internal""#,
             vec![

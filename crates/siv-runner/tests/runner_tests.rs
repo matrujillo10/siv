@@ -2317,6 +2317,111 @@ fn attrs_of(pairs: &[(&str, serde_json::Value)]) -> BTreeMap<String, serde_json:
 }
 
 #[test]
+fn text_filters_and_sql_agree_on_utf8_empty_needles_and_absent_values() {
+    use serde_json::json;
+    let words = [
+        "",
+        "x",
+        "xy",
+        "xyx",
+        "ž🐋",
+        "🐋",
+        "x🐋z",
+        "a\0x",
+        "\0",
+        "\u{10ffff}",
+        "é",
+        "e\u{301}",
+        "A'B",
+        "a%b",
+        "a_b",
+        "a*b",
+        "yX",
+    ];
+    let mut store = FactStore::open_in_memory().unwrap();
+    let mut input = String::new();
+    for (i, word) in words.iter().enumerate() {
+        input += &format!(
+            "{}\n",
+            json!({"kind":"entity","id":format!("id{i:02}"),"type":"M.T","attrs":{"tag":word},"source_file":"sample","line":i+1})
+        );
+    }
+    for (id, attrs) in [("missing", json!({})), ("null", json!({"tag":null}))] {
+        input += &format!(
+            "{}\n",
+            json!({"kind":"entity","id":id,"type":"M.T","attrs":attrs,"source_file":"sample","line":1})
+        );
+    }
+    ingest_jsonl(&mut store, Cursor::new(input), "test", "f").unwrap();
+    let model = "metamodel M { entity T { tag?: String } }";
+    let mm = siv_lang::parse_file("m.siv", model).unwrap();
+    let env = siv_lang::typecheck_files(&[mm]).unwrap();
+    project_binder_to_sqlite(&mut store, &env, &empty_binder()).unwrap();
+
+    for op in ["starts_with", "ends_with", "contains"] {
+        for needle in words {
+            let sql = format!(
+                r#"{model}
+            rule check_tag on M {{ summary "s" docs "d" invariant {{
+                for t: T when has(t.tag) forbid {op}(t.tag, "{needle}")
+            }} }}"#
+            );
+            let file = siv_lang::parse_file("match.siv", &sql).unwrap();
+            let checked = siv_lang::typecheck_files(std::slice::from_ref(&file)).unwrap();
+            let merged = merge_l0_package(&checked, &[file]).unwrap();
+            let verdict =
+                eval_declarative_rule(store.connection(), &merged, &merged.rules[0], "s").unwrap();
+            let filter = parse_filter_expr(&format!(r#"{op}(tag, "{needle}")"#));
+            let mut expected = Vec::new();
+            for (i, word) in words.iter().enumerate() {
+                let matched = match op {
+                    "starts_with" => word.starts_with(needle),
+                    "ends_with" => word.ends_with(needle),
+                    _ => word.contains(needle),
+                };
+                if matched {
+                    expected.push(format!("id{i:02}"));
+                }
+                let attrs = attrs_of(&[("tag", json!(word))]);
+                assert_eq!(
+                    siv_runner::eval_attr_filter(&env, &filter, &attrs).unwrap(),
+                    matched,
+                    "{op}({word:?}, {needle:?})"
+                );
+            }
+            for absent in [attrs_of(&[]), attrs_of(&[("tag", json!(null))])] {
+                assert!(!siv_runner::eval_attr_filter(&env, &filter, &absent).unwrap());
+            }
+            let found: Vec<_> = verdict
+                .findings
+                .iter()
+                .map(|f| f.entity_id.clone())
+                .collect();
+            assert_eq!(found, expected, "{op} {needle:?}");
+            assert_eq!(verdict.status, VerdictStatus::Fail);
+        }
+    }
+    let attrs = attrs_of(&[("tag", json!("abc"))]);
+    for valid in [
+        r#"not starts_with(tag,"b")"#,
+        r#"contains(t.tag,"b") == true"#,
+    ] {
+        assert!(siv_runner::eval_attr_filter(&env, &parse_filter_expr(valid), &attrs).unwrap());
+    }
+    for bad in [
+        r#"starts_with(tag)"#,
+        r#"contains(tag, tag)"#,
+        r#"ends_with(4, "x")"#,
+        r#"contains(tag, 1)"#,
+    ] {
+        assert!(
+            siv_runner::eval_attr_filter(&env, &parse_filter_expr(bad), &attrs).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn filter_boolean_expressions_are_comparison_operands() {
     use serde_json::json;
     let env = filter_env();

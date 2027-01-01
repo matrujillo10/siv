@@ -1749,6 +1749,18 @@ fn producer_validation_runs_before_any_fact_exists() {
         load_project(&root)
     };
     for (body, name) in [
+        (
+            r#"bind raw.Node where starts_with(missing, "x") as M.Item"#,
+            "unknown attribute 'missing'",
+        ),
+        (
+            r#"bind raw.Node where ends_with(enabled, "x") as M.Item"#,
+            "expects String, found Bool",
+        ),
+        (
+            r#"bind n: raw.Node as M.Item override b.n { exclude where contains(typo, "x") because "test" }"#,
+            "unknown attribute 'typo'",
+        ),
         ("bind raw.Nod as M.Item", "raw.Nod"),
         (
             r#"bind raw.Node where enabled == "true" as M.Item"#,
@@ -1793,6 +1805,15 @@ fn producer_validation_runs_before_any_fact_exists() {
             "{body}: {error}"
         );
     }
+    fs::write(
+        &left,
+        "metamodel raw { enum State { Enabled, Disabled } entity Node { state: State } }",
+    )
+    .unwrap();
+    let err = check(r#"bind raw.Node where ends_with(state, "bled") as M.Item"#)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("expects a String attribute"), "{err}");
     // Both schemas declare the same canonical type and relation. They do not
     // form a union of fields, even with no facts and regardless of file order.
     for (a, b) in [(&left, &right), (&right, &left)] {
@@ -1815,6 +1836,11 @@ fn producer_validation_runs_before_any_fact_exists() {
             r#"bind "{}".raw.Node where label == "ok" as M.Item"#,
             a.file_stem().unwrap().to_str().unwrap()
         );
+        check(&qualified.replace(
+            "label == \"ok\"",
+            r#"starts_with(label,"a") or not contains(label,"b")"#,
+        ))
+        .unwrap();
         check(&qualified).unwrap();
         let err = check(&qualified.replace("label", "other")).unwrap_err();
         assert!(

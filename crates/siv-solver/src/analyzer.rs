@@ -813,13 +813,29 @@ pub fn synthesize_models(
                 });
             }
         }
-        let assignments = observe_world(&mut z3, model, cfg.scope)?;
-        let blocking = observable_blocking_clause(model, cfg.scope, &assignments);
-        results.push(SynthesisModel { assignments });
-        match blocking {
-            Some(clause) => z3.send(&format!("(assert {clause})"))?,
-            None => break,
+        let mut assignments = observe_world(&mut z3, model, cfg.scope)?;
+        let (mut diff, codes) = observable_blocking_clause(model, cfg.scope, &assignments);
+        // Equal IDs denote the same string. Its text signature is observable
+        // only when that ID belongs to a live, present string field.
+        let symbols = enc.text_symbols(&codes);
+        if !symbols.is_empty() {
+            let responses = z3.get_values(&symbols)?;
+            for name in symbols {
+                let value = responses
+                    .get(&name)
+                    .and_then(|v| v.parse::<bool>().ok())
+                    .ok_or_else(|| crate::SolverError::ProtocolError {
+                        output: format!("missing or invalid text bit {name}"),
+                    })?;
+                diff.push(differs_bool(&name, value));
+            }
+            assignments.extend(responses);
         }
+        results.push(SynthesisModel { assignments });
+        if diff.is_empty() {
+            break;
+        }
+        z3.send(&format!("(assert {})", smt_or(&diff)))?;
     }
 
     Ok(results)
@@ -976,8 +992,8 @@ fn differs_int(sym: &str, val: i64) -> String {
     format!("(not (= {sym} {lit}))")
 }
 
-/// Builds the clause "the next world is observably different from `assignments`" (`None` when
-/// the model declares nothing observable).
+/// Returns disjuncts for the clause "the next world is observably different
+/// from `assignments`" and the string IDs that contribute to the world.
 ///
 /// The observable projection is exactly what a Back-end can see once the model is decoded into
 /// facts: the membership of every `(type, slot)`, every binary relation tuple whose endpoints are
@@ -990,7 +1006,8 @@ fn observable_blocking_clause(
     model: &MergedModel,
     scope: usize,
     assignments: &BTreeMap<String, String>,
-) -> Option<String> {
+) -> (Vec<String>, BTreeSet<i64>) {
+    let mut codes = BTreeSet::new();
     let is_true = |sym: &str| is_true(assignments, sym);
     let int_of = |sym: &str| -> i64 {
         assignments
@@ -1032,7 +1049,11 @@ fn observable_blocking_clause(
                                 diff.push(differs_bool(&asym, is_true(&asym)))
                             }
                             Ty::Prim(PrimType::Int | PrimType::String) | Ty::Enum(_) => {
-                                diff.push(differs_int(&asym, int_of(&asym)));
+                                let value = int_of(&asym);
+                                if finfo.ty == Ty::Prim(PrimType::String) {
+                                    codes.insert(value);
+                                }
+                                diff.push(differs_int(&asym, value));
                             }
                             _ => {}
                         }
@@ -1066,9 +1087,5 @@ fn observable_blocking_clause(
         }
     }
 
-    if diff.is_empty() {
-        None
-    } else {
-        Some(smt_or(&diff))
-    }
+    (diff, codes)
 }

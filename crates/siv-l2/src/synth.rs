@@ -22,10 +22,11 @@ pub fn z3_model_to_facts(
     model: &MergedModel,
     scope: usize,
     synth: &SynthesisModel,
-) -> SynthesizedFacts {
-    let (records, binder) = decode_snapshot(model, scope, synth, false);
-    let previous = model.has_temporal_rules().then(|| {
-        let (previous_records, prior_binder) = decode_snapshot(model, scope, synth, true);
+) -> siv_solver::Result<SynthesizedFacts> {
+    let enc = SmtEncoder::new(model, scope);
+    let (records, binder) = decode_snapshot(&enc, synth, false)?;
+    let previous = if model.has_temporal_rules() {
+        let (previous_records, prior_binder) = decode_snapshot(&enc, synth, true)?;
         let mut pairs = BTreeMap::new();
         let yes = |name: &str| synth.assignments.get(name).is_some_and(|s| s == "true");
         for mm in model.env.metamodels.values() {
@@ -40,25 +41,28 @@ pub fn z3_model_to_facts(
                 }
             }
         }
-        PreviousFacts {
+        Some(PreviousFacts {
             records: previous_records,
             binder: prior_binder,
             pairs,
-        }
-    });
-    SynthesizedFacts {
+        })
+    } else {
+        None
+    };
+    Ok(SynthesizedFacts {
         records,
         binder,
         previous,
-    }
+    })
 }
 
 fn decode_snapshot(
-    model: &MergedModel,
-    scope: usize,
+    enc: &SmtEncoder<'_>,
     synth: &SynthesisModel,
     old: bool,
-) -> (Vec<FactRecord>, ResolvedBinder) {
+) -> siv_solver::Result<(Vec<FactRecord>, ResolvedBinder)> {
+    let model = enc.model;
+    let scope = enc.scope;
     let version = |ty: &str| {
         if old {
             previous_type(ty)
@@ -67,7 +71,6 @@ fn decode_snapshot(
         }
     };
     let mut memberships = BTreeMap::new();
-    let enc = SmtEncoder::new(model, scope);
     let mut records = Vec::new();
     let mut emitted_slots: BTreeMap<(usize, String), BTreeSet<String>> = BTreeMap::new();
 
@@ -144,13 +147,16 @@ fn decode_snapshot(
                         serde_json::Value::Bool(b)
                     }
                     Ty::Prim(PrimType::String) => {
-                        // Literal codes decode to the literal; every other code decodes to a string
-                        // unique to that code, so distinct solver values stay distinct strings.
-                        let s = match raw.and_then(|s| s.parse::<i64>().ok()) {
-                            Some(code) => enc.strings.decode(code),
-                            None => format!("str_{slot}_{fname}"),
-                        };
-                        serde_json::Value::String(s)
+                        let code = raw.and_then(|s| s.parse::<i64>().ok()).ok_or_else(|| {
+                            siv_solver::SolverError::Encoding(format!(
+                                "invalid or missing string ID for {asym}"
+                            ))
+                        })?;
+                        serde_json::Value::String(enc.decode_string(
+                            fname,
+                            code,
+                            &synth.assignments,
+                        )?)
                     }
                     Ty::Enum(enum_canon) => {
                         let idx = raw.and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
@@ -232,7 +238,7 @@ fn decode_snapshot(
             defined_in: siv_ir::Span::default(),
         })
         .collect();
-    (
+    Ok((
         records,
         ResolvedBinder {
             name: "l2_synth".into(),
@@ -240,5 +246,5 @@ fn decode_snapshot(
             relation_bindings: Vec::new(),
             unclassified_policies: Vec::new(),
         },
-    )
+    ))
 }
