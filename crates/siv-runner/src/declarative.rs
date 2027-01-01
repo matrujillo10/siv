@@ -1108,8 +1108,10 @@ impl<'a> SqlCtx<'a> {
                     && let Some(filter) = filter
                 {
                     let predicate = self.lower_formula(filter, &next_cols, &next_types)?;
+                    // Without an inner column SQLite can bind the aggregate
+                    // to an enclosing query when the filter only uses outer vars.
                     return Ok(format!(
-                        "(SELECT siv_try_sum(1, ({predicate})) FROM {schema}mm_members {alias} WHERE {alias}.canonical_type = {})",
+                        "(SELECT siv_try_sum({alias}.entity_id IS NOT NULL, ({predicate})) FROM {schema}mm_members {alias} WHERE {alias}.canonical_type = {})",
                         sql_str(ty)
                     ));
                 }
@@ -1137,6 +1139,10 @@ impl<'a> SqlCtx<'a> {
                 next_cols.insert(var.clone(), format!("{alias}.entity_id"));
                 next_types.insert(var.clone(), ty.clone());
                 let val_sql = self.lower_term(value, &next_cols, &next_types)?;
+                // Anchor even a constant or outer-only value to the inner
+                // group. Projected member IDs are always non-null.
+                let val_sql =
+                    format!("CASE WHEN {alias}.entity_id IS NOT NULL THEN ({val_sql}) END");
                 if self.deferred {
                     let predicate = match filter {
                         Some(f) => self.lower_formula(f, &next_cols, &next_types)?,

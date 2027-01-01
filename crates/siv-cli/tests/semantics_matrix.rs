@@ -3272,3 +3272,21 @@ fn absent_optional_is_false_even_during_overflow_recovery() {
         );
     }
 }
+
+#[test]
+fn outer_only_aggregate_arguments_still_reduce_the_inner_rows() {
+    let one = facts_jsonl(&[u("a", i64::MAX), tf("b", &[])], "M", false);
+    let two = facts_jsonl(&[u("a", i64::MAX), tf("b", &[]), tf("c", &[])], "M", false);
+    let empty = facts_jsonl(&[u("a", i64::MAX)], "M", false);
+    for body in [
+        "count(t: T where u.n > 0)",
+        "sum(u.n - 9223372036854775806 for t: T)",
+    ] {
+        for guard in ["", "(u.n + 1 > 0) or "] {
+            for (data, count) in [(&empty, 0), (&one, 1), (&two, 2)] {
+                let inv = format!("for u: U assert {guard}{body} == {count}");
+                assert_eq!(try_sql(&compile_rule(&inv), data), Ok(true), "{inv}");
+            }
+        }
+    }
+}
