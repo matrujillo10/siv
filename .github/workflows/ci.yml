@@ -122,12 +122,13 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Test local fixtures for the three open source walkthroughs
+      - name: Test local fixtures for the open source walkthroughs
         run: |
           export PATH="$PWD/target/debug:$PATH"
           python3 examples/field/go/run.py
           python3 examples/field/javascript/run.py
           python3 examples/field/python/run.py
+          python3 examples/field/python-api/run.py
 
       - name: Run Python SDK unit & parity tests
         run: python3 -m unittest discover -s sdk/python -p 'test_*.py' -v

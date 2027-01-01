@@ -1,0 +1,6 @@
+metamodel API {
+  entity Function {
+    required: Int
+    return_hint?: String
+  }
+}

@@ -331,8 +331,8 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn("installs nothing", pages)
         self.assertNotIn("simulated flow", pages.lower())
         links = re.findall(r'href="https://github[.]com/matrujillo10/siv/(blob|tree)/main/([^"]+)"', pages)
-        self.assertEqual((len(links), len(set(links))), (114, 84))
-        for folder in ("", "go/", "javascript/", "python/"):
+        self.assertEqual((len(links), len(set(links))), (115, 85))
+        for folder in ("", "go/", "javascript/", "python/", "python-api/"):
             self.assertIn(("blob", f"examples/field/{folder}README.md"), links)
         self.assertIn('href="examples/index.html#field"', (self.dist / "index.html").read_text())
         self.assertEqual(sum(kind == "tree" for kind, _ in links), 19)

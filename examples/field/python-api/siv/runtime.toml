@@ -1,0 +1,5 @@
+[temporal]
+against = "HEAD"
+
+[extractors.python-api]
+targets = ["src"]
