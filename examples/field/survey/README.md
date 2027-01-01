@@ -79,11 +79,36 @@ siv --project "$work" run --profile
 ```
 
 Expect one matched file, three applicable definitions and zero findings.
-Replace the sample with a copy of a small test directory. Review the
-[file patterns](python/extractor/siv.extractor.toml) and inspect the
-actual population. Compare names against test discovery in your usual
-test runner. A definition may never run, and a test generated at runtime
-may have no declaration.
+
+## Would the commit still pass?
+
+Continue in the same shell. Give the second test the name of the first.
+Stage the file, then repair it without staging the repair. All changes
+stay in the temporary project.
+
+```bash
+git init --quiet --template= "$work"
+sample=examples/field/survey/python/fixture/test_cart.py
+sed 's/def test_total(/def test_empty(/' "$sample" > "$work/source/test_cart.py"
+(cd "$work/source" && python3 -I -B -m unittest discover)
+git -C "$work" add siv extractor policy source
+cp "$sample" "$work/source/test_cart.py"
+siv --project "$work" run
+siv --project "$work" run --staged
+```
+
+The two discovered tests passed. The ordinary run saw the repair and
+passed too. **Expect exit 1 from the last command.** The staged project
+still defines `TestCart.test_empty` twice. SIV reports the second definition
+at `source/test_cart.py:8`. Stage the fix with
+`git -C "$work" add source/test_cart.py` and repeat the last command to get exit 0.
+
+For your own project, point the [target](python/siv/runtime.toml) at a
+test directory and review the [file patterns](python/extractor/siv.extractor.toml).
+Compare the observed definitions with test discovery in your usual runner.
+A definition may never run, and a test generated at runtime may have no
+declaration. Once the scope is right, use `siv run --staged` from the
+project root in a Git hook and `siv run` in a clean CI checkout.
 
 ## Replay the evidence
 
@@ -126,7 +151,9 @@ project, use the exit code from `siv run` itself for enforcement.
   CPython and PyTorch trees covered distinct bodies. Review whether
   decorators or custom discovery preserve both. Compare against the
   [Go example](go/README.md), where the invisible test is in the wrong file.
-  If a linter already enforces the exact convention, keep it.
+  In the [comparison with Ruff](python/README.md#would-a-linter-catch-this),
+  F811 found all four locations when told to ignore suppressions. Keep
+  a linter that already enforces the exact convention you need.
 - **Workspace boundaries are policy.** The generic Cargo check flagged
   29 Rerun examples. Rerun's own checker deliberately excludes them.
   [Narrowing the binder](rust/README.md) left 145 subjects and still caught

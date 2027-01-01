@@ -85,6 +85,37 @@ definitions above with `_weakref_slot`, `_ordered_dict`, `_reversed` and
 subject counts, with and without caching. Restoring the names brought
 back all four findings.
 
+## Would a linter catch this?
+
+Yes, with the right configuration. Ruff 0.17.1 reported the same
+collision as SIV at line 8 in the modified local example. We also
+compared the three unmodified upstream files with findings, using
+Ruff's F811 check for a redefinition of an unused name.
+
+| File in the selected release | SIV lines | Ruff F811 lines | F811 ignoring suppressions |
+|---|---|---|---|
+| CPython `test_dataclasses/__init__.py` | 3569 | 777, 3569, 4710 | 777, 3569, 4710 |
+| PyTorch `dynamo/test_functions.py` | 1564, 4263 | None | 1564, 4263 |
+| PyTorch `export/test_export.py` | 2137 | None | 117, 1591, 1814, 2137 |
+
+One PyTorch file [suppresses F811](https://github.com/pytorch/pytorch/blob/e2d141dbde55c2a4370fac5165b0561b6af4798b/test/dynamo/test_functions.py#L2).
+The other has a [file-wide suppression](https://github.com/pytorch/pytorch/blob/e2d141dbde55c2a4370fac5165b0561b6af4798b/test/export/test_export.py#L2-L3).
+To repeat the comparison from the root of the pinned PyTorch snapshot,
+run the following commands with Ruff installed. The second exits 1.
+
+```sh
+ruff check --no-cache --isolated --select F811 --stdin-filename test_case.py - < test/dynamo/test_functions.py
+ruff check --no-cache --isolated --select F811 --ignore-noqa --stdin-filename test_case.py - < test/dynamo/test_functions.py
+```
+
+With suppressions ignored, F811 included **all four** SIV locations
+plus five more. The checks have different scope. The SIV rule asks
+specifically about test definitions and has its own exception policy.
+A team that already enforces this convention with its linter can skip
+this rule. A team that needs control over test names independently of
+broader file-level suppressions has a reason to consider it. These
+three files give no estimate of either tool's overall accuracy.
+
 ## Limits
 
 These observations concern the pinned snapshots. The driver never runs
