@@ -63,6 +63,12 @@ def check(root):
     quantifier, = finding.pop("evidence")["quantifiers"]
     if quantifier["matches"] != [{"entity_id": "siv-process"}]:
         raise AssertionError(("wrong dependency witness", quantifier))
+    for result, reused in [(single, {"core.ir_present"}),
+                           (explained, {"core.ir_present", "arch.no_import_cycles"})]:
+        for entry in result["verdicts"]:
+            backend, = entry["backends"]
+            if backend.pop("cache_hit") != (entry["rule"] in reused):
+                raise AssertionError(("wrong reuse while explaining", entry["rule"], reused))
     if single["verdicts"] != explained["verdicts"]:
         raise AssertionError("Explanation changed the violation")
 
