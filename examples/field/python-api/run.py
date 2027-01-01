@@ -31,6 +31,7 @@ def git(repo, *args):
 def setup(project, repo, rev, folder):
     for name in ("siv", "policy", "extractor"):
         shutil.copytree(ROOT / name, project / name, ignore=shutil.ignore_patterns(".siv", "__pycache__"))
+    subprocess.run(["siv", "test", "--integration"], cwd=project, env=ENV, check=True)
     if repo is None:
         shutil.copytree(ROOT / "extractor/l2/fixtures/signatures/input/previous", project / "src")
     else:

@@ -331,13 +331,15 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn("installs nothing", pages)
         self.assertNotIn("simulated flow", pages.lower())
         links = re.findall(r'href="https://github[.]com/matrujillo10/siv/(blob|tree)/main/([^"]+)"', pages)
-        self.assertEqual((len(links), len(set(links))), (126, 91))
+        self.assertEqual((len(links), len(set(links))), (128, 93))
         self.assertIn(("blob", "skills/discover-rules/SKILL.md"), links)
         self.assertIn(("blob", "siv/README.md"), links)
         self.assertIn("skills/discover-rules/SKILL.md", (self.dist / "index.html").read_text())
         self.assertIn("examples/field/python-complexity/README.md", (self.dist / "docs/baselines.html").read_text())
         self.assertIn(("blob", "examples/python-layers/siv/integration/inline-query.toml"), links)
         self.assertIn(("tree", "examples/python-layers/siv/integration"), links)
+        for case in ("required-keyword", "deleted-module"):
+            self.assertIn(("blob", f"examples/field/python-api/siv/integration/{case}.toml"), links)
         for folder in ("", "go/", "go-api/", "javascript/", "python/", "python-api/", "python-complexity/"):
             self.assertIn(("blob", f"examples/field/{folder}README.md"), links)
         self.assertIn('href="examples/index.html#field"', (self.dist / "index.html").read_text())

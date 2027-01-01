@@ -124,6 +124,15 @@ makes the same call in two places and expects only the service call to violate t
   The `from` name must be a single regular file beside the TOML document.
   Directories and symlinks are rejected. Pick a suffix excluded by your real
   extraction patterns to keep test data out of production facts.
+- When the project configures a temporal extractor, include `[previous_files]`
+  in every case. It uses the same format as `[files]`. Both tables must be
+  explicit. For an addition leave `[previous_files]` empty. For a deletion
+  leave `[files]` empty. A temporal target can select files on either side.
+  Ordinary extractors read only `[files]`. Projects without temporal extractors
+  reject `[previous_files]`. No Git history or comparison revision is needed.
+  Run `siv --project examples/field/python-api test --integration` to try a
+  [new required keyword](../../examples/field/python-api/siv/integration/required-keyword.toml)
+  and a [deleted module](../../examples/field/python-api/siv/integration/deleted-module.toml).
 - Include inputs for all required targets. Adding a target requires updating
   cases that omit it. The same binary fixture can serve multiple cases.
   This catches mistakes in the complete configuration, including a missing

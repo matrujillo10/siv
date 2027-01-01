@@ -5878,6 +5878,13 @@ fn integration_cases_observe_real_binding_and_exact_subjects_in_isolation() {
 
     let bad = cases.join("inline-query.toml");
     let input = fs::read_to_string(&bad).unwrap();
+    fs::write(&bad, format!("{input}\n[previous_files]\n")).unwrap();
+    assert!(
+        run(3)
+            .to_string()
+            .contains("requires a configured temporal extractor")
+    );
+
     fs::write(
         &bad,
         input.replace("service.py:Query", "db/lookup.py:Query"),
@@ -5941,5 +5948,94 @@ fn integration_cases_observe_real_binding_and_exact_subjects_in_isolation() {
     fs::remove_dir_all(&cases).unwrap();
     fs::create_dir(&cases).unwrap();
     assert!(run(3).to_string().contains("no integration cases"));
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn integration_pairs_sources_without_reading_git_or_live_inputs() {
+    use std::fs;
+    let tmp = std::env::temp_dir().join(format!("siv_integration_pairs_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    copy_tree(&repo_root().join("examples/field/python-api"), &tmp);
+    let cases = tmp.join("siv/integration");
+    fs::create_dir(tmp.join("src")).unwrap();
+    fs::write(tmp.join("src/broken.py"), "broken syntax (").unwrap();
+    let run = |code: i32| {
+        let out = Command::new(siv_bin())
+            .arg("--project")
+            .arg(&tmp)
+            .args(["test", "--integration", "--format", "json"])
+            .output()
+            .unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(code), "{doc}");
+        assert!(!tmp.join(".siv").exists());
+        doc
+    };
+    let passed = run(0);
+    assert_eq!(passed["cases"][0]["case"], "deleted-module.toml");
+    assert_eq!(passed["cases"][1]["case"], "required-keyword.toml");
+    assert!(!tmp.join(".git").exists());
+    let change = cases.join("required-keyword.toml");
+    let example = fs::read_to_string(&change).unwrap();
+    fs::write(
+        &change,
+        example.replace("routes.py:lookup", "routes.py:list_all"),
+    )
+    .unwrap();
+    let wrong = run(1);
+    let mismatch = &wrong["cases"][1]["mismatches"][0];
+    assert_eq!(mismatch["rule"], "api.required_inputs");
+    assert_eq!(mismatch["unexpected"][0][0], "routes.py:lookup");
+    assert_eq!(mismatch["missing"][0][0], "routes.py:list_all");
+
+    // A missing table must never mean an empty tree or fall back to origin/main.
+    let removed = cases.join("deleted-module.toml");
+    fs::write(
+        &removed,
+        "[files]\n'src/new.py'='pass'\n[expect]\n'api.removal'='pass'",
+    )
+    .unwrap();
+    let missing = run(3);
+    assert!(
+        missing["cases"][0]["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("[previous_files]")
+    );
+    assert_eq!(missing["cases"][1]["exit_code"], 1);
+    fs::remove_file(&change).unwrap();
+
+    let added = "[previous_files]\n[files]\n'src/new.py'='def fresh(): pass'\n[expect]\n'api.removal'='pass'";
+    fs::write(&removed, added).unwrap();
+    run(0);
+    fs::write(
+        &removed,
+        added.replace("[previous_files]", "[previous_files]\n'../bad.py'='pass'"),
+    )
+    .unwrap();
+    assert!(run(3).to_string().contains("invalid fixture file path"));
+    fs::write(
+        &removed,
+        added.replace(
+            "[previous_files]",
+            "[previous_files]\n'src/old.py'={from='old.bin'}",
+        ),
+    )
+    .unwrap();
+    fs::write(cases.join("old.bin"), "broken syntax (").unwrap();
+    assert_eq!(run(3)["cases"][0]["errors"][0]["phase"], "extraction");
+    fs::write(cases.join("old.bin"), "pass").unwrap();
+    run(0);
+
+    // Both trees together still have to meet the configured target policy.
+    fs::write(&removed, added.replace("new.py", "notes.txt")).unwrap();
+    assert_eq!(run(3)["cases"][0]["errors"][0]["phase"], "preflight");
+    fs::write(
+        tmp.join("siv/runtime.toml"),
+        "[extractors.python-api]\ntargets=[{path='src',optional=true}]",
+    )
+    .unwrap();
+    assert!(run(3).to_string().contains("no extractor selected"));
     fs::remove_dir_all(tmp).unwrap();
 }

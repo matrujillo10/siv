@@ -103,11 +103,15 @@ pub fn evaluate_fixture(
     project: &LoadedProject,
     files: &BTreeMap<String, Vec<u8>>,
 ) -> std::result::Result<GuaranteeReport, RunProjectError> {
+    evaluate_fixture_with_previous(project, files, None)
+}
+
+fn write_sources(
+    system: &Path,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> std::result::Result<(), RunProjectError> {
     use std::io::Write;
-    let scratch =
-        ScratchDirectory::new(&std::env::temp_dir()).map_err(RunProjectError::loading_error)?;
-    let system = scratch.0.join("source");
-    fs::create_dir(&system).map_err(RunProjectError::loading_error)?;
+    fs::create_dir(system).map_err(RunProjectError::loading_error)?;
     for (key, bytes) in files {
         // Keep fixture names portable. No symlinks or pre-existing files can be
         // supplied by the fixture. Reject path aliases before invoking any code.
@@ -133,12 +137,33 @@ pub fn evaluate_fixture(
             RunProjectError::loading_error(format!("cannot write fixture file {key:?}: {err}"))
         })?;
     }
+    Ok(())
+}
+
+/// As with [`evaluate_fixture`], the consumer supplies all policy and code. An
+/// explicit previous tree may be empty and never falls back to a Git revision.
+pub fn evaluate_fixture_with_previous(
+    project: &LoadedProject,
+    files: &BTreeMap<String, Vec<u8>>,
+    previous_files: Option<&BTreeMap<String, Vec<u8>>>,
+) -> std::result::Result<GuaranteeReport, RunProjectError> {
+    let scratch =
+        ScratchDirectory::new(&std::env::temp_dir()).map_err(RunProjectError::loading_error)?;
+    let system = scratch.0.join("source");
+    write_sources(&system, files)?;
+    let previous = scratch.0.join("previous");
+    if let Some(files) = previous_files {
+        write_sources(&previous, files)?;
+    }
     let options = EvaluationOptions::new(canonical_root(&project.root)?, system);
     let (report, state, _, _) = run_loaded_project(
         project,
         &options,
         &options.verification_root,
-        Input::Fixture(&scratch.0),
+        Input::Fixture {
+            scratch: &scratch.0,
+            previous: previous_files.map(|_| previous.as_path()),
+        },
         true,
         false,
         &mut crate::profile::Timings::new(),

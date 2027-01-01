@@ -89,6 +89,10 @@ siv binder --resolved
 ```
 
 Run `siv test --integration` when the consumer has `siv/integration/*.toml` cases.
+With temporal extractors provide both `[files]` and `[previous_files]` in every
+case. Use an empty current table to test deletion and an empty previous table
+to test addition. The [paired example](../../examples/field/python-api/README.md)
+checks exact function IDs without a Git dependency for fixture tests.
 For a new binding, include an offending and a compliant input. Pin the expected
 violating tuple when identities matter. The [controller example](../discover-rules/references/controller-imports.md)
 checks a source fixture against an intentionally empty binding.

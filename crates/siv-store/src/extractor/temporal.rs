@@ -138,6 +138,34 @@ impl TemporalScope {
 }
 
 impl<'a> PreparedTemporal<'a> {
+    /// Use the consumer's full target selection with two disposable source
+    /// trees and the project's trusted verifier. There is no Git checkout.
+    pub fn prepare_integration(
+        roots: (&'a Path, &'a Path),
+        extractor_dir: &Path,
+        manifest: &ExtractorManifest,
+        runtime: &ExtractorRuntimeConfig,
+        schema: &ExtractorSchema,
+        verifier: &Path,
+        temp_dir: &Path,
+    ) -> Result<Self> {
+        let (current, previous) = roots;
+        let mut prepared = Self::prepare_pair(
+            current,
+            previous,
+            extractor_dir,
+            manifest,
+            runtime,
+            schema,
+            PairSource::Fixture {
+                cwd: verifier,
+                path: None,
+            },
+        )?;
+        prepared.plan.set_temp_dir(temp_dir);
+        Ok(prepared)
+    }
+
     fn prepare_pair(
         current_root: &'a Path,
         previous_root: &'a Path,

@@ -25,7 +25,14 @@ From the SIV repository root, put `siv`, Git, Python 3.12 and Z3 on PATH.
 python3 examples/field/python-api/run.py
 ```
 
-The driver creates a temporary Git project. It runs `siv check --strict`,
+Before initializing Git the driver runs `siv test --integration`. In the
+[keyword case](siv/integration/required-keyword.toml), only `lookup` gains
+a required input. The [deletion case](siv/integration/deleted-module.toml)
+expects the old function ID when the entire module disappears. Both cases
+use the real consumer configuration. To try just these cases, run
+`siv --project examples/field/python-api test --integration`.
+
+The driver then creates a temporary Git project. It runs `siv check --strict`,
 certifies the extractor and policy separately, and verifies six cases.
 The [extractor fixture](extractor/l2/fixtures/signatures/) contains a
 changed pair, an unchanged pair, an addition and a removal. The
