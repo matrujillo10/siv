@@ -4,3 +4,9 @@ version = "1.0.0"
 
 [dev-dependencies]
 driver = { path = "../driver" }
+
+[dependencies]
+published = { package = "driver", version = "0.5" }
+
+[build-dependencies]
+upstream = { package = "driver", git = "https://example.org/driver" }

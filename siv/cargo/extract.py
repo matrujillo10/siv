@@ -42,7 +42,6 @@ def member_graph(inputs):
                         source = Path(os.path.normpath(base / spec["path"] / "Cargo.toml"))
                         if names.get(dep) != source:
                             raise ValueError(f"{path}: {alias} does not resolve to member {dep} at {source}")
-                    if dep in names:
                         edges.add((owner, dep))
     return names, edges
 
