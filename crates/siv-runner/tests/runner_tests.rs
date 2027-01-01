@@ -970,11 +970,6 @@ rule net.chain on Net {
 "#;
     let file = siv_lang::parse_file("net.siv", src).unwrap();
     let env = siv_lang::typecheck_files(std::slice::from_ref(&file)).unwrap();
-    let merged = merge_l0_package(&env, &[file]).unwrap();
-
-    // Relation `k8s.Service.fronts -> Net.Gateway.fronts` references `ghost-worker`, which has
-    // no entity record in `mm_entities`. Decision #7a: diagnose it in `dangling_endpoints`, never
-    // synthesize a ghost `mm_members` row or fabricate findings with `source_file = "", line = 0`.
     let binder = siv_ir::ir::ResolvedBinder {
         name: "b".into(),
         bindings: vec![],
@@ -992,11 +987,17 @@ rule net.chain on Net {
     );
     let mut store = FactStore::open_in_memory().unwrap();
     ingest_jsonl(&mut store, Cursor::new(jsonl), "k8s", "gw.yaml").unwrap();
-    let proj = project_binder_to_sqlite(&mut store, &env, &binder).unwrap();
-
-    assert_eq!(proj.dangling_endpoints.len(), 1);
-    assert_eq!(proj.dangling_endpoints[0].endpoint_id, "ghost-worker");
-    assert_eq!(proj.dangling_endpoints[0].role, "to");
+    let err = project_binder_to_sqlite(&mut store, &env, &binder)
+        .unwrap_err()
+        .to_string();
+    for part in [
+        "k8s.Service.fronts: 1 missing",
+        "gw.yaml:4",
+        "to 'ghost-worker'",
+        "Net.Worker",
+    ] {
+        assert!(err.contains(part), "{err}");
+    }
 
     let ghost_rows: i64 = store
         .connection()
@@ -1011,14 +1012,95 @@ rule net.chain on Net {
         "dangling endpoint must not create a ghost mm_members row"
     );
 
-    // Neither single-var nor multi-var rules fabricate findings on the non-existent entity.
-    let v1 = eval_declarative_rule(store.connection(), &merged, &merged.rules[0], "pos").unwrap();
-    assert_eq!(v1.status, VerdictStatus::Pass);
-    assert!(v1.findings.is_empty());
+    let rows: i64 = store
+        .connection()
+        .query_row("SELECT COUNT(*) FROM mm_members", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "failing projection rolls back valid members too");
 
-    let v2 = eval_declarative_rule(store.connection(), &merged, &merged.rules[1], "chain").unwrap();
-    assert_eq!(v2.status, VerdictStatus::Pass);
-    assert!(v2.findings.is_empty());
+    // Resolution runs after assembly. A different extractor can supply the
+    // target in another file, even when the edge was ingested first.
+    let worker = r#"{"kind":"entity","id":"ghost-worker","type":"Net.Worker","attrs":{"timeout_ms":500},"source_file":"worker.toml","line":2}"#;
+    ingest_jsonl(&mut store, Cursor::new(worker), "service", "worker.toml").unwrap();
+    let projection = project_binder_to_sqlite(&mut store, &env, &binder).unwrap();
+    assert_eq!(projection.projected_relations, 1);
+    assert_eq!(projection.projected_entities, 2);
+}
+
+#[test]
+fn filters_constrain_relation_types_without_changing_membership() {
+    let file = siv_lang::parse_file(
+        "m.siv",
+        r#"
+metamodel M {
+  entity Function { visible: Bool }
+  subset PublicFunction of Function
+  relation Function.calls(Function)
+  relation PublicFunction.calls_public(PublicFunction)
+}
+"#,
+    )
+    .unwrap();
+    let env = siv_lang::typecheck_files(&[file]).unwrap();
+    let config = r#"binder b {
+       bind all_functions: raw.F as M.Function
+       bind public_f: raw.F where visible == true as M.PublicFunction
+       bind relation raw.F.calls as M.Function.calls
+    }"#;
+    let facts = [
+        entity_line("public", "raw.F", serde_json::json!({"visible":true})),
+        entity_line("private", "raw.F", serde_json::json!({"visible":false})),
+        r#"{"kind":"relation","name":"raw.F.calls","from":"public","to":"private","source_file":"f","line":8}"#.to_owned()
+    ];
+    let (store, projection) = project_with(&env, config, &facts);
+    assert_eq!(projection.projected_relations, 1);
+    let members: i64 = store
+        .connection()
+        .query_row(
+            "SELECT count(*) FROM mm_members WHERE canonical_type='M.PublicFunction'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(members, 1);
+    let narrow = config.replace("M.Function.calls", "M.PublicFunction.calls_public");
+    let err = projection_error(&env, &narrow, &facts);
+    for part in [
+        "raw.F.calls: 1 wrong type",
+        "f:8",
+        "to 'private'",
+        "expected M.PublicFunction",
+        "found M.Function",
+    ] {
+        assert!(err.contains(part), "{err}");
+    }
+}
+
+#[test]
+fn empty_and_missing_endpoints_are_grouped_with_bounded_examples() {
+    let file =
+        siv_lang::parse_file("m.siv", "metamodel M { entity T {} relation T.calls(T) }").unwrap();
+    let env = siv_lang::typecheck_files(&[file]).unwrap();
+    let mut facts = vec![
+        entity_line("x", "M.T", serde_json::json!({})),
+        r#"{"kind":"relation","name":"M.T.calls","from":"x","to":[]}"#.to_owned(),
+        r#"{"kind":"relation","name":"M.T.calls","from":"x","to":["x","absent-8"]}"#.to_owned(),
+        r#"{"kind":"relation","name":"unused.raw","from":"x","to":"missing"}"#.to_owned(),
+    ];
+    for i in 0..8 {
+        facts.push(serde_json::json!({"kind":"relation","name":"M.T.calls","from":"x","to":format!("absent-{i}")}).to_string());
+    }
+    let err = projection_error(&env, "binder b {}", &facts);
+    for part in [
+        "M.T.calls: 1 empty target list",
+        "M.T.calls: 9 missing",
+        "unused.raw: 1 missing",
+    ] {
+        assert!(err.contains(part), "{err}");
+    }
+    assert_eq!(err.matches("absent-").count(), siv_runner::MAX_DQ_EXAMPLES);
+    facts.reverse();
+    assert_eq!(err, projection_error(&env, "binder b {}", &facts));
 }
 
 #[test]
@@ -1068,8 +1150,21 @@ binder b {
         serde_json::json!({"kind":"relation","name":"raw.rel_sub2","from":"e_split","to":"e_other","source_file":"f.json","line":13}).to_string(),
     ];
 
-    let (store, proj) = project_with(&env, binder_src, &facts);
-    assert!(proj.dangling_endpoints.is_empty());
+    let err = projection_error(&env, binder_src, &facts);
+    for part in [
+        "raw.rel_base: 1 excluded",
+        "raw.rel_sub1: 2 excluded",
+        "e_excl",
+        "e_split",
+    ] {
+        assert!(err.contains(part), "{err}");
+    }
+    let valid: Vec<_> = facts
+        .into_iter()
+        .filter(|s| !s.contains("raw.rel_base") && !s.contains("raw.rel_sub1"))
+        .collect();
+    let (store, proj) = project_with(&env, binder_src, &valid);
+    assert_eq!(proj.projected_relations, 1);
 
     let members_of = |ty: &str| -> Vec<String> {
         store
@@ -1143,11 +1238,6 @@ rule g.no_sub1_reach on G {
         .iter()
         .find(|r| r.name == "g.no_base_reach")
         .unwrap();
-    let r_base_acyclic = merged
-        .rules
-        .iter()
-        .find(|r| r.name == "g.acyclic_base")
-        .unwrap();
     let r_sub1_reach = merged
         .rules
         .iter()
@@ -1210,8 +1300,7 @@ binder b {
 }
 "#;
 
-    // 1. Path A -> B_excl -> C: B_excl is excluded everywhere; neither declarative SQL nor
-    //    BackendInput sees edges through B_excl.
+    // A filtered bridge must abort projection before reaches can report a false pass.
     let facts_path = vec![
         entity_line("A", "raw.Node", serde_json::json!({"name": "A", "role": "start"})),
         entity_line("B_excl", "raw.Node", serde_json::json!({"name": "B_excl", "role": "mid"})),
@@ -1219,49 +1308,20 @@ binder b {
         serde_json::json!({"kind":"relation","name":"raw.calls","from":"A","to":"B_excl","source_file":"f","line":4}).to_string(),
         serde_json::json!({"kind":"relation","name":"raw.calls","from":"B_excl","to":"C","source_file":"f","line":5}).to_string(),
     ];
-    let (store, proj) = project_with(&env, binder_src, &facts_path);
-    assert!(proj.dangling_endpoints.is_empty());
-    assert_eq!(proj.projected_relations, 0);
-    let v_reach = eval_declarative_rule(store.connection(), &merged, r_base_reach, "s").unwrap();
-    let bi_reach = build_least_privilege_input(
-        store.connection(),
-        RuleSubject::Formal(r_base_reach),
-        &env,
-        BTreeMap::new(),
-    )
-    .unwrap();
-    assert_eq!(v_reach.status, VerdictStatus::Pass);
-    assert_eq!(v_reach.entities_evaluated, Some(1), "pair (A, C) evaluated");
-    assert_eq!(bi_reach.entities.len(), 2, "only A and C are projected");
-    assert!(bi_reach.relations.is_empty());
-    assert!(!backend_start_reaches_sink(&bi_reach, "G.Base.calls"));
+    let err = projection_error(&env, binder_src, &facts_path);
+    for text in ["raw.calls: 2 excluded", "from 'B_excl'", "to 'B_excl'"] {
+        assert!(err.contains(text), "{err}");
+    }
 
-    // 2. Cycle A -> B_excl -> A: B_excl is excluded everywhere; declarative `acyclic` is PASS
-    //    and BackendInput has zero edges.
     let facts_cycle = vec![
         entity_line("A", "raw.Node", serde_json::json!({"name": "A", "role": "start"})),
         entity_line("B_excl", "raw.Node", serde_json::json!({"name": "B_excl", "role": "mid"})),
         serde_json::json!({"kind":"relation","name":"raw.calls","from":"A","to":"B_excl","source_file":"f","line":4}).to_string(),
         serde_json::json!({"kind":"relation","name":"raw.calls","from":"B_excl","to":"A","source_file":"f","line":5}).to_string(),
     ];
-    let (store, proj) = project_with(&env, binder_src, &facts_cycle);
-    assert_eq!(proj.projected_relations, 0);
-    let v_cyc = eval_declarative_rule(store.connection(), &merged, r_base_acyclic, "s").unwrap();
-    let bi_cyc = build_least_privilege_input(
-        store.connection(),
-        RuleSubject::Formal(r_base_acyclic),
-        &env,
-        BTreeMap::new(),
-    )
-    .unwrap();
-    assert_eq!(v_cyc.status, VerdictStatus::Pass);
-    assert_eq!(v_cyc.entities_evaluated, Some(1), "only A is a Base member");
-    assert_eq!(bi_cyc.entities.len(), 1);
-    assert!(bi_cyc.relations.is_empty());
+    let err = projection_error(&env, binder_src, &facts_cycle);
+    assert!(err.contains("raw.calls: 2 excluded"), "{err}");
 
-    // 3. Dangling endpoint A -> ghost -> C and ghost -> A: no edges enter mm_rels, declarative
-    //    `reaches` and `acyclic` both PASS, BackendInput has zero edges, AND `dangling_endpoints`
-    //    still diagnoses every missing `ghost` endpoint!
     let facts_dangling = vec![
         entity_line("A", "raw.Node", serde_json::json!({"name": "A", "role": "start"})),
         entity_line("C", "raw.Node", serde_json::json!({"name": "C", "role": "sink"})),
@@ -1269,39 +1329,10 @@ binder b {
         serde_json::json!({"kind":"relation","name":"raw.calls","from":"ghost","to":"C","source_file":"f","line":5}).to_string(),
         serde_json::json!({"kind":"relation","name":"raw.calls","from":"ghost","to":"A","source_file":"f","line":6}).to_string(),
     ];
-    let (store, proj) = project_with(&env, binder_src, &facts_dangling);
-    assert_eq!(proj.projected_relations, 0);
-    assert_eq!(proj.dangling_endpoints.len(), 3);
-    assert!(
-        proj.dangling_endpoints
-            .iter()
-            .all(|d| d.endpoint_id == "ghost")
-    );
-    let v_reach = eval_declarative_rule(store.connection(), &merged, r_base_reach, "s").unwrap();
-    let v_cyc = eval_declarative_rule(store.connection(), &merged, r_base_acyclic, "s").unwrap();
-    let bi_reach = build_least_privilege_input(
-        store.connection(),
-        RuleSubject::Formal(r_base_reach),
-        &env,
-        BTreeMap::new(),
-    )
-    .unwrap();
-    assert_eq!(v_reach.status, VerdictStatus::Pass);
-    assert_eq!(v_reach.entities_evaluated, Some(1), "pair (A, C) evaluated");
-    assert_eq!(v_cyc.status, VerdictStatus::Pass);
-    assert_eq!(
-        v_cyc.entities_evaluated,
-        Some(2),
-        "A and C are Base members"
-    );
-    assert_eq!(bi_reach.entities.len(), 2);
-    assert!(bi_reach.relations.is_empty());
-    assert!(!backend_start_reaches_sink(&bi_reach, "G.Base.calls"));
+    let err = projection_error(&env, binder_src, &facts_dangling);
+    assert!(err.contains("raw.calls: 3 missing"), "{err}");
 
-    // 4. Decision 7a sibling binding preservation: B_split is excluded from Sub1 by b1, BUT
-    //    legitimately bound to Sub2 (which is a subset of Base) by b2.
-    //    - Over Base.calls: A -> B_split -> C MUST FAIL in both declarative SQL and BackendInput!
-    //    - Over Sub1.sub1_calls: A -> B_split -> C MUST PASS in both declarative SQL and BackendInput!
+    // B_split remains a valid Base through its sibling Sub2 membership.
     let facts_split = vec![
         entity_line("A", "raw.Node", serde_json::json!({"name": "A", "role": "start"})),
         entity_line("B_split", "raw.Node", serde_json::json!({"name": "B_split", "role": "mid"})),
@@ -1311,12 +1342,10 @@ binder b {
         serde_json::json!({"kind":"relation","name":"raw.sub1_calls","from":"A","to":"B_split","source_file":"f","line":6}).to_string(),
         serde_json::json!({"kind":"relation","name":"raw.sub1_calls","from":"B_split","to":"C","source_file":"f","line":7}).to_string(),
     ];
-    let (store, proj) = project_with(&env, binder_src, &facts_split);
-    assert!(proj.dangling_endpoints.is_empty());
-    assert_eq!(
-        proj.projected_relations, 2,
-        "only the two Base.calls edges survive"
-    );
+    let err = projection_error(&env, binder_src, &facts_split);
+    assert!(err.contains("raw.sub1_calls: 2 excluded"), "{err}");
+    let (store, proj) = project_with(&env, binder_src, &facts_split[..5]);
+    assert_eq!(proj.projected_relations, 2);
 
     let v_base = eval_declarative_rule(store.connection(), &merged, r_base_reach, "s").unwrap();
     let bi_base = build_least_privilege_input(
@@ -1394,14 +1423,7 @@ binder b {
 }
 "#;
 
-    // 1. Multi-target raw fact (`to: ["ok", "split"]`) with chained `raw.edge -> M1.Sub1.r1 -> M1.Base.r2`:
-    //    Only the valid edge `(a, ok)` satisfies `M1.Sub1.r1` and chains into `M1.Base.r2` / `M2.Peer.links`.
-    //    `(a, split)` does NOT satisfy `M1.Sub1.r1`, so it must NOT leak into `M1.Base.r2` or `M2.Peer.links`
-    //    even though `split` is a member of `M1.Base` via `b2`.
-    // 2. Declared-source fact `M1.Sub1.r1` from `a` to `excl`: `excl` is not in `M1.Sub1`, so
-    //    neither `M1.Sub1.r1` nor cross-metamodel `M2.Peer.links` may fire.
-    // 3. Unbound source entity `raw.Other` linked to excluded `excl`: dropped edge must NOT
-    //    spuriously promote `other_u` into `M1.Sub1`.
+    // An invalid entry in a multi-target fact invalidates the whole projection.
     let facts = vec![
         entity_line("a", "raw.Node", serde_json::json!({"name": "a"})),
         entity_line("ok", "raw.Node", serde_json::json!({"name": "ok"})),
@@ -1413,8 +1435,22 @@ binder b {
         serde_json::json!({"kind":"relation","name":"raw.edge","from":"other_u","to":"excl","source_file":"f","line":12}).to_string(),
     ];
 
-    let (store, proj) = project_with(&env, binder_src, &facts);
-    assert!(proj.dangling_endpoints.is_empty());
+    let err = projection_error(&env, binder_src, &facts);
+    for part in ["from 'other_u'", "to 'split'", "to 'excl'", "M2.Peer"] {
+        assert!(err.contains(part), "{err}");
+    }
+    let mut valid = facts[..5].to_vec();
+    valid.push(
+        serde_json::json!({"kind":"relation","name":"raw.edge","from":"a","to":"ok"}).to_string(),
+    );
+    // Even an otherwise valid edge needs independent membership for each
+    // transitive destination. Cycles and diamonds must not duplicate edges.
+    let err = projection_error(&env, binder_src, &valid);
+    assert!(err.contains("M2.Peer for M2.Peer.links"), "{err}");
+    let explicit = binder_src.replace("bind b1: raw.Node as M1.Sub1", "bind b1: raw.Node as M1.Sub1, M2.Peer")
+        .replace("bind relation raw.edge as M1.Sub1.r1",
+            "bind relation raw.edge as M1.Sub1.r1, M1.Base.r2\n  bind relation M1.Base.r2 as M1.Sub1.r1");
+    let (store, proj) = project_with(&env, &explicit, &valid);
 
     let edges_of = |rel: &str| -> Vec<(String, String)> {
         store
@@ -1442,8 +1478,7 @@ binder b {
     assert_eq!(edges_of("M2.Peer.links"), vec![("a".into(), "ok".into())]);
     assert_eq!(proj.projected_relations, 3);
 
-    // `other_u` was never promoted by the dropped edge `(other_u, excl)`, and `split` stays in
-    // `M1.Base` / `M1.Sub2` without leaking into `M1.Sub1` or `M2.Peer`.
+    // The relation does not change any membership.
     assert_eq!(members_of("M1.Sub1"), vec!["a", "ok"]);
     assert_eq!(members_of("M1.Base"), vec!["a", "ok", "split"]);
     assert_eq!(members_of("M2.Peer"), vec!["a", "ok"]);
@@ -1473,8 +1508,8 @@ fn unbound_raw_relations_are_counted_per_name_and_near_misses_get_a_suggestion()
             defined_in: Default::default(),
         });
     let input = concat!(
-        "{\"kind\":\"entity\",\"id\":\"w\",\"type\":\"toy.W\"}\n",
-        "{\"kind\":\"entity\",\"id\":\"c\",\"type\":\"toy.C\"}\n",
+        "{\"kind\":\"entity\",\"id\":\"w\",\"type\":\"M.W\"}\n",
+        "{\"kind\":\"entity\",\"id\":\"c\",\"type\":\"M.C\"}\n",
         "{\"kind\":\"relation\",\"name\":\"W.has_c\",\"from\":\"w\",\"to\":\"c\",\"source_file\":\"a.txt\",\"line\":3}\n",
         "{\"kind\":\"relation\",\"name\":\"W.has_c\",\"from\":\"w\",\"to\":\"c\",\"source_file\":\"a.txt\",\"line\":4}\n",
         "{\"kind\":\"relation\",\"name\":\"toy.W.has_c\",\"from\":\"w\",\"to\":\"c\",\"source_file\":\"a.txt\",\"line\":5}\n",
@@ -1519,7 +1554,7 @@ fn relations_that_resolve_to_a_declared_relation_or_a_binding_are_not_unbound() 
             defined_in: Default::default(),
         });
     let mut input = String::from(
-        "{\"kind\":\"entity\",\"id\":\"w\",\"type\":\"toy.W\"}\n{\"kind\":\"entity\",\"id\":\"c\",\"type\":\"toy.C\"}\n",
+        "{\"kind\":\"entity\",\"id\":\"w\",\"type\":\"M.W\"}\n{\"kind\":\"entity\",\"id\":\"c\",\"type\":\"M.C\"}\n",
     );
     for name in ["M.W.has_c", "W.has_c", "toy.W.runs"] {
         input.push_str(&format!(
@@ -2209,6 +2244,20 @@ fn project_with(
     binder_src: &str,
     facts: &[String],
 ) -> (FactStore, siv_runner::ProjectionResult) {
+    let (store, projection) = try_project_with(env, binder_src, facts);
+    (store, projection.unwrap())
+}
+
+fn projection_error(env: &siv_lang::TypeEnv, binder_src: &str, facts: &[String]) -> String {
+    let (_, projection) = try_project_with(env, binder_src, facts);
+    projection.unwrap_err().to_string()
+}
+
+fn try_project_with(
+    env: &siv_lang::TypeEnv,
+    binder_src: &str,
+    facts: &[String],
+) -> (FactStore, siv_runner::Result<siv_runner::ProjectionResult>) {
     let file = siv_lang::parse_file("b.siv", binder_src).unwrap();
     let Declaration::Binder(decl) = &file.declarations[0] else {
         unreachable!();
@@ -2222,7 +2271,7 @@ fn project_with(
     .unwrap();
     let mut store = FactStore::open_in_memory().unwrap();
     ingest_jsonl(&mut store, Cursor::new(facts.join("\n")), "ext", "f.json").unwrap();
-    let proj = project_binder_to_sqlite(&mut store, env, &binder).unwrap();
+    let proj = project_binder_to_sqlite(&mut store, env, &binder);
     (store, proj)
 }
 
@@ -2515,8 +2564,8 @@ rule check.block on M {
     }
     for source in ["raw.Graph.edge", "M.Node.start", "Node.start", "start"] {
         let mut store = FactStore::open_in_memory().unwrap();
-        let input = r#"{"kind":"entity","id":"a","type":"M.Node"}
-{"kind":"entity","id":"b","type":"M.Node"}
+        let input = r#"{"kind":"entity","id":"a","type":"M.Special"}
+{"kind":"entity","id":"b","type":"M.Special"}
 {"kind":"relation","name":"SOURCE","from":"a","to":"b"}"#
             .replace("SOURCE", source);
         ingest_jsonl(&mut store, Cursor::new(input), "graph", "file").unwrap();

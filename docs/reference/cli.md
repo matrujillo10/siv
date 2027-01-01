@@ -10,7 +10,7 @@ Run SIV at the project root or use `siv --project <path>` before a subcommand. U
 | `siv doctor` | Inspect the local environment and extractor availability. |
 | `siv run` | Evaluate configured rules against extracted facts and print a Guarantee Report. Static analysis is the default. |
 | `siv run --profile` | Include timings, scope reuse and fact counts in the Guarantee Report. |
-| `siv run --strict-coverage` | Make zero or unknown coverage and dangling relation endpoints block a successful run. |
+| `siv run --strict-coverage` | Make zero or unknown coverage block a successful run. |
 | `siv run --no-cache` | Extract facts again. An external index still needs to be regenerated after source changes. |
 | `siv ingest <file-or-dash> [--extractor <id>] [--scope <key>]` | Replace one manual scope from Fact IR JSONL. |
 | `siv facts --stats` | Inspect combined automatic and manual facts. |
@@ -52,6 +52,24 @@ When combining validation and governance, technical errors take precedence over 
 ## Verdicts and coverage
 
 A rule may pass, fail, encounter a technical error, lack evidence or be skipped. A report can contain several verdicts and has one process exit code. For example, a misspelled layer can match no modules. With strict coverage, SIV reports `NO_EVIDENCE` for that check. Inspect the indexed names before accepting any result.
+
+### Migrating relation bindings
+
+SIV validates references after assembling facts across files, scopes and extractors. Every emitted relation needs a source and at least one destination. Every ID must resolve, including references in relations the project does not use. Model relations also check the type of each endpoint against its entity bindings, including any inherited memberships.
+
+For example, to retain calls from public to private functions, bind all functions to a broad type and select public functions separately. This illustrative binder assumes a `PublicFunction` subset and a `Function.calls(Function)` relation.
+
+```siv
+binder app {
+  bind functions: raw.Function as Code.Function
+  bind public_functions: raw.Function where visible == true as Code.PublicFunction
+  bind relation raw.Function.calls as Code.Function.calls
+}
+```
+
+A rule can now quantify over public functions while following calls through the entire graph. If a relationship instead requires two public functions, a private destination aborts binding. An override that removes a required endpoint has the same effect. Add the missing entity binding, narrow the emitted edge set, or broaden the relationship's declared types to match the intended model. Emit typed external entities when a producer can identify them. For distinct connection kinds, use separate relation names. Model a connection with attributes as an entity linked to its participants.
+
+A binding failure exits with code 3 before any verdict, with or without `--strict-coverage`. The diagnostic groups failures by relation and reason, with counts and up to five examples each. A cross-file reference is valid when the other file supplies the endpoint. If no connection exists, omit the fact instead of emitting an empty destination list.
 
 ## Profiling an ordinary run
 

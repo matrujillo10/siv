@@ -183,15 +183,23 @@ fn acyclic_witness_for_self_loops_and_multiple_components() {
 }
 
 #[test]
-fn acyclic_only_counts_cycles_through_members_of_the_receiver_type() {
-    // `acyclic(calls)` quantifies over `Node`; a cycle among nodes that are not members of the
-    // quantified type does not count (same as `forall n: Node. not reaches(n, n)`).
-    let mut f = String::new();
-    node(&mut f, "Node", "a", 1);
-    edge(&mut f, "ghost1", "ghost2");
-    edge(&mut f, "ghost2", "ghost1");
-    let r = run("assert acyclic(calls)", &f);
-    assert_eq!(r.verdict.status, VerdictStatus::Pass);
+fn a_dangling_cycle_must_not_produce_a_vacuous_acyclic_pass() {
+    let mut facts = String::new();
+    node(&mut facts, "Node", "a", 1);
+    edge(&mut facts, "ghost1", "ghost2");
+    edge(&mut facts, "ghost2", "ghost1");
+    let file = siv_lang::parse_file("m.siv", MM).unwrap();
+    let env = siv_lang::typecheck_files(&[file]).unwrap();
+    let mut store = FactStore::open_in_memory().unwrap();
+    ingest_jsonl(&mut store, Cursor::new(facts), "t", "g").unwrap();
+    let binder = siv_ir::ir::ResolvedBinder {
+        name: "empty".into(),
+        bindings: vec![],
+        relation_bindings: vec![],
+        unclassified_policies: vec![],
+    };
+    let err = project_binder_to_sqlite(&mut store, &env, &binder).unwrap_err();
+    assert!(err.to_string().contains("M.Node.calls: 4 missing"), "{err}");
 }
 
 #[test]

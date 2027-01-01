@@ -7,6 +7,12 @@ binder acme_billing {
     because "Shared read-only reference catalogs"
   }
 
+  // Catalogs own columns even though they are outside the tenant policy.
+  bind catalogs: sql.Table where schema == "public" and name in ["global_currencies", "country_codes"]
+    as DataModel.Table
+
+  bind purge_jobs: StorageAsset.PurgeJob as DataModel.Operation
+
   bind invoice_pdfs: storage.BucketObject where prefix == "invoices/"
     as DataModel.DataRecord, StorageAsset.StoredFile
 

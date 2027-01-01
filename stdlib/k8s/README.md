@@ -176,8 +176,8 @@ relation` source spells (`bind relation k8s.Workload.has_container as ...`); a b
 | `HorizontalPodAutoscaler.scales(Workload)` | `scaleTargetRef` (kind and name; the apiVersion is not compared) |
 | `PodDisruptionBudget.protects(Workload)` | `selector`, same namespace |
 
-**References to objects that are not in the target emit no relation.** The host reports a
-`DANGLING ENDPOINT` for every relation endpoint without an entity, which would fire for the
+**References to objects that are not in the target emit no relation.** The host aborts binding
+if a relation endpoint has no entity, which would fire for the
 `default` ServiceAccount, built-in roles such as `cluster-admin`, and Secrets managed outside Git.
 The count of unresolved references is the `unresolved_refs` attribute instead, and the name that
 was referenced stays available as an attribute (`service_account_name`, `role_ref_name`,

@@ -13,8 +13,8 @@ fn loads_and_resolves_golden_set_project() {
     assert_eq!(project.presets.len(), 1);
     assert_eq!(project.resolved_binder.name, "acme_billing");
 
-    // 2 preset bindings (tables + columns) + 3 billing service bindings + 1 invoice_pdfs binding = 6 bindings
-    assert_eq!(project.resolved_binder.bindings.len(), 6);
+    // 2 preset bindings + 3 billing service bindings + catalogs, purge jobs and invoice PDFs.
+    assert_eq!(project.resolved_binder.bindings.len(), 8);
 
     // Override applied strictly to postgres_multi_tenant.default_tables
     let default_tables = project

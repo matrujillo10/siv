@@ -30,6 +30,6 @@ The preset binds no `unclassified` policy: the extractor also emits Ingress, Con
 RBAC and other types that no rule of this ruleset reads. Add `unclassified k8s.<Type> => fail` in
 your own binder to require a decision for them.
 
-To exclude a workload kind or a namespace from every rule, add an `override` in your binder, for
-example `override infra_k8s.workloads { exclude where kind == "Pod" because "..." }`. To waive one
-rule for one container, use an exception (see the ruleset README).
+Keep endpoints of `has_container` and `selects` in the graph. Excluding a referenced
+workload from its only binding aborts projection. Use a subset for a narrower rule
+domain or a rule exception for a specific container (see the ruleset README).

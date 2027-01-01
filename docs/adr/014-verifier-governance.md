@@ -138,7 +138,7 @@ Preserve the relative project path under each repository root. Resolve the verif
 
 Run all active rules on each side in v1. The dependency graph explains impact and selects policies. It does not prune evaluation. Compare the union of identities across revisions so removal or deactivation stays visible. Governance cannot change the candidate verdict. Authorization requires both a passing verdict and satisfaction of the governance policy.
 
-**Application scope.** Both verifiers see the same candidate inputs. Moving a file outside configured targets can hide it from both. Review target coverage, tool suppression directives and any scripts that generate evidence. Regenerate SCIP indexes and SARIF reports with trusted tooling. Use `siv govern evaluate --strict-coverage` to block on empty domains and dangling endpoints during comparison. Even this check cannot prove all intended files were analyzed.
+**Application scope.** Both verifiers see the same candidate inputs. Moving a file outside configured targets can hide it from both. Review target coverage, tool suppression directives and any scripts that generate evidence. Regenerate SCIP indexes and SARIF reports with trusted tooling. Use `siv govern evaluate --strict-coverage` to block on empty domains. Invalid relation endpoints abort projection independently on each side of a comparison. Even this check cannot prove all intended files were analyzed.
 
 ### 3. Structural change and impact
 

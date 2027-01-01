@@ -99,7 +99,7 @@ fn cli_binder_resolved_human_and_json() {
     assert_eq!(json_out.status.code(), Some(0));
     let parsed: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
     assert_eq!(parsed["name"], "acme_billing");
-    assert_eq!(parsed["bindings"].as_array().unwrap().len(), 6);
+    assert_eq!(parsed["bindings"].as_array().unwrap().len(), 8);
 }
 
 #[test]
@@ -550,7 +550,8 @@ fn cli_full_v0_golden_set_end_to_end_without_manual_jsonl() {
 
     // 4. Add an unclassified SQL table (`analytics.raw_events`) -> exit 2 (`unclassified sql.Table => fail`)
     let extra_sql = proj.join("db/migrations/003_unclassified.sql");
-    std::fs::write(&extra_sql, "CREATE TABLE analytics.raw_events (id INT);\n").unwrap();
+    // No columns here, so only the classification policy is at issue.
+    std::fs::write(&extra_sql, "CREATE TABLE analytics.raw_events ();\n").unwrap();
     let run_unclass = Command::new(siv_bin())
         .env("PATH", &sql_path)
         .args(["--project", proj.to_str().unwrap(), "run", "--static"])

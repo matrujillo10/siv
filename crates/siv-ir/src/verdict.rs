@@ -25,7 +25,7 @@ pub enum ExitCode {
     Pass = 0,
     /// Invariant violation (`FAIL`) or L0/L1 conflict.
     Fail = 1,
-    /// Blocking `NO_EVIDENCE` (missing coverage or dangling endpoints under `--strict-coverage`,
+    /// Blocking `NO_EVIDENCE` (missing coverage under `--strict-coverage`,
     /// active `opaque` rule with no Back-end, or unclassified entity under `fail`).
     NoEvidence = 2,
     /// Technical `ERROR` (syntax/type error, Back-end/Extractor crash or timeout, missing solver).
@@ -493,10 +493,10 @@ pub struct GuaranteeReport {
     #[serde(default)]
     pub extractors: Vec<ExtractorReport>,
     pub unclassified: Vec<UnclassifiedFinding>,
+    /// Legacy reports only. New runs abort binding on invalid endpoints.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dangling_endpoints: Vec<DanglingEndpoint>,
-    /// `true` when `--strict-coverage` was enabled and dangling relation endpoints block the run
-    /// (`exit_code = 2` / `NO_EVIDENCE`, ADR-010).
+    /// Legacy strict coverage marker (ADR-010).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub blocking_dangling_endpoints: bool,
     /// Raw relation names that bound to nothing, with counts (ADR-010 amendment 9).

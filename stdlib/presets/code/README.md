@@ -15,5 +15,6 @@ binder app {
 Relations are bound under their canonical raw name (`bind relation code.Function.calls as ...`); the extractor
 emits exactly that name. `code.Type.has_method`, `code.Function.overrides` and `code.Function.uses_type` are not bound (no rule reads
 them); bind them in your own binder when your rules do. The bindings are unfiltered: every extracted entity is
-classified. Narrow them with `override siv_stdlib_code.<binding> { exclude where ... because "..." }` (bindings:
-`modules`, `namespaces`, `external_modules`, `types`, `functions`).
+classified. Keep entity bindings for both endpoints of each model relation. An override
+that removes a required endpoint aborts projection. To restrict a rule to selected
+functions while preserving all calls, bind a subset separately and quantify over it.
