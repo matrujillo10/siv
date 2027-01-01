@@ -1196,8 +1196,11 @@ fn profile_is_opt_in_and_preserves_the_failing_report() {
     assert!(profile["rules"][0]["backends"][0]["elapsed_ms"].is_number());
     assert_eq!(profile["l1_cache_hit"], false);
     assert_eq!(profile["solver_queries"][0]["kind"], "global");
+    assert_eq!(profile["projection_skipped"], false);
+    assert_eq!(profile["rules"][0]["cache_hit"], false);
     let binding = &profile["binding_ms"];
     for phase in [
+        "fact_fingerprints",
         "read_entities",
         "read_relations",
         "schema_and_indexes",
@@ -1226,6 +1229,10 @@ fn profile_is_opt_in_and_preserves_the_failing_report() {
     let warm = stdout_json(&run(&proj, Some("json"), &["--profile"]));
     assert_eq!(warm["profile"]["l1_cache_hit"], true);
     assert!(warm["profile"].get("solver_queries").is_none());
+    assert_eq!(warm["profile"]["projection_skipped"], true);
+    assert_eq!(warm["profile"]["rules"][0]["cache_hit"], true);
+    assert!(warm["profile"]["rules"][0].get("sql_ms").is_none());
+    assert!(warm["profile"]["binding_ms"].get("read_entities").is_none());
     let e = &warm["profile"]["extractors"][0];
     assert_eq!(e["hit_rate"], 1.0);
     assert_eq!(e["entities_written"], 0);
@@ -1235,14 +1242,20 @@ fn profile_is_opt_in_and_preserves_the_failing_report() {
     let human = run(&proj, None, &["--profile"]);
     let text = String::from_utf8(human.stdout).unwrap();
     assert!(text.contains("Execution profile"));
+    assert!(text.contains("projection skipped"), "{text}");
+    assert!(!text.contains("Declarative SQL breakdown"));
+    assert!(text.contains("L1 consistency cache hit"));
+    assert!(!text.contains("Slowest solver queries"));
+    let fresh = run(&proj, None, &["--profile", "--no-cache"]);
+    let text = String::from_utf8(fresh.stdout).unwrap();
     let (_, profile) = text.split_once("Execution profile").unwrap();
     let (binding, sql) = profile.split_once("Declarative SQL breakdown").unwrap();
     assert!(binding.find("read_entities").unwrap() < binding.find("schema_and_indexes").unwrap());
     assert!(binding.find("attributes_and_validation").unwrap() < binding.find("commit").unwrap());
     assert!(sql.find("lower").unwrap() < sql.find("prepare_graph").unwrap());
     assert!(sql.find("violations").unwrap() < sql.find("coverage").unwrap());
-    assert!(text.contains("L1 consistency cache hit"));
-    assert!(!text.contains("Slowest solver queries"));
+    assert!(!text.contains("L1 consistency cache hit"));
+    assert!(text.contains("Slowest solver queries"));
     assert_eq!(
         run(&proj, Some("sarif"), &["--profile"]).status.code(),
         Some(2)
