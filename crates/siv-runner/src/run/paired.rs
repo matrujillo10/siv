@@ -53,31 +53,24 @@ impl Plan<'_> {
         };
         let prior = previous.expect("paired extraction requires a previous store");
         let pkg = &project.extractors[name].manifest.package;
-        let mut stats = std::mem::take(&mut plan.stats);
         prior
             .report
             .previous_targets
             .insert(name.to_owned(), std::mem::take(&mut plan.previous_targets));
-        let batches = plan.execute()?;
-        let save = |store: &mut FactStore, old: bool| {
-            let scopes = batches
-                .iter()
-                .map(|scope| {
-                    (
-                        scope.scope_key.as_str(),
-                        scope.fingerprint.as_str(),
-                        if old {
-                            scope.previous.as_slice()
-                        } else {
-                            scope.current.as_slice()
-                        },
-                    )
-                })
-                .collect::<Vec<_>>();
-            store.replace_scopes_batch(&pkg.name, &pkg.version, &scopes)
-        };
-        (stats.entities_written, stats.relations_written) = save(current, false)?;
-        save(&mut prior.store, true)?;
+        let (batches, stats) = plan.execute_project(current, no_cache)?;
+        let scopes = batches
+            .iter()
+            .map(|scope| {
+                (
+                    scope.scope_key.as_str(),
+                    scope.fingerprint.as_str(),
+                    scope.previous.as_slice(),
+                )
+            })
+            .collect::<Vec<_>>();
+        prior
+            .store
+            .replace_scopes_batch(&pkg.name, &pkg.version, &scopes)?;
         // The paired process host checked that shared nodes have the same
         // correspondence in every target. Collapse those repeats once.
         let pairs = batches

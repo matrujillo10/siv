@@ -1,11 +1,10 @@
-//! The temporal process protocol stops at typed, independent batches. Never
-//! persist either half in the ordinary single-snapshot cache.
+//! Paired processing validates both snapshots before committing a scope.
 use super::*;
 use crate::{TemporalSnapshot, store::validate_record_ids};
 use serde::{Deserialize, Deserializer};
 use siv_ir::manifest::ExtractorTarget;
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, serde::Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct EntityPair {
     pub previous_id: String,
@@ -247,39 +246,107 @@ impl PreparedTemporal<'_> {
         self.plan.hashing
     }
     pub fn execute(self) -> Result<Vec<TemporalScope>> {
-        let Self { plan, inputs, .. } = self;
+        self.process(None).map(|(batches, _)| batches)
+    }
+
+    /// Apply the project cache policy. Uncached callers supply a disposable
+    /// candidate store, so no temporal payload is needed in that mode.
+    pub fn execute_project(
+        self,
+        current: &mut FactStore,
+        no_cache: bool,
+    ) -> Result<(Vec<TemporalScope>, ExtractorRunStats)> {
+        if no_cache {
+            let pkg = self.plan.manifest.package.clone();
+            let (batches, mut stats) = self.process(None)?;
+            let rows = batches
+                .iter()
+                .map(|s| {
+                    (
+                        s.scope_key.as_str(),
+                        s.fingerprint.as_str(),
+                        s.current.as_slice(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            (stats.entities_written, stats.relations_written) =
+                current.replace_scopes_batch(&pkg.name, &pkg.version, &rows)?;
+            return Ok((batches, stats));
+        }
+        self.process(Some(current))
+    }
+
+    fn process(
+        self,
+        store: Option<&mut FactStore>,
+    ) -> Result<(Vec<TemporalScope>, ExtractorRunStats)> {
+        let Self {
+            plan,
+            inputs,
+            mut stats,
+            ..
+        } = self;
         let schema = plan
             .schema
             .as_ref()
             .expect("temporal preflight sets schema");
         let producer = &plan.manifest.package.name;
-        // One isolated pair per invocation. A move across independent targets is
-        // a deletion and an addition. Group dependent files in one target.
+        let version = &plan.manifest.package.version;
+        let cached = store
+            .as_ref()
+            .map(|s| s.automatic_scope_hashes(producer, version))
+            .transpose()?
+            .unwrap_or_default();
+        stats.scopes_removed = cached.keys().filter(|k| !inputs.contains_key(*k)).count();
+        let mut hits = HashSet::new();
         let mut results = Vec::new();
         for (key, (new, old)) in inputs {
-            let payload = serde_json::json!({
-                "project_root": new.root,
-                "previous_project_root": old.root,
-                "cache_scope": "per_target",
-                "options": plan.runtime_cfg.options,
-                "targets": [{
-                    "scope_key": key, "path": new.path, "files": new.files,
-                    "previous": { "path": old.path, "files": old.files }
-                }]
-            });
-            let stdout = launch(&plan, &payload)?;
             let fingerprint = combine_hashes(
-                &combine_hashes("temporal/v1", &key),
+                &combine_hashes("temporal/v2", &key),
                 &combine_hashes(&old.digest, &new.digest),
             );
-            let mut scope = decode(&stdout, key, fingerprint)?;
+            let mut scope = if let Some(reader) = &store
+                && cached.get(&key).and_then(Option::as_ref) == Some(&fingerprint)
+            {
+                hits.insert(key.clone());
+                reader.read_temporal(producer, version, key, fingerprint)?
+            } else {
+                let payload = serde_json::json!({
+                    "project_root": new.root,
+                    "previous_project_root": old.root,
+                    "cache_scope": "per_target",
+                    "options": plan.runtime_cfg.options,
+                    "targets": [{
+                        "scope_key": key, "path": new.path, "files": new.files,
+                        "previous": { "path": old.path, "files": old.files }
+                    }]
+                });
+                let stdout = launch(&plan, &payload)?;
+                decode(&stdout, key, fingerprint)?
+            };
             validate_side(&mut scope.current, &new, producer, schema)?;
             validate_side(&mut scope.previous, &old, producer, schema)?;
             validate_pairs(&scope)?;
             results.push(scope);
         }
         validate_shared_entities(&results)?;
-        Ok(results)
+        stats.cache_hits = hits.len();
+        stats.scopes_extracted = results.len() - hits.len();
+        if let Some(writer) = store
+            && (stats.scopes_extracted != 0 || stats.scopes_removed != 0)
+        {
+            let active = results
+                .iter()
+                .map(|s| s.scope_key.clone())
+                .collect::<Vec<_>>();
+            let dirty = results
+                .iter()
+                .filter(|s| !hits.contains(&s.scope_key))
+                .collect::<Vec<_>>();
+            (stats.entities_written, stats.relations_written) =
+                writer.replace_temporal(producer, version, &dirty, &active)?;
+        }
+        Ok((results, stats))
     }
 }
 
@@ -358,7 +425,7 @@ struct Input<'a> {
 impl<'a> Input<'a> {
     fn from_scope(root: &'a Path, key: &str, scope: Option<ScopeEntry>) -> Result<Self> {
         let (path, files, digest) = match scope {
-            Some((_, path, hash, files)) => (path, files, hash),
+            Some((key, path, hash, files)) => (path, files, combine_hashes(&key, &hash)),
             None => (root.join(key), Vec::new(), "absent".into()),
         };
         if root.to_str().is_none()
@@ -462,7 +529,9 @@ fn validate_side(
                 source_file
             }
             FactRecord::Relation { source_file, .. } => source_file,
-            FactRecord::Header { .. } => unreachable!(),
+            FactRecord::Header { .. } => {
+                return Err(invalid("unexpected header in temporal cache"));
+            }
         };
         if !source.is_empty() {
             let relative =
@@ -502,6 +571,11 @@ fn validate_pairs(scope: &TemporalScope) -> Result<()> {
                 )));
             }
         }
+    }
+    if used.len() != scope.pairs.len() {
+        return Err(invalid(
+            "pair in temporal cache refers to a missing current entity",
+        ));
     }
     Ok(())
 }

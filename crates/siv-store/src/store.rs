@@ -1,3 +1,4 @@
+mod temporal;
 use crate::error::{Result, StoreError};
 use crate::fingerprint::hex_encode;
 use crate::walk::{FilePatterns, walk_scope_files_with_patterns};
@@ -140,6 +141,7 @@ impl FactStore {
     fn init_schema(&self, location: &str, kind: i32) -> Result<()> {
         // First thing on every connection: contending connections wait instead of failing.
         self.conn.busy_timeout(BUSY_TIMEOUT)?;
+        self.conn.pragma_update(None, "foreign_keys", true)?;
 
         // The version check and any rebuild run in one write transaction, so two processes that
         // open the same store concurrently serialize instead of racing (second one waits on
@@ -226,6 +228,7 @@ impl FactStore {
             );
             self.conn.execute_batch(
                 r#"
+                DROP TABLE IF EXISTS temporal_batches;
                 DROP TABLE IF EXISTS cache_entries;
                 DROP TABLE IF EXISTS raw_entities;
                 DROP TABLE IF EXISTS raw_relations;
@@ -275,6 +278,20 @@ impl FactStore {
             PRAGMA user_version = {CACHE_SCHEMA_VERSION};
             "#
         ))?;
+        if kind == SIV_APPLICATION_ID {
+            // Scope retirement, replacement, invalidation and cache clear all
+            // remove the child in the same transaction as the parent.
+            self.conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS temporal_batches (
+                    extractor_id TEXT NOT NULL, extractor_version TEXT NOT NULL,
+                    scope_key TEXT NOT NULL, history BLOB NOT NULL, checksum TEXT NOT NULL,
+                    PRIMARY KEY (extractor_id, scope_key),
+                    FOREIGN KEY (extractor_id, extractor_version, scope_key)
+                      REFERENCES cache_entries(extractor_id, extractor_version, scope_key)
+                      ON DELETE CASCADE
+                );",
+            )?;
+        }
         Ok(())
     }
 
@@ -578,7 +595,7 @@ impl FactStore {
         extractor_version: &str,
         batches: &[(&str, &str, &[FactRecord])],
     ) -> Result<(usize, usize)> {
-        self.replace_scopes_batch_inner(extractor_id, extractor_version, batches, None)
+        self.replace_scopes_batch_inner(extractor_id, extractor_version, batches, None, &[])
     }
 
     /// Atomically prunes missing/stale-version non-manual scopes for `extractor_id` and replaces
@@ -596,6 +613,7 @@ impl FactStore {
             extractor_version,
             batches,
             Some(active_scopes),
+            &[],
         )
     }
 
@@ -605,6 +623,7 @@ impl FactStore {
         extractor_version: &str,
         batches: &[(&str, &str, &[FactRecord])],
         active_scopes: Option<&[String]>,
+        temporal: &[&crate::extractor::TemporalScope],
     ) -> Result<(usize, usize)> {
         for (_, _, records) in batches {
             validate_record_ids(extractor_id, records)?;
@@ -812,6 +831,9 @@ impl FactStore {
             }
         }
 
+        for scope in temporal {
+            temporal::save(&tx, extractor_id, extractor_version, scope)?;
+        }
         tx.commit()?;
         Ok((entities_count, relations_count))
     }

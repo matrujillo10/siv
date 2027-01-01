@@ -255,7 +255,7 @@ A pre-commit hook can use `siv run --staged` even for ordinary projects. This re
 
 The JSON report includes `snapshots.base_commit` for paired runs, `snapshots.staged_tree` for index runs, and `snapshots.previous_targets` with previous file counts per temporal producer. Current counts are in `extractors`.
 
-- Staged runs use a fresh store and reject manual ingestion configuration and `--invalidate-cache`. Local temporal runs use disposable extraction stores and retain local manual inputs for ordinary domains.
+- Staged runs use a fresh store and reject manual ingestion configuration and `--invalidate-cache`. Local temporal runs follow the [extraction cache controls](#extraction-cache-controls) and retain local manual inputs for ordinary domains.
 - Temporal rules cannot take exceptions or baselines. Ordinary rules in the same project keep their usual behavior.
 - The current governance evaluator cannot replay temporal extraction. Keep `--govern` separate from staged or temporal runs.
 
@@ -277,6 +277,10 @@ Changes to `TZ`, `LANG`, `LANGUAGE`, `LC_*`, `SIV_*`, `pass_env` or variables fo
 All four modes load manual input and run binding and evaluation. Bypass uses a temporary store so `siv facts --stats` still describes persisted facts. SIV checks for legacy manual scopes even when bypassing the cache. Invalidation clears automatic facts only after preflight and collision checks, before starting extractors. A later failure can leave the cache empty or partly repopulated. Governance already uses isolated stores and rejects `--invalidate-cache`.
 
 If SIV cannot decode a stored payload, it stops before evaluating rules. Rebuild automatic data with `siv run --invalidate-cache`. Restore damaged manual data from the original JSONL with `siv ingest`, using the same producer and scope. An unreadable database can contain legacy manual scopes. If SIV cannot inspect those scopes, back up both databases and restore the damaged store before retrying, even with `--no-cache`. An external index still needs to be regenerated after source changes.
+
+For local temporal producers, a hit requires the same selected inputs and content on **both** sides. A changed base can force extraction even when you have no local edits. Two branches with identical relevant inputs can share work. Previous facts and correspondence metadata are private to the paired cache. Only current facts appear in `siv facts --stats`. SIV validates both models and evaluates the current rules again on a hit. Use `--profile` to inspect `cache_hits`, `scopes_extracted` and `scopes_removed`.
+
+A damaged paired entry stops extraction. Rebuild it with `siv run --invalidate-cache` or clear its producer with `siv cache clear --extractor <package-name>`. Both commands discard cached history for the affected entries. The Git index and extractor certification always use disposable snapshots.
 
 ## Manual inputs and cache lifetime
 

@@ -162,6 +162,7 @@ fn staged_index_pins_all_verifier_inputs_and_uses_the_same_pr_base_as_local() {
     let tree = r.git(&["write-tree"]);
     r.write("src/app.fn", "renamed 16 original\n");
     let local = r.run(&["--profile"], 1);
+    let before = fs::read(r.0.join(".siv/cache/facts.db")).unwrap();
     assert_eq!(local["snapshots"]["base_commit"], reference);
     assert_eq!(verdict(&local, "code.ratchet")["status"], "FAIL");
     assert_eq!(verdict(&local, "code.limit")["status"], "FAIL");
@@ -198,7 +199,7 @@ fn staged_index_pins_all_verifier_inputs_and_uses_the_same_pr_base_as_local() {
     assert_eq!(verdict(&head, "code.ratchet")["status"], "FAIL");
     assert_eq!(verdict(&head, "code.limit")["status"], "PASS");
     assert_eq!(tree, r.git(&["write-tree"]));
-    assert!(!r.0.join(".siv/cache/facts.db").exists());
+    assert_eq!(before, fs::read(r.0.join(".siv/cache/facts.db")).unwrap());
 }
 
 #[test]
@@ -210,9 +211,9 @@ fn missing_context_and_malformed_pair_abort_without_verdict() {
         assert_eq!(report["phase"], "snapshot");
         assert!(report.get("verdicts").is_none());
     }
-    r.run(&["--against", "HEAD"], 0);
+    r.run(&["--against", "HEAD", "--no-cache"], 0);
     r.write("src/app.fn", "renamed 11 missing\n");
-    let err = r.run(&["--against", "HEAD"], 3);
+    let err = r.run(&["--against", "HEAD", "--no-cache"], 3);
     assert_eq!(err["phase"], "extraction");
     assert!(err["message"].as_str().unwrap().contains("missing"));
     assert!(!r.0.join(".siv/cache/facts.db").exists());
@@ -436,4 +437,86 @@ fn repeated_shared_nodes_produce_one_temporal_correspondence() {
         err["message"].as_str().unwrap().contains("across targets"),
         "{err}"
     );
+}
+
+#[test]
+fn cache_revalidates_both_file_sets_and_never_reuses_a_verdict() {
+    let r = Repo::new("paired-cache");
+    r.write("src/app.fn", "original 12 original\n");
+    r.git(&["commit", "-qam", "lower limit on topic"]);
+    r.write("src/app.fn", "original 14 original\n");
+    let run = |args: &[&str], code, hits| {
+        let report = r.run(&[&["--profile"][..], args].concat(), code);
+        let profile = &report["profile"]["extractors"][0];
+        assert_eq!(profile["cache_hits"], hits, "{profile}");
+        assert_eq!(profile["scopes_extracted"], 1 - hits, "{profile}");
+        report["verdicts"].clone()
+    };
+    let cold = run(&[], 0, 0);
+    assert_eq!(cold, run(&[], 0, 1));
+    // Candidate bytes unchanged, only the reference changed.
+    let against_head = run(&["--against", "HEAD"], 1, 0);
+    assert_eq!(against_head, run(&["--against", "HEAD"], 1, 1));
+    assert_eq!(
+        against_head,
+        run(&["--against", "HEAD", "--no-cache"], 1, 0)
+    );
+    assert_eq!(cold, run(&["--no-cache"], 0, 0));
+    assert_eq!(against_head, run(&["--against", "HEAD"], 1, 1));
+    r.write("src/app.fn", "original 11 original\n");
+    run(&["--against", "HEAD"], 0, 0);
+    run(&["--against", "HEAD"], 0, 1);
+    // Keep facts, change the rule. The new violation must still surface.
+    r.write("checks/rules.siv", &RULES.replace("<= 15", "<= 10"));
+    let changed = run(&["--against", "HEAD"], 1, 1);
+    assert_eq!(
+        changed,
+        run(&["--against", "HEAD", "--invalidate-cache"], 1, 0)
+    );
+    assert_eq!(changed, run(&["--against", "HEAD"], 1, 1));
+    run(
+        &["--against", "HEAD", "--invalidate-cache", "--no-cache"],
+        1,
+        0,
+    );
+    run(&["--against", "HEAD"], 1, 0);
+    run(&["--against", "HEAD"], 1, 1);
+    for args in [
+        &["cache", "clear", "--extractor", "audit"][..],
+        &["cache", "clear"],
+    ] {
+        let cleared = r.cmd(env!("CARGO_BIN_EXE_siv"), args);
+        assert!(cleared.status.success(), "{cleared:?}");
+        run(&["--against", "HEAD"], 1, 0);
+        run(&["--against", "HEAD"], 1, 1);
+    }
+}
+
+#[test]
+fn cached_previous_model_is_bound_and_validated_again() {
+    let r = Repo::new("paired-dangling");
+    r.write(
+        "audit/schema.siv",
+        "metamodel raw { entity Function { complexity: Int } relation Function.calls(Function) }",
+    );
+    r.write(
+        "checks/model.siv",
+        "metamodel Code { entity Function { complexity: Int } relation Function.calls(Function) }",
+    );
+    r.write("siv/binder.siv","binder app { bind raw.Function as Code.Function bind relation raw.Function.calls as Code.Function.calls }");
+    r.write("audit/extract.py",&format!(r#"{EXTRACT}
+print(json.dumps({{"snapshot":"previous","fact":{{"kind":"relation","name":"raw.Function.calls","from":"original","to":"gone"}}}}))
+"#));
+    for _ in 0..2 {
+        let report = r.run(&[], 3);
+        assert_eq!(report["phase"], "binding", "{report}");
+        assert!(
+            report["message"]
+                .as_str()
+                .unwrap()
+                .contains("previous snapshot"),
+            "{report}"
+        );
+        assert!(report.get("verdicts").is_none());
+    }
 }

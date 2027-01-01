@@ -224,7 +224,7 @@ fn run_project_inner(
         &project,
         &evaluation,
         input,
-        opts.no_cache || opts.staged || roots.is_some(),
+        opts.no_cache || opts.staged,
         opts.invalidate_cache,
         &mut timings,
     )?;

@@ -855,3 +855,60 @@ for tag in ["previous","current"]:
         assert!(err.to_string().contains("across targets"), "{err}");
     }
 }
+
+#[test]
+fn paired_cache_retires_targets_and_rejects_invalid_history_pairs_and_current_rows() {
+    let r = Repo::new("cache");
+    r.file("module/extractor/emit.py", EXTRACT);
+    r.file("module/a/a.fn", "a 10 a");
+    r.file("module/b/b.fn", "b 11 b");
+    r.commit();
+    let snap = TemporalSnapshot::prepare(&r.project(), "HEAD", false).unwrap();
+    let db = r.0.join("cache.db");
+    let run = |store: &mut siv_store::FactStore, targets: &[&str]| {
+        let mut cfg = runtime();
+        cfg.targets = targets.iter().map(|t| (*t).into()).collect();
+        let m = extractor();
+        snap.prepare_extractor(&snap.candidate().join("extractor"), &m, &cfg, &schema())?
+            .execute_project(store, false)
+    };
+    let count = |s: &siv_store::FactStore| {
+        s.connection()
+            .query_row("SELECT count(*) FROM main.temporal_batches", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    let mut store = siv_store::FactStore::open(&db).unwrap();
+    let both = &["a", "b"];
+    let (_, first) = run(&mut store, both).unwrap();
+    assert_eq!(first.scopes_extracted, 2);
+    drop(store);
+    let mut store = siv_store::FactStore::open(&db).unwrap();
+    assert_eq!(run(&mut store, both).unwrap().1.cache_hits, 2);
+    r.file("module/b/b.fn", "b 14 b");
+    let (facts, changed) = run(&mut store, both).unwrap();
+    assert!(facts[1].pairs["b"].modified);
+    assert_eq!((changed.cache_hits, changed.scopes_extracted), (1, 1));
+    assert_eq!(count(&store), 2);
+    assert_eq!(run(&mut store, &["a"]).unwrap().1.scopes_removed, 1);
+    assert_eq!(count(&store), 1);
+    for sql in [
+        "UPDATE main.temporal_batches SET history=CAST(replace(CAST(history AS TEXT),'false','true') AS BLOB)",
+        "UPDATE main.temporal_batches SET history=x'01'",
+        "UPDATE main.raw_entities SET attrs_json='{}'",
+        "DELETE FROM main.temporal_batches",
+    ] {
+        assert_eq!(store.connection().execute(sql, []).unwrap(), 1);
+        let err = run(&mut store, &["a"]).unwrap_err();
+        assert!(err.to_string().contains("--invalidate-cache"), "{err}");
+        store.clear_non_manual_extractor("changes").unwrap();
+        assert_eq!(count(&store), 0);
+        assert_eq!(run(&mut store, &["a"]).unwrap().1.scopes_extracted, 1);
+    }
+    store.prune_unconfigured_extractors(&[]).unwrap();
+    assert_eq!(count(&store), 0);
+    run(&mut store, both).unwrap();
+    store.clear_all().unwrap();
+    assert_eq!(count(&store), 0);
+}
