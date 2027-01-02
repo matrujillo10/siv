@@ -1,6 +1,6 @@
 <img src="docs/assets/siv-logo.svg" width="100%" alt="SIV — System Invariant Verification">
 
-<h1 align="center">Create better systems. <em>Faster.</em></h1>
+<h1 align="center">Build better systems. <em>Faster.</em></h1>
 
 <p align="center"><strong>Keep your AI agents aligned with your architecture.</strong></p>
 
@@ -13,7 +13,7 @@ SIV is a verification engine. Its core is independent of your programming langua
 
 [Extractors](sdk/python/README.md) turn code, schemas, and configuration into facts. A binder maps those facts to your model. SIV evaluates your rules against the mapped facts. In this source checkout, `siv run` also requires Z3 to check that the active rules can hold together within a bounded scope.
 
-[Install](#install-siv-011) · [Try the example](#try-it) · [Documentation](https://sivlang.com/docs/index.html) · [Releases](https://github.com/matrujillo10/siv/releases)
+[Quickstart](https://sivlang.com/#quickstart) · [Field studies](https://sivlang.com/#field-studies) · [Install](#install-siv-011) · [Try the example](#try-it) · [Documentation](https://sivlang.com/docs/index.html) · [Releases](https://github.com/matrujillo10/siv/releases)
 
 | What you model | Example invariant |
 | --- | --- |

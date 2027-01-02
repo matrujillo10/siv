@@ -4,7 +4,7 @@ const fs=require("node:fs"), path=require("node:path"), vm=require("node:vm"), a
 const root = process.argv[2] || path.join(__dirname, "dist");
 const read=f=>fs.readFileSync(path.join(root,f),"utf8"), text=read("index.html");
 assert(!/\bid="q"/.test(text));
-assert.match(text, /<h1 id="headline">Create better systems\. <em>Faster\.<\/em><\/h1>/);
+assert.match(text, /<h1 id="headline">Build better systems\. <em>Faster\.<\/em><\/h1>/);
 assert(text.includes("Keep your AI agents aligned with your architecture."));
 assert.doesNotMatch(text, /Review less code|What would you|agent did poorly/);
 assert(text.indexOf('id="query-title"') > 0 && text.indexOf('id="query-title"') < text.indexOf('id="h-hero"'));
@@ -36,7 +36,30 @@ const js=read("assets/site.js");
 assert(js.includes("search-index") && !js.includes("fetch("));
 assert(text.includes('<div class="idea-controls" hidden>'));
 assert(!text.includes('aria-roledescription='));
-assert.equal((text.match(/type="radio"/g)||[]).length,11);
+assert.equal((text.match(/type="radio"/g)||[]).length,24);
+assert(text.includes('href="#quickstart"') && text.includes('href="#agent-start"'));
+assert(text.indexOf('id="field-studies"') < text.indexOf('id="quickstart"'));
+const cases = [...text.matchAll(/<input [^>]*name="study" id="study-(\w+)" aria-controls="(\w+)-case"( checked)?>\s*<label for="study-(\w+)">[\s\S]*?<\/label>\s*<article id="(\w+)-case" class="study"[^>]*>([\s\S]*?)<\/article>/g)];
+assert.deepEqual(cases.map(m => m[1]), ["dubbo", "cpython", "tanstack", "production", "siv"]);
+assert.deepEqual(cases.filter(m => m[3]).map(m => m[1]), ["dubbo"]);
+for (const [,id,controls,,label,article,body] of cases) {
+  assert.deepEqual([controls, label, article], [id, id, id]);
+  if (id === "production") {
+    assert(body.includes('href="#production"') && body.includes("175.72 s") && body.includes("9.81 s"));
+    continue;
+  }
+  assert(body.includes('data-lang="siv"'));
+  assert(body.includes('aria-live="polite"') && body.includes("<b>FAIL</b>") && body.includes("<b>PASS</b>"));
+  const versions = [...body.matchAll(/type="radio" name="(\w+)-version" id="([^"]+)" class="([^"]+)"( checked)?>\s*<label for="([^"]+)">/g)];
+  assert.deepEqual(versions.map(m => m.slice(1)), [
+    [id, id+"-before", "sr", " checked", id+"-before"],
+    [id, id+"-after", "sr change", undefined, id+"-after"],
+  ]);
+}
+assert(css.includes("input:checked + label + .study { display: grid; }"));
+assert(css.includes(".study-graph:has(.change:checked) .cycle-return { display: none; }"));
+assert(text.match(/<section class="boundary"[\s\S]*?<\/section>/)[0].includes('data-lang="siv"'));
+assert(text.match(/<div class="trace-policy"[\s\S]*?<\/section>/)[0].includes('data-lang="siv"'));
 assert(text.includes('href="#production"'));
 const backend = [...text.matchAll(/<input [^>]*name="backend" id="([^"]+)" aria-controls="([^"]+)"( checked)?>\s*<label for="([^"]+)">[^<]+<\/label>\s*<article id="([^"]+)" class="case-detail"[^>]*>([\s\S]*?)<\/article>/g)];
 assert.deepEqual(backend.map(m => m[2]), ["case-reads", "case-deadlines", "case-keys", "case-migrations"]);
@@ -60,17 +83,34 @@ const el=()=>({events:{},addEventListener(n,f){this.events[n]=f},setAttribute(n,
 async function run(hash){
  const carousel=text.match(/<div id="idea-list"[\s\S]*?<\/section>/)[0];
  const slides=[...carousel.matchAll(/<article(?: id="([^"]+)")?>/g)].map(m=>({...el(),id:m[1],scrollIntoView(){this.scrolled=true}}));
- const blocks=[...text.matchAll(/<div class="code" data-lang="bash"><pre [^>]*aria-label="([^"]+)"><code>([^<]+)<\/code>/g)].map(m=>({append(b){this.button=b},code:{textContent:m[2]},querySelector(n){return n==="pre"?{getAttribute:()=>m[1]}:this.code}}));
- assert.equal(slides.length,4);assert.equal(blocks.length,5);
- assert.match(blocks[0].code.textContent,/brew install matrujillo10\/tools\/siv/);
- assert.match(blocks[1].code.textContent,/sha256sum -c sivlang_0\.1\.1-1_amd64\.deb\.sha256 &amp;&amp;\s+sudo apt install \.\/sivlang_0\.1\.1-1_amd64\.deb/);
- assert.match(blocks[2].code.textContent,/cargo build --locked -p siv-cli --target-dir target/);
+ assert.equal((carousel.match(/data-lang="siv"/g)||[]).length,4);
+ const blocks = [...text.matchAll(/<div class="code" data-lang="(?:bash|prompt)"><pre [^>]*aria-label="([^"]+)"><code>([\s\S]*?)<\/code>/g)].map(([,label,html]) => ({
+   label, append(b){this.button=b},
+   code:{textContent:html.replace(/<\/?span[^>]*>/g,"").replaceAll("&amp;","&").replaceAll("&quot;",'"')},
+   querySelector(n){return n==="pre"?{getAttribute:()=>label}:this.code},
+ }));
+ assert.equal(slides.length,4);
+ assert.equal(blocks.length,8);
+ const commands=blocks.map(b=>b.code.textContent);
+ assert.equal(commands[0], [
+   "git clone https://github.com/matrujillo10/siv.git &&",
+   "cd siv &&",
+   "cargo build --locked -p siv-cli --target-dir target &&",
+   'export PATH="$PWD/target/debug:$PATH"',
+ ].join("\n"));
+ assert.equal(commands[1],"siv --project examples/python-layers run");
+ assert.equal(commands[2],"python3 examples/python-layers/test_example.py");
+ assert.match(commands[3],/skills\/discover-rules\/SKILL\.md.*Wait for my review before editing files\./);
+ assert.match(commands[4],/brew install matrujillo10\/tools\/siv/);
+ assert.match(commands[5],/sha256sum -c sivlang_0\.1\.1-1_amd64\.deb\.sha256 &&\s+sudo apt install \.\/sivlang_0\.1\.1-1_amd64\.deb/);
+ assert.match(commands[6],/siv test examples\/no-io-in-tx/);
+ assert.match(commands[7],/siv --project examples\/no-io-in-tx\/example-project/);
  assert(text.includes('href="https://github.com/matrujillo10/siv/releases/tag/v0.1.1"'));
  const buttons=[el(),el()], span=el(), controls={...el(),hidden:true,querySelectorAll:()=>buttons,querySelector:()=>span};
  const ideas=el(), theme=el(), win=el(), location={hash}, timers=[];
  let copied,selected,fail=false;
  const document={body:{dataset:{root:"./"}},querySelector(s){return ({'meta[name="theme-color"]':theme,'.ideas':ideas,'.idea-controls':controls})[s]||null},
- querySelectorAll(s){if(s==="#idea-list article")return slides;if(s==='.code[data-lang="bash"]')return blocks;throw Error(s)},
+ querySelectorAll(s){if(s==="#idea-list article")return slides;if(s==='.code[data-lang="bash"], .code[data-lang="prompt"]')return blocks;throw Error(s)},
  createElement(n){assert.equal(n,"button");return el()},head:{append(){throw Error("unexpected script")}}};
  vm.runInNewContext(js,{document,location,window:win,getComputedStyle:()=>({backgroundColor:"#0c0d12"}),getSelection:()=>({selectAllChildren(e){selected=e}}),navigator:{clipboard:{async writeText(s){if(fail)throw Error("mock");copied=s}}},setTimeout(f,ms){assert.equal(ms,2000);timers.push(f)}});
  assert.equal(theme.content,"#0c0d12");assert.equal(controls.hidden,false);
@@ -89,11 +129,11 @@ async function run(hash){
  location.hash="#network-iac";win.events.hashchange();check(3);assert(slides[3].scrolled);
  location.hash="#quickstart";win.events.hashchange();check(3);
  for(fail of [false,true])for(const block of blocks){
-  const b=block.button;assert.equal(b.type,"button");assert.match(b["aria-label"],/^Copy Commands:/);await b.events.click();assert.equal(b.textContent,fail?"Selected":"Copied");
-  assert.equal(fail?selected.textContent:copied,block.code.textContent);assert.equal(b["aria-label"],fail?"Commands selected. Copy them with your keyboard.":"Copied");timers.shift()();assert.match(b["aria-label"],/^Copy Commands:/);assert.equal(b.textContent,"Copy")
+  const b=block.button;assert.equal(b.type,"button");assert.equal(b["aria-label"],"Copy "+block.label);await b.events.click();assert.equal(b.textContent,fail?"Selected":"Copied");
+  assert.equal(fail?selected.textContent:copied,block.code.textContent);assert.equal(b["aria-label"],fail?"Text selected. Copy it with your keyboard.":"Copied");timers.shift()();assert.equal(b["aria-label"],"Copy "+block.label);assert.equal(b.textContent,"Copy")
  }
 }
-(async()=>{await run("");await run("#ideas");await run("#quickstart");await run("#network-iac");console.log("OK mock DOM, Tab and modifiers ignored, carousel designation after enhancement, accessible button names, JS read from artifact, no script loaded. Four slides, wrap, arrows, fragment at load and change, five copies + five selection fallbacks + reset. Static checks for five radio relationships, CSS selector and details.");})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{await run("");await run("#ideas");await run("#quickstart");await run("#network-iac");console.log("OK mock DOM, Tab and modifiers ignored, carousel designation after enhancement, accessible button names, JS read from artifact, no script loaded. Four slides, wrap, arrows, fragment at load and change, eight copies + eight selection fallbacks + reset. Static checks for field studies, code excerpts, versions, trace and production controls.");})().catch(e=>{console.error(e);process.exitCode=1});
 
 // Exercise pointer input on the packaged curves with a deterministic frame clock.
 function testStrands() {

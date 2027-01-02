@@ -200,6 +200,9 @@ async function check() {
     assert.ok((await search(query)).includes("../examples/index.html#backend-setup"), query);
   }
   assert.ok((await search("tanstack")).includes("../examples/index.html#survey"));
+  for (const [terms, fragment] of [["maven cycles", "dubbo"], ["cpython duplicate test", "cpython"], ["tanstack private", "tanstack"]]) {
+    assert.ok((await search(terms)).includes("../examples/index.html#" + fragment), terms);
+  }
   for (const query of ["NO_EVIDENCE", "no evidence", "  No   EVIDENCE "]) {
     assert.deepEqual(await search(query), [glossary, "../docs/cli-reference.html#verdicts-and-coverage"], query);
   }

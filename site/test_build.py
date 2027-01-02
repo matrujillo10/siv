@@ -3,6 +3,7 @@
 Each build runs in a throwaway repository, made from this repository's committed files plus
 synthetic ones. Nothing is written to this working tree and no local file is planted in it.
 """
+import csv
 import html
 import json
 import os
@@ -315,6 +316,39 @@ class BuildTest(unittest.TestCase):
             self.assertIn(term, landing)
             self.assertIn(term, (self.dist / "docs/index.html").read_text())
 
+    def test_landing_field_studies_match_recorded_runs(self):
+        self.ok("--docs-only", "--check")
+        landing = (self.dist / "index.html").read_text()
+        examples = (self.dist / "examples/index.html").read_text()
+        survey = self.root / "examples/field/survey"
+        history = json.loads((survey / "history.json").read_text())
+        self.assertEqual(len(history), 8)
+        with (survey / "measurements.csv").open(newline="") as rows:
+            trials = list(csv.DictReader(rows))
+        self.assertIn(f'{len(trials)} controlled edits', landing)
+        self.assertIn(f'{len({row["repo"] for row in trials})} open source projects', landing)
+
+        def panel(name):
+            return landing.split(f'id="{name}-case"', 1)[1].split('</article>', 1)[0]
+
+        for name, number in (("dubbo", 10259), ("cpython", 132516)):
+            pair = history[name]
+            self.assertEqual(pair["change"]["findings"], [])
+            self.assertIn(f'https://github.com/{pair["repo"]}/pull/{number}', panel(name))
+            self.assertIn(f'python3 examples/field/survey/history.py {name}', examples)
+        dubbo = history["dubbo"]["parent"]
+        self.assertIn(f'{len(dubbo["findings"])} declarations', panel("dubbo"))
+        self.assertIn(f'{dubbo["files"]} Maven files', panel("dubbo"))
+        python = history["cpython"]["parent"]
+        self.assertIn(f'Line {python["findings"][0][1]} shadows', panel("cpython"))
+        self.assertIn(f'{python["subjects"]} functions', panel("cpython"))
+        [query] = [row for row in trials if row["repo"] == "TanStack/query"]
+        self.assertIn(f'{query["planted"]} unchanged manifests', panel("tanstack"))
+        self.assertIn(f'{query["observed"]} findings in {query["files"]} manifests', panel("tanstack"))
+        self.assertIn('python3 examples/field/survey/run.py --repo TanStack/query', examples)
+        self.assertEqual(panel("production").split("<ul>")[1].split("</ul>")[0],
+                         examples.split('<figure class="pilot-times">')[1].split("<ul>")[1].split("</ul>")[0])
+
     def test_docs_only_links_and_scope(self):
         self.ok("--docs-only", "--check")
         self.assertFalse((self.dist / "source").exists())
@@ -335,7 +369,7 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn("installs nothing", pages)
         self.assertNotIn("simulated flow", pages.lower())
         links = re.findall(r'href="https://github[.]com/matrujillo10/siv/(blob|tree)/main/([^"]+)"', pages)
-        self.assertEqual((len(links), len(set(links))), (162, 121))
+        self.assertEqual((len(links), len(set(links))), (180, 129))
         self.assertIn(("blob", "examples/field/survey/history.md"), links)
         self.assertIn(("blob", "skills/discover-rules/SKILL.md"), links)
         self.assertIn(("blob", "siv/README.md"), links)
