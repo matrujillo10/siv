@@ -1,5 +1,5 @@
 """Render three inputs with the chart's own common library and no cluster access."""
-import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,7 +13,6 @@ def include(case, path):
 
 
 def render(source, *, backups=True):
-    import yaml  # Only the optional upstream Helm replay needs PyYAML.
     with tempfile.TemporaryDirectory(dir=source.parent) as temp:
         charts = source.rename(Path(temp) / "charts")
         root = charts / "bitnami"
@@ -27,12 +26,16 @@ def render(source, *, backups=True):
                 "--set", "disasterRecovery.enabled=" + str(backups).lower()]
         for name in templates:
             args.extend(["--show-only", f"templates/{name}.yaml"])
-        rendered = subprocess.check_output(args, cwd=root, text=True)
+        rendered = subprocess.check_output(args, cwd=root)
     source.mkdir()
-    for resource in yaml.safe_load_all(rendered):
-        kind = resource["kind"]
-        name = {"PodDisruptionBudget": "pdb", "StatefulSet": "statefulset", "CronJob": "cronjob"}[kind]
-        with (source / (name + ".json")).open("x", encoding="utf-8") as stream:
-            stream.write(json.dumps(resource, sort_keys=True, indent=2) + "\n")
+    # Split Helm's output at document boundaries. Keep the original YAML and line numbers.
+    for document in re.split(rb"(?m)(?=^---\n)", rendered):
+        if not document:
+            continue
+        match = re.match(rb"---\n# Source: etcd/templates/(\w+)\.yaml\n", document)
+        if not match or match[1].decode() not in templates:
+            raise ValueError("unexpected Helm document")
+        with (source / (match[1].decode() + ".yaml")).open("xb") as stream:
+            stream.write(document)
     if sorted(p.stem for p in source.iterdir()) != sorted(templates):
         raise ValueError("expected exactly one rendered manifest for each selected template")

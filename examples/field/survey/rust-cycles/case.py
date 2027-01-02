@@ -1,7 +1,6 @@
 """Use the same cycle policy as Maven against Cargo path dependencies."""
 import tomllib
 
-POLICY = "../java/policy"
 RULE = "build.no_cycles"
 
 

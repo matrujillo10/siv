@@ -37,7 +37,7 @@ projects. Keep this checkout’s CLI first on PATH, even if you installed the
 0.1.1 package. That release predates these examples.
 
 ```bash
-cargo build --locked --target-dir target -p siv-cli -p siv-extract-sql
+cargo build --locked --target-dir target -p siv-cli -p siv-extract-sql -p siv-extract-k8s
 export PATH="$PWD/target/debug:$PATH"
 siv --version
 git rev-parse HEAD

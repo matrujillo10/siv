@@ -68,7 +68,8 @@ CLI at `siv_revision`, with the examples from this checkout.
 python3 examples/field/survey/history.py posthog --cli
 ```
 
-For `etcd`, `worker` and `dubbo`, substitute the case name. For the
+For `etcd`, `worker` and `dubbo`, substitute the case name. The etcd
+replay needs Helm 3.19.0 and `siv-extract-k8s` on the path. For the
 [workspace control](../siv/README.md#what-the-alias-example-costs),
 run `siv run` in a new copy of that revision for each side, putting the
 local edit first. For [shipping](../examples/no-io-in-tx/shipping/README.md),

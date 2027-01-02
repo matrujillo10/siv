@@ -1,5 +1,0 @@
-metamodel pods {
-  entity Budget {}
-  entity Template { kind: String }
-  relation Budget.selects(Template)
-}

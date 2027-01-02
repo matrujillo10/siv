@@ -2,4 +2,4 @@
 quorum = { path = "../policy" }
 
 [extractors]
-pods = { path = "../extractor" }
+k8s = { path = "../../../../../stdlib/k8s" }

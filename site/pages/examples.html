@@ -38,8 +38,10 @@ python3 examples/field/survey/history.py posthog --cli
     <h3>The backup job counted as a database pod.</h3>
     <p>The budget requires 51% availability. Its selector matched both the database and a snapshot job. The job has no scale subresource. The <a href="https://github.com/bitnami/charts/pull/17001">upstream report</a> shows a pod count error and zero allowed disruptions.</p>
     <p>We rendered one release with three replicas and backups enabled. SIV checked the <a href="https://github.com/bitnami/charts/blob/8efe67ae24e45af40c474317a2d9718d5150978f/bitnami/etcd/templates/pdb.yaml#L21-L22">budget selector</a> against the pod templates inside the StatefulSet and the <a href="https://github.com/bitnami/charts/blob/8efe67ae24e45af40c474317a2d9718d5150978f/bitnami/etcd/templates/cronjob.yaml#L18-L23">CronJob</a>. No cluster is required.</p>
-    <p>The first command uses local JSON fixtures. The second renders the pinned charts with <a href="repo:examples/field/survey/etcd/README.md">Helm 3.19.0 and PyYAML 6.0.3</a>.</p>
+    <p>Build the standard Kubernetes extractor and run the local YAML fixtures. The replay needs <a href="repo:examples/field/survey/etcd/README.md">Helm 3.19.0</a>. It reads 44 files from each chart revision and renders three manifests locally.</p>
 {{code:bash}}
+cargo build --locked --target-dir target -p siv-cli -p siv-extract-k8s
+export PATH="$PWD/target/debug:$PATH"
 siv --project examples/field/survey/etcd \
   test --integration
 python3 examples/field/survey/history.py etcd --cli

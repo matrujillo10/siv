@@ -44,7 +44,7 @@ def check(project, module, siv, expected, side, *, fresh):
         report = siv("run", "--profile", *flags, code=1 if hits else 0)
         times.append(round((time.perf_counter_ns() - start) / 1_000_000, 2))
         scopes = run.check_verdict(report, side, module.RULE, expected["files"],
-                                   expected["subjects"], hits)
+                                   expected["subjects"], hits, source_file=expected.get("source_file"))
         if required is not None and scopes != required:
             raise AssertionError(f"{side}: extracted {scopes} scopes, expected {required}")
         checks.append(run.outcome(report))
@@ -70,7 +70,7 @@ def replay(case):
     module = run.load(case["lane"])
     with tempfile.TemporaryDirectory() as temp:
         project, env = run.prepare(temp, case["lane"], module, case)
-        siv = run.certify(project, module, env)
+        siv = run.certify(project, env)
         return compare(project, module, case, siv)
 
 
@@ -80,7 +80,7 @@ def terminal(case, side):
     expected = case[side]
     with tempfile.TemporaryDirectory() as temp:
         project, env = run.prepare(temp, case["lane"], module, case)
-        siv = run.certify(project, module, env)
+        siv = run.certify(project, env)
         snapshot(case, side, module, project / "source")
         result = subprocess.run(["siv", "run"], cwd=project, env=env, stdout=subprocess.PIPE, text=True)
         status = int(bool(expected["findings"]))
@@ -101,7 +101,7 @@ def measure(name, case):
             for trial in range(1, TRIALS + 1):
                 with tempfile.TemporaryDirectory() as temp:
                     project, env = run.prepare(temp, case["lane"], module, case)
-                    siv = run.certify(project, module, env)
+                    siv = run.certify(project, env)
                     shutil.copytree(source, project / "source")
                     result, times, revision = check(project, module, siv, expected, side, fresh=True)
                     yield (name, side, expected["rev"], trial, archive["archive_files"],

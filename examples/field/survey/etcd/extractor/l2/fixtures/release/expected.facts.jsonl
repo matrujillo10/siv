@@ -1,5 +1,0 @@
-{"kind":"header","schema_version":1}
-{"kind":"entity","id":"backup.json#data/CronJob/copy","type":"pods.Template","attrs":{"kind":"CronJob"},"source_file":"backup.json","line":1}
-{"kind":"entity","id":"member.json#data/StatefulSet/db","type":"pods.Template","attrs":{"kind":"StatefulSet"},"source_file":"member.json","line":1}
-{"kind":"entity","id":"pdb.json#data/PodDisruptionBudget/db","type":"pods.Budget","attrs":{},"source_file":"pdb.json","line":1}
-{"kind":"relation","name":"pods.Budget.selects","from":"pdb.json#data/PodDisruptionBudget/db","to":"member.json#data/StatefulSet/db","source_file":"pdb.json","line":1}

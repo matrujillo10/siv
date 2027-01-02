@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -245,7 +246,7 @@ class Evidence(unittest.TestCase):
     def test_serializer_preloads_belong_to_the_view_using_them(self):
         module = run.load("django")
         project, env = run.prepare(self.source, "django", module, {})
-        siv = run.certify(project, module, env)
+        siv = run.certify(project, env)
         source = project / "source"
         shutil.copytree(project / "extractor/l2/fixtures/orders/input", source)
         views = source / "views.py"
@@ -268,26 +269,31 @@ class Evidence(unittest.TestCase):
     def test_disruption_budget_matches_template_labels_only_in_its_namespace(self):
         module = run.load("etcd")
         project, env = run.prepare(self.source, "etcd", module, {})
-        siv = run.certify(project, module, env)
-        source = project / "source"
-        shutil.copytree(project / "extractor/l2/fixtures/release/input", source)
+        siv = run.certify(project, env)
+        fixture = project / "siv/integration/correct.toml"
+        (project / "source").mkdir()
+        for path, content in tomllib.loads(fixture.read_text())["files"].items():
+            (project / path).write_text(content)
         run.check_verdict(siv("run", "--profile"), "member", module.RULE, 3, 1, [])
-        backup = source / "backup.json"
-        same_labels = backup.read_text().replace('"component":"backup"', '"component":"db"')
-        backup.write_text(same_labels.replace('"namespace":"data"', '"namespace":"other"'))
+
+        budget = project / "source/pdb.yaml"
+        budget.write_text(budget.read_text().replace(
+            "matchLabels: {app: store, component: db}",
+            "matchExpressions: [{key: app, operator: In, values: [store]}]",
+        ))
+        backup = project / "source/backup.yaml"
+        original = backup.read_text()
+        backup.write_text(original.replace("namespace: data", "namespace: other"))
         run.check_verdict(siv("run", "--profile"), "different namespace", module.RULE, 3, 1, [])
-        backup.write_text(same_labels)
+        backup.write_text(original)
         run.check_verdict(siv("run", "--profile", code=1), "same namespace", module.RULE, 3, 1,
-                          [("source/pdb.json#data/PodDisruptionBudget/db", 1)])
-        budget = source / "pdb.json"
-        budget.write_text(budget.read_text().replace('"matchLabels"', '"matchExpressions"'))
-        self.assertEqual(siv("run", code=3)["phase"], "extraction")
+                          [("k8s:data/PodDisruptionBudget/db", 1)], source_file="source/pdb.yaml")
 
     def test_only_worker_imports_reach_tasks(self):
         case = history.PAIRS["worker"]
         module = run.load(case["lane"])
         project, env = run.prepare(self.source, case["lane"], module, case)
-        siv = run.certify(project, module, env)
+        siv = run.certify(project, env)
         package = project / "source/backend/app/integrations/celery/tasks"
         package.mkdir(parents=True)
         jobs = package / "orders.py"

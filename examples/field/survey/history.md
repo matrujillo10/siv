@@ -20,7 +20,7 @@ Violations count individual findings. One cause can explain several.
 | Case | Upstream | Files | Subjects | Violations | Before | First / repeat (ms) | After | First / repeat (ms) |
 |---|---|---:|---:|---:|---|---:|---|---:|
 | `posthog` | [PostHog #111265](https://github.com/PostHog/posthog/pull/111265) | 18 | 5 → 3 | 2 → 0 | [96dde23](https://github.com/PostHog/posthog/tree/96dde23a89940960fbae14ce554409c4406e03db) | 240 / 61 | [6f32861](https://github.com/PostHog/posthog/tree/6f32861014f661dcb6c4952795a32f96ed48418d) | 235 / 72 |
-| `etcd` | [Bitnami etcd #17001](https://github.com/bitnami/charts/pull/17001) | 3 | 1 → 1 | 1 → 0 | [8efe67a](https://github.com/bitnami/charts/tree/8efe67ae24e45af40c474317a2d9718d5150978f) | 160 / 73 | [6aa39d8](https://github.com/bitnami/charts/tree/6aa39d84cbe4cb887123d290298649dcca9e47a9) | 165 / 59 |
+| `etcd` | [Bitnami etcd #17001](https://github.com/bitnami/charts/pull/17001) | 3 | 1 → 1 | 1 → 0 | [8efe67a](https://github.com/bitnami/charts/tree/8efe67ae24e45af40c474317a2d9718d5150978f) | 98 / 40 | [6aa39d8](https://github.com/bitnami/charts/tree/6aa39d84cbe4cb887123d290298649dcca9e47a9) | 116 / 40 |
 | `worker` | [Open Wearables #2228](https://github.com/the-momentum/open-wearables/pull/2228) | 33 | 34 → 34 | 1 → 0 | [210a7f1](https://github.com/the-momentum/open-wearables/tree/210a7f127fe026dd0cd1ea7f746dbf5553cd821c) | 188 / 87 | [d193e8d](https://github.com/the-momentum/open-wearables/tree/d193e8d5663c1718ee41a47975757cb8e12d33a1) | 223 / 86 |
 | `dubbo` | [Apache Dubbo #10259](https://github.com/apache/dubbo/pull/10259) | 106 | 195 → 194 | 8 → 0 | [f48fbd8](https://github.com/apache/dubbo/tree/f48fbd829e256e6a7d0ee0f876a9e824abeb9e2e) | 273 / 61 | [b5e7598](https://github.com/apache/dubbo/tree/b5e7598a2d01111cf6e9e7b5c0a7f57581de4d37) | 233 / 61 |
 | `cpython` | [CPython #132516](https://github.com/python/cpython/pull/132516) | 1 | 262 → 262 | 1 → 0 | [4865c09](https://github.com/python/cpython/tree/4865c09cf3055de2f69abda27c9e971b0fcf98bd) | 256 / 72 | [45c447b](https://github.com/python/cpython/tree/45c447bf91ffabe4c0ba6d18f37d4e58925d5c91) | 282 / 69 |
@@ -45,7 +45,7 @@ python3 examples/field/survey/history.py dubbo --measure
 ```
 
 Use any case name in the first column. For `gotop`, add Go 1.20+.
-For `etcd` or `--all`, install Helm 3.19.0 and PyYAML 6.0.3 first.
+For `etcd` or `--all`, put Helm 3.19.0 and `siv-extract-k8s` on the path.
 The chart replay renders verified inputs locally. No cluster is needed.
 
 ```bash
@@ -80,7 +80,7 @@ number is the median of five elapsed times, rounded to the nearest
 millisecond. The repeat is on the same commit. It does not time a change.
 
 We used the [release build of SIV 5392722](https://github.com/matrujillo10/siv/tree/5392722ce6a4650474290e6c82d0292f25860e71)
-with the example packages in this checkout on a shared Linux x86-64 host
+and its Kubernetes extractor with the examples in this checkout on a shared Linux x86-64 host
 with a Xeon Platinum 8573C, four CPUs of quota and 16 GiB of memory.
 Python 3.12.14, Z3 4.15.4 and Go 1.26.12 were on the path. These are
 observations on the selected files and this host.

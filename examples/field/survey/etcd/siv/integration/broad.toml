@@ -1,13 +1,43 @@
 [files]
-"source/pdb.json" = """
-{"kind":"PodDisruptionBudget","apiVersion":"policy/v1","metadata":{"name":"db","namespace":"data"},"spec":{"selector":{"matchLabels":{"app":"store"}}}}
+"source/pdb.yaml" = """
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: db, namespace: data}
+spec:
+  minAvailable: '51%'
+  selector:
+    matchLabels: {app: store}
 """
-"source/backup.json" = """
-{"kind":"CronJob","metadata":{"name":"copy","namespace":"data"},"spec":{"jobTemplate":{"spec":{"template":{"metadata":{"labels":{"app":"store","component":"backup"}}}}}}}
+"source/backup.yaml" = """
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: copy, namespace: data}
+spec:
+  schedule: "0 0 * * *"
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels: {app: store, component: backup}
+        spec:
+          restartPolicy: Never
+          containers: [{name: copy, image: example/copy:1}]
 """
-"source/member.json" = """
-{"kind":"StatefulSet","metadata":{"name":"db","namespace":"data"},"spec":{"template":{"metadata":{"labels":{"app":"store","component":"db"}}}}}
+"source/member.yaml" = """
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db, namespace: data}
+spec:
+  serviceName: db
+  replicas: 3
+  selector:
+    matchLabels: {app: store, component: db}
+  template:
+    metadata:
+      labels: {app: store, component: db}
+    spec:
+      containers: [{name: db, image: example/db:1}]
 """
 
 [expect]
-"availability.etcd_only" = { fail = [["source/pdb.json#data/PodDisruptionBudget/db"]] }
+"availability.etcd_only" = { fail = [["k8s:data/PodDisruptionBudget/db"]] }

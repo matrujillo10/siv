@@ -1,2 +1,4 @@
-[extractors.pods]
+[extractors.k8s]
+# The repository's standard extractor lives outside this example.
+trusted = true
 targets = ["source"]

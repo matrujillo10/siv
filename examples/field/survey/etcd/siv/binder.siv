@@ -1,5 +1,5 @@
 binder pods {
-  bind pods.Budget as Quorum.Budget
-  bind pods.Template as Quorum.Template
-  bind relation pods.Budget.selects as Quorum.Budget.selects
+  bind k8s.PodDisruptionBudget as Quorum.Budget
+  bind k8s.Workload as Quorum.Template
+  bind relation k8s.PodDisruptionBudget.protects as Quorum.Budget.selects
 }

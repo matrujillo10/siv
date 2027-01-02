@@ -96,11 +96,21 @@ def check_snapshot(summary):
             raise ValueError(f"{summary['repo']}: selected input {key} differs from the study")
 
 
+def packages(project):
+    """Locate the extractor and ruleset from this example's path dependencies."""
+    deps = tomllib.loads((project / "siv/deps.toml").read_text(encoding="utf-8"))
+    for key in ("extractors", "rulesets"):
+        dep, = deps[key].values()
+        yield (project / "siv" / dep["path"]).resolve()
+
+
 def prepare(temp, lane, module, case):
-    project = Path(temp) / lane
-    # The Maven and Cargo cycle examples use a single ruleset on disk.
-    for folder in ("siv", "extractor", getattr(module, "POLICY", "policy")):
-        shutil.copytree(ROOT / lane / folder, project / folder,
+    # Preserve relative paths to the shared cycle ruleset and the standard k8s extractor.
+    repo = ROOT.parents[2]
+    example = ROOT / lane
+    project = Path(temp) / example.relative_to(repo)
+    for folder in (example / "siv", *packages(example)):
+        shutil.copytree(folder, Path(temp) / folder.relative_to(repo),
                         ignore=shutil.ignore_patterns(".siv", "__pycache__"))
     env = os.environ.copy()
     if hasattr(module, "prepare"):
@@ -121,12 +131,12 @@ def cli(project, env):
     return siv
 
 
-def certify(project, module, env):
+def certify(project, env):
     siv = cli(project, env)
     if siv("check", "--strict")["rules_checked"] != 1:
         raise AssertionError("Expected exactly one active policy")
-    for package in ("extractor", getattr(module, "POLICY", "policy")):
-        if not siv("certify", package)["certified"]:
+    for package in packages(project):
+        if not siv("certify", str(package))["certified"]:
             raise AssertionError(f"Could not certify {package}")
 
     if (project / "siv/integration").is_dir():
@@ -134,12 +144,13 @@ def certify(project, module, env):
     return siv
 
 
-def check_verdict(report, label, rule_name, files, subjects, expected):
+def check_verdict(report, label, rule_name, files, subjects, expected, *, source_file=None):
     rule, = report["verdicts"]
     runtime, = report["profile"]["extractors"]
-    # Each extractor prefixes the stable subject ID with the input path.
+    # Kubernetes uses canonical IDs. Other examples prefix IDs with the input path.
     hits = sorted((f["entity_id"], f["source_file"], f["line"]) for f in rule["findings"])
-    locations = sorted((key, key.split("#")[0].split(":")[0], line) for key, line in expected)
+    locations = sorted((key, source_file or key.split("#")[0].split(":")[0], line)
+                       for key, line in expected)
     count = rule["entities_evaluated"]
     if (report["l1"]["status"] != "pass" or rule["rule"] != rule_name
             or rule["status"] != ("FAIL" if expected else "PASS")
@@ -161,13 +172,14 @@ def outcome(report):
 
 
 def full_scopes(project, files):
-    manifest = tomllib.loads((project / "extractor/siv.extractor.toml").read_text(encoding="utf-8"))
+    extractor, _ = packages(project)
+    manifest = tomllib.loads((extractor / "siv.extractor.toml").read_text(encoding="utf-8"))
     return files if manifest["extractor"]["cache_scope"] == "per_file" else 1
 
 
 def exercise(project, original, hashes, module, case, env, bypass_first):
     source = project / "source"
-    siv = certify(project, module, env)
+    siv = certify(project, env)
     full = full_scopes(project, case["files"])
     required = {"cold": full, "warm": 0, "edit": 1, "uncached_edit": full, "restored": 1}
     times = {}

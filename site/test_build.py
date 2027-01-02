@@ -425,7 +425,8 @@ class BuildTest(unittest.TestCase):
                     expected = history[name][ref]
                     self.assertIn(f'{expected["files"]} matched files', raw)
                     for key, line in expected["findings"]:
-                        self.assertIn(f"{key.split('#')[0]}:{line}:", raw)
+                        source = expected.get("source_file") or key.split("#")[0]
+                        self.assertIn(f"{source}:{line}:", raw)
 
     def test_timing_data_is_bound_to_the_exact_commit(self):
         path = "examples/field/survey/history-times.csv"
