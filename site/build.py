@@ -626,7 +626,7 @@ class Site:
 
     def build(self):
         self.template("index.html", "index.html", "SIV — Build better systems. Faster.",
-                      "Turn architecture decisions into rules for your coding agent and CI. Run a failing example, replay upstream fixes and explore a production setup with 210 rules.")
+                      "Write code review rules your team, AI agents and CI can run. Try a Python example, replay real fixes and see what it costs to run 210 rules on a production repo.")
         self.template("examples.html", "examples/index.html", "Examples | SIV", "Runnable SIV examples and the result to expect from each.", "examples")
         self.index.extend([
             ["Production case study", "210 rules in a production monorepo", "examples/index.html#production"],

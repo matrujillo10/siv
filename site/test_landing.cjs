@@ -5,8 +5,12 @@ const root = process.argv[2] || path.join(__dirname, "dist");
 const read=f=>fs.readFileSync(path.join(root,f),"utf8"), text=read("index.html");
 assert(!/\bid="q"/.test(text));
 assert.match(text, /<h1 id="headline">Build better systems\. <em>Faster\.<\/em><\/h1>/);
-assert(text.includes("AI slop starts with a reusable query, copied once and maintained twice."));
-assert(text.includes("Keep your AI agents aligned with your architecture."));
+const intro = text.match(/<section class="intro"[^>]*>([\s\S]*?)<\/section>/)[1];
+assert(intro.includes("Stop repeating the same comments in every code review."));
+assert(intro.includes("Write them as rules your team, AI agents and CI can enforce."));
+assert(!intro.includes("AI slop"));
+const agentStart = text.split('id="agent-start"')[1].split("</section>")[0];
+assert(agentStart.includes("AI slop") && agentStart.includes("discover-rules"));
 assert.doesNotMatch(text, /Review less code|What would you|agent did poorly/);
 assert(text.indexOf('id="query-title"') > 0 && text.indexOf('id="query-title"') < text.indexOf('id="h-hero"'));
 for (const [id, message, verdict] of [["original","finding","FAIL"],["fixed","resolved","PASS"]]) {

@@ -2,7 +2,7 @@
 <section class="intro" aria-labelledby="headline">
   <span class="kicker">System Invariant Verification</span>
   <h1 id="headline">Build better systems. <em>Faster.</em></h1>
-  <p>AI slop starts with a reusable query, copied once and maintained twice. <span>SIV checks your architecture rules so agents stay aligned as you scale.</span></p>
+  <p>Stop repeating the same comments in every code review. <span>Write them as rules your team, AI agents and CI can enforce.</span></p>
   <div class="start-links">
     <a href="#quickstart"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 6 6 6-6 6m9 0h7"/></svg>Run the quickstart</a>
     <a href="#agent-start">Start with your agent <span aria-hidden="true">↓</span></a>
@@ -15,7 +15,7 @@
     <a href="examples/index.html#survey">49 open source projects <span aria-hidden="true">→</span></a>
   </div>
   <fieldset class="study-selector">
-    <legend class="sr">Choose a field study to see the change and the rule that caught it</legend>
+    <legend class="sr">Choose a field study</legend>
     <input class="sr" type="radio" name="study" id="study-dubbo" aria-controls="dubbo-case" checked>
     <label for="study-dubbo">
       <svg viewBox="0 0 30 30" aria-hidden="true"><path d="M12 6H7Q4 6 4 9V20Q4 24 9 24H13M18 6H22Q26 6 26 10V20Q26 24 22 24H18M10 3L13 6L10 9M20 21L17 24L20 27"/><circle cx="15" cy="15" r="3"/></svg>
@@ -69,8 +69,8 @@
       </div>
       <div class="study-note">
         <div class="provenance"><a href="https://github.com/apache/dubbo/pull/10259">Upstream fix · Apache Dubbo #10259 ↗</a></div>
-        <h3 id="dubbo-heading">One change broke four build cycles.</h3>
-        <p>Four paths led from Config to Registry. Registry depended on Config in return. Removing that one edge cleared all eight findings.</p>
+        <h3 id="dubbo-heading">Four cycles shared one dependency.</h3>
+        <p>Config depended on Registry directly and through three other modules. Removing the dependency from Registry back to Config cleared all eight findings.</p>
         <a class="rule-file" href="repo:examples/field/survey/java/policy/rules/no_cycles.siv">no_cycles.siv ↗</a>
         {{lines:examples/field/survey/java/policy/rules/no_cycles.siv:5-8|SIV invariant for the Maven build graph}}
         <a href="examples/index.html#dubbo">Replay the fix on 106 Maven files →</a>
@@ -108,7 +108,7 @@
       <div class="study-note">
         <div class="provenance"><a href="https://github.com/python/cpython/pull/132516">Upstream fix · CPython #132516 ↗</a></div>
         <h3 id="cpython-heading">Two tests. One name.</h3>
-        <p>Python kept only the second definition. We checked 262 functions in the test module on each side of the upstream rename.</p>
+        <p>Python kept only the second method. Renaming it restored the first test. SIV checked 262 functions in each revision of the module.</p>
         <a class="rule-file" href="repo:examples/field/survey/python/policy/rules/unique_names.siv">unique_names.siv ↗</a>
         {{lines:examples/field/survey/python/policy/rules/unique_names.siv:5-9|SIV invariant for duplicate test names}}
         <a href="examples/index.html#cpython">Inspect the two revisions →</a>
@@ -146,8 +146,8 @@
       </div>
       <div class="study-note">
         <div class="provenance">Controlled edit · TanStack Query</div>
-        <h3 id="tanstack-heading">One edit put six consumers at risk.</h3>
-        <p>In a copy of TanStack Query, we marked a package private. Six public packages still required it. This assertion checks each required workspace link.</p>
+        <h3 id="tanstack-heading">Six packages depend on a private package.</h3>
+        <p>We marked the devtools package private in a copy of TanStack Query. SIV flagged the six public packages that still listed it as a dependency.</p>
         <a class="rule-file" href="repo:examples/field/survey/typescript/policy/rules/workspace_links.siv">workspace_links.siv · assertion ↗</a>
         {{lines:examples/field/survey/typescript/policy/rules/workspace_links.siv:13-14|Assertion excerpt for a selected dependency}}
         <a href="examples/index.html#tanstack">Reproduce the edit →</a>
@@ -166,9 +166,9 @@
         <p>Shared Linux host, two workers, including snapshot preparation. The launcher retained the cache. Each file edit added a newline.</p>
       </figure>
       <div class="study-note">
-        <h3 id="production-heading">What does a second run cost?</h3>
-        <p>A private Python and TypeScript project used 21 extractors and 14 rule packages. SIV selected 4,669 of 11,549 files and reused all 210 verdicts when nothing changed.</p>
-        <p>A Python edit still rebuilt a graph across 1,248 files. The existing gate continued to control merges.</p>
+        <h3 id="production-heading">What does one edit cost?</h3>
+        <p>SIV selected 4,669 of 11,549 files in a Python and TypeScript monorepo. With no changes, it reused all 210 verdicts.</p>
+        <p>Editing one Python file rebuilt a graph spanning 1,248 files. The team kept its existing merge checks.</p>
         <a href="#production">Explore four backend checks →</a>
         <a href="examples/index.html#production">Inspect the setup and costs →</a>
       </div>
@@ -205,27 +205,27 @@
       </div>
       <div class="study-note">
         <div class="provenance">Workspace test · SIV</div>
-        <h3 id="siv-heading">An alias doesn’t change a dependency.</h3>
-        <p>SIV checks its own Cargo manifests. In a test copy, adding a local build dependency named <code>helper</code> breaks the rule that the shared IR crate must stand alone.</p>
+        <h3 id="siv-heading">A build dependency behind a Cargo alias.</h3>
+        <p>In a test copy of SIV, we added <code>siv-process</code> under the name <code>helper</code>. The rule still caught the dependency. The shared IR crate must stand alone.</p>
         <a class="rule-file" href="repo:siv/architecture/contracts.siv">contracts.siv ↗</a>
         {{lines:siv/architecture/contracts.siv:10-14|SIV invariant for its own shared IR crate}}
         <a href="repo:siv/README.md">Run SIV’s workspace checks ↗</a>
       </div>
     </article>
   </fieldset>
-  <p class="study-method">Explore recorded results from <a href="repo:examples/field/survey/history.md">eight upstream changes</a> and <a href="examples/index.html#observations">51 controlled edits</a>. We ran SIV independently on public snapshots.</p>
+  <p class="study-method">We ran SIV on public snapshots. Compare <a href="repo:examples/field/survey/history.md">eight upstream changes</a> with <a href="examples/index.html#observations">51 controlled edits</a> in disposable copies.</p>
 </section>
 
 <section class="band inset" id="quickstart" tabindex="-1" aria-labelledby="h-quick">
   <div class="quick">
     <div class="quick-head">
       <span class="kicker">Quickstart · From source</span>
-      <h2 id="h-quick">Catch the query. Verify the fix.</h2>
-      <p>A service repeats the SQL in <code>find_user()</code>. A schema change could mean two fixes. Try the Python example without a database.</p>
-      <p><a href="#install">Prefer a prebuilt CLI?</a> · <a href="examples/index.html#layers">Explore the project</a></p>
+      <h2 id="h-quick">“We already have this query.”</h2>
+      <p><code>service.py</code> repeats the SQL in <code>find_user()</code>. Rename a column and you have two copies to update. Run the Python example without a database.</p>
+      <p><a href="#install">Install the prebuilt CLI</a> · <a href="examples/index.html#layers">View the example</a></p>
     </div>
     <ol class="steps">
-      <li><h3>Build the CLI alongside its examples</h3>
+      <li><h3>Build the CLI</h3>
         <p>Use a fresh directory with Git, Rust via rustup, a linker, Python 3.10+ and Z3 on your <code>PATH</code>.</p>
 {{code:bash}}
 git clone https://github.com/matrujillo10/siv.git &&
@@ -234,17 +234,17 @@ cargo build --locked -p siv-cli --target-dir target &&
 export PATH="$PWD/target/debug:$PATH"
 {{/code}}
       </li>
-      <li><h3>Find the boundary violation</h3>
-        <p>Review the <a href="repo:examples/python-layers/extractor/extract.py">local extractor</a> first. Stay in the same shell.</p>
+      <li><h3>Run the checks</h3>
+        <p>SIV runs this <a href="repo:examples/python-layers/extractor/extract.py">Python extractor</a>. Review it first, then run the command in the same shell.</p>
 {{code:bash}}
 siv --project examples/python-layers run
 {{/code}}
         <p><b class="bad-exit">Exit 1</b> is expected. <code>arch.queries_in_db</code> flags the direct query in <code>app/users/service.py:5</code>.</p></li>
-      <li><h3>Test both versions in a temporary copy</h3>
+      <li><h3>Check the fix</h3>
 {{code:bash}}
 python3 examples/python-layers/test_example.py
 {{/code}}
-        <p><b class="good-exit">Exit 0</b> means the script caught the violation, accepted the call to <code>find_user()</code> and checked the other boundary cases.</p></li>
+        <p><b class="good-exit">Exit 0</b> means the tests caught the direct query and accepted the call to <code>find_user()</code> in a temporary copy.</p></li>
     </ol>
     <section class="boundary" aria-labelledby="query-title">
       <div class="boundary-head">
@@ -286,11 +286,12 @@ python3 examples/python-layers/test_example.py
   </div>
   <div class="agent-start" id="agent-start" tabindex="-1">
     <div>
-      <h3>Try it on your repo</h3>
-      <p>Give your coding agent the <a href="repo:skills/discover-rules/SKILL.md">discover-rules skill</a> and this prompt. Review the evidence before you <a href="docs/apply-a-rule.html">adopt a rule</a>.</p>
+      <h3>Define what AI slop means in your codebase.</h3>
+      <p>Another abstraction. Another duplicate implementation. Another dependency that shouldn’t exist.</p>
+      <p>Use <a href="repo:skills/discover-rules/SKILL.md">discover-rules</a> to find one example in your repo. Review the proposed check before you <a href="docs/apply-a-rule.html">add it to CI</a>.</p>
     </div>
     <blockquote>
-      <div class="code" data-lang="prompt"><pre tabindex="0" role="group" aria-label="Prompt for your coding agent"><code>Use skills/discover-rules/SKILL.md from matrujillo10/siv on GitHub. Find one architecture rule in our repo that our tests could miss. Cite its source, trace a real call path and propose a passing and a failing example. Wait for my review before editing files.</code></pre></div>
+      <div class="code" data-lang="prompt"><pre tabindex="0" role="group" aria-label="Prompt for your coding agent"><code>Use skills/discover-rules/SKILL.md from matrujillo10/siv on GitHub. Find one rule our team already enforces in code review. Cite a decision or test and trace a real call path. Show a change that should fail, a fix that should pass and what the rule would miss. Wait for my review before editing files.</code></pre></div>
     </blockquote>
   </div>
 </section>
@@ -299,9 +300,9 @@ python3 examples/python-layers/test_example.py
   <span class="kicker">Production case study</span>
   <div class="case-heading">
     <h2 id="field-title">210 rules in one production monorepo.</h2>
-    <p>A team connected 21 extractors to 14 rule packages in a private Python and TypeScript project with 11,549 tracked files. Its existing checks still controlled merges.</p>
+    <p>The team ran 21 extractors and 14 rule packages against a private Python and TypeScript repo with 11,549 tracked files. Its existing checks still controlled merges.</p>
   </div>
-  <p class="case-guide">18 backend checks became 142 rules. Explore four of those checks with a public photo gallery and a separate migration example.</p>
+  <p class="case-guide">18 backend checks became 142 rules. You can run four of those checks on a public photo gallery and a separate set of migrations.</p>
 
   <fieldset class="backend-checks">
     <legend class="sr">Choose a backend check to see a failing change, its SIV rule and a repair</legend>
@@ -309,8 +310,8 @@ python3 examples/python-layers/test_example.py
     <label for="check-reads">Queries in loops</label>
     <article id="case-reads" class="case-detail" aria-labelledby="reads-title">
       <div>
-        <h3 id="reads-title">A helper hides a database read.</h3>
-        <p>Inside the loop in <code>export.py</code>, replace <code>records[key]</code> with <code>lookup(db, key)</code>. The helper queries the database, even though the loop contains no SQL.</p>
+        <h3 id="reads-title">A helper hides a query inside a loop.</h3>
+        <p>In <code>export.py</code>, replace <code>records[key]</code> with <code>lookup(db, key)</code>. The loop can now issue a query for every key.</p>
         <ol class="case-path" aria-label="Call path in export.py">
           <li><code>for key</code><small>line 12</small></li>
           <li><code>lookup()</code><small>line 13</small></li>
@@ -321,7 +322,7 @@ python3 examples/python-layers/test_example.py
       <div class="case-rule">
         <a href="repo:examples/field/production/policy/rules/reads.siv"><code>release.batch_reads</code> →</a>
         {{lines:examples/field/production/policy/rules/reads.siv:4-8|SIV invariant for repeated reads}}
-        <p><b>FAIL</b> <span>The loop reaches a read through a local call. This is a static path. Actual query counts need a runtime test.</span></p>
+        <p><b>FAIL</b> <span>SIV found a path from the loop to a database read. Use a runtime test to count the queries.</span></p>
         <p><b>PASS</b> <span>Fetch once before the loop. Look up each record in memory.</span></p>
         <details>
           <summary>See the call bindings</summary>
@@ -335,8 +336,8 @@ python3 examples/python-layers/test_example.py
     <label for="check-deadlines">Worker deadlines</label>
     <article id="case-deadlines" class="case-detail" aria-labelledby="deadlines-title">
       <div>
-        <h3 id="deadlines-title">A config edit breaks an unchanged job.</h3>
-        <p>Lower the <code>images</code> pool limit from 30 to 20 seconds in <code>pools.toml</code>. The job can still take 20 seconds. Its pool now leaves no margin.</p>
+        <h3 id="deadlines-title">A 20-second job in a 20-second pool.</h3>
+        <p>Lower the <code>images</code> pool limit from 30 to 20 seconds in <code>pools.toml</code>. A 20-second job now has no margin.</p>
         <ol class="case-path" aria-label="Deadline comparison after the edit">
           <li><code>40 s</code><small>request</small></li>
           <li><code>20 s</code><small>pool</small></li>
@@ -383,8 +384,8 @@ python3 examples/python-layers/test_example.py
     <label for="check-migrations">Migration heads</label>
     <article id="case-migrations" class="case-detail" aria-labelledby="migrations-title">
       <div>
-        <h3 id="migrations-title">Both branches pass. Together they fail.</h3>
-        <p>Two pull requests add migrations on top of the same revision. Each branch has one head, a revision with no child. The combined history has two.</p>
+        <h3 id="migrations-title">Two PRs leave two migration heads.</h3>
+        <p>Both migrations name the same parent. Each branch passes on its own. After merge, two revisions have no child.</p>
         <div class="case-fork" role="img" aria-label="Both albums and tags point to the initial revision as their parent">
           <code>initial</code>
           <svg viewBox="0 0 96 64" aria-hidden="true"><path d="M2 32H24C47 32 45 8 66 8H94M24 32C47 32 45 56 66 56H94M10 25L2 32L10 39"/></svg>
@@ -416,7 +417,7 @@ python3 examples/python-layers/test_example.py
 <section class="challenge" aria-labelledby="h-hero">
   <span class="kicker">Transaction example</span>
   <h2 id="h-hero">Keep external I/O outside transactions.</h2>
-  <p>In this checkout, a database transaction reaches S3 before commit. Select a call to inspect its source.</p>
+  <p>The order service calls <code>audit()</code> before commit. Select a call to trace the upload to S3.</p>
 
   <div class="trace-panel">
     <div class="trace-meta">
@@ -486,7 +487,7 @@ python3 examples/python-layers/test_example.py
     {{lines:examples/no-io-in-tx/rules/no_io_in_tx.siv:5-9|SIV invariant for calls inside a transaction}}
   </div>
   <details class="solution">
-    <summary><span>Why this matters</span><span>Hide details</span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 7 6 6 6-6"/></svg></summary>
+    <summary><span>Why move the upload?</span><span>Hide details</span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 7 6 6 6-6"/></svg></summary>
     <div class="explanation">
       <div>
         <h3>S3 before commit</h3>
@@ -506,7 +507,7 @@ python3 examples/python-layers/test_example.py
 
 <section class="ideas" id="ideas" tabindex="-1" aria-labelledby="h-ideas">
   <div class="ideas-head">
-    <h2 id="h-ideas">Read four more rules</h2>
+    <h2 id="h-ideas">More rules you can run</h2>
     <div class="idea-controls" hidden>
       <button type="button" aria-label="Previous example" aria-controls="idea-list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button>
       <span aria-hidden="true"></span>
@@ -568,15 +569,15 @@ python3 examples/python-layers/test_example.py
 </section>
 
 <section class="engine" aria-labelledby="model">
-  <h2 id="model">Keep your AI agents aligned with your architecture.</h2>
-  <p>Write a rule once. Check it locally, in a pre-commit hook or in CI. In the quickstart, SIV catches the extra query by checking where SQL runs. Different SQL in the service would break the same rule.</p>
+  <h2 id="model">Why did SIV flag line 5?</h2>
+  <p>The rule checks where SQL runs. A different query in the service would still fail. Two copies of the same query inside <code>db/</code> would pass.</p>
   <ol class="flow">
-    <li><strong>Extract</strong>Extractors collect facts from code, schemas, or configuration. Here, a Python extractor reports <code>execute()</code> in the users service as a <code>py.Query</code>.</li>
+    <li><strong>Extract</strong>The Python extractor reports the call to <code>execute()</code> in the users service as a <code>py.Query</code>.</li>
     <li><strong>Map</strong>A binder maps those facts to your model. The call becomes a <code>Layers.Query</code> with <code>layer = "service"</code>.</li>
     <li><strong>Evaluate</strong>SIV checks <code>query.layer == "db"</code> and reports the violation on line 5. <a href="docs/overview.html">Follow the example →</a></li>
   </ol>
-  <p id="governance"><strong>What if the agent changes the rule?</strong> Allowing SQL in services would also clear the finding. With behavioral governance enabled, SIV compares both versions of the rule on the proposed code so reviewers can see which check changed. <a href="docs/cli.html#verifier-governance">Explore governance →</a></p>
-  <p><strong>What if two rules contradict each other?</strong> The source build checks whether your rules can hold together within a bounded model. It reuses a successful Z3 check while the logical inputs stay the same. <a href="docs/architecture.html#consistency-levels">Explore verification levels →</a></p>
+  <p id="governance"><strong>What if the agent changes the rule?</strong> Allowing SQL in services would also clear the finding. With behavioral governance enabled, SIV compares both versions of the rule on the proposed code so reviewers can see which check changed. <a href="docs/cli.html#verifier-governance">Review rule changes →</a></p>
+  <p><strong>What if two rules contradict each other?</strong> SIV asks Z3 whether the rules can hold together within a bounded model. It reuses a successful result while the logical inputs stay the same. <a href="docs/architecture.html#consistency-levels">Check the solver limits →</a></p>
 </section>
 
 <section class="band inset" id="install" tabindex="-1" aria-labelledby="h-install">
@@ -611,11 +612,11 @@ sha256sum -c sivlang_0.1.1-1_amd64.deb.sha256 &&
 <section class="band" id="from-source" tabindex="-1" aria-labelledby="h-source">
   <div class="quick">
     <div class="quick-head">
-      <h2 id="h-source">Check a three-case shop</h2>
+      <h2 id="h-source">Check three transactions</h2>
       <p>After the <a href="#quickstart">quickstart</a>, stay in the SIV checkout. This project uses a different upload from the call path above.</p>
       <p><a href="docs/apply-a-rule.html">Configure your project →</a></p>
       <p><a href="examples/index.html#governance">Try the governance example →</a></p>
-      <p><a href="repo:examples/field/python-complexity/README.md">Keep a complexity improvement from slipping back →</a></p>
+      <p><a href="repo:examples/field/python-complexity/README.md">Block a complexity regression →</a></p>
       <p>With Python 3.11+, run <code>./target/debug/siv run</code> at the repository root to check <a href="repo:siv/README.md">SIV’s own Cargo dependency graph</a>.</p>
     </div>
     <ol class="steps">

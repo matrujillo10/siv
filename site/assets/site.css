@@ -264,6 +264,7 @@ body > main { flex: 1; }
 .band .good-exit { color: var(--green); }
 .agent-start { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); align-items: center; gap: 1rem 4vw; padding-top: 2rem; margin-top: 2.5rem; border-top: 1px solid var(--rule); }
 .agent-start blockquote, .agent-start .code, .agent-start p { margin: 0; }
+.agent-start p + p { margin-top: .75rem; }
 .agent-start:focus-visible { outline-offset: 4px; }
 .agent-start .code pre, .agent-start .code code { font: 1rem/1.6 var(--body); }
 .boundary { align-self: start; margin-top: .6rem; border: 1px solid #504865; border-radius: .55rem; background: #171720; }

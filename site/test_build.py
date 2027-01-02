@@ -297,9 +297,16 @@ class BuildTest(unittest.TestCase):
         landing = (self.dist / "index.html").read_text()
         readme = (self.root / "README.md").read_text()
         headline = re.search(r'<h1 align="center">(.+?)</h1>', readme)[1]
-        subtitle = re.search(r'<p align="center"><strong>([^<]+)</strong>', readme)[1]
-        self.assertIn(f'<h1 id="headline">{headline}</h1>', landing)
-        self.assertIn(subtitle, landing)
+        subtitle = re.search(r'<p align="center"><strong>([^<]+)</strong><br>\s*([^<]+)</p>', readme)
+        intro = landing.split('<section class="intro"', 1)[1].split('</section>', 1)[0]
+        self.assertIn(f'<h1 id="headline">{headline}</h1>', intro)
+        self.assertIn(f'<p>{subtitle[1]} <span>{subtitle[2]}</span></p>', intro)
+        quickstart = landing.split('id="quickstart"', 1)[1].split('id="agent-start"', 1)[0]
+        commands = re.findall(r"```sh\n(.*?)\n```", readme.split("## Field studies", 1)[0], re.S)
+        self.assertEqual(len(commands), 3)
+        rendered = html.unescape(re.sub(r"<[^>]*>", "", quickstart))
+        for command in commands:
+            self.assertIn(command, rendered)
         self.assertIn('src="docs/assets/siv-logo.svg"', readme)
         banner = (self.root / "docs/assets/siv-logo.svg").read_text()
         strands = r'pathLength="1000" d="([^"]+)"'
