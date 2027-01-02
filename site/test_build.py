@@ -403,8 +403,6 @@ class BuildTest(unittest.TestCase):
         page = (self.dist / "index.html").read_text()
         reports = json.loads((self.root / "site/recordings.json").read_text())
         source = self.root / "examples/field/survey"
-        with (source / "history-times.csv").open(newline="") as stream:
-            self.assertEqual({r["siv"] for r in csv.DictReader(stream)}, {reports["siv_revision"]})
         history = json.loads((source / "history.json").read_text())
         self.assertEqual(page.count('class="terminal '), 12)
         for name in ("posthog", "etcd", "worker", "dubbo", "siv", "shipping"):
@@ -436,14 +434,20 @@ class BuildTest(unittest.TestCase):
                         self.assertTrue(any(f"{path}:{line}:" in s and f"(violating entity: {key})" in s
                                             for s in hits), (name, side, key, line))
 
-    def test_workspace_measurements_stay_with_the_recorded_revision(self):
+    def test_measurements_stay_with_the_recorded_revision(self):
         self.ok("--docs-only", "--check")
         page = (self.dist / "index.html").read_text()
         table = page.split('aria-label="SIV workspace control"')[1].split("</table>")[0]
         readme = (self.root / "siv/README.md").read_text()
         reports = json.loads((self.root / "site/recordings.json").read_text())
         revision = reports["siv_revision"]
+        survey = self.root / "examples/field/survey"
+        with (survey / "history-times.csv").open(newline="") as stream:
+            self.assertEqual({r["siv"] for r in csv.DictReader(stream)}, {revision})
         link = f"https://github.com/matrujillo10/siv/tree/{revision}"
+        examples = (self.dist / "examples/index.html").read_text()
+        self.assertIn(f'href="{link}">SIV {revision[:7]}</a>', examples)
+        self.assertIn(f'SIV {revision[:7]}]({link})', (survey / "history.md").read_text())
         self.assertIn(f'href="{link}">{revision[:7]}</a>', table)
         self.assertIn(f'[{revision[:7]}]({link})', readme)
         files = re.search(r"SIV checked (\d+)\s+files", readme)[1]
