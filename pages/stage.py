@@ -1,4 +1,4 @@
-"""Seal the docs-only build, pin its 203 repository links and verify the upload tree."""
+"""Seal the docs-only build, pin its 215 repository links and verify the upload tree."""
 import re
 import stat
 import subprocess
@@ -6,7 +6,7 @@ import sys
 from hashlib import sha256
 from pathlib import Path
 
-SEAL = "3a110a446f6efd852545a18129e8d37a2ed726a4fd6f0b22ddea627903f3f4ea"
+SEAL = "c6a470fc143ca93517f6a78c393a0788eda1a7c7842bbd4a1efa24775e7de9e9"
 LINK = re.compile(rb'href="https://github[.]com/matrujillo10/siv/(blob|tree)/main/([A-Za-z0-9_./-]+)"')
 OUTPUT = Path("pages-docs-output")
 
@@ -68,8 +68,8 @@ def pin(data, sha, paths):
         return match[0].replace(b"/main/", b"/" + sha.encode("ascii") + b"/", 1)
 
     result = {name: LINK.sub(replace, raw) if name.endswith(".html") else raw for name, raw in data.items()}
-    require(len(seen) == 203 and len(set(seen)) == 142
-            and sum(kind == "tree" for kind, _ in seen) == 20, "repository link count")
+    require(len(seen) == 215 and len(set(seen)) == 151
+            and sum(kind == "tree" for kind, _ in seen) == 21, "repository link count")
     return result
 
 

@@ -1,0 +1,1 @@
+{"kind":"StatefulSet","metadata":{"name":"db","namespace":"data"},"spec":{"template":{"metadata":{"labels":{"app":"store","component":"db"}}}}}

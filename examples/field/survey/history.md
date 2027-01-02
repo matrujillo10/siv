@@ -1,54 +1,105 @@
-# Would the same rule have caught a real problem?
+# What did SIV catch before the fix?
 
-Apache Dubbo removed a dependency to fix a build cycle. In the parent
-revision, SIV pointed to **eight declarations on four loops**. All four
-shared a single return edge. The revised graph had zero findings.
+At PostHog, two serializer fields fetched related objects just to read
+their IDs. In Bitnami’s etcd chart, enabling backups changed which pods
+counted toward the disruption budget. We ran SIV on both sides of these
+changes and nine other upstream fixes.
 
-We replayed nine upstream changes and their parents. Eight use the
-[five survey rules](README.md). One tests a separate
-[worker startup rule](celery/README.md). We kept the policy and extractor fixed across
-each pair. Seven changes cleared all findings in scope. Two cleared specific
-findings while the wider check still failed. This is a separate
-experiment from the [51 controlled edits](results.md).
-We chose changes that looked relevant to each policy. The results cannot
-tell us how often these problems occur.
+We selected changes relevant to each rule. All 11 parents had findings.
+Nine fixes cleared them. Two cleared only some. This is independent of
+the [51 controlled edits](results.md) and says nothing about how often
+these issues occur or whether these teams use SIV.
+
+## 11 upstream changes
+
+Each row links the upstream change, the exact parent and the exact
+changed commit. **Files** counts inputs selected per commit. The two
+columns for each run show first and repeat times in milliseconds.
+Violations count individual findings. One cause can explain several.
+
+| Case | Upstream | Files | Subjects | Violations | Before | First / repeat (ms) | After | First / repeat (ms) |
+|---|---|---:|---:|---:|---|---:|---|---:|
+| `posthog` | [PostHog #111265](https://github.com/PostHog/posthog/pull/111265) | 18 | 5 → 3 | 2 → 0 | [96dde23](https://github.com/PostHog/posthog/tree/96dde23a89940960fbae14ce554409c4406e03db) | 240 / 61 | [6f32861](https://github.com/PostHog/posthog/tree/6f32861014f661dcb6c4952795a32f96ed48418d) | 235 / 72 |
+| `etcd` | [Bitnami etcd #17001](https://github.com/bitnami/charts/pull/17001) | 3 | 1 → 1 | 1 → 0 | [8efe67a](https://github.com/bitnami/charts/tree/8efe67ae24e45af40c474317a2d9718d5150978f) | 160 / 73 | [6aa39d8](https://github.com/bitnami/charts/tree/6aa39d84cbe4cb887123d290298649dcca9e47a9) | 165 / 59 |
+| `worker` | [Open Wearables #2228](https://github.com/the-momentum/open-wearables/pull/2228) | 33 | 34 → 34 | 1 → 0 | [210a7f1](https://github.com/the-momentum/open-wearables/tree/210a7f127fe026dd0cd1ea7f746dbf5553cd821c) | 188 / 87 | [d193e8d](https://github.com/the-momentum/open-wearables/tree/d193e8d5663c1718ee41a47975757cb8e12d33a1) | 223 / 86 |
+| `dubbo` | [Apache Dubbo #10259](https://github.com/apache/dubbo/pull/10259) | 106 | 195 → 194 | 8 → 0 | [f48fbd8](https://github.com/apache/dubbo/tree/f48fbd829e256e6a7d0ee0f876a9e824abeb9e2e) | 273 / 61 | [b5e7598](https://github.com/apache/dubbo/tree/b5e7598a2d01111cf6e9e7b5c0a7f57581de4d37) | 233 / 61 |
+| `cpython` | [CPython #132516](https://github.com/python/cpython/pull/132516) | 1 | 262 → 262 | 1 → 0 | [4865c09](https://github.com/python/cpython/tree/4865c09cf3055de2f69abda27c9e971b0fcf98bd) | 256 / 72 | [45c447b](https://github.com/python/cpython/tree/45c447bf91ffabe4c0ba6d18f37d4e58925d5c91) | 282 / 69 |
+| `evervault` | [Evervault JS #1102](https://github.com/evervault/evervault-js/pull/1102) | 41 | 13 → 11 | 7 → 5 | [a37fde1](https://github.com/evervault/evervault-js/tree/a37fde1de4061fac1a84156e8674a8b643c7a997) | 210 / 60 | [139dd58](https://github.com/evervault/evervault-js/tree/139dd58ae6d85bba9f3c7d07b9911b7a4416d65c) | 177 / 65 |
+| `bevy` | [Bevy #26557](https://github.com/bevyengine/bevy/commit/5aa1a5107a3c1102c9d419dc2d66b8c23cc87274) | 104 | 89 → 89 | 1 → 0 | [808991d](https://github.com/bevyengine/bevy/tree/808991dfc5f6ce54ec39b2f20c2bf880df9e2f71) | 241 / 65 | [5aa1a51](https://github.com/bevyengine/bevy/tree/5aa1a5107a3c1102c9d419dc2d66b8c23cc87274) | 289 / 64 |
+| `datafusion-20577` | [Apache DataFusion #20577](https://github.com/apache/datafusion/pull/20577) | 50 | 48 → 48 | 7 → 2 | [c63ca33](https://github.com/apache/datafusion/tree/c63ca330d7ae5a2e9e053c5fdf017b500b3e1c21) | 198 / 60 | [7ef62b9](https://github.com/apache/datafusion/tree/7ef62b988d19c75e737b57f1491cfc1cd9222466) | 242 / 67 |
+| `datafusion-24076` | [Apache DataFusion #24076](https://github.com/apache/datafusion/pull/24076) | 51 | 49 → 49 | 3 → 0 | [d813358](https://github.com/apache/datafusion/tree/d813358848a555474a7af25c79ead10ba1c68cac) | 217 / 67 | [c1366b5](https://github.com/apache/datafusion/tree/c1366b554994b8ae99bbbe2cfd38abda8bf98cea) | 226 / 61 |
+| `uv` | [uv #4329](https://github.com/astral-sh/uv/pull/4329) | 38 | 35 → 35 | 6 → 0 | [b8c0391](https://github.com/astral-sh/uv/tree/b8c039166754e7906ca36ca356b7df8481c576b5) | 232 / 59 | [c996e8e](https://github.com/astral-sh/uv/tree/c996e8e3f3194f186237fd083f1587d938d25f7d) | 186 / 59 |
+| `gotop` | [gotop filename change](https://github.com/nindalf/gotop/commit/3510e2403cc4b9aa3fdf950e94aaa0782326b57f) | 7 | 8 → 8 | 4 → 0 | [52fe6f2](https://github.com/nindalf/gotop/tree/52fe6f2ad88603290b52de19e9a3441a54e17ef2) | 88 / 54 | [3510e24](https://github.com/nindalf/gotop/tree/3510e2403cc4b9aa3fdf950e94aaa0782326b57f) | 113 / 49 |
 
 ## Replay a change
 
-Use the [source CLI](../README.md#select-the-source-cli), Python 3.12 and
-Z3 from the SIV checkout. Add Go 1.20+ for the filename check. These
-commands download pinned GitHub archives and run only the local examples.
+From the SIV checkout use the [source CLI](../README.md#select-the-source-cli),
+Python 3.12 and Z3. Review the local examples first. The driver downloads
+the pinned archives and selects only the files required by the check.
+The PostHog archives are large. The driver does not start the applications.
 
 ```bash
+python3 examples/field/survey/history.py posthog --cli
 python3 examples/field/survey/history.py worker
-python3 examples/field/survey/history.py dubbo
-python3 examples/field/survey/history.py --all
+python3 examples/field/survey/history.py dubbo --measure
 ```
 
-The [driver](history.py) checks the revision, selected names and bytes,
-certifies the extractor and rule packages, and compares the exact subjects
-reported at each location. It keeps the cache when switching revisions,
-then repeats the check with and without the cache. The driver exits 0
-when all six executions per pair agree with the [recorded evidence](history.json).
-A SIV `FAIL` in the parent is part of the expected result.
+Use any case name in the first column. For `gotop`, add Go 1.20+.
+For `etcd` or `--all`, install Helm 3.19.0 and PyYAML 6.0.3 first.
+The chart replay renders verified inputs locally. No cluster is needed.
 
-## Nine upstream changes
+```bash
+python3 examples/field/survey/history.py --all
+python3 examples/field/survey/history.py --all --measure > timings.csv
+```
 
-Use a name from the first column in place of `dubbo`. The input file count
-was the same on each side of each pair. Subjects and findings show the
-parent followed by the changed revision. A finding counts a declaration.
+The [driver](history.py) checks the archive revision, selected paths and
+bytes. It certifies the local packages, runs their integration scenarios
+where present and compares the subjects, locations and exit status to
+[the recorded evidence](history.json). The default replay switches
+commits without dropping the cache. It repeats each side with and without
+cache reuse. Exit 0 means the results matched the evidence, including
+the expected violations. `--cli` shows both human reports from separate
+fresh projects.
 
-| Name | Upstream change | Selected files per revision | Subjects | Findings |
-|---|---|---:|---:|---:|
-| `worker` | [Open Wearables #2228](https://github.com/the-momentum/open-wearables/pull/2228) | 33 Python files | 34 → 34 | 1 → 0 |
-| `dubbo` | [Apache Dubbo #10259](https://github.com/apache/dubbo/pull/10259) | 106 POMs | 195 → 194 | 8 → 0 |
-| `cpython` | [CPython #132516](https://github.com/python/cpython/pull/132516) | 1 test file | 262 → 262 | 1 → 0 |
-| `evervault` | [Evervault JS #1102](https://github.com/evervault/evervault-js/pull/1102) | 41 manifests | 13 → 11 | 7 → 5 |
-| `bevy` | [Bevy #26557](https://github.com/bevyengine/bevy/commit/5aa1a5107a3c1102c9d419dc2d66b8c23cc87274) | 104 manifests | 89 → 89 | 1 → 0 |
-| `datafusion-20577` | [Apache DataFusion #20577](https://github.com/apache/datafusion/pull/20577) | 50 manifests | 48 → 48 | 7 → 2 |
-| `datafusion-24076` | [Apache DataFusion #24076](https://github.com/apache/datafusion/pull/24076) | 51 manifests | 49 → 49 | 3 → 0 |
-| `uv` | [uv #4329](https://github.com/astral-sh/uv/pull/4329) | 38 manifests | 35 → 35 | 6 → 0 |
-| `gotop` | [gotop filename change](https://github.com/nindalf/gotop/commit/3510e2403cc4b9aa3fdf950e94aaa0782326b57f) | 7 Go files | 8 → 8 | 4 → 0 |
+## Measurement method
+
+[Raw observations](history-times.csv) contain five trials per commit,
+110 in total. Each trial had a new project directory and three calls.
+
+1. Time `siv run --profile --format json` with a fresh project cache.
+2. Time the same command on unchanged inputs.
+3. Repeat with `--no-cache`. Check extraction counts, graph sizes, rule
+   outcomes and the complete findings against the first two runs.
+
+The timer includes process startup, verification and parsing the JSON
+response. It excludes the download, build, input preparation, Helm
+rendering, `siv check`, certification and integration tests. First runs
+start with empty SIV caches, but the OS page cache can be warm. Each
+number is the median of five elapsed times, rounded to the nearest
+millisecond. The repeat is on the same commit. It does not time a change.
+
+We used the [release build of SIV 5392722](https://github.com/matrujillo10/siv/tree/5392722ce6a4650474290e6c82d0292f25860e71)
+with the example packages in this checkout on a shared Linux x86-64 host
+with a Xeon Platinum 8573C, four CPUs of quota and 16 GiB of memory.
+Python 3.12.14, Z3 4.15.4 and Go 1.26.12 were on the path. These are
+observations on the selected files and this host.
+
+### Two foreign keys and one list endpoint
+
+In [PostHog’s Django app](django/README.md) the original serializer
+loaded two nodes per edge. Its queryset joined a different relation.
+Reading ID columns directly removed both offending accesses while three
+other reads stayed in scope. A separate, runnable Django control checks
+that response data stays identical as the query count changes.
+
+### One selector, two kinds of pods
+
+With backups off, [the etcd budget](etcd/README.md) covered the right pods.
+Turning them on also selected jobs. Changing only the selector lost the
+database pods. The complete fix added a component label on both sides.
+Helm read the chart and the shared library from the same snapshot.
+SIV received three rendered files on each side.
 
 ### The test loaded a module that the worker missed
 

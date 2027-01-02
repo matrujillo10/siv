@@ -1,0 +1,9 @@
+[package]
+name = "quorum"
+version = "0.1.0"
+description = "Protect members without counting backup pods"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = ["rules/etcd_only.siv"]

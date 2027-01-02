@@ -12,6 +12,8 @@
   <section class="case-index" aria-labelledby="worked-examples">
     <h2 id="worked-examples">Trace a failure across files</h2>
     <ul>
+      <li><a href="rules-code.html#list-queries">Two IDs trigger an N+1 query</a><span>Follow a PostHog serializer into the queryset.</span></li>
+      <li><a href="rules-infra.html#budget">Backups interfere with a node drain</a><span>Check the etcd budget against both pod templates.</span></li>
       <li><a href="rules-code.html#worker-startup">A test imports a Celery task the worker misses</a><span>Replay Open Wearables #2228.</span></li>
       <li><a href="tutorial.html#when-a-callback-argument-runs-before-commit">A rolled-back order still buys a label</a><span>Trace a callback into the HTTP client.</span></li>
       <li><a href="language.html#go-signature">A callback type change breaks a Go client</a><span>Compare the signatures and compile a client.</span></li>
@@ -78,6 +80,7 @@
     </section>
     <section><h2>Examples</h2>
       <a href="../examples/index.html#production">210 rules in a production monorepo</a>
+      <a href="../examples/index.html#upstream">11 upstream fixes with commits, runtimes and findings</a>
       <a href="../examples/index.html#survey">Five rules on 49 repositories</a>
       <a href="rules-code.html">Python architecture and database access</a>
       <a href="rules-code.html#imports">Cross-module imports</a>

@@ -1,0 +1,3 @@
+ruleset checks {
+  use api.batch_relations
+}

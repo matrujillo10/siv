@@ -1,0 +1,8 @@
+metamodel Lists {
+  entity Read {}
+  entity View {}
+  entity ForeignKey {}
+  relation View.renders(Read)
+  relation Read.follows(ForeignKey)
+  relation View.loads(ForeignKey)
+}

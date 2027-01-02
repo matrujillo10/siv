@@ -1,0 +1,8 @@
+binder drf {
+  bind drf.Read as Lists.Read
+  bind drf.View as Lists.View
+  bind drf.ForeignKey as Lists.ForeignKey
+  bind relation drf.View.renders as Lists.View.renders
+  bind relation drf.Read.follows as Lists.Read.follows
+  bind relation drf.View.loads as Lists.View.loads
+}

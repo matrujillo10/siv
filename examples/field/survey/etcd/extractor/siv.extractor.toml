@@ -1,0 +1,16 @@
+[package]
+name = "pods"
+version = "0.1.0"
+description = "Map rendered selectors to pod templates in one etcd release"
+license = "Apache-2.0"
+
+[extractor]
+dependencies = []
+schema = "schema.siv"
+cache_scope = "per_target"
+file_patterns = ["**/*.json"]
+command = ["python3", "-I", "-B", "extract.py"]
+blind_spots = [
+  "Use rendered policy/v1 PodDisruptionBudgets with nonempty matchLabels only. No matchExpressions.",
+  "Only StatefulSet and CronJob pod templates with explicit namespaces. No cluster state, scaling or runtime decisions."
+]

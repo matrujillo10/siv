@@ -101,9 +101,9 @@ class Evidence(unittest.TestCase):
 
     def test_historical_pairs_have_distinct_commits_and_measurable_results(self):
         pairs = history.PAIRS
-        self.assertEqual((len(pairs), len({p["repo"] for p in pairs.values()})), (9, 8))
-        # The task import example has a historical pair only, outside the 51 controlled trials.
-        replay_lanes = (*run.LANES, "celery")
+        self.assertEqual((len(pairs), len({p["repo"] for p in pairs.values()})), (11, 10))
+        # The last three checks have upstream fixes only, outside the 51 controlled edits.
+        replay_lanes = (*run.LANES, "celery", "django", "etcd")
         self.assertEqual({run.load(p["lane"]).RULE for p in pairs.values()},
                          {run.load(lane).RULE for lane in replay_lanes})
         for name, case in pairs.items():
@@ -119,6 +119,30 @@ class Evidence(unittest.TestCase):
                     self.assertGreater(min(side[k] for k in ("files", "bytes", "subjects")), 0)
         self.assertEqual({k for k, c in pairs.items() if c["change"]["findings"]},
                          {"datafusion-20577", "evervault"})
+
+    def test_published_history_checks_each_timing_against_the_input(self):
+        with (run.ROOT / "history-times.csv").open(encoding="utf-8", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual(len(rows), len(history.PAIRS) * 2 * history.TRIALS)
+        text = (run.ROOT / "history.md").read_text()
+        for name, case in history.PAIRS.items():
+            line, = [s for s in text.splitlines() if s.startswith(f"| `{name}` |")]
+            for side in ("parent", "change"):
+                expected = case[side]
+                batch = [r for r in rows if r["case"] == name and r["side"] == side]
+                self.assertCountEqual([int(r["trial"]) for r in batch], range(1, history.TRIALS + 1))
+                for row in batch:
+                    self.assertRegex(row["siv"], "^[0-9a-f]{40}$")
+                    self.assertEqual(row["rev"], expected["rev"])
+                    self.assertEqual(int(row["files"]), expected["files"])
+                    self.assertGreaterEqual(int(row["archive_files"]), expected["files"])
+                    self.assertEqual(int(row["subjects"]), expected["subjects"])
+                    self.assertEqual(int(row["findings"]), len(expected["findings"]))
+                    for ms in ("first_ms", "repeat_ms", "uncached_ms"):
+                        self.assertGreater(float(row[ms]), 0)
+                self.assertIn(f'/{case["repo"]}/tree/{expected["rev"]}', line)
+                times = [statistics.median(float(r[key]) for r in batch) for key in ("first_ms", "repeat_ms")]
+                self.assertIn(f"| {times[0]:,.0f} / {times[1]:,.0f} |", line)
 
     def test_survey_timings_and_populations_are_auditable(self):
         def read(file):
@@ -218,6 +242,47 @@ class Evidence(unittest.TestCase):
         result = run.run("python", run.load("python"), None, None, bypass_first=True)
         self.assertEqual(list(result["wall_ms"]), ["cold", "warm", "uncached_edit", "edit", "restored"])
 
+    def test_serializer_preloads_belong_to_the_view_using_them(self):
+        module = run.load("django")
+        project, env = run.prepare(self.source, "django", module, {})
+        siv = run.certify(project, module, env)
+        source = project / "source"
+        shutil.copytree(project / "extractor/l2/fixtures/orders/input", source)
+        views = source / "views.py"
+        original = views.read_text()
+        missing = [("source/views.py#OrderSerializer.buyer_id.buyer", 2)]
+        run.check_verdict(siv("run", "--profile", code=1), "one join", module.RULE, 2, 2, missing)
+        both = original.replace('select_related("seller")', 'select_related("seller", "buyer")')
+        # The same serializer on two views still has two distinct read sites.
+        more = both[both.index("class Orders"):].replace("class Orders", "class Archive")
+        views.write_text(original + "\n" + more)
+        run.check_verdict(siv("run", "--profile", code=1), "second view", module.RULE, 2, 2, missing)
+        views.write_text(both + "\n" + more)
+        run.check_verdict(siv("run", "--profile"), "both joined", module.RULE, 2, 2, [])
+        views.write_text(both.replace('.select_related("seller", "buyer")', '.select_related("buyer")'))
+        run.check_verdict(siv("run", "--profile", code=1), "getter", module.RULE, 2, 2,
+                          [("source/views.py#OrderSerializer.contact.seller", 10)])
+        views.write_text(original.replace('select_related("seller")', 'select_related(*paths)'))
+        self.assertEqual(siv("run", code=3)["phase"], "extraction")
+
+    def test_disruption_budget_matches_template_labels_only_in_its_namespace(self):
+        module = run.load("etcd")
+        project, env = run.prepare(self.source, "etcd", module, {})
+        siv = run.certify(project, module, env)
+        source = project / "source"
+        shutil.copytree(project / "extractor/l2/fixtures/release/input", source)
+        run.check_verdict(siv("run", "--profile"), "member", module.RULE, 3, 1, [])
+        backup = source / "backup.json"
+        same_labels = backup.read_text().replace('"component":"backup"', '"component":"db"')
+        backup.write_text(same_labels.replace('"namespace":"data"', '"namespace":"other"'))
+        run.check_verdict(siv("run", "--profile"), "different namespace", module.RULE, 3, 1, [])
+        backup.write_text(same_labels)
+        run.check_verdict(siv("run", "--profile", code=1), "same namespace", module.RULE, 3, 1,
+                          [("source/pdb.json#data/PodDisruptionBudget/db", 1)])
+        budget = source / "pdb.json"
+        budget.write_text(budget.read_text().replace('"matchLabels"', '"matchExpressions"'))
+        self.assertEqual(siv("run", code=3)["phase"], "extraction")
+
     def test_only_worker_imports_reach_tasks(self):
         case = history.PAIRS["worker"]
         module = run.load(case["lane"])
@@ -257,9 +322,17 @@ class Evidence(unittest.TestCase):
             self.assertFalse(include("other.py"))
             dest.mkdir()
             shutil.copyfile(copy if version["rev"] == REV else fixture, dest / fixture.name)
+            return {"archive_files": 7}
 
         with patch.object(run, "fetch", fetch):
             self.assertEqual(history.replay(case), [("FAIL", 3, 1), ("PASS", 3, 0)])
+            self.assertIn(f"[FAIL] {module.RULE}", history.terminal(case, "parent"))
+            self.assertIn(f"[PASS] {module.RULE}", history.terminal(case, "change"))
+            with patch.object(history, "TRIALS", 1):
+                before, after = history.measure("cart", case)
+                self.assertEqual(before[:8], ("cart", "parent", REV, 1, 7, 1, 3, 1))
+                self.assertEqual(after[:8], ("cart", "change", "b" * 40, 1, 7, 1, 3, 0))
+                self.assertGreater(min(before[8:11] + after[8:11]), 0)
             case["parent"]["findings"] = [(hit[0], hit[1] + 1)]
             with self.assertRaisesRegex(AssertionError, "findings"):
                 history.replay(case)

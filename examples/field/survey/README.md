@@ -28,10 +28,11 @@ SIV reported the expected subjects on all 51 one-file edits.
 One edit can have more than one consequence. The 77 added findings come
 from experiments. **They are not upstream defects.**
 
-For a real change, [replay a fix](history.md). An Apache Dubbo change
-removed one dependency. The same rule went from eight declarations
-on cycles to zero. A CPython change kept all 262 test definitions in
-one file and fixed a duplicate that had hidden a test.
+For violations in unmodified code, [compare 11 upstream fixes](history.md).
+Follow [an N+1 query through a Django serializer](django/README.md), check
+[which pods a disruption budget selects](etcd/README.md), or trace
+[a Celery task missing at startup](celery/README.md). Each case links
+the exact commits and records selected files, timings and violations.
 
 ## Try the smallest case
 

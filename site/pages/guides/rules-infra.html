@@ -43,3 +43,14 @@ python3 stdlib/examples/infra/selector.py
 <p><strong>Stable only · PASS</strong>Restore the selector and only the stable container needs a probe. Both Deployments are unchanged.</p>
 </div>
 <p>Keep the Service and both Deployments in the same extraction target. A per-file scan of the Service could never find the missing probe. This check covers the selected manifests. It cannot tell whether exposing the canary was intentional.</p>
+<h2 id="budget">A backup job changes the disruption budget</h2>
+<p>Bitnami’s etcd chart rendered both a StatefulSet and, optionally, a snapshot CronJob. With three replicas and a budget of 51%, Kubernetes needs to compute the number of pods. The job also matched the selector and lacked the scale subresource needed for that calculation. The <a href="https://github.com/bitnami/charts/pull/17001">reported event</a> was <code>CalculateExpectedPodCountFailed</code>.</p>
+<p>Inspect the pod labels under <code>spec.template</code> and <code>spec.jobTemplate.spec.template</code>. Looking only at top-level object labels would answer the wrong question. The <a href="repo:examples/field/survey/etcd/extractor/extract.py">example extractor</a> matches every selector label in the same namespace. The rule applies to this release with one database.</p>
+{{file:examples/field/survey/etcd/policy/rules/etcd_only.siv|Include the database and exclude snapshot jobs}}
+<p>Check the <a href="repo:examples/field/survey/etcd/siv/integration">three local configurations</a> without Helm or a cluster. Then follow the <a href="repo:examples/field/survey/etcd/README.md">upstream replay instructions</a> for the two pinned chart revisions.</p>
+{{code:bash}}
+siv --project examples/field/survey/etcd test --integration
+{{/code}}
+{{runs:etcd}}
+<p>SIV evaluated three rendered JSON files on each side. These <a href="../examples/index.html#runs-etcd">five-run medians</a> exclude Helm. With backups off, the old chart passed. With backups on, the selector matched both templates. Changing only the budget matched neither. The complete fix sets the component on both the database template and the selector.</p>
+<p>This is a custom check on rendered inputs. Check the live budget and read the chart’s <a href="https://github.com/bitnami/charts/blob/6aa39d84cbe4cb887123d290298649dcca9e47a9/bitnami/etcd/README.md#upgrading">upgrade notes</a> before rolling out a selector change.</p>

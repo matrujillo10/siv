@@ -1,0 +1,11 @@
+rule api.batch_relations on Lists {
+  summary "Batch the foreign keys that a list serializer follows"
+  docs "./docs/batch_relations.md"
+  invariant {
+    for r: Read
+    forbid exists v: View, fk: ForeignKey where (
+      v.renders(r) and r.follows(fk)
+      and not v.loads(fk)
+    )
+  }
+}

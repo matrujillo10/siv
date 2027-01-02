@@ -1,0 +1,5 @@
+binder pods {
+  bind pods.Budget as Quorum.Budget
+  bind pods.Template as Quorum.Template
+  bind relation pods.Budget.selects as Quorum.Budget.selects
+}

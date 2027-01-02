@@ -1,0 +1,2 @@
+[extractors.drf]
+targets = ["source"]

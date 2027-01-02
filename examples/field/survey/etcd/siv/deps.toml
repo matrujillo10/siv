@@ -1,0 +1,5 @@
+[rulesets]
+quorum = { path = "../policy" }
+
+[extractors]
+pods = { path = "../extractor" }

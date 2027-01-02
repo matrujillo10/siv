@@ -1,0 +1,21 @@
+scenario same_view on Lists expect pass {
+  Read customer {}
+  ForeignKey buyer {}
+  View orders {}
+  orders.renders(customer)
+  customer.follows(buyer)
+  orders.loads(buyer)
+}
+
+scenario wrong_view_and_key on Lists expect { api.batch_relations: fail } {
+  Read customer {}
+  ForeignKey buyer {}
+  ForeignKey seller {}
+  View orders {}
+  View returns {}
+  orders.renders(customer)
+  returns.renders(customer)
+  customer.follows(buyer)
+  returns.loads(buyer)
+  orders.loads(seller)
+}

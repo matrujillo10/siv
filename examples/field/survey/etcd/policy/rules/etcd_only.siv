@@ -1,0 +1,12 @@
+rule availability.etcd_only on Quorum {
+  summary "The budget must select the database and exclude backup jobs"
+  docs "./docs/etcd_only.md"
+  invariant {
+    for b: Budget
+    assert (exists p: Template where (
+      b.selects(p) and p.kind == "StatefulSet"
+    )) and (not exists j: Template where (
+      b.selects(j) and j.kind == "CronJob"
+    ))
+  }
+}
