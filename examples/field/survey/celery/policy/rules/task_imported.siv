@@ -1,0 +1,13 @@
+rule worker.task_imported on Worker {
+  summary "Import each task module from the worker's startup package"
+  docs "./docs/task_imported.md"
+  invariant {
+    for task: Task
+    assert exists root: Module,
+                  owner: Module where (
+      root.entry and owner.defines(task)
+      and (root == owner
+        or root.reaches(owner, via: imports))
+    )
+  }
+}

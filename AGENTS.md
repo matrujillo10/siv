@@ -92,6 +92,7 @@ python3 examples/field/production/run.py
 python3 examples/field/production/changes/run.py
 python3 examples/field/production/workflow/run.py
 python3 examples/field/production/migrations/run.py
+python3 stdlib/examples/infra/selector.py
 python3 examples/field/survey/run.py
 python3 -m unittest discover -s examples/field/survey -v
 python3 -m unittest discover -s sdk/python -p 'test_*.py' -v

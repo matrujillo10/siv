@@ -1,0 +1,25 @@
+scenario indirect on Worker expect pass {
+  Module start { entry: true }
+  Module bridge { entry: false }
+  Module jobs { entry: false }
+  Task label {}
+  start.imports(bridge)
+  bridge.imports(jobs)
+  jobs.defines(label)
+}
+
+scenario disconnected on Worker expect { worker.task_imported: fail } {
+  Module start { entry: true }
+  Module bridge { entry: false }
+  Module jobs { entry: false }
+  Task label {}
+  bridge.imports(jobs)
+  jobs.imports(bridge)
+  jobs.defines(label)
+}
+
+scenario in_package on Worker expect pass {
+  Module start { entry: true }
+  Task label {}
+  start.defines(label)
+}

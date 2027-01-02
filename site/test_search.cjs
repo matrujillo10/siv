@@ -269,6 +269,12 @@ async function check() {
     ["facts stats", "cli.html#inspect"], ["python exit", "cli.html#3-semantic-exit-codes"],
     ["baseline freeze", "baselines.html#freeze"], ["controller baseline", "baselines.html#new-query"],
     ["stale prune", "baselines.html#prune"],
+    ["celery imports", "rules-code.html#worker-startup"],
+    ["django partial", "tutorial.html#when-a-callback-argument-runs-before-commit"],
+    ["canary readiness", "rules-infra.html#selector"],
+    ["complexity regression", "baselines.html#complexity"],
+    ["httprouter", "language.html#go-signature"],
+    ["changes.guide", "language.html#guide-change"],
     ["governance", "cli.html#verifier-governance"],
     ["govern authorize", "cli.html#governance-review"],
   ]) assert.ok((await search(query)).includes("../docs/" + section), query);

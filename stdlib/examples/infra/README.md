@@ -45,3 +45,30 @@ still applies to it and passes.
 
 `crates/siv-cli/tests/stdlib_infra_rules.rs` runs this project through the host and asserts the
 exact findings (with tuples), the exception, the parameters, baselines and SARIF.
+
+## Change only the selector
+
+A Service can still have endpoints and start selecting the wrong pods.
+[selector.py](selector.py) uses a temporary project with the same binder
+and the two Service rules. The stable and canary Deployments both have
+`app: checkout`. The stable container declares a readiness probe. The
+canary only declares liveness.
+
+From the repository root with `siv` and `siv-extract-k8s` from this checkout
+on `PATH`, run
+
+```sh
+python3 stdlib/examples/infra/selector.py
+```
+
+| Service selector | Selects a workload | Readiness checks |
+|---|---|---|
+| `app: checkout` and `track: stable` | PASS | 1 checked, PASS |
+| `app: checkout` alone | PASS | 2 checked, FAIL on `canary/api` |
+| Restore both labels | PASS | 1 checked, PASS |
+
+The driver edits only `service.yaml` between runs and asserts the finding
+points to `deploy/k8s/canary.yaml` with and without the cache. Both
+deployments stay unchanged. This is a policy about which containers
+must have probes. It cannot determine whether canary traffic was intended,
+whether the endpoint works or which pods actually receive traffic.

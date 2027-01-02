@@ -1,0 +1,3 @@
+ruleset startup {
+  use worker.task_imported
+}

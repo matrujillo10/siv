@@ -1,0 +1,12 @@
+# Only "join" has no child. Counting heads cannot see a disconnected cycle.
+[files]
+"versions/01_initial.py" = 'revision = "initial" ; down_revision = None'
+"versions/02_albums.py" = 'revision = "albums" ; down_revision = "initial"'
+"versions/03_tags.py" = 'revision = "tags" ; down_revision = "initial"'
+"versions/04_join.py" = 'revision = "join" ; down_revision = ("albums", "tags")'
+"versions/05_left.py" = 'revision = "left" ; down_revision = "right"'
+"versions/06_right.py" = 'revision = "right" ; down_revision = "left"'
+
+[expect]
+"history.one_head" = "pass"
+"history.valid_chain" = { fail = [[]] }

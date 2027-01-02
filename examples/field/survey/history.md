@@ -4,9 +4,10 @@ Apache Dubbo removed a dependency to fix a build cycle. In the parent
 revision, SIV pointed to **eight declarations on four loops**. All four
 shared a single return edge. The revised graph had zero findings.
 
-We applied the [five survey rules](README.md) to eight historical changes
-and their parents. We kept the policy and extractor fixed across each
-pair. Six changes cleared all findings in scope. Two cleared specific
+We replayed nine upstream changes and their parents. Eight use the
+[five survey rules](README.md). One tests a separate
+[worker startup rule](celery/README.md). We kept the policy and extractor fixed across
+each pair. Seven changes cleared all findings in scope. Two cleared specific
 findings while the wider check still failed. This is a separate
 experiment from the [51 controlled edits](results.md).
 We chose changes that looked relevant to each policy. The results cannot
@@ -19,6 +20,7 @@ Z3 from the SIV checkout. Add Go 1.20+ for the filename check. These
 commands download pinned GitHub archives and run only the local examples.
 
 ```bash
+python3 examples/field/survey/history.py worker
 python3 examples/field/survey/history.py dubbo
 python3 examples/field/survey/history.py --all
 ```
@@ -30,7 +32,7 @@ then repeats the check with and without the cache. The driver exits 0
 when all six executions per pair agree with the [recorded evidence](history.json).
 A SIV `FAIL` in the parent is part of the expected result.
 
-## Eight upstream changes
+## Nine upstream changes
 
 Use a name from the first column in place of `dubbo`. The input file count
 was the same on each side of each pair. Subjects and findings show the
@@ -38,6 +40,7 @@ parent followed by the changed revision. A finding counts a declaration.
 
 | Name | Upstream change | Selected files per revision | Subjects | Findings |
 |---|---|---:|---:|---:|
+| `worker` | [Open Wearables #2228](https://github.com/the-momentum/open-wearables/pull/2228) | 33 Python files | 34 → 34 | 1 → 0 |
 | `dubbo` | [Apache Dubbo #10259](https://github.com/apache/dubbo/pull/10259) | 106 POMs | 195 → 194 | 8 → 0 |
 | `cpython` | [CPython #132516](https://github.com/python/cpython/pull/132516) | 1 test file | 262 → 262 | 1 → 0 |
 | `evervault` | [Evervault JS #1102](https://github.com/evervault/evervault-js/pull/1102) | 41 manifests | 13 → 11 | 7 → 5 |
@@ -46,6 +49,15 @@ parent followed by the changed revision. A finding counts a declaration.
 | `datafusion-24076` | [Apache DataFusion #24076](https://github.com/apache/datafusion/pull/24076) | 51 manifests | 49 → 49 | 3 → 0 |
 | `uv` | [uv #4329](https://github.com/astral-sh/uv/pull/4329) | 38 manifests | 35 → 35 | 6 → 0 |
 | `gotop` | [gotop filename change](https://github.com/nindalf/gotop/commit/3510e2403cc4b9aa3fdf950e94aaa0782326b57f) | 7 Go files | 8 → 8 | 4 → 0 |
+
+### The test loaded a module that the worker missed
+
+The task existed in both snapshots. An upstream test imported its module,
+which can run the registration decorator before another test checks the
+registry. From the task package initializer, SIV found no import path
+to one definition. Adding only the name to `__all__` still failed in a
+disposable copy. Adding just the import passed. The [worker replay](celery/README.md)
+identifies the selected files, both controls and the limits of the model.
 
 ### One edge explains eight locations
 

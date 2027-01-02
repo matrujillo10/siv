@@ -7,35 +7,37 @@ Write them as rules your team, AI agents and CI can enforce.</p>
 
 <p align="center"><a href="#try-it">Quickstart</a> · <a href="#field-studies">Field studies</a> · <a href="#use-siv-in-your-project">Use SIV in your repo</a> · <a href="#install-siv-011">Install</a> · <a href="https://sivlang.com/docs/index.html">Docs</a> · <a href="https://github.com/matrujillo10/siv/releases">Releases</a></p>
 
-> “We already have this query. Call `find_user()` here.”
+> “The order rolled back. Why did we buy a label?”
 
-In the [Python example](examples/python-layers/), a service copies SQL from its database package. Rename a column and you have two copies to update.
+[Checkout](examples/no-io-in-tx/shipping/app/checkout.py#L8-L16) uses Django’s `on_commit`. The email waits for commit. The purchase happens while Python evaluates the arguments to `partial`.
 
-```diff
- from app.sites.service import site_name
-+from app.users.db.queries import find_user
-
-
- def user_profile(conn, user_id):
--    row = conn.execute("SELECT site_id FROM users WHERE id = %s", (user_id,)).fetchone()
-+    row = find_user(conn, user_id)
-     return {"id": user_id, "site": site_name(conn, row[0])}
+```python
+@transaction.atomic
+def ship(parcel):
+    parcel.save()
+    transaction.on_commit(
+        partial(
+            email_label,
+            buy_label(parcel.pk),
+        )
+    )
 ```
 
-The team reserves SQL for `db/` packages. SIV checks this [rule](examples/python-layers/policy/rules/queries_in_db.siv) on every query the extractor finds.
+The HTTP request lives in [another file](examples/no-io-in-tx/shipping/app/carrier.py#L4-L7). This [rule](examples/no-io-in-tx/rules/no_io_in_tx.siv) checks the whole call path.
 
 ```siv
 invariant {
-  for query: Query
-  assert query.layer == "db"
+  for tx: CallNode, io: CallNode
+  when tx.kind == "tx_scope" and io.kind == "external_io"
+  forbid tx.reaches(io, via: calls, avoiding: AsyncBoundary)
 }
 ```
 
-SIV flags [`app/users/service.py:5`](examples/python-layers/app/users/service.py#L5). Calling [`find_user()`](examples/python-layers/app/users/db/queries.py#L4) clears the finding. Two copies inside `db/` would pass. This rule checks where SQL runs.
+[Pass the ID to a callback](examples/no-io-in-tx/shipping/fixed/checkout.py#L8-L17) and buy the label inside it. In a [rollback test](examples/no-io-in-tx/shipping/README.md) with Django, SQLite and a fake carrier, both versions left zero rows. The original sent one purchase request. The fix sent none.
 
 ## Try it
 
-Follow the [interactive quickstart](https://sivlang.com/#quickstart) or run the example below. Use a fresh directory with Git, Rust via rustup, a linker, Python 3.10+ and Z3 on your `PATH`. No database or app server required.
+Follow the [interactive quickstart](https://sivlang.com/#quickstart) or run the example below. Use a fresh directory with Git, Rust via rustup, a linker, Python 3.10+ and Z3 on your `PATH`. The static check needs neither Django nor a database.
 
 ```sh
 git clone https://github.com/matrujillo10/siv.git &&
@@ -44,19 +46,19 @@ cargo build --locked -p siv-cli --target-dir target &&
 export PATH="$PWD/target/debug:$PATH"
 ```
 
-SIV executes project code. Review the [Python extractor](examples/python-layers/extractor/extract.py), then run the example in the same shell.
+SIV executes the [Python extractor](examples/no-io-in-tx/extractors/python-transactions/src/extract.py). Review it first, then run the example in the same shell.
 
 ```sh
-siv --project examples/python-layers run
+siv --project examples/no-io-in-tx/shipping run
 ```
 
-**Expect exit 1.** `arch.queries_in_db` flags the service. The module import rule passes.
+**Expect exit 1.** `reliability.no_io_in_tx` flags the transaction at `app/checkout.py:8` twice. One purchase reaches two operations, `urlopen` and `response.read`.
 
 ```sh
-python3 examples/python-layers/test_example.py
+python3 examples/no-io-in-tx/shipping/check.py
 ```
 
-**Expect exit 0.** The [tests](examples/python-layers/test_example.py) check the original code and the fix in a temporary copy. The extractor recognizes method names and can [miss custom wrappers](examples/python-layers/README.md#scope).
+**Expect exit 0.** The [test](examples/no-io-in-tx/shipping/check.py) checks the original, the repair with and without cache and the restored original. It edits a temporary copy. The extractor reads Python without running the app. [Review what it can miss](examples/no-io-in-tx/extractors/python-transactions/README.md).
 
 Already using the packaged 0.1.1 CLI? Use its [matching example](https://github.com/matrujillo10/siv/tree/00b169201fac10c0a8cfafe3546e4729f9a58c81/examples/python-layers). The commands here use the current source tree.
 
@@ -66,14 +68,15 @@ Already using the packaged 0.1.1 CLI? Use its [matching example](https://github.
 
 | Project | Change | Result |
 |---|---|---|
+| [Open Wearables](examples/field/survey/celery/README.md) | A test imported a Celery task that the worker missed at startup. | Both revisions define 34 tasks. The upstream import made the last one reachable. |
 | [Apache Dubbo](examples/field/survey/history.md#one-edge-explains-eight-locations) | The upstream fix removed a dependency shared by four build cycles. | Eight declarations flagged before the fix, zero after. |
 | [CPython](examples/field/survey/history.md#one-name-hides-a-test) | Two methods in the same class had the same name. The second hid the first. | The rule flagged line 3718. Renaming the method cleared it. |
 | [TanStack Query](examples/field/survey/typescript/README.md) | We marked one workspace package private in a test copy. | Six unchanged manifests still required it. |
 | [Production monorepo](examples/field/production/README.md) | A team ran 210 rules across a Python and TypeScript repo with 11,549 tracked files. Its existing checks still controlled merges. | Median wall time was 9.81 s unchanged and 96.28 s after one Python edit. [See the full measurements](examples/field/production/measurements.md). |
 
-We replayed [eight upstream changes](examples/field/survey/history.md) and ran [51 controlled edits on 49 public projects](examples/field/survey/README.md). Each controlled trial changed a disposable copy and checked the result again after restoring it.
+We replayed [nine upstream changes](examples/field/survey/history.md) and ran [51 controlled edits on 49 public projects](examples/field/survey/README.md). Each controlled trial changed a disposable copy and checked the result again after restoring it.
 
-[Run the public examples](examples/field/README.md) on local fixtures or pinned versions of chi, HttpRouter, Express, Starlette and Flask. The Go example checks a callback change against the compiler. The Python example catches a staged API break even when the working tree already contains the fix.
+[Run the public examples](examples/field/README.md) on local fixtures or pinned versions of chi, HttpRouter, Express, Starlette and Flask. Change one [Go callback type](examples/field/go-api/README.md) and compile the client. See why [one migration head](examples/field/production/migrations/README.md) can hide a cycle, or how a [Service selector](stdlib/examples/infra/README.md#change-only-the-selector) can expose a container you never edited.
 
 ## Use SIV in your project
 
@@ -88,8 +91,9 @@ Give your agent the [discover-rules skill](skills/discover-rules/SKILL.md) or us
 | Review comment | Example rule |
 |---|---|
 | “Move the upload after commit.” | [External I/O](examples/no-io-in-tx/rules/no_io_in_tx.siv) inside a transaction must cross an async or post-commit boundary. |
-| “The gateway can time out before the worker.” | [Timeouts](examples/golden-set/packages/timeout-chain/rules/ordered.siv) increase from worker to gateway to ingress. |
-| “This table needs a tenant ID.” | [Tenant-scoped tables](stdlib/rulesets/data/rules/tenant_column.siv) require a non-null tenant column. |
+| “Will a clean worker load this task?” | [Trace imports](examples/field/survey/celery/README.md) from the worker entry point to every task definition. |
+| “We fixed this in the last PR.” | A [temporal complexity rule](examples/field/python-complexity/README.md) catches a regression from 12 to 13 even when a baseline still allows 15. |
+| “You updated the wrong guide.” | [Match the feature key](examples/field/production/changes/README.md) and require an edit beyond whitespace in the corresponding guide. |
 | “How does the service know the pod is ready?” | [Containers](stdlib/rulesets/infra/rules/serving_workloads_have_readiness_probe.siv) in a workload selected by a Kubernetes Service need a readiness probe. Init containers are excluded. |
 
 ### Run the same checks locally and in CI
@@ -108,7 +112,7 @@ Suppose a function’s complexity drops from 15 to 12. A frozen ceiling of 15 st
 
 ### How a rule gets its inputs
 
-[Extractors](sdk/python/README.md) read code, schemas and configuration. A [binder](examples/python-layers/siv/binder.siv) maps the facts into the [model](examples/python-layers/policy/metamodel.siv) your [`.siv` rules](docs/spec/siv-language.md) use. In the SQL example, the call becomes a `Query` with `layer = "service"`.
+[Extractors](sdk/python/README.md) read code, schemas and configuration. A [binder](examples/python-layers/siv/binder.siv) maps the facts into the [model](examples/python-layers/policy/metamodel.siv) your [`.siv` rules](docs/spec/siv-language.md) use. In the [SQL example](examples/python-layers/README.md), a call to `conn.execute()` becomes a `Query` with `layer = "service"`.
 
 A rule can span languages. If you rewrite a Python service in Go, map the Go extractor’s dependencies to the same model to keep the import rule.
 

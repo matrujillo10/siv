@@ -1,0 +1,5 @@
+[rulesets]
+worker-startup = { path = "../policy" }
+
+[extractors]
+task-modules = { path = "../extractor" }

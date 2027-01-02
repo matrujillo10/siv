@@ -169,7 +169,7 @@ class BuildTest(unittest.TestCase):
         sections = ["invariants", "evaluation", "coverage", "fixture", "simulation", "shop"]
         positions = [overview.index(f'<h2 id="{anchor}">') for anchor in sections]
         self.assertEqual(positions, sorted(positions))
-        self.assertIn("Transaction tutorial · S3, inventory and shop", home)
+        self.assertIn("Transaction tutorial · S3, shipping, inventory and shop", home)
         for output in self.dist.rglob("*"):
             if output.is_file():
                 self.assertNotIn(b"receipt", output.read_bytes().lower(), str(output))
@@ -322,8 +322,21 @@ class BuildTest(unittest.TestCase):
         self.assertIn(direct.split("row = ", 1)[1], (example / "app/users/db/queries.py").read_text())
         self.assertIn("find_user(conn, user_id)", (example / "fixed/service.py").read_text())
         for term in ("app/users/service.py:5", "find_user()", "Extract", "Map", "Evaluate"):
-            self.assertIn(term, landing)
             self.assertIn(term, (self.dist / "docs/index.html").read_text())
+        shipping = self.root / "examples/no-io-in-tx/shipping"
+        tutorial = (self.dist / "docs/tutorial.html").read_text()
+        for version in ("app", "fixed"):
+            source = (shipping / version / "checkout.py").read_text().splitlines()
+            excerpt = "\n".join(source[7:])
+            self.assertIn(excerpt, rendered)
+            self.assertIn(excerpt, html.unescape(re.sub(r"<[^>]*>", "", tutorial)))
+            if version == "app":
+                self.assertIn(excerpt, readme)
+        for term in ("app/checkout.py:8", "tx.reaches(io, via: calls, avoiding: AsyncBoundary)"):
+            self.assertIn(term, rendered)
+            self.assertIn(term, readme)
+        for term in ("Extract", "Map", "Evaluate"):
+            self.assertIn(term, landing)
 
     def test_landing_field_studies_match_recorded_runs(self):
         self.ok("--docs-only", "--check")
@@ -331,7 +344,8 @@ class BuildTest(unittest.TestCase):
         examples = (self.dist / "examples/index.html").read_text()
         survey = self.root / "examples/field/survey"
         history = json.loads((survey / "history.json").read_text())
-        self.assertEqual(len(history), 8)
+        self.assertEqual(len(history), 9)
+        self.assertEqual(sum(not pair["change"]["findings"] for pair in history.values()), 7)
         with (survey / "measurements.csv").open(newline="") as rows:
             trials = list(csv.DictReader(rows))
         self.assertIn(f'{len(trials)} controlled edits', landing)
@@ -340,11 +354,18 @@ class BuildTest(unittest.TestCase):
         def panel(name):
             return landing.split(f'id="{name}-case"', 1)[1].split('</article>', 1)[0]
 
-        for name, number in (("dubbo", 10259), ("cpython", 132516)):
+        for name, number in (("worker", 2228), ("dubbo", 10259), ("cpython", 132516)):
             pair = history[name]
             self.assertEqual(pair["change"]["findings"], [])
             self.assertIn(f'https://github.com/{pair["repo"]}/pull/{number}', panel(name))
             self.assertIn(f'python3 examples/field/survey/history.py {name}', examples)
+        worker = history["worker"]["parent"]
+        self.assertEqual(worker["subjects"], history["worker"]["change"]["subjects"])
+        self.assertIn(f'{worker["files"]} Python files', panel("worker"))
+        self.assertIn(f'{len(worker["findings"])} of {worker["subjects"]} tasks unreachable', panel("worker"))
+        self.assertIn(f'{worker["subjects"]} of {worker["subjects"]} tasks reachable', panel("worker"))
+        self.assertIn(f'save_sdk_sleep_task.py:{worker["findings"][0][1]}', examples)
+        self.assertIn('root.reaches(owner, via: imports)', html.unescape(re.sub(r"<[^>]*>", "", panel("worker"))))
         dubbo = history["dubbo"]["parent"]
         self.assertIn(f'{len(dubbo["findings"])} declarations', panel("dubbo"))
         self.assertIn(f'{dubbo["files"]} Maven files', panel("dubbo"))
@@ -357,6 +378,26 @@ class BuildTest(unittest.TestCase):
         self.assertIn('python3 examples/field/survey/run.py --repo TanStack/query', examples)
         self.assertEqual(panel("production").split("<ul>")[1].split("</ul>")[0],
                          examples.split('<figure class="pilot-times">')[1].split("<ul>")[1].split("</ul>")[0])
+
+    def test_worked_examples_link_to_the_evidence(self):
+        self.ok("--docs-only", "--check")
+        home = (self.dist / "docs/index.html").read_text()
+        for name, anchor, evidence in [
+            ("rules-code", "worker-startup", "root.reaches(owner, via: imports)"),
+            ("language", "go-signature", "var _ consumer = (*Router)(nil)"),
+            ("language", "guide-change", "g.feature == a.feature"),
+            ("rules-infra", "selector", "track: stable"),
+            ("baselines", "complexity", "f.complexity <= previous.f.complexity"),
+        ]:
+            page = (self.dist / "docs" / (name + ".html")).read_text()
+            section = page.split(f'<h2 id="{anchor}">', 1)[1].split("<h2 ", 1)[0]
+            self.assertIn(evidence, html.unescape(re.sub(r"<[^>]*>", "", section)))
+            self.assertIn('data-lang="bash"', section)
+            self.assertIn(f'href="{name}.html#{anchor}"', home)
+        cycle = (self.dist / "examples/index.html").read_text().split('id="hidden-cycle">', 1)[1].split("</article>", 1)[0]
+        self.assertIn("history.one_head", cycle)
+        self.assertIn("acyclic(parent)", html.unescape(re.sub(r"<[^>]*>", "", cycle)))
+        self.assertIn("siv/integration/hidden-cycle.toml", cycle)
 
     def test_docs_only_links_and_scope(self):
         self.ok("--docs-only", "--check")
@@ -378,7 +419,7 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn("installs nothing", pages)
         self.assertNotIn("simulated flow", pages.lower())
         links = re.findall(r'href="https://github[.]com/matrujillo10/siv/(blob|tree)/main/([^"]+)"', pages)
-        self.assertEqual((len(links), len(set(links))), (180, 129))
+        self.assertEqual((len(links), len(set(links))), (203, 142))
         self.assertIn(("blob", "examples/field/survey/history.md"), links)
         self.assertIn(("blob", "skills/discover-rules/SKILL.md"), links)
         self.assertIn(("blob", "siv/README.md"), links)
@@ -479,6 +520,7 @@ class BuildTest(unittest.TestCase):
         for anchor, heading in (
             ("defer-an-s3-upload-until-after-commit", "Defer an S3 upload until after commit"),
             ("3-defer-the-upload", "3. Defer the upload"),
+            ("when-a-callback-argument-runs-before-commit", "When a callback argument runs before commit"),
             ("move-an-external-http-read-out-of-a-database-transaction", "Move an external HTTP read out of a database transaction"),
             ("try-the-three-case-shop", "Try the three-case shop"),
         ):

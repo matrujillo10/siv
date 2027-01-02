@@ -1,0 +1,5 @@
+[extractors.python-transactions]
+# Keep checkout and the carrier in the same call graph.
+targets = ["app"]
+# Review the bundled extractor in the parent package before running it.
+trusted = true

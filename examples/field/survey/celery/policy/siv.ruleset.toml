@@ -1,0 +1,9 @@
+[package]
+name = "worker-startup"
+version = "0.1.0"
+description = "Check the import path from worker startup to each task definition"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = ["rules/task_imported.siv"]

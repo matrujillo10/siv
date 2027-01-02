@@ -1,7 +1,87 @@
 <main id="main" class="listing" tabindex="-1">
 <header class="page-head"><h1>Examples</h1>
 <p>For prebuilt tools and bundled examples, see <a href="../index.html#install">Install SIV</a>. Use a matching source checkout and review local extractors before running commands from its root. Some examples contain intentional violations. For commands using <code>target/debug</code>, put Z3 on your <code>PATH</code> and <a href="../docs/tutorial.html#1-build-the-cli">build the CLI</a> first.</p>
-<nav aria-label="Examples on this page" class="jump"><a href="#layers">Database boundaries</a><a href="#production">Production setup</a><a href="#backend-setup">Backend checks</a><a href="#survey">49 repositories</a><a href="#dubbo">Dubbo</a><a href="#cpython">CPython</a><a href="#tanstack">TanStack Query</a><a href="#field">API and architecture checks</a><a href="#governance">Governance</a><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
+<nav aria-label="Examples on this page" class="jump"><a href="#worker">Celery startup</a><a href="#shipping">Django rollback</a><a href="#hidden-cycle">Hidden migration cycle</a><a href="#layers">Database boundaries</a><a href="#production">Production setup</a><a href="#backend-setup">Backend checks</a><a href="#survey">49 repositories</a><a href="#dubbo">Dubbo</a><a href="#cpython">CPython</a><a href="#tanstack">TanStack Query</a><a href="#field">API and architecture checks</a><a href="#governance">Governance</a><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
+
+<h2 class="chapter">Changes that pass the obvious check</h2>
+<article class="ex" id="worker">
+  <div class="ex-text">
+    <span class="kicker">Upstream fix · Open Wearables</span>
+    <h3>34 Celery tasks defined. 33 reachable at startup.</h3>
+    <p>A test imported <code>save_sdk_sleep</code> directly. That import can register the task before a later test inspects the registry. The worker in <a href="https://github.com/the-momentum/open-wearables/pull/2228">Open Wearables #2228</a> started with a different set of imports.</p>
+    <p>Use the <a href="repo:examples/field/README.md">source CLI</a>, Python 3.12 and Z3. The first command checks local fixtures. The second downloads the parent and merge snapshots from GitHub. Neither runs upstream code.</p>
+{{code:bash}}
+siv --project examples/field/survey/celery test --integration
+python3 examples/field/survey/history.py worker
+{{/code}}
+    <p>Both commands should exit 0. The replay expects exactly one finding in the parent at <code>save_sdk_sleep_task.py:15</code> and none after the fix.</p>
+    <p class="links"><a href="../docs/rules-code.html#worker-startup">Trace the import path</a><a href="repo:examples/field/survey/celery/README.md">Try a fresh Celery registry</a></p>
+  </div>
+  <div class="ex-code">
+    {{file:examples/field/survey/celery/policy/rules/task_imported.siv|SIV rule for worker startup}}
+    <p>Only the package initializer changed among the 33 selected files. We tested the two edits separately in copies of the parent.</p>
+    <dl>
+      <dt>Export only · FAIL</dt><dd>Adding the name to <code>__all__</code> leaves the module unreachable.</dd>
+      <dt>Import only · PASS</dt><dd>Importing the task from the initializer connects its defining module to startup. All 34 tasks are now reachable in the graph.</dd>
+    </dl>
+  </div>
+</article>
+<article class="ex" id="shipping">
+  <div class="ex-text">
+    <span class="kicker">Django · Two files, one transaction</span>
+    <h3>Both versions use <code>on_commit</code>. Only one defers the purchase.</h3>
+    <p>Python evaluates <code>buy_label(parcel.pk)</code> while building the callback. The carrier receives the purchase request before the outer transaction can roll back.</p>
+    <p>With the source CLI on <code>PATH</code>, check both versions in a temporary directory. The driver expects two findings for one HTTP request and zero after the repair.</p>
+{{code:bash}}
+python3 examples/no-io-in-tx/shipping/check.py
+{{/code}}
+    <p>To check the prediction, run the optional experiment in a Python environment with Django 5.2. It uses SQLite in memory and a fake carrier.</p>
+{{code:bash}}
+python3 examples/no-io-in-tx/shipping/observe.py
+{{/code}}
+    <p>Rollback leaves zero rows either way. The first version requests a label and skips the email. The second skips both. Commit sends both requests, but only the second version waits until the transaction has closed.</p>
+    <p class="links"><a href="../docs/tutorial.html#when-a-callback-argument-runs-before-commit">Interpret the two findings</a><a href="repo:examples/no-io-in-tx/shipping/README.md">Test all four outcomes</a></p>
+  </div>
+  <div class="ex-code">
+    <p><strong>Before · Pass a purchased label</strong></p>
+    {{lines:examples/no-io-in-tx/shipping/app/checkout.py:8-16|Original · checkout.py}}
+    <p><strong>After · Pass the parcel ID</strong></p>
+    {{lines:examples/no-io-in-tx/shipping/fixed/checkout.py:8-17|Fixed · checkout.py}}
+    {{lines:examples/no-io-in-tx/rules/no_io_in_tx.siv:5-9|SIV invariant for the path to the HTTP client}}
+  </div>
+</article>
+<article class="ex" id="hidden-cycle">
+  <div class="ex-text">
+    <span class="kicker">Migration history · Six revisions</span>
+    <h3>One migration head can hide a cycle</h3>
+    <p>Two branches fork from <code>initial</code>. A merge revision joins them. Now add two files, each naming the other as its parent. Every parent resolves. The graph still has exactly one head.</p>
+    <figure class="revision-map">
+      <svg viewBox="0 0 326 100" role="img" aria-label="Join depends on albums and tags. Both depend on initial.">
+        <path d="M248 50C221 50 233 22 204 22m6-5-6 5 6 5m38 23c-27 0-15 28-44 28m6-5-6 5 6 5M124 22C98 22 114 50 84 50M124 78C98 78 114 50 84 50m6-5-6 5 6 5"/>
+        <rect x="4" y="33" width="80" height="34"/><text x="44" y="55">initial</text>
+        <rect x="124" y="5" width="80" height="34"/><text x="164" y="27">albums</text>
+        <rect x="124" y="61" width="80" height="34"/><text x="164" y="83">tags</text>
+        <rect x="248" y="33" width="74" height="34"/><text x="285" y="55">join</text>
+      </svg>
+      <svg viewBox="0 0 202 80" role="img" aria-label="In a separate cycle, left depends on right and right depends on left.">
+        <path d="M76 32H126m-6-5 6 5-6 5M126 48H76m6-5-6 5 6 5"/>
+        <rect x="4" y="23" width="72" height="34"/><text x="40" y="45">left</text>
+        <rect x="126" y="23" width="72" height="34"/><text x="162" y="45">right</text>
+      </svg>
+      <figcaption>Arrows point from each revision to its parents.</figcaption>
+    </figure>
+    <p>Run all three fixtures. The command succeeds only when each verdict matches its expectation, including the failure on the cycle.</p>
+{{code:bash}}
+siv --project examples/field/production/migrations test --integration
+{{/code}}
+    <p><strong>PASS · history.one_head</strong> Both new revisions have a child. The only head is <code>join</code>.</p>
+    <p><strong>FAIL · history.valid_chain</strong> Neither new revision can run first. A traversal starting only at the head misses both.</p>
+    <p class="links"><a href="repo:examples/field/production/migrations/siv/integration/hidden-cycle.toml">Inspect the six inputs</a><a href="repo:examples/field/production/migrations/README.md">Replay the merge</a></p>
+  </div>
+  <div class="ex-code">
+    {{file:examples/field/production/migrations/policy/rules/history.siv|SIV rules for migration heads and cycles}}
+  </div>
+</article>
 
 <h2 class="chapter">Application architecture</h2>
 <article class="ex" id="layers">
@@ -162,7 +242,7 @@ siv --project examples/field/production/migrations \
   <div class="ex-text">
     <h3>Five checks on 49 open source projects</h3>
     <p>We ran SIV independently on snapshots of public projects. We selected 39,855 files and made one change per trial. SIV detected all 51 edits and returned to the original findings after each restoration.</p>
-    <p>The maintainers’ historical fixes are a separate experiment. Of <a href="repo:examples/field/survey/history.md">eight changes we replayed</a>, six cleared every finding in scope. Two fixed a specific issue while other findings remained.</p>
+    <p>The maintainers’ historical fixes are a separate experiment. Of <a href="repo:examples/field/survey/history.md">nine changes we replayed</a>, seven cleared every finding in scope. Two fixed a specific issue while other findings remained.</p>
     <p class="links"><a href="#observations">See the timing table</a><a href="repo:examples/field/survey/results.md">Read the results</a></p>
   </div>
   <div class="ex-code">
@@ -247,7 +327,7 @@ python3 examples/field/survey/run.py --repo TanStack/query
     <dt><a href="repo:examples/field/javascript/README.md">Express · JavaScript</a></dt><dd>Check each runtime package load against production dependencies.</dd>
     <dt><a href="repo:examples/field/python/README.md">Starlette · Python</a></dt><dd>Catch a middleware wrapper that swaps receive and send.</dd>
     <dt><a href="repo:examples/field/python-api/README.md">Starlette and Flask · API changes</a></dt><dd>Catch a new required argument in the staged version, even when the fix is already in the working tree.</dd>
-    <dt><a href="repo:examples/field/python-complexity/README.md">Starlette · Complexity over time</a></dt><dd>Freeze an existing score of 15. Once the route compiler improves to 12, catch a change that raises it to 13.</dd>
+    <dt><a href="repo:examples/field/python-complexity/README.md">Starlette · Complexity over time</a></dt><dd>Add one branch to the route compiler. Its score goes from 15 to 16. The <a href="../docs/baselines.html#complexity">local fixture</a> tests the harder case of a regression below the frozen limit.</dd>
   </dl></div>
   <div class="ex-code">{{file:examples/field/javascript/policy/rules/declare_runtime_loads.siv}}</div>
 </article>
@@ -330,7 +410,7 @@ PATH="$PWD/target/debug:$PATH" siv --project stdlib/examples/data run --static
 cargo build --locked -p siv-cli -p siv-extract-k8s --target-dir target
 PATH="$PWD/target/debug:$PATH" siv --project stdlib/examples/infra run --static
 {{/code}}
-  <p class="links"><a href="repo:stdlib/examples/infra">Project and findings</a><a href="../docs/rules-infra.html">Rules</a></p></div>
+  <p class="links"><a href="repo:stdlib/examples/infra">Project and findings</a><a href="../docs/rules-infra.html#selector">Change just the selector</a><a href="../docs/rules-infra.html">Rules</a></p></div>
   <div class="ex-code">{{file:stdlib/examples/infra/siv/exceptions.siv}}</div>
 </article>
 

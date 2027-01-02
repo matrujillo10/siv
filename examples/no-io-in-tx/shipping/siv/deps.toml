@@ -1,0 +1,5 @@
+[rulesets]
+no-io-in-tx = { path = "../.." }
+
+[extractors]
+python-transactions = { path = "../../extractors/python-transactions" }

@@ -1,0 +1,6 @@
+binder tasks {
+  bind jobs.Module as Worker.Module
+  bind jobs.Task as Worker.Task
+  bind relation jobs.Module.imports as Worker.Module.imports
+  bind relation jobs.Module.defines as Worker.Module.defines
+}
