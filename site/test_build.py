@@ -310,7 +310,9 @@ class BuildTest(unittest.TestCase):
         self.assertIn(mark, banner)
         self.assertIn("prefers-reduced-motion: no-preference", banner)
         example = self.root / "examples/python-layers"
-        self.assertIn("conn.execute(", (example / "app/users/service.py").read_text().splitlines()[4])
+        direct = (example / "app/users/service.py").read_text().splitlines()[4]
+        self.assertIn("conn.execute(", direct)
+        self.assertIn(direct.split("row = ", 1)[1], (example / "app/users/db/queries.py").read_text())
         self.assertIn("find_user(conn, user_id)", (example / "fixed/service.py").read_text())
         for term in ("app/users/service.py:5", "find_user()", "Extract", "Map", "Evaluate"):
             self.assertIn(term, landing)

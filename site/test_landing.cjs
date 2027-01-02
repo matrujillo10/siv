@@ -5,6 +5,7 @@ const root = process.argv[2] || path.join(__dirname, "dist");
 const read=f=>fs.readFileSync(path.join(root,f),"utf8"), text=read("index.html");
 assert(!/\bid="q"/.test(text));
 assert.match(text, /<h1 id="headline">Build better systems\. <em>Faster\.<\/em><\/h1>/);
+assert(text.includes("AI slop turns one reusable query into five copies you have to maintain."));
 assert(text.includes("Keep your AI agents aligned with your architecture."));
 assert.doesNotMatch(text, /Review less code|What would you|agent did poorly/);
 assert(text.indexOf('id="query-title"') > 0 && text.indexOf('id="query-title"') < text.indexOf('id="h-hero"'));

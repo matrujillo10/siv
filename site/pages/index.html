@@ -2,7 +2,7 @@
 <section class="intro" aria-labelledby="headline">
   <span class="kicker">System Invariant Verification</span>
   <h1 id="headline">Build better systems. <em>Faster.</em></h1>
-  <p>Your AI agent can follow the prompt and still ship slop. <span>Keep it aligned with architecture rules SIV checks locally and in CI.</span></p>
+  <p>AI slop turns one reusable query into five copies you have to maintain. <span>SIV checks your architecture rules so agents stay aligned as you scale.</span></p>
   <div class="start-links">
     <a href="#quickstart"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 6 6 6-6 6m9 0h7"/></svg>Run the quickstart</a>
     <a href="#agent-start">Start with your agent <span aria-hidden="true">↓</span></a>
@@ -221,7 +221,7 @@
     <div class="quick-head">
       <span class="kicker">Quickstart · From source</span>
       <h2 id="h-quick">Catch the query. Verify the fix.</h2>
-      <p>Run this Python example. It needs no database or running app.</p>
+      <p>A service repeats the SQL in <code>find_user()</code>. A schema change could mean two fixes. Try the Python example without a database.</p>
       <p><a href="#install">Prefer a prebuilt CLI?</a> · <a href="examples/index.html#layers">Explore the project</a></p>
     </div>
     <ol class="steps">
@@ -280,7 +280,7 @@ python3 examples/python-layers/test_example.py
       </div>
       <div class="outcome" aria-live="polite" aria-atomic="true">
         <p id="finding"><b>FAIL</b> <span><code>app/users/service.py:5</code> runs SQL directly.</span></p>
-        <p id="resolved"><b>PASS</b> <span>The service calls <code>find_user()</code>. All three queries live in <code>db/</code>.</span></p>
+        <p id="resolved"><b>PASS</b> <span>The service reuses <code>find_user()</code>. All three queries live in <code>db/</code>.</span></p>
       </div>
     </section>
   </div>
@@ -569,7 +569,7 @@ python3 examples/python-layers/test_example.py
 
 <section class="engine" aria-labelledby="model">
   <h2 id="model">Keep your AI agents aligned with your architecture.</h2>
-  <p>Write a policy once, check it on each proposed change, and review edits to the policy itself. Here’s how SIV found the SQL call in the quickstart.</p>
+  <p>Write a rule once. Check it locally, in a pre-commit hook or in CI. In the quickstart, SIV catches the extra query by checking where SQL runs. Different SQL in the service would break the same rule.</p>
   <ol class="flow">
     <li><strong>Extract</strong>Extractors collect facts from code, schemas, or configuration. Here, a Python extractor reports <code>execute()</code> in the users service as a <code>py.Query</code>.</li>
     <li><strong>Map</strong>A binder maps those facts to your model. The call becomes a <code>Layers.Query</code> with <code>layer = "service"</code>.</li>
