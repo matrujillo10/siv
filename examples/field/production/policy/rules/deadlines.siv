@@ -12,7 +12,11 @@ rule release.timeout on Release {
   docs "./docs/deadlines.md"
   invariant {
     for j: Job
-    assert j.timeout_s > 0 and (exists p: Pool where (p.name == j.pool and j.timeout_s < p.limit_s))
+    assert j.timeout_s > 0
+      and (exists p: Pool where (
+        p.name == j.pool
+        and j.timeout_s < p.limit_s
+      ))
   }
 }
 

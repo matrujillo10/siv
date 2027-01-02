@@ -196,6 +196,9 @@ async function check() {
   for (const query of ["monorepo", "pre-commit", "production", "gallery", "migration", "pilot"]) {
     assert.ok((await search(query)).includes("../examples/index.html#production"), query);
   }
+  for (const query of ["backend", "queries in loops", "n+1", "worker deadlines", "foreign keys", "migration heads", "binder setup"]) {
+    assert.ok((await search(query)).includes("../examples/index.html#backend-setup"), query);
+  }
   assert.ok((await search("tanstack")).includes("../examples/index.html#survey"));
   for (const query of ["NO_EVIDENCE", "no evidence", "  No   EVIDENCE "]) {
     assert.deepEqual(await search(query), [glossary, "../docs/cli-reference.html#verdicts-and-coverage"], query);

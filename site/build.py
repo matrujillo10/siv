@@ -130,6 +130,10 @@ MAX_SOURCE = 400_000
 # avoid matching "smt" (solver) against "smtp" (email).
 SEARCH_TERMS = {
     "examples/index.html#production": ["production", "pre-commit", "workflow", "case study", "monorepo", "benchmark", "cost", "gallery", "migration", "pilot"],
+    "examples/index.html#backend-setup": [
+        "database", "queries", "loops", "n+1", "worker", "deadlines", "foreign", "keys",
+        "migration", "heads", "binder", "setup",
+    ],
     "examples/index.html#survey": ["open source", "survey", "python", "kubernetes", "cargo", "maven", "tanstack", "go", "typescript", "dubbo", "build cycles", "cpython"],
     "docs/architecture.html#l0": ["python", "intrinsic", "consistency", "policy", "check"],
     "docs/architecture.html#l1": ["python", "composed", "consistency", "binder", "scope", "check"],
@@ -620,6 +624,7 @@ class Site:
         self.template("examples.html", "examples/index.html", "Examples | SIV", "Runnable SIV examples and the result to expect from each.", "examples")
         self.index.extend([
             ["Production case study", "210 rules in a production monorepo", "examples/index.html#production"],
+            ["Production case study", "Running backend checks", "examples/index.html#backend-setup"],
             ["Open source survey", "Five rules on 49 repositories", "examples/index.html#survey"],
         ])
         self.template("docs.html", "docs/index.html", "Documentation | SIV", "Learn how SIV checks invariants, configure a project and interpret findings.", "docs")

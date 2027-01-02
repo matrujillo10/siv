@@ -27,6 +27,24 @@ check already answers the question reliably, keep it.
 [Inspect time, memory and size](measurements.md) ·
 [Download 35 observations](timings.csv)
 
+## Four backend checks to try
+
+The team used 72 rules for architecture and operations and 70 for data
+and migrations. These 142 rules covered 18 of the [45 controls](controls.md).
+The counts below come from the [same production snapshot](measurements.md#backend-rule-populations).
+The public examples demonstrate selected parts with new code and data.
+
+| Review question | What the team checked | Reproduce a failure |
+|---|---|---|
+| Can a helper introduce repeated reads? | One rule checked 547 Python files for syntax errors. Another examined 3,852 call sites for repeated queries and network calls. | [Replace a local lookup with a query](policy/docs/reads.md). The loop on line 12 reaches a read on line 7. |
+| Does a configuration edit break an unchanged job? | Seven rules compared settings from code and deployment files, including three job and limit pairs. | [Lower the matching pool limit](#a-configuration-edit-breaks-unchanged-code) to exactly the job deadline. |
+| Can an optional ID point to a missing row? | One ownership rule examined 218 columns. A separate check looked at both ends of 406 foreign keys. | [Drop the album reference](policy/docs/albums.md) while leaving the column nullable. |
+| Do two valid branches leave one migration head? | Eight rules covered history and configuration. The snapshot had 325 migrations, 333 parent references and one head. | [Combine the two branches](migrations/README.md). SIV identifies both heads. |
+
+The [gallery driver](run.py) reproduces the first three edits.
+The [migration driver](migrations/run.py) tests the fourth in its own
+project, separate from the nine-rule Git workflow.
+
 ## How the team assembled the model
 
 | Step | Production snapshot | Decision for a new project |
@@ -186,12 +204,14 @@ when you use the target branch as the comparison base.
 
 ## Test the individual packages
 
-The static example uses 211 lines for two local extractors, 91 for
+The static example uses 211 lines for two local extractors, 98 for
 the ruleset and 47 for project configuration. It reuses the SQL extractor.
 The [two change rules](changes/README.md) add 86 extractor lines, 33 ruleset
 lines and 18 configuration lines. Tests, drivers and example inputs add
-375 and 191 lines respectively. These counts cover the standalone examples,
+375 and 191 lines respectively. These counts cover the static and change examples,
 excluding Markdown, the existing SQL package and the combined workflow.
+The standalone [migration example](migrations/README.md) has 76 extractor
+lines, 33 ruleset lines and 15 configuration lines before inputs and tests.
 
 ```bash
 siv --project examples/field/production doctor --format json
@@ -218,7 +238,11 @@ rule release.timeout on Release {
   docs "./docs/deadlines.md"
   invariant {
     for j: Job
-    assert j.timeout_s > 0 and (exists p: Pool where (p.name == j.pool and j.timeout_s < p.limit_s))
+    assert j.timeout_s > 0
+      and (exists p: Pool where (
+        p.name == j.pool
+        and j.timeout_s < p.limit_s
+      ))
   }
 }
 ```

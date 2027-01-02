@@ -1,7 +1,7 @@
 <main id="main" class="listing" tabindex="-1">
 <header class="page-head"><h1>Examples</h1>
 <p>For prebuilt tools and bundled examples, see <a href="../index.html#quickstart">Install SIV</a>. Use a matching source checkout and review local extractors before running commands from its root. Some examples contain intentional violations. For commands using <code>target/debug</code>, put Z3 on your <code>PATH</code> and <a href="../docs/tutorial.html#1-build-the-cli">build the CLI</a> first.</p>
-<nav aria-label="Examples on this page" class="jump"><a href="#layers">Database boundaries</a><a href="#production">Production setup</a><a href="#survey">49 repositories</a><a href="#field">API and architecture checks</a><a href="#governance">Governance</a><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
+<nav aria-label="Examples on this page" class="jump"><a href="#layers">Database boundaries</a><a href="#production">Production setup</a><a href="#backend-setup">Backend checks</a><a href="#survey">49 repositories</a><a href="#field">API and architecture checks</a><a href="#governance">Governance</a><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
 
 <h2 class="chapter">Application architecture</h2>
 <article class="ex" id="layers">
@@ -38,16 +38,60 @@ python3 examples/governance/compare.py ./target/debug/siv
       <li><strong>210</strong>active rules</li>
     </ul>
   </header>
+  <div>
+    <h4>Which files fed the backend rules?</h4>
+    <p>One extractor read 1,248 Python files together to follow references across modules. Others read three deployment files separately, built a migration graph from 328 inputs and parsed one database schema.</p>
+    <p>Three binder files mapped the project’s facts into the models, with 89 entity bindings and 53 relation bindings. The team certified 248 rules in 420 scenarios and enabled 210 for this repository.</p>
+    <p class="links"><a href="repo:examples/field/production/README.md">Read the production case study</a><a href="repo:examples/field/production/controls.md">Explore 45 controls</a></p>
+  </div>
+  <div>
+    <h4>Why seven rules for worker deadlines?</h4>
+    <p>The deadline package compared three task deadlines with the central budget and two tasks with their leases. A shorter request timeout could invalidate the whole budget without changing a single job.</p>
+    <p>One rule required the deployed service to exist. Another compared its request timeout with the central budget. Without the first rule, the comparison could pass with no service to check.</p>
+    <p class="links"><a href="../index.html#production">Explore four backend rules</a><a href="#backend-setup">Run the public examples</a></p>
+  </div>
+  <div class="case-controls">
+    <h4>18 backend checks became 142 rules</h4>
+    <p>Each count below shows how many rules the team used for one review decision. For instance, the team checked both who may commit and whether a method that receives a transaction opens another one.</p>
+    <div>
+      <details>
+        <summary>Architecture and operations · 72 rules</summary>
+        <ul>
+          <li>Enforce imports and file placement by layer <b>23</b></li>
+          <li>Require timeouts on outbound clients <b>2</b></li>
+          <li>Check logging conventions and error handling <b>11</b></li>
+          <li>Trace repeated reads through helper calls <b>2</b></li>
+          <li>Order job deadlines, leases and request timeouts <b>7</b></li>
+          <li>Match module ownership and dependencies to a registry <b>9</b></li>
+          <li>Keep session access out of services <b>1</b></li>
+          <li>Keep process state out of request handlers <b>7</b></li>
+          <li>Let only the unit of work control transactions <b>10</b></li>
+        </ul>
+      </details>
+      <details>
+        <summary>Data and migrations · 70 rules</summary>
+        <ul>
+          <li>Require one migration head and a matching revision marker <b>8</b></li>
+          <li>Check ownership keys even on nullable columns <b>6</b></li>
+          <li>Check table documentation and supported types <b>10</b></li>
+          <li>Check keys, references, indexes and uniqueness <b>10</b></li>
+          <li>Check migration dependencies and schema transitions <b>4</b></li>
+          <li>Enforce database naming conventions <b>8</b></li>
+          <li>Restrict physical deletion to designated repositories <b>3</b></li>
+          <li>Check execution settings on database routines <b>7</b></li>
+          <li>Require audit fields and valid lifecycle intervals <b>14</b></li>
+        </ul>
+      </details>
+    </div>
+  </div>
   <div class="ex-text">
-    <h4>Can a job outlive its request?</h4>
-    <p>A worker sets a deadline in Python. A deployment file sets the request timeout. A queue supplies a lease. Seven rules check that the settings exist, can be read and leave enough time for the work.</p>
+    <h4>What ran before merge?</h4>
     <dl>
       <dt>Editor</dt><dd>Developers could run 13 UI rules on demand against working files.</dd>
       <dt>Commit</dt><dd>An opt-in hook checked the formatted Git index against the branch base.</dd>
       <dt>CI</dt><dd>The job compared the proposed merge with the target commit. A local replay including certification took about 13 minutes. Hosted CI skipped this job.</dd>
     </dl>
-    <p>On the measured tree, 209 rules passed and one tracked five existing findings. Separately, 103 exceptions covered 107 findings.</p>
-    <p class="links"><a href="repo:examples/field/production/README.md">Read the production case study</a><a href="repo:examples/field/production/controls.md">Explore 45 controls</a></p>
+    <p>On the measured tree, 209 rules passed, including 21 with no applicable subjects. One rule tracked five existing findings in a baseline. Separately, 103 exceptions covered 107 findings.</p>
   </div>
   <div class="ex-code">
     <h4>Try the workflow on a photo gallery</h4>
@@ -72,6 +116,47 @@ python3 examples/field/production/workflow/run.py
     <ul>{{pilot_times}}</ul>
     <p>Three runs per condition on a shared Linux host, including snapshot preparation. Each file edit added a newline. A custom launcher retained the cache across runs with two workers. The built-in <code>--staged</code> mode starts with a fresh store.</p>
   </figure>
+</article>
+<article class="ex" id="backend-setup">
+  <header class="case-intro">
+    <h3>Run the backend checks</h3>
+    <p>These two public projects use small, independent inputs. Review the <a href="repo:examples/field/production/workers/extract.py">worker extractor</a>, <a href="repo:examples/field/production/ui/extract.py">component extractor</a>, <a href="repo:stdlib/sql/README.md">SQL extractor</a> and <a href="repo:examples/field/production/migrations/extractor/extract.py">migration extractor</a> first. From the checkout root with Git, Python 3.12, Z3 and the pinned Rust toolchain, build the source CLI and its SQL companion together.</p>
+{{code:bash}}
+cargo build --locked --target-dir target -p siv-cli -p siv-extract-sql
+export PATH="$PWD/target/debug:$PATH"
+python3 examples/field/production/run.py
+python3 examples/field/production/migrations/run.py
+{{/code}}
+    <p>The drivers work in temporary directories and exit 0 when the expected failures and repairs match. Neither needs a database.</p>
+  </header>
+  <div class="ex-text">
+    <h4>1. Select the inputs</h4>
+    <p>The gallery registers packages in <a href="repo:examples/field/production/siv/deps.toml"><code>siv/deps.toml</code></a>. Its <a href="repo:examples/field/production/siv/runtime.toml"><code>runtime.toml</code></a> sends Python jobs and pool configuration to the same extractor.</p>
+{{lines:examples/field/production/siv/runtime.toml:1-2|Worker targets in runtime.toml}}
+    <p>The extractor parses each file separately. In the example, only the configuration needs extraction again when the pool limit changes.</p>
+  </div>
+  <div class="ex-code">
+    <h4>2. Map facts into the model</h4>
+    <p>The <a href="repo:examples/field/production/siv/binder.siv">binder</a> maps job and pool facts into the <a href="repo:examples/field/production/policy/metamodel.siv">Release model</a>. The last two lines preserve calls between functions, loop bodies and reads.</p>
+{{lines:examples/field/production/siv/binder.siv:2-5|Worker bindings in binder.siv}}
+  </div>
+  <div class="ex-code">
+    <h4>3. Check the job’s own pool</h4>
+    <p>The project <a href="repo:examples/field/production/siv/ruleset.siv">selects the rules</a> to run. For each job, this rule looks for a pool with the right name and a strictly larger limit.</p>
+{{lines:examples/field/production/policy/rules/deadlines.siv:10-21|Job deadline rule in deadlines.siv}}
+    <p>The driver shortens the <code>images</code> pool limit from 30 to 20 seconds. SIV reports the 20-second job at <code>app/jobs/export.py:2</code>. It also checks the loop-to-read path and the foreign key on <code>photos.album_id</code> in separate edits.</p>
+  </div>
+  <div class="ex-code">
+    <h4>4. Test the combined migration history</h4>
+    <p>The <a href="repo:examples/field/production/migrations/README.md">migration project</a> reads literal parent IDs from Python files. Each branch passes alone. Combining them leaves two heads, <code>albums</code> and <code>tags</code>. This revision joins both branches.</p>
+{{file:examples/field/production/migrations/versions/04_join.py|Merge revision in 04_join.py}}
+    <p>The <a href="repo:examples/field/production/migrations/siv/integration/split.toml">split case</a> expects both IDs. The <a href="repo:examples/field/production/migrations/siv/integration/merged.toml">merged case</a> expects both rules to pass. Rerun just these two cases with the source CLI.</p>
+{{code:bash}}
+siv --project examples/field/production/migrations \
+  test --integration
+{{/code}}
+    <p>A missing parent is an invalid graph. Verification stops before evaluating either rule. A valid graph still needs an upgrade test on real data.</p>
+  </div>
 </article>
 <article class="ex" id="survey">
   <div class="ex-text">
