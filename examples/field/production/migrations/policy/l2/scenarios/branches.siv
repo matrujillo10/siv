@@ -1,0 +1,26 @@
+scenario fork on History expect { history.one_head: fail } {
+  Revision start {}
+  Revision albums {}
+  Revision tags {}
+  albums.parent(start)
+  tags.parent(start)
+}
+
+scenario merged on History expect pass {
+  Revision start {}
+  Revision albums {}
+  Revision tags {}
+  Revision joined {}
+  albums.parent(start)
+  tags.parent(start)
+  joined.parent(albums)
+  joined.parent(tags)
+}
+
+scenario isolated_cycle on History expect { history.valid_chain: fail } {
+  Revision start {}
+  Revision left {}
+  Revision right {}
+  left.parent(right)
+  right.parent(left)
+}

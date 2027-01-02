@@ -209,6 +209,31 @@ A subject count alone cannot explain query cost. These are parts of the
 evaluation time above. For this workload, narrowing expensive extraction
 targets safely would be the first performance experiment.
 
+## Backend rule populations
+
+The following rows are specific checks from the [18 backend controls](controls.md#application-architecture-and-operations).
+We compared each rule's reported population and verdict across the three
+cache-invalidated trials. The counts and verdicts agreed. They describe
+one tree measured three times. The public examples use separate inputs.
+
+| Check | Population in each run | Findings covered by exceptions |
+|---|---:|---:|
+| Parse the files used to check for repeated reads | 547 Python files | 0 |
+| Inspect possible repeated reads or network operations | 3,852 call sites | 0 |
+| Check task deadlines against the central budget | 3 pairs | 0 |
+| Compare leases with their tasks | 2 pairs | 0 |
+| Require references on ownership columns | 218 columns | 0 |
+| Check ownership on both ends of a reference | 406 foreign keys | 23 |
+| Require readable revision metadata | 325 migrations | 0 |
+| Resolve migration parents | 333 parent references | 0 |
+| Check that the selected head is unique | 1 head | 0 |
+
+All nine reported PASS after policy permissions. For example, a reviewer
+should still examine why 23 findings on ownership across references
+were allowed. The rows measure different populations and can overlap.
+A call site is a static subject. The count cannot tell you how many
+queries executed or how often a code path ran.
+
 ## What the green run actually meant
 
 The [45 original checks](controls.md) consisted of 36 strict checks, eight

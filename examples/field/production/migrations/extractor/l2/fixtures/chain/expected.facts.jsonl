@@ -1,0 +1,4 @@
+{"kind":"header","schema_version":1}
+{"kind":"entity","type":"history.Revision","id":"initial","attrs":{},"source_file":"versions/01_initial.py","line":1}
+{"kind":"entity","type":"history.Revision","id":"albums","attrs":{},"source_file":"versions/02_albums.py","line":1}
+{"kind":"relation","name":"history.Revision.parent","from":"albums","to":"initial","source_file":"versions/02_albums.py","line":2}

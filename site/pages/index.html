@@ -5,6 +5,7 @@
   <p>Verify system invariants as you code, in pre-commit hooks, and in CI.</p>
   <div class="start-links">
     <a href="#quickstart"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 6 6 6-6 6m9 0h7"/></svg>Install SIV</a>
+    <a href="#production">Backend case study <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v17m-7-7 7 7 7-7"/></svg></a>
     <a href="docs/index.html">Read the docs <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></a>
   </div>
 </section>
@@ -61,21 +62,126 @@
   <p>The source build checks whether your rules can hold together within a bounded model. It reuses a successful Z3 check while the logical inputs stay the same. <a href="docs/architecture.html#consistency-levels">Explore verification levels →</a></p>
 </section>
 
-<section class="band field-studies" aria-labelledby="field-title">
-  <span class="kicker">Field studies</span>
-  <h2 id="field-title">What can one edit break?</h2>
-  <div class="study-list">
-    <article>
-      <h3>Four cycles, one shared dependency</h3>
-      <p>We replayed a fix from Apache Dubbo. SIV flagged eight declarations on four build cycles before the change. Removing their shared dependency cleared all eight.</p>
-      <a href="examples/index.html#survey">Try five rules on 49 open source projects →</a>
-    </article>
-    <article>
-      <h3>210 rules for a production codebase</h3>
-      <p>A shorter deployment timeout can break a worker even when its code stays the same. See how a production monorepo checks both files, then try the Git hook on a public photo gallery.</p>
-      <a href="examples/index.html#production">Explore the production setup →</a>
-    </article>
+<section class="band field-studies" aria-labelledby="field-title" id="production" tabindex="-1">
+  <span class="kicker">Production case study</span>
+  <div class="case-heading">
+    <h2 id="field-title">210 rules in one production monorepo.</h2>
+    <p>A team connected 21 extractors to 14 rule packages in a private Python and TypeScript project with 11,549 tracked files. Its existing checks still controlled merges.</p>
   </div>
+  <p class="case-guide">18 backend checks became 142 rules. Explore four of those checks with a public photo gallery and a separate migration example.</p>
+
+  <fieldset class="backend-checks">
+    <legend class="sr">Choose a backend check to see a failing change, its SIV rule and a repair</legend>
+    <input class="sr" type="radio" name="backend" id="check-reads" aria-controls="case-reads" checked>
+    <label for="check-reads">Queries in loops</label>
+    <article id="case-reads" class="case-detail" aria-labelledby="reads-title">
+      <div>
+        <h3 id="reads-title">A helper hides a database read.</h3>
+        <p>Inside the loop in <code>export.py</code>, replace <code>records[key]</code> with <code>lookup(db, key)</code>. The helper queries the database, even though the loop contains no SQL.</p>
+        <ol class="case-path" aria-label="Call path in export.py">
+          <li><code>for key</code><small>line 12</small></li>
+          <li><code>lookup()</code><small>line 13</small></li>
+          <li><code>db.fetch()</code><small>line 7</small></li>
+        </ol>
+        <p class="case-observation"><strong>Production snapshot</strong> One rule checked 547 Python files for syntax errors. Another examined 3,852 call sites for repeated queries or network calls.</p>
+      </div>
+      <div class="case-rule">
+        <a href="repo:examples/field/production/policy/rules/reads.siv"><code>release.batch_reads</code> →</a>
+        {{lines:examples/field/production/policy/rules/reads.siv:4-8|SIV invariant for repeated reads}}
+        <p><b>FAIL</b> <span>The loop reaches a read through a local call. This is a static path. Actual query counts need a runtime test.</span></p>
+        <p><b>PASS</b> <span>Fetch once before the loop. Look up each record in memory.</span></p>
+        <details>
+          <summary>See the call bindings</summary>
+          <p>The Python extractor turns loop bodies and reads into steps. The binder connects each step to the functions it calls. This small example follows direct calls in one module.</p>
+          {{lines:examples/field/production/siv/binder.siv:4-5|Worker call bindings}}
+        </details>
+      </div>
+    </article>
+
+    <input class="sr" type="radio" name="backend" id="check-deadlines" aria-controls="case-deadlines">
+    <label for="check-deadlines">Worker deadlines</label>
+    <article id="case-deadlines" class="case-detail" aria-labelledby="deadlines-title">
+      <div>
+        <h3 id="deadlines-title">A config edit breaks an unchanged job.</h3>
+        <p>Lower the <code>images</code> pool limit from 30 to 20 seconds in <code>pools.toml</code>. The job can still take 20 seconds. Its pool now leaves no margin.</p>
+        <ol class="case-path" aria-label="Deadline comparison after the edit">
+          <li><code>40 s</code><small>request</small></li>
+          <li><code>20 s</code><small>pool</small></li>
+          <li><code>20 s</code><small>job</small></li>
+        </ol>
+        <p class="case-observation"><strong>Production snapshot</strong> Seven rules checked settings, durations and their order. In four tests, the previous check accepted a timeout found only in a comment or another block. SIV caught all four.</p>
+      </div>
+      <div class="case-rule">
+        <a href="repo:examples/field/production/policy/rules/deadlines.siv"><code>release.timeout</code> →</a>
+        {{lines:examples/field/production/policy/rules/deadlines.siv:13-20|SIV invariant for the job and its own pool}}
+        <p><b>FAIL</b> <span>SIV flags the job at <code>export.py:2</code>. The 90 seconds available in a different pool cannot satisfy the rule.</span></p>
+        <p><b>PASS</b> <span>Restore the 30-second limit. The job fits inside its pool and the pool fits inside the request.</span></p>
+        <details>
+          <summary>Connect Python and configuration</summary>
+          <p>The worker extractor reads both targets. SIV maps jobs and pools separately. The rule joins them by pool name.</p>
+          {{lines:examples/field/production/siv/binder.siv:2-3|Job and pool bindings}}
+        </details>
+      </div>
+    </article>
+
+    <input class="sr" type="radio" name="backend" id="check-keys" aria-controls="case-keys">
+    <label for="check-keys">Foreign keys</label>
+    <article id="case-keys" class="case-detail" aria-labelledby="keys-title">
+      <div>
+        <h3 id="keys-title">An optional ID still needs a foreign key.</h3>
+        <p>A photo can have no album. Drop <code>REFERENCES albums(id)</code> and the database can also accept an ID for an album that never existed.</p>
+        <div class="case-ddl"><code>album_id BIGINT <del>REFERENCES albums(id)</del></code></div>
+        <p class="case-observation"><strong>Production snapshot</strong> One ownership rule checked 218 columns. Another checked 406 foreign keys and passed with 23 findings covered by explicit exceptions.</p>
+      </div>
+      <div class="case-rule">
+        <a href="repo:examples/field/production/policy/rules/albums.siv"><code>release.album_reference</code> →</a>
+        {{lines:examples/field/production/policy/rules/albums.siv:4-13|SIV invariant for a nullable reference}}
+        <p><b>FAIL</b> <span>No matching key covers <code>photos.album_id</code>. A key on a neighboring column leaves this one unprotected.</span></p>
+        <p><b>PASS</b> <span>Restore the reference to <code>public.albums(id)</code>. Keep the column nullable.</span></p>
+        <details>
+          <summary>Connect columns and foreign keys</summary>
+          <p>The SQL extractor replays the schema. The binder maps each key and the exact columns it covers. Checking the table alone would miss a key on the wrong column.</p>
+          {{lines:examples/field/production/siv/binder.siv:10-12|Foreign key bindings}}
+        </details>
+      </div>
+    </article>
+
+    <input class="sr" type="radio" name="backend" id="check-migrations" aria-controls="case-migrations">
+    <label for="check-migrations">Migration heads</label>
+    <article id="case-migrations" class="case-detail" aria-labelledby="migrations-title">
+      <div>
+        <h3 id="migrations-title">Both branches pass. Together they fail.</h3>
+        <p>Two pull requests add migrations on top of the same revision. Each branch has one head, a revision with no child. The combined history has two.</p>
+        <div class="case-fork" role="img" aria-label="Both albums and tags point to the initial revision as their parent">
+          <code>initial</code>
+          <svg viewBox="0 0 96 64" aria-hidden="true"><path d="M2 32H24C47 32 45 8 66 8H94M24 32C47 32 45 56 66 56H94M10 25L2 32L10 39"/></svg>
+          <code>albums</code><code>tags</code>
+        </div>
+        <p class="case-observation"><strong>Production snapshot</strong> Eight rules checked migration history and configuration. SIV examined 325 migrations and 333 parent references and found one head.</p>
+      </div>
+      <div class="case-rule">
+        <a href="repo:examples/field/production/migrations/policy/rules/history.siv"><code>history.one_head</code> →</a>
+        {{lines:examples/field/production/migrations/policy/rules/history.siv:7-11|SIV invariant for a single migration head}}
+        <p><b>FAIL</b> <span>Both <code>albums</code> and <code>tags</code> are heads. SIV reports each one so reviewers can find both files.</span></p>
+        <p><b>PASS</b> <span>Check for conflicting changes, then add a merge revision with both heads as parents.</span></p>
+        <details>
+          <summary>See how SIV finds a head</summary>
+          <p>The extractor reads revision IDs and their parents. Each edge points from child to parent. A separate rule rejects cycles, which can leave a whole branch without a head.</p>
+          {{lines:examples/field/production/migrations/policy/rules/history.siv:1-2|Head predicate}}
+        </details>
+      </div>
+    </article>
+  </fieldset>
+
+  <div class="study-links">
+    <a href="examples/index.html#production">See the setup and costs →</a>
+    <a href="examples/index.html#backend-setup">Run the backend checks →</a>
+  </div>
+  <aside class="survey-link" aria-labelledby="field-open">
+    <div><h3 id="field-open">Four cycles, one shared dependency</h3>
+      <p>We replayed a fix from Apache Dubbo. SIV flagged eight declarations on four build cycles before the change. Removing their shared dependency cleared all eight.</p></div>
+    <a href="examples/index.html#survey">Try five rules on 49 open source projects →</a>
+  </aside>
 </section>
 
 <section class="challenge" aria-labelledby="h-hero">

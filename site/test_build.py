@@ -335,7 +335,7 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn("installs nothing", pages)
         self.assertNotIn("simulated flow", pages.lower())
         links = re.findall(r'href="https://github[.]com/matrujillo10/siv/(blob|tree)/main/([^"]+)"', pages)
-        self.assertEqual((len(links), len(set(links))), (147, 107))
+        self.assertEqual((len(links), len(set(links))), (162, 121))
         self.assertIn(("blob", "examples/field/survey/history.md"), links)
         self.assertIn(("blob", "skills/discover-rules/SKILL.md"), links)
         self.assertIn(("blob", "siv/README.md"), links)
@@ -354,6 +354,18 @@ class BuildTest(unittest.TestCase):
         self.assertIn("210 rules", studies)
         self.assertIn("public photo gallery", studies)
         self.assertNotIn("523", studies)
+        self.assertIn("18 backend checks became 142 rules", studies)
+        self.assertIn('href="examples/index.html#backend-setup"', studies)
+        for path, rule, expression in (
+            ("policy/rules/reads.siv", "release.batch_reads", "body.reaches(query, via: calls)"),
+            ("policy/rules/deadlines.siv", "release.timeout", "j.timeout_s < p.limit_s"),
+            ("policy/rules/albums.siv", "release.album_reference", "fk.covers(c)"),
+            ("migrations/policy/rules/history.siv", "history.one_head", "count(r: Revision where is_head(r)) == 1"),
+        ):
+            source = f"examples/field/production/{path}"
+            self.assertIn(("blob", source), links)
+            self.assertIn(rule, studies)
+            self.assertIn(expression, html.unescape(re.sub(r"<[^>]*>", "", studies)))
         for study, report in (("production", "measurements"), ("survey", "results")):
             self.assertIn(("blob", f"examples/field/{study}/{report}.md"), links)
             self.assertIn(f'href="examples/index.html#{study}"', (self.dist / "index.html").read_text())
@@ -371,6 +383,16 @@ class BuildTest(unittest.TestCase):
             self.assertIn(label, setup)
         for page in ("README.md", "controls.md", "workflow/run.py"):
             self.assertIn(("blob", f"examples/field/production/{page}"), links)
+        controls = re.findall(r'<summary>[^<]+ · (\d+) rules</summary>\s*<ul>(.*?)</ul>', setup, re.S)
+        self.assertEqual([n for n, _ in controls], ["72", "70"])
+        for count, group in controls:
+            counts = re.findall(r'<b>(\d+)</b>', group)
+            self.assertEqual(len(counts), 9)
+            self.assertEqual(sum(map(int, counts)), int(count))
+        backend = examples.split('id="backend-setup">', 1)[1].split('</article>', 1)[0]
+        for phrase in ("[extractors.worker-inputs]", "bind jobs: py.Job as Release.Job",
+                       "rule release.timeout on Release", "down_revision =", "migrations/run.py"):
+            self.assertIn(phrase, html.unescape(re.sub(r"<[^>]*>", "", backend)))
         graph = examples.split('<figure class="pilot-times">', 1)[1].split('</figure>', 1)[0]
         self.assertEqual(graph.count("<li>"), 6)
         for label in ("175.72 s", "159.22 s", "96.28 s", "71.69 s", "31.64 s", "9.81 s"):

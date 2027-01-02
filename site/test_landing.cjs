@@ -36,7 +36,19 @@ const js=read("assets/site.js");
 assert(js.includes("search-index") && !js.includes("fetch("));
 assert(text.includes('<div class="idea-controls" hidden>'));
 assert(!text.includes('aria-roledescription='));
-assert.equal((text.match(/type="radio"/g)||[]).length,7);
+assert.equal((text.match(/type="radio"/g)||[]).length,11);
+assert(text.includes('href="#production"'));
+const backend = [...text.matchAll(/<input [^>]*name="backend" id="([^"]+)" aria-controls="([^"]+)"( checked)?>\s*<label for="([^"]+)">[^<]+<\/label>\s*<article id="([^"]+)" class="case-detail"[^>]*>([\s\S]*?)<\/article>/g)];
+assert.deepEqual(backend.map(m => m[2]), ["case-reads", "case-deadlines", "case-keys", "case-migrations"]);
+assert.deepEqual(backend.filter(m => m[3]).map(m => m[2]), ["case-reads"]);
+for (const [,id,panel,,label,article,body] of backend) {
+  assert.equal(id, label);
+  assert.equal(panel, article);
+  assert(body.includes('<b>FAIL</b>') && body.includes('<b>PASS</b>'));
+  assert.equal((body.match(/data-lang="siv"/g) || []).length, 2);
+  assert(body.includes("<details>") && body.includes("Production snapshot"));
+}
+assert(css.includes("input:checked + label + .case-detail { display: grid; }"));
 const steps=[...text.matchAll(/<input [^>]+type="radio" name="step" id="([^"]+)" aria-describedby="([^"]+)"( checked)?>\s*<label for="([^"]+)">[\s\S]*?<\/label>\s*<div id="([^"]+)" class="source-line">/g)];
 assert.deepEqual(steps.map(s => s[1]), ["begin", "finalize", "audit", "upload", "put-object"]);
 assert.equal(steps[0][3], " checked");

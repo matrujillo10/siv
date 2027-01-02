@@ -1,0 +1,9 @@
+[package]
+name = "migration-policy"
+version = "0.1.0"
+description = "Keep a single migration head across merged branches"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = ["rules/history.siv"]
