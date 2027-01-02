@@ -58,7 +58,7 @@
       <div class="study-note">
         <div class="provenance"><a href="https://github.com/PostHog/posthog/pull/111265">Upstream fix · PostHog #111265 ↗</a></div>
         <h3 id="posthog-heading">Five more edges. Ten more queries.</h3>
-        <p>Each edge in PostHog’s graph already stores both node IDs. The API fetched both nodes to read them again. PostHog reported 11 queries for one edge and 21 for six.</p>
+        <p>Each edge already stores both node IDs. The API fetched both nodes just to read their IDs. PostHog reported 11 queries for one edge and 21 for six.</p>
         <p>SIV matches each serializer read to the foreign keys loaded by that view. The query loaded <code>dag</code> but missed <code>source</code> and <code>target</code>.</p>
         <a class="rule-file" href="repo:examples/field/survey/django/policy/rules/batch_relations.siv">batch_relations.siv ↗</a>
         {{lines:examples/field/survey/django/policy/rules/batch_relations.siv:4-10|SIV rule for unbatched foreign keys on a list endpoint}}
@@ -102,7 +102,7 @@
         <div class="provenance"><a href="https://github.com/bitnami/charts/pull/17001">Upstream fix · Bitnami #17001 ↗</a></div>
         <h3 id="etcd-heading">Turn on backups. A node drain can stall.</h3>
         <p>The database and its backup job shared two labels. The disruption budget selected both. Kubernetes couldn’t calculate how many pods could go offline.</p>
-        <p>SIV checks both sides of the selector. It must cover the database and leave the backup job out. Changing only the budget would select nothing.</p>
+        <p>SIV checks three rendered manifests. The budget must select the database pods and exclude the backup pods. Changing only the budget would select nothing.</p>
         <a class="rule-file" href="repo:examples/field/survey/etcd/policy/rules/etcd_only.siv">etcd_only.siv ↗</a>
         {{lines:examples/field/survey/etcd/policy/rules/etcd_only.siv:4-11|SIV rule for the etcd disruption budget}}
         <a href="examples/index.html#etcd">Inspect the selector →</a>

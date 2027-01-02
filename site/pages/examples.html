@@ -13,7 +13,8 @@
     <p><a href="https://github.com/PostHog/posthog/pull/111265">PostHog #111265</a> reports 11 queries for one edge and 21 for six. The fix reads <code>source_id</code> and <code>target_id</code> directly. SIV checks the declarations in 18 model and view files. The query counts come from the upstream authors.</p>
     <p>With the source CLI, Z3 and Python 3.12, run the local cases first. The replay downloads two large GitHub archives and reads Python source without starting PostHog.</p>
 {{code:bash}}
-siv --project examples/field/survey/django test --integration
+siv --project examples/field/survey/django \
+  test --integration
 python3 examples/field/survey/history.py posthog --cli
 {{/code}}
     <p class="links"><a href="../docs/rules-code.html#list-queries">Count queries with SQLite</a><a href="#upstream">How we timed the runs</a></p>
@@ -39,7 +40,8 @@ python3 examples/field/survey/history.py posthog --cli
     <p>We rendered one release with three replicas and backups enabled. SIV checked the <a href="https://github.com/bitnami/charts/blob/8efe67ae24e45af40c474317a2d9718d5150978f/bitnami/etcd/templates/pdb.yaml#L21-L22">budget selector</a> against the pod templates inside the StatefulSet and the <a href="https://github.com/bitnami/charts/blob/8efe67ae24e45af40c474317a2d9718d5150978f/bitnami/etcd/templates/cronjob.yaml#L18-L23">CronJob</a>. No cluster is required.</p>
     <p>The first command uses local JSON fixtures. The second renders the pinned charts with <a href="repo:examples/field/survey/etcd/README.md">Helm 3.19.0 and PyYAML 6.0.3</a>.</p>
 {{code:bash}}
-siv --project examples/field/survey/etcd test --integration
+siv --project examples/field/survey/etcd \
+  test --integration
 python3 examples/field/survey/history.py etcd --cli
 {{/code}}
     <p class="links"><a href="../docs/rules-infra.html#budget">Inspect the selectors</a><a href="#upstream">How we timed the runs</a></p>
@@ -68,7 +70,7 @@ siv --project examples/field/survey/celery test --integration
 python3 examples/field/survey/history.py worker
 {{/code}}
     <p>Both commands should exit 0. The replay expects exactly one finding in the parent at <code>save_sdk_sleep_task.py:15</code> and none after the fix.</p>
-    <p class="links"><a href="../docs/rules-code.html#worker-startup">Trace the import path</a><a href="repo:examples/field/survey/celery/README.md">Try a fresh Celery registry</a></p>
+    <p class="links"><a href="#runs-worker">See commits and timings</a><a href="../docs/rules-code.html#worker-startup">Trace the import path</a><a href="repo:examples/field/survey/celery/README.md">Try a fresh Celery registry</a></p>
   </div>
   <div class="ex-code">
     {{file:examples/field/survey/celery/policy/rules/task_imported.siv|SIV rule for worker startup}}
@@ -416,7 +418,7 @@ python3 examples/field/survey/run.py python
 {{code:bash}}
 python3 examples/field/survey/history.py dubbo
 {{/code}}
-    <p class="links"><a href="repo:examples/field/survey/history.md">Trace the return edge</a><a href="repo:examples/field/survey/java/README.md">What the Maven extractor sees</a></p>
+    <p class="links"><a href="#runs-dubbo">See commits and timings</a><a href="repo:examples/field/survey/history.md">Trace the return edge</a><a href="repo:examples/field/survey/java/README.md">What the Maven extractor sees</a></p>
   </div>
   <div class="ex-code">
     {{file:examples/field/survey/java/policy/rules/no_cycles.siv|SIV rule for dependency cycles}}
@@ -428,7 +430,7 @@ python3 examples/field/survey/history.py dubbo
   <div class="ex-text">
     <span class="kicker">Upstream fix · CPython</span>
     <h3>Two tests shared a name</h3>
-    <p>The second definition at line 3718 in the dataclass tests replaced an earlier method in the same class. CPython #132516 added <code>_with_weakref</code> to one name.</p>
+    <p>The second definition at line 3718 in the dataclass tests replaced an earlier method in the same class. <a href="https://github.com/python/cpython/pull/132516">CPython #132516</a> added <code>_with_weakref</code> to one name.</p>
     <p>We checked 262 definitions on each side. The duplicate count went from one to zero. This measures the source change. We didn’t run the CPython suite.</p>
     <p>From the checkout with the <a href="repo:examples/field/README.md">source CLI</a>, Python 3.12 and Z3, download and check the two pinned snapshots.</p>
 {{code:bash}}

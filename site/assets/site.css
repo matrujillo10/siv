@@ -175,12 +175,12 @@ table.run-data { font-size: .88rem; color: #ecebf7; }
   .terminal summary { right: .45rem; }
   .terminal { font-size: .74rem; }
 }
-@container (max-width: 18rem) {
+@container (max-width: 20.5rem) {
   .term-title span { display: none; }
 }
-@container (max-width: 13rem) {
-  .term-title { height: 4.5rem; align-items: baseline; padding-top: .4rem; }
-  .terminal summary { top: 2.05rem; left: .8rem; right: auto; }
+@container (max-width: 14rem) {
+  .term-title { height: 4.8rem; align-items: baseline; padding-top: .25rem; }
+  .terminal summary { top: 2.55rem; left: .8rem; right: auto; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .playing { --step: 80ms; --wait: .7s; }

@@ -511,7 +511,7 @@ class BuildTest(unittest.TestCase):
             self.assertIn(("blob", f"examples/field/{study}/{report}.md"), links)
             self.assertIn(f'href="examples/index.html#{study}"', (self.dist / "index.html").read_text())
             self.assertIn(f'href="../examples/index.html#{study}"', (self.dist / "docs/index.html").read_text())
-        self.assertEqual(sum(kind == "tree" for kind, _ in links), 20)
+        self.assertEqual(sum(kind == "tree" for kind, _ in links), 21)
         self.assertIn(("tree", "examples/governance"), links)
         self.assertIn('href="docs/cli.html#verifier-governance"', (self.dist / "index.html").read_text())
         self.assertIn("validation_exit_code", (self.dist / "docs/cli.html").read_text())
