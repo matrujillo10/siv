@@ -129,7 +129,7 @@ MAX_SOURCE = 400_000
 # Exact search terms for individual destinations. Keep stable headings and
 # avoid matching "smt" (solver) against "smtp" (email).
 SEARCH_TERMS = {
-    "examples/index.html#production": ["production", "pre-commit", "workflow", "case study", "monorepo", "benchmark", "cost", "gallery"],
+    "examples/index.html#production": ["production", "pre-commit", "workflow", "case study", "monorepo", "benchmark", "cost", "gallery", "migration", "pilot"],
     "examples/index.html#survey": ["open source", "survey", "python", "kubernetes", "cargo", "maven", "tanstack", "go", "typescript", "dubbo", "build cycles", "cpython"],
     "docs/architecture.html#l0": ["python", "intrinsic", "consistency", "policy", "check"],
     "docs/architecture.html#l1": ["python", "composed", "consistency", "binder", "scope", "check"],

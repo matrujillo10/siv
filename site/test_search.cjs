@@ -193,7 +193,7 @@ async function check() {
   }
   await checkFocus();
   const glossary = "../docs/glossary.html";
-  for (const query of ["monorepo", "pre-commit", "production", "gallery"]) {
+  for (const query of ["monorepo", "pre-commit", "production", "gallery", "migration", "pilot"]) {
     assert.ok((await search(query)).includes("../examples/index.html#production"), query);
   }
   assert.ok((await search("tanstack")).includes("../examples/index.html#survey"));

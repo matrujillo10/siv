@@ -28,7 +28,7 @@ python3 examples/governance/compare.py ./target/debug/siv
 
 <h2 class="chapter">Field studies</h2>
 <article class="ex" id="production">
-  <header class="case-intro">
+  <header class="case-intro" id="migration">
     <h3>Inside a production monorepo</h3>
     <p>A team ran SIV on a private Python and TypeScript product with 11,549 tracked files. Its existing gate still decided which changes could merge. Here is how the team set up verification for one snapshot.</p>
     <ul aria-label="Production setup">
@@ -64,6 +64,7 @@ python3 examples/field/production/workflow/run.py
     <h4>What does another run cost?</h4>
     <p>An unchanged run reused all 210 rule results. One Python edit still reused 184, but an extractor rebuilt a graph spanning 1,248 files. Tightening a rule reused all extracted facts and exposed one new violation.</p>
     <p>The production setup and comparison tools added 52,389 lines, including 34,039 lines of tests and fixtures. Extractor packages accounted for 59% of implementation lines.</p>
+    <p>In four separate full checks with the cache bypassed, SIV took longer than the existing gate each time. Their median times were 144.32 s and 135.47 s respectively. SIV used less CPU time and memory.</p>
     <p class="links"><a href="repo:examples/field/production/measurements.md">Inspect timings, memory and code size</a></p>
   </div>
   <figure class="pilot-times">

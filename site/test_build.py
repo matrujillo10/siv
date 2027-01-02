@@ -364,7 +364,8 @@ class BuildTest(unittest.TestCase):
         self.assertIn("validation_exit_code", (self.dist / "docs/cli.html").read_text())
         examples = (self.dist / "examples/index.html").read_text()
         setup = examples.split('id="production">', 1)[1].split('</article>', 1)[0]
-        for label in ("The original inputs are private.", "existing gate", "Git index", "Hosted CI skipped",
+        for label in ('id="migration"', "The original inputs are private.", "existing gate", "Git index",
+                      "Hosted CI skipped", "144.32 s", "135.47 s",
                       "4,669", "21</strong>extractors", "14</strong>rule packages", "210</strong>active rules",
                       "209 rules passed", "103 exceptions", "examples/field/production/workflow/run.py"):
             self.assertIn(label, setup)

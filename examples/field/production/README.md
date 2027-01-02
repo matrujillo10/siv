@@ -1,4 +1,4 @@
-# How a production monorepo uses 210 SIV rules
+# A 210-rule SIV setup for a production monorepo
 
 Can a deployment change break a worker whose code never changed?
 The worker has a deadline in Python. The service sets a request timeout
@@ -9,9 +9,18 @@ its request.
 This case study follows the verification setup for one private production
 codebase with **11,549 tracked files** and **1.85 million lines of Python,
 TypeScript and TSX**. The team ran SIV alongside its existing checks.
-Those checks retained merge authority. The measurements describe one
-frozen setup. The [runnable gallery](#run-the-production-patterns-locally)
-uses original public code and independent data.
+Those checks retained merge authority. The team tested the full CI job
+locally. Hosted CI skipped it. This is a snapshot of that setup. The
+[runnable gallery](#run-the-production-patterns-locally) uses original
+public code and independent data.
+
+**The trade-off.** SIV made the agreement between
+several inputs explicit. In [four paired full checks](measurements.md#a-matched-comparison-with-the-existing-gate)
+it took longer every time, with a median of 144.32 s versus 135.47 s.
+The median sampled peak fell from 2,797 to 1,038 MiB.
+[Thirteen of 82 targeted probes](measurements.md#new-cases-designed-to-find-disagreements)
+produced different decisions that needed review. If one cheap lint
+check already answers the question reliably, keep it.
 
 [Run a change through Git and CI](#run-the-production-patterns-locally) ·
 [Explore the 45 controls](controls.md) ·
@@ -171,6 +180,9 @@ the assembled project. Review the generated `siv/baselines/release.test.json`.
 Run `git -c core.hooksPath=hooks commit` in that example to try the hook
 on a staged edit. In a real CI checkout, fetch the candidate and target
 history. For temporal checks `--against` uses their unique merge base.
+Once the API edit is committed, comparing a clean checkout with `HEAD`
+compares the commit with itself. The missing guide becomes visible again
+when you use the target branch as the comparison base.
 
 ## Test the individual packages
 
