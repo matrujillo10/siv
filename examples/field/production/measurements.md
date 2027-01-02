@@ -1,43 +1,27 @@
-# What it cost to migrate 45 checks
+# Time, memory and size of a production SIV setup
 
-A team with a large Python and TypeScript product ran SIV alongside
-its existing gate. The old gate still decided which changes to block.
-Reviewers traced the cases where the two implementations **disagreed**.
-For instance, a comment could convince the old gate that someone had
-configured a deadline.
+The [case study](README.md) follows a private Python and TypeScript
+monorepo with 210 active rules. A typical review starts with three
+questions. How much code supplies evidence? Which inputs get read
+again after a small edit? Which findings still need a human decision?
 
-This is a snapshot of a private pilot. It preserves aggregate measurements.
-The [public gallery](README.md) and [change comparison](changes/README.md)
-are independent examples of nine rules across the same five areas. The
-private tree, exact policies and fixture inputs are unavailable here.
-The gallery cannot reproduce the large workload. The separate
-[open source trials](../survey/results.md) have downloadable inputs and
-exact revisions for independent replay.
+| Question | Observation | Where to inspect it |
+|---|---|---|
+| How much code? | 11,549 files in the snapshot. The team selected 4,669 current files. | [Repository and adoption cost](#repository-and-adoption-cost) |
+| How much work repeats? | A Python edit reused 184 of 210 rules but took 96.28 s at the median. | [Repeated trials](#repeated-trials-on-the-frozen-tree) and [21 extractors](#extractor-costs) |
+| What could reviewers act on? | Five existing findings in a baseline, 107 covered by exceptions and no new blockers on the measured tree. | [Rule inventory](controls.md#the-14-rule-packages) |
 
-## Should a team do this?
-
-- **Start with checks that cross boundaries.** A worker gets a deadline
-  in source code, a time budget in deployment configuration and a lease
-  from a queue. Three values can each be legal while their order is wrong.
-  The [gallery](policy/rules/deadlines.siv) checks all three.
-- **Keep the old check while testing decisions.** The two gates agreed
-  on 523 cases after repairs. In 82 deliberately difficult probes, 13
-  blocking decisions changed. Test agreement on known inputs and look
-  separately for assumptions both sides copied from the old system.
-- **Budget for evidence.** Tests and fixtures accounted for 65% of the
-  added lines. Even an unchanged verification took seconds. A small edit
-  could still trigger a large analysis. A team with one inexpensive,
-  reliable lint check may have little to gain by porting it.
-- **Compare the whole workflow.** In [four paired trials](#a-matched-comparison-with-the-existing-gate),
-  the existing gate completed a full check sooner every time. The
-  SIV workflow used less CPU time and peak memory each time. Measure
-  whichever resource limits your team before changing the gate.
+These are aggregate measurements of one frozen setup. The existing
+checks retained merge authority. The private tree, exact policies and
+fixture inputs are unavailable here. The [public gallery](README.md#run-the-production-patterns-locally)
+uses a separate workload and new code. For independent measurements
+with downloadable inputs, see the [open source trials](../survey/results.md).
 
 ## Repository and adoption cost
 
 | Population | Files | Bytes | Physical lines in text files |
 |---|---:|---:|---:|
-| Tracked snapshot including the pilot | 11,549 | 180,286,062 | 2,770,821 |
+| Tracked snapshot including SIV setup | 11,549 | 180,286,062 | 2,770,821 |
 | Python | 4,554 | 44,531,227 | 1,054,678 |
 | TypeScript | 1,357 | 13,093,674 | 347,987 |
 | TSX | 3,494 | 17,873,670 | 449,645 |
@@ -56,7 +40,7 @@ We counted blank lines, comments, tests and generated files. We omitted
 extractor's targets and patterns and checked the counts against the profile.
 Within each revision a path counts once. The extractor table below also
 counts repeated reads by different extractors and a generated rename map.
-The pilot prepared its own comparison inputs.
+The launcher prepared its own comparison inputs.
 
 | Area | Changed files | Implementation lines | Test and fixture lines | Guide lines | All added lines |
 |---|---:|---:|---:|---:|---:|
@@ -81,8 +65,8 @@ These are lines to maintain or review, including generated material.
 
 One line was removed. Reviewers grouped the work into 15 parts. Excluding
 tests and fixtures left 18,351 changed lines. This is the full parallel
-migration, including its comparison tools. It does not predict the cost
-of adding one more rule. The pilot did not measure staff hours, financial
+setup, including the tools for comparing decisions. It does not predict the cost
+of adding one more rule. The study did not measure staff hours, financial
 return or ongoing maintenance.
 
 ## Where the time went
@@ -131,7 +115,7 @@ Xeon Platinum 8573C, a four-CPU quota, 16 GiB memory limit and a
 temporary in-memory checkout. It ran a release build of
 [SIV 9f08fe6](https://github.com/matrujillo10/siv/tree/9f08fe6f8d7d2203fc86689c2b8efa4829cefb10),
 Z3 4.15.4 at scope three, Python 3.14.10 and Node 24.22.3.
-The pilot's launcher read the Git index and a fixed comparison revision.
+The project launcher read the Git index and a fixed comparison revision.
 It materialized their inputs in a temporary directory, then invoked
 `siv run`. Outside CI, it could reuse the local SIV cache across these
 temporary directories. The built-in [`siv run --staged`](../../../docs/reference/cli.md#comparing-source-snapshots)
@@ -314,7 +298,7 @@ the exact sibling path made all four report the intended violation.
 
 ## A workflow is more than a rule suite
 
-An earlier revision of the pilot replayed three merged changes against
+An earlier revision of the setup replayed three merged changes against
 their first parents and one controlled change to a comparison revision.
 The two gates agreed on all 135 decisions for real changes and all 45 for
 the controlled comparison. The control kept the candidate identical but
@@ -373,7 +357,7 @@ were 321.2 s and 328.1 s respectively, one measurement per pair under
 shared load. This was an earlier version of the integration. It gives
 no grounds to promise faster full checks than the original tool.
 
-In addition to 2,380 tests of the existing system, the pilot recorded
+In addition to 2,380 tests of the existing system, the team recorded
 75 Python tests, 12 JavaScript tests and eight integration comparisons.
 A local replay of the CI job took about 13 minutes. The verification step
 took 182.3 s. Certification and comparison took another 560.3 s. Hosted CI

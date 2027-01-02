@@ -1,9 +1,47 @@
-# What the 45 checks covered
+# From 45 product controls to 210 active rules
 
-These are public descriptions of the private pilot's control families. Each row
-represents one original gate check. The counts refer to that workload. The linked
-rules in the [runnable example](README.md) demonstrate selected parts using new
-data, names and code.
+## The 14 rule packages
+
+The team grouped rules by the model they read. These descriptive labels
+summarize the packages without publishing private identifiers. A product
+control can draw on more than one package. For example, component checks
+can use both file structure and a separate catalog.
+
+| Policy area | Active rules | Empty populations | Findings covered by exceptions | Baselined findings |
+|---|---:|---:|---:|---:|
+| Database schema | 64 | 2 | 55 | 0 |
+| Application layers | 27 | 4 | 21 | 0 |
+| API contracts | 20 | 0 | 0 | 0 |
+| Service runtime | 20 | 2 | 0 | 0 |
+| Repository artifacts | 18 | 2 | 0 | 0 |
+| Screens | 13 | 3 | 0 | 0 |
+| Test infrastructure | 12 | 3 | 0 | 0 |
+| Data flow | 12 | 2 | 31 | 0 |
+| UI components | 9 | 0 | 0 | 5 |
+| Worker deadlines | 7 | 0 | 0 | 0 |
+| Generated assets | 3 | 1 | 0 | 0 |
+| Component metadata | 2 | 0 | 0 | 0 |
+| Similarity | 2 | 2 | 0 | 0 |
+| Duplicate code | 1 | 0 | 0 | 0 |
+| **Total** | **210** | **21** | **107** | **5** |
+
+The columns group the frozen report by package. An empty population means
+a rule evaluated zero applicable entities or tuples. The similarity package
+had two such rules. To tell whether that is reasonable, inspect the
+[producer counts](measurements.md#extractor-costs) and test a known
+violation. One similarity extractor emitted 1,959 entities. The number
+of extracted facts alone cannot tell you which subjects a rule selected.
+
+The 107 exempt findings came from 103 permissions in three packages.
+The five baselined findings came from a single component rule. The
+[runnable gallery](README.md#run-the-production-patterns-locally) keeps
+these mechanisms separate on a small example.
+
+## The 45 controls
+
+The next tables regroup those same 210 rules by the decisions a reviewer
+makes. Each detail row describes one product control. The linked gallery
+rules demonstrate selected parts using new data, names and code.
 
 - **Rules** counts active SIV rules. A single check could cover several obligations.
 - **Accept** and **Reject** count the 523 comparison cases by decision. A single

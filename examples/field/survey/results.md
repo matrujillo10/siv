@@ -225,4 +225,4 @@ Do not rank projects or infer the cost of checking an entire application
 from a manifest-only run.
 
 For repeated trials with several changes and process memory, see the
-[private pilot measurements](../migration/measurements.md).
+[production workload measurements](../production/measurements.md).

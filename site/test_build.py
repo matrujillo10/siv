@@ -335,7 +335,7 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn("installs nothing", pages)
         self.assertNotIn("simulated flow", pages.lower())
         links = re.findall(r'href="https://github[.]com/matrujillo10/siv/(blob|tree)/main/([^"]+)"', pages)
-        self.assertEqual((len(links), len(set(links))), (146, 107))
+        self.assertEqual((len(links), len(set(links))), (147, 107))
         self.assertIn(("blob", "examples/field/survey/history.md"), links)
         self.assertIn(("blob", "skills/discover-rules/SKILL.md"), links)
         self.assertIn(("blob", "siv/README.md"), links)
@@ -350,10 +350,11 @@ class BuildTest(unittest.TestCase):
         home = (self.dist / "index.html").read_text()
         self.assertIn('href="examples/index.html#field"', home)
         studies = home.split('class="band field-studies"', 1)[1].split('</section>', 1)[0]
-        self.assertIn("private pilot", studies)
+        self.assertIn("production monorepo", studies)
+        self.assertIn("210 rules", studies)
         self.assertIn("public photo gallery", studies)
         self.assertNotIn("523", studies)
-        for study, report in (("migration", "measurements"), ("survey", "results")):
+        for study, report in (("production", "measurements"), ("survey", "results")):
             self.assertIn(("blob", f"examples/field/{study}/{report}.md"), links)
             self.assertIn(f'href="examples/index.html#{study}"', (self.dist / "index.html").read_text())
             self.assertIn(f'href="../examples/index.html#{study}"', (self.dist / "docs/index.html").read_text())
@@ -362,8 +363,14 @@ class BuildTest(unittest.TestCase):
         self.assertIn('href="docs/cli.html#verifier-governance"', (self.dist / "index.html").read_text())
         self.assertIn("validation_exit_code", (self.dist / "docs/cli.html").read_text())
         examples = (self.dist / "examples/index.html").read_text()
-        self.assertIn("The original inputs are private.", examples)
-        self.assertIn("523 cases after input repairs", examples)
+        setup = examples.split('id="production">', 1)[1].split('</article>', 1)[0]
+        for label in ('id="migration"', "The original inputs are private.", "existing gate", "Git index",
+                      "Hosted CI skipped", "144.32 s", "135.47 s",
+                      "4,669", "21</strong>extractors", "14</strong>rule packages", "210</strong>active rules",
+                      "209 rules passed", "103 exceptions", "examples/field/production/workflow/run.py"):
+            self.assertIn(label, setup)
+        for page in ("README.md", "controls.md", "workflow/run.py"):
+            self.assertIn(("blob", f"examples/field/production/{page}"), links)
         graph = examples.split('<figure class="pilot-times">', 1)[1].split('</figure>', 1)[0]
         self.assertEqual(graph.count("<li>"), 6)
         for label in ("175.72 s", "159.22 s", "96.28 s", "71.69 s", "31.64 s", "9.81 s"):

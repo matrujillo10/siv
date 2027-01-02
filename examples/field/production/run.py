@@ -1,4 +1,4 @@
-"""Exercise the migration in a disposable repository. Requires source SIV and its SQL companion, Z3, Git and Python 3.12."""
+"""Exercise seven gallery rules in a disposable repository. Requires source SIV and its SQL companion, Z3, Git and Python 3.12."""
 import json
 import os
 from pathlib import Path
@@ -18,7 +18,7 @@ SUBJECTS = {
 
 def exercise(repo):
     # Mirror the relative dependency path of this checkout, including the SQL package.
-    root = repo / "examples/field/migration"
+    root = repo / "examples/field/production"
     sql = Path("../../../stdlib/sql")
     shutil.copytree(HERE.parents[2] / "stdlib/sql", repo / "stdlib/sql",
                     ignore=shutil.ignore_patterns(".siv", "target", "__pycache__"))

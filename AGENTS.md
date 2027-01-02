@@ -88,8 +88,9 @@ python3 siv/check.py "$bin/siv"
 for example in go go-api javascript python python-api python-complexity; do
   python3 "examples/field/$example/run.py"
 done
-python3 examples/field/migration/run.py
-python3 examples/field/migration/changes/run.py
+python3 examples/field/production/run.py
+python3 examples/field/production/changes/run.py
+python3 examples/field/production/workflow/run.py
 python3 examples/field/survey/run.py
 python3 -m unittest discover -s examples/field/survey -v
 python3 -m unittest discover -s sdk/python -p 'test_*.py' -v

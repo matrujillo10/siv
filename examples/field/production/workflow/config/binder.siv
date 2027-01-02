@@ -1,0 +1,4 @@
+binder project {
+  import "./bindings/release.siv"
+  import "./bindings/changes.siv"
+}

@@ -124,7 +124,7 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Test the migration and open source walkthroughs on local fixtures
+      - name: Test the production example and open source walkthroughs on local fixtures
         run: |
           export PATH="$PWD/target/debug:$PATH"
           python3 examples/field/go/run.py
@@ -133,8 +133,9 @@ jobs:
           python3 examples/field/python/run.py
           python3 examples/field/python-api/run.py
           python3 examples/field/python-complexity/run.py
-          python3 examples/field/migration/run.py
-          python3 examples/field/migration/changes/run.py
+          python3 examples/field/production/run.py
+          python3 examples/field/production/changes/run.py
+          python3 examples/field/production/workflow/run.py
           python3 examples/field/survey/run.py
           python3 -m unittest discover -s examples/field/survey -v
 
