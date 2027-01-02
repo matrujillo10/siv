@@ -14,8 +14,9 @@ no claim that upstream runs SIV.
   Choose from five rules tried on 49 open source projects. See the
   [measurements](survey/results.md) and run the same one-file edits.
 - [Would it have caught a real issue?](survey/history.md)
-  Trace the missing worker import in Open Wearables, or compare the two
-  sides of a change to CPython, Apache Dubbo or Bevy.
+  Compare 11 real fixes with their parents. Check a [Django N+1 query](survey/django/README.md),
+  a [Kubernetes disruption budget](survey/etcd/README.md) or a missing worker import.
+  Each run links the commit and reports selected files, violations and wall time.
 - For individual API, architecture and regression checks, choose a
   walkthrough below.
 
@@ -36,7 +37,7 @@ projects. Keep this checkout’s CLI first on PATH, even if you installed the
 0.1.1 package. That release predates these examples.
 
 ```bash
-cargo build --locked --target-dir target -p siv-cli -p siv-extract-sql
+cargo build --locked --target-dir target -p siv-cli -p siv-extract-sql -p siv-extract-k8s
 export PATH="$PWD/target/debug:$PATH"
 siv --version
 git rev-parse HEAD

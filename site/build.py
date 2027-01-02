@@ -135,6 +135,10 @@ SEARCH_TERMS = {
         "migration", "heads", "binder", "setup",
     ],
     "examples/index.html#survey": ["open source", "survey", "python", "kubernetes", "cargo", "maven", "tanstack", "go", "typescript", "dubbo", "build cycles", "cpython"],
+    "examples/index.html#upstream": ["timings", "measurements", "commits", "violations", "fixes"],
+    "examples/index.html#already-present": ["pytorch", "rerun", "existing", "duplicate"],
+    "examples/index.html#posthog": ["n+1", "sql", "django", "serializer", "batch_relations"],
+    "examples/index.html#etcd": ["kubernetes", "budget", "helm", "pdb", "cronjob", "bitnami"],
     "examples/index.html#worker": ["open wearables", "celery", "task", "registration", "worker.task_imported"],
     "examples/index.html#shipping": ["django", "rollback", "carrier", "label", "on_commit"],
     "examples/index.html#hidden-cycle": ["migration", "head", "cycle", "acyclic", "history.valid_chain"],
@@ -168,6 +172,8 @@ SEARCH_TERMS = {
     "docs/language.html#go-signature": ["go", "httprouter", "signature", "handlerfunc", "api.compatible", "staged"],
     "docs/language.html#guide-change": ["staged", "temporal", "modified", "changes.guide", "whitespace"],
     "docs/baselines.html#complexity": ["complexity", "regression", "code.progress", "temporal", "ceiling"],
+    "docs/rules-code.html#list-queries": ["django", "foreign key", "posthog", "n+1", "serializer", "queryset"],
+    "docs/rules-infra.html#budget": ["bitnami", "etcd", "disruption", "budget", "selector", "pdb"],
     "docs/rules-code.html#worker-startup": ["celery", "imports", "worker", "shared_task", "startup"],
     "docs/rules-infra.html#selector": ["kubernetes", "selector", "canary", "readiness"],
     "docs/tutorial.html#when-a-callback-argument-runs-before-commit": ["django", "rollback", "on_commit", "partial", "shipping"],
@@ -541,6 +547,75 @@ class Site:
             f'<span>{seconds:.2f} s</span></li>' for name, seconds in medians.items()
         )
 
+    def terminals(self, name, recordings):
+        """Animate literal lines from the reports. The full text is available without JS."""
+        if name not in {"posthog", "etcd", "worker", "dubbo", "shipping", "siv"}:
+            raise BuildError(f"Unknown terminal {name}")
+        command = "siv --project examples/no-io-in-tx/shipping run" if name == "shipping" else "siv run"
+        parts = []
+        for side, status, rc in (("before", "FAIL", 1), ("after", "PASS", 0)):
+            raw = recordings[name][side]
+            lines = raw.splitlines()
+            verdict = f"[{status}] " + ("core.ir_is_a_leaf " if name == "siv" else "")
+            selection = []
+            for match in ("L1 consistency:", "target ", verdict):
+                line, = [line for line in lines if line.lstrip().startswith(match)]
+                selection.append(html.escape(line))
+            selection[-1] = selection[-1].replace(f"[{status}]", f"<b>[{status}]</b>", 1)
+            excerpt = "\n".join(f"<span>{line}</span>" for line in selection)
+            state = ("eager" if rc else "deferred") if name == "shipping" else side
+            parts.append(
+                f'<div class="terminal {state}" data-exit="{rc}">'
+                '<div class="term-title"><span>CLI excerpt</span><span>CLI output</span>'
+                f'<b>exit {rc}</b><button type="button" hidden>↻ Replay</button></div>'
+                f'<div class="term-command"><span aria-hidden="true">$ </span><code>{command}</code></div>'
+                '<details><summary><span>Full report</span><span>Show excerpt</span></summary>'
+                f'<pre role="region" tabindex="0" aria-label="Full SIV report">{html.escape(raw)}</pre></details>'
+                f'<pre class="excerpt" role="group" aria-label="Selected lines from the SIV report">{excerpt}</pre></div>')
+        return "".join(parts)
+
+    def replay_tables(self):
+        """Use the observations for the same selection and revision as the replay."""
+        root = "examples/field/survey/"
+        cases = json.loads(self.sources.text(root + "history.json"))
+        samples = list(csv.DictReader(self.sources.text(root + "history-times.csv").splitlines()))
+        if len(samples) != 10 * len(cases) or len({s["siv"] for s in samples}) != 1:
+            raise BuildError("Expected five trials per snapshot from a single SIV revision")
+
+        tables = {}
+        for key, case in cases.items():
+            repo = case["repo"]
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", repo):
+                raise BuildError(f"Invalid repository in {key}")
+            rows = []
+            for side, label in (("parent", "Before"), ("change", "After")):
+                pin = case[side]
+                rev = pin["rev"]
+                files, count = int(pin["files"]), len(pin["findings"])
+                trials = [s for s in samples if (s["case"], s["side"]) == (key, side)]
+                if (not re.fullmatch(r"[0-9a-f]{40}", rev)
+                        or sorted(r["trial"] for r in trials) != ["1", "2", "3", "4", "5"]
+                        or any((r["rev"], int(r["files"]), int(r["subjects"]), int(r["findings"]))
+                               != (rev, files, pin["subjects"], count) for r in trials)):
+                    raise BuildError(f"Measurements do not match {key} {side}")
+                times = []
+                for field in ("first_ms", "repeat_ms"):
+                    values = [float(s[field]) for s in trials]
+                    if not all(math.isfinite(t) and t > 0 for t in values):
+                        raise BuildError(f"Invalid {field} for {key} {side}")
+                    times.append(f"<td>{statistics.median(values):,.0f} ms</td>")
+                color = "hit" if count else "clear"
+                rows.append(
+                    f'<tr><th scope="row"><span>{label}</span> '
+                    f'<a href="https://github.com/{repo}/tree/{rev}">{rev[:7]}</a></th>'
+                    f'<td>{files:,}</td><td class="{color}">{count:,}</td>{"".join(times)}</tr>')
+            tables[key] = (
+                f'<table class="run-data" aria-label="{repo} {key} on the upstream commits">'
+                '<thead><tr><th scope="col">Commit</th><th scope="col">Files</th>'
+                '<th scope="col">Violations</th><th scope="col">First run</th>'
+                '<th scope="col">Repeat</th></tr></thead><tbody>' + "".join(rows) + '</tbody></table>')
+        return tables
+
     def survey_tables(self):
         """Show the recorded inputs and times, with no downloads at build time."""
         labels = {
@@ -562,7 +637,7 @@ class Site:
                           f'<div class="table" role="region" aria-label="{title} measurements" tabindex="0">'
                           '<table><thead><tr><th scope="col">Repository</th>'
                           + "".join(f'<th scope="col">{col}</th>' for col in
-                                    ("Files", "Selected", "Subjects", "Found", "New", "Cold", "Repeat", "Edit"))
+                                    ("Repo files", "Analyzed", "Subjects", "Existing", "Added", "First (ms)", "Repeat (ms)", "Edit (ms)"))
                           + '</tr></thead><tbody>')
             for row in rows:
                 repo, rev = row["repo"], row["rev"]
@@ -570,7 +645,7 @@ class Site:
                         and re.fullmatch(r"[0-9a-f]{40}", rev)):
                     raise BuildError(f"Invalid repository snapshot for {title}")
                 label = repo.replace("/", "/<wbr>")
-                pin = f'<a href="https://github.com/{repo}/tree/{rev}">{label}</a>'
+                pin = f'<a href="https://github.com/{repo}/tree/{rev}">{label} <code>{rev[:7]}</code></a>'
                 cells = "".join(f"<td>{int(row[k]):,}</td>" for k in
                                 ("archive_files", "files", "subjects", "observed", "planted"))
                 times = "".join(f"<td>{float(row[k]):,.0f}</td>" for k in ("cold_ms", "warm_ms", "edit_ms"))
@@ -612,6 +687,12 @@ class Site:
                 return "#"
             return self.destination(page, path, anchor)
 
+        if "{{runs:" in text:
+            tables = self.replay_tables()
+            for key in re.findall(r"\{\{runs:([^}]+)\}\}", text):
+                if key not in tables:
+                    raise BuildError(f"{name}: unknown replay {key}")
+                text = text.replace("{{runs:" + key + "}}", tables[key])
         if name in ("index.html", "examples.html"):
             if text.count("{{pilot_times}}") != 1:
                 raise BuildError(f"{name}: expected one production timing chart")
@@ -621,6 +702,14 @@ class Site:
                 raise BuildError("examples.html: expected one survey table placeholder")
             text = text.replace("{{survey}}", self.survey_tables())
         text = re.sub(r"repo:([^\"\s]+)", link, text)
+        if name == "index.html":
+            recordings = json.loads(read_regular(SITE, "recordings.json"))
+            counts = [re.findall(r"^ +target \. \(required\): (\d+) matched files$",
+                                 recordings["siv"][side], re.M) for side in ("before", "after")]
+            if len(counts[0]) != 1 or counts[0] != counts[1]:
+                raise BuildError("Workspace reports must agree on a single file count")
+            text = text.replace("{{workspace-files}}", counts[0][0])
+            text = re.sub(r"\{\{terminal:(\w+)\}\}", lambda m: self.terminals(m[1], recordings), text)
         if name == "docs.html":
             if text.count("{{references}}") != 1:
                 raise BuildError("docs.html: expected one reference directory")
@@ -640,6 +729,10 @@ class Site:
         self.index.extend([
             ["Production case study", "210 rules in a production monorepo", "examples/index.html#production"],
             ["Production case study", "Running backend checks", "examples/index.html#backend-setup"],
+            ["Field studies", "11 upstream fixes, commits and timings", "examples/index.html#upstream"],
+            ["Field studies", "PyTorch and Rerun before any edits", "examples/index.html#already-present"],
+            ["Upstream fix", "PostHog N+1 queries on a Django list endpoint", "examples/index.html#posthog"],
+            ["Upstream fix", "Bitnami etcd disruption budget and backup pods", "examples/index.html#etcd"],
             ["Upstream fix", "Open Wearables worker imports", "examples/index.html#worker"],
             ["Transaction example", "Django shipping label on rollback", "examples/index.html#shipping"],
             ["Migration example", "One head and a hidden cycle", "examples/index.html#hidden-cycle"],

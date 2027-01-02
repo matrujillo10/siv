@@ -1,0 +1,5 @@
+[rulesets]
+list-queries = { path = "../policy" }
+
+[extractors]
+drf = { path = "../extractor" }

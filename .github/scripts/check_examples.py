@@ -311,6 +311,25 @@ def extractor(root):
     print("Extractor authoring, certification and cache options passed")
 
 
+def shipping_reports(root, binary):
+    """Run the live quickstart on each side with an empty cache."""
+    reports = json.loads((ROOT / "site/recordings.json").read_text(encoding="utf-8"))["shipping"]
+    shipping = Path("examples/no-io-in-tx/shipping")
+    for side, code in (("before", 1), ("after", 0)):
+        checkout = root / side
+        copy(shipping.parent, checkout / shipping.parent)
+        if side == "after":
+            project = checkout / shipping
+            shutil.copyfile(project / "fixed/checkout.py", project / "app/checkout.py")
+
+        result = subprocess.run([binary, "--project", shipping, "run"], cwd=checkout,
+                                stdout=subprocess.PIPE, timeout=120)
+        if result.returncode != code or result.stdout != reports[side].encode():
+            raise ValueError(f"CLI output or exit code changed for shipping/{side}. "
+                             "Compare site/recordings.json with the commands in site/README.md.")
+    print("Both shipping reports match the CLI")
+
+
 def survey(root):
     # The tutorial has already copied the examples. Use only the two local
     # blocks that exercise the CLI directly, leaving network replays opt-in.
@@ -340,6 +359,7 @@ def main():
         survey(root)
         controllers(root / "imports")
         extractor(root / "functions")
+        shipping_reports(root / "reports", binary)
 
 
 if __name__ == "__main__":

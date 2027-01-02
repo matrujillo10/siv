@@ -1,0 +1,11 @@
+{"kind":"header","schema_version":1}
+{"kind":"entity","id":"models.py#Order.buyer","type":"drf.ForeignKey","attrs":{},"source_file":"models.py","line":2}
+{"kind":"entity","id":"models.py#Order.seller","type":"drf.ForeignKey","attrs":{},"source_file":"models.py","line":3}
+{"kind":"entity","id":"views.py#Orders","type":"drf.View","attrs":{},"source_file":"views.py","line":13}
+{"kind":"entity","id":"views.py#OrderSerializer.buyer_id.buyer","type":"drf.Read","attrs":{},"source_file":"views.py","line":2}
+{"kind":"entity","id":"views.py#OrderSerializer.contact.seller","type":"drf.Read","attrs":{},"source_file":"views.py","line":10}
+{"kind":"relation","name":"drf.View.loads","from":"views.py#Orders","to":"models.py#Order.seller","source_file":"views.py","line":15}
+{"kind":"relation","name":"drf.Read.follows","from":"views.py#OrderSerializer.buyer_id.buyer","to":"models.py#Order.buyer","source_file":"views.py","line":2}
+{"kind":"relation","name":"drf.Read.follows","from":"views.py#OrderSerializer.contact.seller","to":"models.py#Order.seller","source_file":"views.py","line":10}
+{"kind":"relation","name":"drf.View.renders","from":"views.py#Orders","to":"views.py#OrderSerializer.buyer_id.buyer","source_file":"views.py","line":14}
+{"kind":"relation","name":"drf.View.renders","from":"views.py#Orders","to":"views.py#OrderSerializer.contact.seller","source_file":"views.py","line":14}

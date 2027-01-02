@@ -1,0 +1,9 @@
+[package]
+name = "list-queries"
+version = "0.1.0"
+description = "Batch the foreign keys that a list serializer follows"
+license = "Apache-2.0"
+
+[ruleset]
+metamodel = "metamodel.siv"
+rules = ["rules/batch_relations.siv"]

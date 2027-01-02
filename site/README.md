@@ -45,9 +45,51 @@ case and whitespace normalization. Individual words keep their usual behavior.
 | `pages/guides/*.html` | Registered short guides |
 | `pages/_shell.html` | Shared header, footer and metadata |
 | `assets/` | Stylesheet, script and icon |
+| `recordings.json` | Unedited standard output from the CLI for the landing page |
 | `build.py` | Docs menu (`DOCS`), page generation and checks |
 | `test_build.py` | Tests for the builder and renderer |
 | `sivmd.py` | Markdown renderer for the subset this repository uses |
+
+## Field study evidence
+
+`{{runs:posthog}}` builds both commit links, counts and medians from the
+[replay inputs](../examples/field/survey/history.json) and
+[raw timings](../examples/field/survey/history-times.csv). Update them
+together. The [method](../examples/field/survey/history.md#measurement-method)
+covers all 11 pairs.
+
+`{{terminal:posthog}}` shows three lines of an actual SIV report. The
+expander preserves the full text. The CLI runs in a temporary project
+containing the selected files and the example packages. The browser
+only animates the captured text.
+
+The shipping quickstart tracks the current checkout. CI runs both states
+in fresh copies and compares exit codes and standard output byte for byte.
+Run `python3 .github/scripts/check_examples.py target/debug/siv` after
+building `siv` and `siv-extract-sql` to check it locally.
+
+`siv_revision` pins the four upstream replays and the workspace control.
+CI checks their published locations and counts offline. The workspace
+table reads its file count from the two recordings. Adding another Cargo
+manifest today leaves those measurements intact. [Workspace tests](../siv/check.py)
+exercise the alias against the current checkout separately.
+
+To reproduce the upstream reports, use the CLI at `siv_revision` with
+the examples from this checkout.
+
+```bash
+python3 examples/field/survey/history.py posthog --cli
+```
+
+For `etcd`, `worker` and `dubbo`, substitute the case name. The etcd
+replay needs Helm 3.19.0 and `siv-extract-k8s` on the path. For the
+[workspace control](../siv/README.md#what-the-alias-example-costs),
+run `siv run` in a fresh copy of `siv_revision` for each side, putting the
+local edit first. For [shipping](../examples/no-io-in-tx/shipping/README.md),
+run `siv --project examples/no-io-in-tx/shipping run` in two fresh copies of HEAD.
+Use `fixed/checkout.py` in place of `app/checkout.py` for the second run.
+Review each report for local paths and private data before updating the
+JSON. The first state returns 1 and the second returns 0 for these six pairs.
 
 ## Editing Docs
 
@@ -59,8 +101,8 @@ Docs landing page in `pages/docs.html`. The build never reads a previous `dist` 
   The transaction tutorial keeps its URL. CLI, extractor and baseline references live in `docs/reference/`. Architecture decisions stay in the repository, outside the public Docs catalog.
   Keep the S3, upload edit, inventory and shop headings in `docs/tutorial.md`
   stable. The landing page, Examples and the S3 guide link to the shop fixes.
-  The landing page compares two versions of the Python service from
-  `examples/python-layers`. Its before and after results describe those fixtures.
+  The quickstart compares two versions of the shipping transaction from
+  `examples/no-io-in-tx/shipping`. Its before and after results describe those fixtures.
   The separate checkout trace lets readers select a step to see its source line.
   Neither control runs SIV or makes database or storage requests.
   Keep the historical `simulation` ID on that walkthrough. The shop command

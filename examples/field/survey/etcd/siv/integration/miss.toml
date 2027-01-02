@@ -1,0 +1,43 @@
+[files]
+"source/pdb.yaml" = """
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: db, namespace: data}
+spec:
+  minAvailable: '51%'
+  selector:
+    matchLabels: {app: store, component: db}
+"""
+"source/backup.yaml" = """
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: copy, namespace: data}
+spec:
+  schedule: "0 0 * * *"
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels: {app: store, component: backup}
+        spec:
+          restartPolicy: Never
+          containers: [{name: copy, image: example/copy:1}]
+"""
+"source/member.yaml" = """
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db, namespace: data}
+spec:
+  serviceName: db
+  replicas: 3
+  selector:
+    matchLabels: {app: store}
+  template:
+    metadata:
+      labels: {app: store}
+    spec:
+      containers: [{name: db, image: example/db:1}]
+"""
+
+[expect]
+"availability.etcd_only" = { fail = [["k8s:data/PodDisruptionBudget/db"]] }

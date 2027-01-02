@@ -64,17 +64,22 @@ Already using the packaged 0.1.1 CLI? Use its [matching example](https://github.
 
 ## Field studies
 
-[Compare the changes and the rules behind them](https://sivlang.com/#field-studies).
+[Compare the rules and CLI output](https://sivlang.com/#field-studies).
+We replayed [11 upstream fixes](examples/field/survey/history.md) on the exact parent and changed commits. Click a hash to inspect the snapshot. Each run used the same rule on both sides.
 
-| Project | Change | Result |
-|---|---|---|
-| [Open Wearables](examples/field/survey/celery/README.md) | A test imported a Celery task that the worker missed at startup. | Both revisions define 34 tasks. The upstream import made the last one reachable. |
-| [Apache Dubbo](examples/field/survey/history.md#one-edge-explains-eight-locations) | The upstream fix removed a dependency shared by four build cycles. | Eight declarations flagged before the fix, zero after. |
-| [CPython](examples/field/survey/history.md#one-name-hides-a-test) | Two methods in the same class had the same name. The second hid the first. | The rule flagged line 3718. Renaming the method cleared it. |
-| [TanStack Query](examples/field/survey/typescript/README.md) | We marked one workspace package private in a test copy. | Six unchanged manifests still required it. |
-| [Production monorepo](examples/field/production/README.md) | A team ran 210 rules across a Python and TypeScript repo with 11,549 tracked files. Its existing checks still controlled merges. | Median wall time was 9.81 s unchanged and 96.28 s after one Python edit. [See the full measurements](examples/field/production/measurements.md). |
+| Project and rule | What went wrong | Files | Violations | Before | After |
+|---|---|---:|---:|---|---|
+| [PostHog](examples/field/survey/django/README.md) | A list endpoint fetched two nodes per edge just to read their IDs. | 18 | 2 → 0 | [96dde23](https://github.com/PostHog/posthog/tree/96dde23a89940960fbae14ce554409c4406e03db) · 240 ms | [6f32861](https://github.com/PostHog/posthog/tree/6f32861014f661dcb6c4952795a32f96ed48418d) · 235 ms |
+| [Bitnami etcd](examples/field/survey/etcd/README.md) | A disruption budget also selected backup pods, blocking evictions. | 3 | 1 → 0 | [8efe67a](https://github.com/bitnami/charts/tree/8efe67ae24e45af40c474317a2d9718d5150978f) · 98 ms | [6aa39d8](https://github.com/bitnami/charts/tree/6aa39d84cbe4cb887123d290298649dcca9e47a9) · 116 ms |
+| [Open Wearables](examples/field/survey/celery/README.md) | A test registered a task the worker never imported. | 33 | 1 → 0 | [210a7f1](https://github.com/the-momentum/open-wearables/tree/210a7f127fe026dd0cd1ea7f746dbf5553cd821c) · 188 ms | [d193e8d](https://github.com/the-momentum/open-wearables/tree/d193e8d5663c1718ee41a47975757cb8e12d33a1) · 223 ms |
+| [Apache Dubbo](examples/field/survey/history.md#one-edge-explains-eight-locations) | One dependency closed four Maven build cycles. | 106 | 8 → 0 | [f48fbd8](https://github.com/apache/dubbo/tree/f48fbd829e256e6a7d0ee0f876a9e824abeb9e2e) · 273 ms | [b5e7598](https://github.com/apache/dubbo/tree/b5e7598a2d01111cf6e9e7b5c0a7f57581de4d37) · 233 ms |
+| [CPython](examples/field/survey/history.md#one-name-hides-a-test) | A second method silently replaced an earlier test. | 1 | 1 → 0 | [4865c09](https://github.com/python/cpython/tree/4865c09cf3055de2f69abda27c9e971b0fcf98bd) · 256 ms | [45c447b](https://github.com/python/cpython/tree/45c447bf91ffabe4c0ba6d18f37d4e58925d5c91) · 282 ms |
+| [Evervault JS](examples/field/survey/history.md#a-workspace-link-works-locally-and-fails-at-installation) | Two private dependencies broke installation. Five other declarations still failed the policy. | 41 | 7 → 5 | [a37fde1](https://github.com/evervault/evervault-js/tree/a37fde1de4061fac1a84156e8674a8b643c7a997) · 210 ms | [139dd58](https://github.com/evervault/evervault-js/tree/139dd58ae6d85bba9f3c7d07b9911b7a4416d65c) · 177 ms |
 
-We replayed [nine upstream changes](examples/field/survey/history.md) and ran [51 controlled edits on 49 public projects](examples/field/survey/README.md). Each controlled trial changed a disposable copy and checked the result again after restoring it.
+Files are the inputs checked on each commit, including three rendered manifests for etcd. Times are medians of five first runs with a fresh SIV cache, excluding download and setup. [See all timings and repeat runs](examples/field/survey/history.md#measurement-method).
+
+- In a [production monorepo](examples/field/production/README.md), SIV checked 4,669 of 11,549 files. Of 210 rules, 209 passed and one reported five known findings. The median staged run took 175.72 s after cache invalidation and 9.81 s unchanged. [See the measured costs](examples/field/production/measurements.md).
+- In a separate [49-project survey](examples/field/survey/README.md), we made 51 controlled edits to disposable copies. Making one TanStack Query package private flagged six unchanged manifests. The [results](examples/field/survey/results.md) distinguish existing violations from those we introduced.
 
 [Run the public examples](examples/field/README.md) on local fixtures or pinned versions of chi, HttpRouter, Express, Starlette and Flask. Change one [Go callback type](examples/field/go-api/README.md) and compile the client. See why [one migration head](examples/field/production/migrations/README.md) can hide a cycle, or how a [Service selector](stdlib/examples/infra/README.md#change-only-the-selector) can expose a container you never edited.
 

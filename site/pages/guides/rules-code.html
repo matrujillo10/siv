@@ -108,8 +108,26 @@ siv --project stdlib/examples/code run --static
 <p>To reproduce either alternative, use a separate copy of the example alongside the original. Replace its ruleset with one complete block above and use <code>exceptions orderdesk {}</code> in its exceptions file. The original exceptions refer to rules absent from the alternatives. Use the copy’s project path in the command.</p>
 <p><a href="repo:stdlib/examples/code/README.md">Project walkthrough</a> · <a href="repo:stdlib/examples/code/siv/ruleset.siv">Active rules</a> · <a href="repo:stdlib/examples/code/siv/binder.siv">Binder</a></p>
 <p class="note">Use the module names recorded by the indexer. Regenerate the <a href="extract-scip.html">SCIP index</a> after source changes. SIV cannot detect a stale index or recover imports the indexer did not resolve.</p>
+<h2 id="list-queries">Why a list endpoint issues two extra queries per row</h2>
+<p>A <a href="https://github.com/PostHog/posthog/pull/111265">PostHog regression test</a> varied the number of edges on a page. Both versions returned the right IDs. The original version issued ten more queries for five more edges.</p>
+<p>Follow one field through the app. The serializer read <a href="https://github.com/PostHog/posthog/blob/96dde23a89940960fbae14ce554409c4406e03db/products/data_modeling/backend/presentation/views/edge.py#L22-L23"><code>source.id</code></a>. The <a href="https://github.com/PostHog/posthog/blob/96dde23a89940960fbae14ce554409c4406e03db/products/data_modeling/backend/models/edge.py#L60-L65">foreign key</a> makes <code>source_id</code> available locally. Dereferencing <code>source</code> can fetch the entire node. The same applies to <code>target</code>.</p>
+<p>The <a href="repo:examples/field/survey/django/extractor/extract.py">example extractor</a> parses Python without starting the app. It links each view to the reads in its serializer, each read to the declared foreign key and each queryset to the keys it preloads.</p>
+{{file:examples/field/survey/django/policy/rules/batch_relations.siv|Require the serving view to preload each foreign key it follows}}
+<p>The rule needs all three links. A view that loads <code>dag</code> still misses <code>source</code>. A second view that joins <code>source</code> cannot help the first view. Check the <a href="repo:examples/field/survey/django/policy/l2/scenarios/loads.siv">wrong-view scenario</a>.</p>
+{{runs:posthog}}
+<p>We checked 18 Python files per commit. Times are median milliseconds over five runs with a fresh project cache and an immediate repeat. <a href="../examples/index.html#runs-posthog">Measurement details</a></p>
+<h3>Measure the SQL separately</h3>
+<p>The static policy cannot count database queries. This <a href="repo:examples/field/survey/django/queries.py">standalone control</a> uses a journey with two foreign keys and a depot. It runs the serializer against in-memory SQLite and compares the complete responses. Use a fresh virtual environment with Python 3.12.</p>
+{{code:bash}}
+python3 -m pip install Django==5.2.20 djangorestframework==3.17.1
+python3 examples/field/survey/django/queries.py
+{{/code}}
+<p>For one journey, the original issued 3 queries. For six journeys it issued 13. Reading the ID columns and joining both related objects were equally effective in this control. Each needed a single query in both cases. The upstream app had other work per request, so its totals differ.</p>
+<p>Use <a href="../examples/index.html#posthog">the real replay</a> to inspect the two findings. For a production endpoint, also trace the actual SQL. Dynamic querysets and indirect method calls can change what the request does.</p>
 <h2 id="worker-startup">A Celery task that only the test imports</h2>
 <p>Open Wearables had a task named <code>save_sdk_sleep</code>. Calling the function in a unit test required importing its module. That import can register the task in the test process even when a new worker would miss it.</p>
+{{runs:worker}}
+<p>Both commits contain 34 task definitions. The selected files cover the task package. <a href="../examples/index.html#runs-worker">See the timing method and source</a>.</p>
 <p>Start with every task definition. If you start with modules already loaded at startup, the query can never find a missing one.</p>
 {{file:examples/field/survey/celery/policy/metamodel.siv|Two entities and two relations in the worker graph}}
 <p>The <a href="repo:examples/field/survey/celery/extractor/extract.py">extractor</a> reads every selected Python module, including modules nobody imports. Each <code>@shared_task</code> it recognizes contributes a task and a <code>defines</code> edge. The package initializer is the entry. A named relative import contributes an edge from the importing module to the imported module.</p>

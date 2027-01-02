@@ -49,3 +49,30 @@ patches and replacements. Edges join package names and a manifest is the unit
 of attribution, reported at line 1. These rules cannot prove that a particular
 feature combination is buildable or that individual Rust modules obey a
 layering policy. Use Cargo and the Rust tests alongside these checks.
+
+## What the alias example costs
+
+We checked [5392722](https://github.com/matrujillo10/siv/tree/5392722ce6a4650474290e6c82d0292f25860e71)
+and a disposable copy containing one extra build dependency. In
+`crates/siv-ir/Cargo.toml` we appended the following lines.
+
+```toml
+[build-dependencies]
+helper = { package = "siv-process", path = "../siv-process" }
+```
+
+The extractor reads the package identity behind the alias. SIV checked 43
+files and all four rules in each run. Only `core.ir_is_a_leaf` failed on
+the edit. The original passed. These trials measure a run with a fresh
+project cache and an immediate repeat using the same release CLI and
+[host](../examples/field/survey/history.md#measurement-method).
+We ran `siv run --profile --format json`, timing startup through JSON
+parsing, after copying the source tree each time.
+
+| Input | Violations | First five runs (ms) | Corresponding repeats (ms) |
+|---|---:|---|---|
+| Original | 0 | 220.92, 186.08, 184.83, 232.11, 190.14 | 117.78, 102.26, 68.49, 69.15, 67.85 |
+| Local edit | 1 | 247.56, 363.09, 177.73, 229.69, 194.34 | 69.39, 68.99, 70.37, 67.16, 100.88 |
+
+The medians were 190 ms and 69 ms on the original, 230 ms and 69 ms
+on the edited copy. We introduced that dependency only in the control copy.

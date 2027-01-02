@@ -12,11 +12,104 @@
 <section class="studies" id="field-studies" aria-labelledby="studies-title" tabindex="-1">
   <div class="studies-head" id="field-open">
     <h2 id="studies-title">Field studies</h2>
-    <a href="examples/index.html#survey">49 open source projects <span aria-hidden="true">→</span></a>
+    <div><a href="examples/index.html#upstream">11 upstream fixes</a> · <a href="examples/index.html#survey">49 open source projects<span aria-hidden="true">→</span></a></div>
   </div>
   <fieldset class="study-selector">
     <legend class="sr">Choose a field study</legend>
-    <input class="sr" type="radio" name="study" id="study-worker" aria-controls="worker-case" checked>
+    <input class="sr" type="radio" name="study" id="study-posthog" aria-controls="posthog-case" checked>
+    <label for="study-posthog">
+      <svg viewBox="0 0 30 30" aria-hidden="true"><ellipse cx="15" cy="6" rx="10" ry="4"/><path d="M5 6v18c0 5 20 5 20 0V6M5 15c0 5 20 5 20 0"/></svg>
+      <strong>PostHog</strong><small>Django · N+1 queries</small>
+    </label>
+    <article id="posthog-case" class="study" aria-labelledby="posthog-heading">
+      <div class="study-graph">
+        <div class="graph-head">
+          <div class="graph-result" aria-live="polite" aria-atomic="true">
+            <span class="before"><b>FAIL</b> 2 unbatched relation reads</span>
+            <span class="after"><b>PASS</b> 3 remaining reads covered</span>
+          </div>
+          <fieldset>
+            <legend class="sr">Compare PostHog revisions</legend>
+            <input type="radio" name="posthog-version" id="posthog-before" class="sr" checked>
+            <label for="posthog-before">Before</label>
+            <input type="radio" name="posthog-version" id="posthog-after" class="sr change">
+            <label for="posthog-after">After fix</label>
+          </fieldset>
+        </div>
+        <div class="map">
+          <div class="fanout">
+            <div class="query-label"><span>Serializer</span><span>Six edges</span><span>Database</span></div>
+            <div>
+              <code class="before">source.id</code><code class="after">source_id</code>
+              <span class="query-ticks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>
+              <b class="before">6 lookups</b><b class="after">Local column</b>
+            </div>
+            <div>
+              <code class="before">target.id</code><code class="after">target_id</code>
+              <span class="query-ticks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>
+              <b class="before">6 lookups</b><b class="after">Local column</b>
+            </div>
+            <div><code>dag.name</code><span class="one-join" aria-hidden="true"></span><b>Joined once</b></div>
+          </div>
+        </div>
+        {{terminal:posthog}}
+        {{runs:posthog}}
+      </div>
+      <div class="study-note">
+        <div class="provenance"><a href="https://github.com/PostHog/posthog/pull/111265">Upstream fix · PostHog #111265 ↗</a></div>
+        <h3 id="posthog-heading">Five more edges. Ten more queries.</h3>
+        <p>Each edge already stores both node IDs. The API fetched both nodes just to read their IDs. PostHog reported 11 queries for one edge and 21 for six.</p>
+        <p>SIV matches each serializer read to the foreign keys loaded by that view. The query loaded <code>dag</code> but missed <code>source</code> and <code>target</code>.</p>
+        <a class="rule-file" href="repo:examples/field/survey/django/policy/rules/batch_relations.siv">batch_relations.siv ↗</a>
+        {{lines:examples/field/survey/django/policy/rules/batch_relations.siv:4-10|SIV rule for unbatched foreign keys on a list endpoint}}
+        <a href="examples/index.html#posthog">Trace the queries →</a>
+      </div>
+    </article>
+
+    <input class="sr" type="radio" name="study" id="study-etcd" aria-controls="etcd-case">
+    <label for="study-etcd">
+      <svg viewBox="0 0 30 30" aria-hidden="true"><path d="m15 2 12 6.5v13L15 28 3 21.5v-13Z M3 8.5 15 15l12-6.5M15 15v13"/></svg>
+      <strong>Bitnami etcd</strong><small>Kubernetes · Budgets</small>
+    </label>
+    <article id="etcd-case" class="study" aria-labelledby="etcd-heading">
+      <div class="study-graph">
+        <div class="graph-head">
+          <div class="graph-result" aria-live="polite" aria-atomic="true">
+            <span class="before"><b>FAIL</b> Budget includes backup pods</span>
+            <span class="after"><b>PASS</b> Only database pods match</span>
+          </div>
+          <fieldset>
+            <legend class="sr">Compare Bitnami etcd revisions</legend>
+            <input type="radio" name="etcd-version" id="etcd-before" class="sr" checked>
+            <label for="etcd-before">Before</label>
+            <input type="radio" name="etcd-version" id="etcd-after" class="sr change">
+            <label for="etcd-after">After fix</label>
+          </fieldset>
+        </div>
+        <div class="map">
+          <div class="selector-map">
+            <div class="selector-text"><strong>Disruption budget</strong><code>name=etcd</code><code>instance=sample</code><code class="after">component=etcd</code></div>
+            <div class="pod-targets">
+              <div><strong>StatefulSet</strong><span>Database · selected</span></div>
+              <div><strong>CronJob</strong><span class="before">Backup · selected</span><span class="after">Backup · excluded</span></div>
+            </div>
+          </div>
+        </div>
+        {{terminal:etcd}}
+        {{runs:etcd}}
+      </div>
+      <div class="study-note">
+        <div class="provenance"><a href="https://github.com/bitnami/charts/pull/17001">Upstream fix · Bitnami #17001 ↗</a></div>
+        <h3 id="etcd-heading">Turn on backups. A node drain can stall.</h3>
+        <p>The database and its backup job shared two labels. The disruption budget selected both. Kubernetes couldn’t calculate how many pods could go offline.</p>
+        <p>SIV checks three rendered manifests. The budget must select the database pods and exclude the backup pods. Changing only the budget would select nothing.</p>
+        <a class="rule-file" href="repo:examples/field/survey/etcd/policy/rules/etcd_only.siv">etcd_only.siv ↗</a>
+        {{lines:examples/field/survey/etcd/policy/rules/etcd_only.siv:4-11|SIV rule for the etcd disruption budget}}
+        <a href="examples/index.html#etcd">Inspect the selector →</a>
+      </div>
+    </article>
+
+    <input class="sr" type="radio" name="study" id="study-worker" aria-controls="worker-case">
     <label for="study-worker">
       <svg viewBox="0 0 30 30" aria-hidden="true"><rect x="3" y="3" width="9" height="9" rx="2"/><rect x="18" y="18" width="9" height="9" rx="2"/><path d="M12 7h6a5 5 0 0 1 5 5v6m-4-4 4 4 4-4M8 12v11h5m-4-4 4 4-4 4"/></svg>
       <strong>Open Wearables</strong><small>Python · Task imports</small>
@@ -54,11 +147,13 @@
             </div>
           </div>
         </div>
+        {{terminal:worker}}
+        {{runs:worker}}
       </div>
       <div class="study-note">
         <div class="provenance"><a href="https://github.com/the-momentum/open-wearables/pull/2228">Upstream fix · Open Wearables #2228 ↗</a></div>
         <h3 id="worker-heading">The test imported the task. The worker didn’t.</h3>
-        <p>The API queued <code>save_sdk_sleep</code>. Importing it in a test could hide the missing registration. SIV follows imports from the package a fresh Celery worker loads.</p>
+        <p>Importing a task in a test can register it before the test checks the registry. A fresh worker can still discard that job. SIV checks for an import path from startup to each task.</p>
         <a class="rule-file" href="repo:examples/field/survey/celery/policy/rules/task_imported.siv">task_imported.siv ↗</a>
         {{lines:examples/field/survey/celery/policy/rules/task_imported.siv:4-12|SIV invariant for imports from worker startup}}
         <a href="examples/index.html#worker">Replay the fix on 33 Python files →</a>
@@ -115,91 +210,16 @@
             </g>
           </svg>
         </div>
+        {{terminal:dubbo}}
+        {{runs:dubbo}}
       </div>
       <div class="study-note">
         <div class="provenance"><a href="https://github.com/apache/dubbo/pull/10259">Upstream fix · Apache Dubbo #10259 ↗</a></div>
         <h3 id="dubbo-heading">Four cycles shared one dependency.</h3>
-        <p>Config depended on Registry directly and through three other modules. Removing the dependency from Registry back to Config cleared all eight findings.</p>
+        <p>Maven needs a build order. Config needed Registry directly and through three other modules. Registry needed Config. SIV flags each dependency that leads back to itself. Removing one return edge cleared all eight findings.</p>
         <a class="rule-file" href="repo:examples/field/survey/java/policy/rules/no_cycles.siv">no_cycles.siv ↗</a>
         {{lines:examples/field/survey/java/policy/rules/no_cycles.siv:5-8|SIV invariant for the Maven build graph}}
         <a href="examples/index.html#dubbo">Replay the fix on 106 Maven files →</a>
-      </div>
-    </article>
-
-    <input class="sr" type="radio" name="study" id="study-cpython" aria-controls="cpython-case">
-    <label for="study-cpython">
-      <svg viewBox="0 0 30 30" aria-hidden="true"><rect x="4" y="3" width="16" height="19" rx="2"/><path d="M24 8H26V27H10V25M8 9h8m-8 5h6"/></svg>
-      <strong>CPython</strong><small>Python · Hidden tests</small>
-    </label>
-    <article id="cpython-case" class="study" aria-labelledby="cpython-heading">
-      <div class="study-graph">
-        <div class="graph-head">
-          <div class="graph-result" aria-live="polite" aria-atomic="true">
-            <span class="before"><b>FAIL</b> Line 3718 shadows the first test</span>
-            <span class="after"><b>PASS</b> Both test names are distinct</span>
-          </div>
-          <fieldset>
-            <legend class="sr">Compare CPython test names</legend>
-            <input type="radio" name="cpython-version" id="cpython-before" class="sr" checked>
-            <label for="cpython-before">Before</label>
-            <input type="radio" name="cpython-version" id="cpython-after" class="sr change">
-            <label for="cpython-after">After fix</label>
-          </fieldset>
-        </div>
-        <div class="map">
-          <div class="definitions">
-            <span>test_dataclasses · TestSlots</span>
-            <code>test_dataclass_<wbr>derived_generic_<wbr>from_slotted_base</code>
-            <code>test_dataclass_<wbr>derived_generic_<wbr>from_slotted_base<wbr><ins class="after">_with_weakref</ins></code>
-          </div>
-        </div>
-      </div>
-      <div class="study-note">
-        <div class="provenance"><a href="https://github.com/python/cpython/pull/132516">Upstream fix · CPython #132516 ↗</a></div>
-        <h3 id="cpython-heading">Two tests. One name.</h3>
-        <p>Python kept only the second method. Renaming it restored the first test. SIV checked 262 functions in each revision of the module.</p>
-        <a class="rule-file" href="repo:examples/field/survey/python/policy/rules/unique_names.siv">unique_names.siv ↗</a>
-        {{lines:examples/field/survey/python/policy/rules/unique_names.siv:5-9|SIV invariant for duplicate test names}}
-        <a href="examples/index.html#cpython">Inspect the two revisions →</a>
-      </div>
-    </article>
-
-    <input class="sr" type="radio" name="study" id="study-tanstack" aria-controls="tanstack-case">
-    <label for="study-tanstack">
-      <svg viewBox="0 0 30 30" aria-hidden="true"><rect x="3" y="11" width="8" height="8" rx="1"/><path d="M11 15h8M15 15V6H20M15 15v9h5"/><circle cx="23" cy="6" r="3"/><circle cx="23" cy="15" r="3"/><circle cx="23" cy="24" r="3"/></svg>
-      <strong>TanStack Query</strong><small>npm · Dependencies</small>
-    </label>
-    <article id="tanstack-case" class="study" aria-labelledby="tanstack-heading">
-      <div class="study-graph">
-        <div class="graph-head">
-          <div class="graph-result" aria-live="polite" aria-atomic="true">
-            <span class="before"><b>FAIL</b> 6 unchanged manifests flagged</span>
-            <span class="after"><b>PASS</b> 0 findings in 28 manifests</span>
-          </div>
-          <fieldset>
-            <legend class="sr">Compare TanStack Query manifests</legend>
-            <input type="radio" name="tanstack-version" id="tanstack-before" class="sr" checked>
-            <label for="tanstack-before">Edited</label>
-            <input type="radio" name="tanstack-version" id="tanstack-after" class="sr change">
-            <label for="tanstack-after">Original</label>
-          </fieldset>
-        </div>
-        <div class="map">
-          <div class="packages">
-            <code>@tanstack/query-devtools</code>
-            <code class="before">"private": true</code><code class="after">publishable</code>
-            <p>Required by six devtools packages</p>
-            <ul><li>Angular</li><li>Preact</li><li>React</li><li>Solid</li><li>Svelte</li><li>Vue</li></ul>
-          </div>
-        </div>
-      </div>
-      <div class="study-note">
-        <div class="provenance">Controlled edit · TanStack Query</div>
-        <h3 id="tanstack-heading">Six packages depend on a private package.</h3>
-        <p>We marked the devtools package private in a copy of TanStack Query. SIV flagged the six public packages that still listed it as a dependency.</p>
-        <a class="rule-file" href="repo:examples/field/survey/typescript/policy/rules/workspace_links.siv">workspace_links.siv · assertion ↗</a>
-        {{lines:examples/field/survey/typescript/policy/rules/workspace_links.siv:13-14|Assertion excerpt for a selected dependency}}
-        <a href="examples/index.html#tanstack">Reproduce the edit →</a>
       </div>
     </article>
 
@@ -216,8 +236,8 @@
       </figure>
       <div class="study-note">
         <h3 id="production-heading">What does one edit cost?</h3>
-        <p>SIV selected 4,669 of 11,549 files in a Python and TypeScript monorepo. With no changes, it reused all 210 verdicts.</p>
-        <p>Editing one Python file rebuilt a graph spanning 1,248 files. The team kept its existing merge checks.</p>
+        <p>SIV checked 4,669 of 11,549 files in a private Python and TypeScript monorepo. Of 210 rules, 209 passed. One reported five known findings.</p>
+        <p>Editing one Python file rebuilt a graph spanning 1,248 files. The team kept its existing merge checks. Only aggregate results are public.</p>
         <a href="#production">Explore four backend checks →</a>
         <a href="examples/index.html#production">Inspect the setup and costs →</a>
       </div>
@@ -251,6 +271,14 @@
             <span class="after">No workspace dependencies</span>
           </div>
         </div>
+        {{terminal:siv}}
+        <table class="run-data" aria-label="SIV workspace control">
+          <thead><tr><th scope="col">Input</th><th scope="col">Files</th><th scope="col">Violations</th><th scope="col">First run</th><th scope="col">Repeat</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Local edit</th><td>{{workspace-files}}</td><td class="hit">1</td><td>230 ms</td><td>69 ms</td></tr>
+            <tr><th scope="row">Original <a href="https://github.com/matrujillo10/siv/tree/5392722ce6a4650474290e6c82d0292f25860e71">5392722</a></th><td>{{workspace-files}}</td><td class="clear">0</td><td>190 ms</td><td>69 ms</td></tr>
+          </tbody>
+        </table>
       </div>
       <div class="study-note">
         <div class="provenance">Workspace test · SIV</div>
@@ -262,7 +290,7 @@
       </div>
     </article>
   </fieldset>
-  <p class="study-method">We ran SIV on public snapshots. Compare <a href="repo:examples/field/survey/history.md">nine upstream changes</a> with <a href="examples/index.html#observations">51 controlled edits</a> in disposable copies.</p>
+  <p class="study-method">Public snapshots · Selected files · Median of five SIV runs, excluding setup. <a href="examples/index.html#upstream">See commits and measurements</a> · <a href="examples/index.html#observations">51 controlled edits</a></p>
 </section>
 
 <section class="band inset" id="quickstart" tabindex="-1" aria-labelledby="h-quick">
@@ -323,6 +351,7 @@ python3 examples/no-io-in-tx/shipping/check.py
         <a href="docs/tutorial.html#when-a-callback-argument-runs-before-commit"><code>no_io_in_tx.siv</code> <span>Follow the calls →</span></a>
         {{lines:examples/no-io-in-tx/rules/no_io_in_tx.siv:5-9|SIV invariant for external I/O inside a transaction}}
       </div>
+      {{terminal:shipping}}
       <div class="outcome" aria-live="polite" aria-atomic="true">
         <p id="finding"><b>FAIL</b> <span>The order is gone. The carrier already received the purchase request.</span></p>
         <p id="resolved"><b>PASS</b> <span>Rollback discards the callback. No label purchase. No email.</span></p>

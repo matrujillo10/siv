@@ -7,6 +7,39 @@
   const theme = $('meta[name="theme-color"]');
   if (theme) theme.content = getComputedStyle(document.body).backgroundColor;
 
+  // The reports are complete in the HTML. Reveal the excerpt once it is on screen.
+  if ("IntersectionObserver" in window && matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+    // A sliver of the frame can be visible below the fold before the command is.
+    const threshold = .6;
+    const visible = new IntersectionObserver(entries => {
+      for (const { target, intersectionRatio } of entries) {
+        if (intersectionRatio < threshold) continue;
+        visible.unobserve(target);
+        target.classList.add("playing");
+      }
+    }, { threshold });
+    for (const terminal of $$(".terminal")) {
+      // Reserve the final line breaks while the cursor moves through a wrapped command.
+      const command = $(".term-command code", terminal);
+      command.replaceChildren(...[...command.textContent].map((char, pos) => {
+        const key = document.createElement("span");
+        key.textContent = char;
+        key.style.setProperty("--pos", pos);
+        return key;
+      }));
+      const replay = $("button", terminal);
+      replay.hidden = false;
+      replay.addEventListener("click", () => {
+        visible.unobserve(terminal);
+        $("details", terminal).open = false;
+        terminal.classList.remove("playing");
+        void terminal.offsetWidth;
+        terminal.classList.add("playing");
+      });
+      visible.observe(terminal);
+    }
+  }
+
   // Keep all ideas readable until both controls are available.
   const controls = $(".idea-controls");
   if (controls) {

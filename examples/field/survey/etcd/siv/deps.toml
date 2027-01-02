@@ -1,0 +1,5 @@
+[rulesets]
+quorum = { path = "../policy" }
+
+[extractors]
+k8s = { path = "../../../../../stdlib/k8s" }

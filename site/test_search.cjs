@@ -200,7 +200,10 @@ async function check() {
     assert.ok((await search(query)).includes("../examples/index.html#backend-setup"), query);
   }
   assert.ok((await search("tanstack")).includes("../examples/index.html#survey"));
-  for (const [terms, fragment] of [["maven cycles", "dubbo"], ["cpython duplicate test", "cpython"], ["tanstack private", "tanstack"]]) {
+  for (const [terms, fragment] of [
+    ["posthog serializer", "posthog"], ["etcd cronjob", "etcd"],
+    ["commits timings", "upstream"], ["pytorch existing", "already-present"],
+    ["maven cycles", "dubbo"], ["cpython duplicate test", "cpython"], ["tanstack private", "tanstack"]]) {
     assert.ok((await search(terms)).includes("../examples/index.html#" + fragment), terms);
   }
   for (const query of ["NO_EVIDENCE", "no evidence", "  No   EVIDENCE "]) {
@@ -270,6 +273,8 @@ async function check() {
     ["baseline freeze", "baselines.html#freeze"], ["controller baseline", "baselines.html#new-query"],
     ["stale prune", "baselines.html#prune"],
     ["celery imports", "rules-code.html#worker-startup"],
+    ["django queryset", "rules-code.html#list-queries"],
+    ["bitnami disruption", "rules-infra.html#budget"],
     ["django partial", "tutorial.html#when-a-callback-argument-runs-before-commit"],
     ["canary readiness", "rules-infra.html#selector"],
     ["complexity regression", "baselines.html#complexity"],

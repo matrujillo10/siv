@@ -49,8 +49,8 @@ assert.equal((text.match(/type="radio"/g)||[]).length,27);
 assert(text.includes('href="#quickstart"') && text.includes('href="#agent-start"'));
 assert(text.indexOf('id="field-studies"') < text.indexOf('id="quickstart"'));
 const cases = [...text.matchAll(/<input [^>]*name="study" id="study-(\w+)" aria-controls="(\w+)-case"( checked)?>\s*<label for="study-(\w+)">[\s\S]*?<\/label>\s*<article id="(\w+)-case" class="study"[^>]*>([\s\S]*?)<\/article>/g)];
-assert.deepEqual(cases.map(m => m[1]), ["worker", "dubbo", "cpython", "tanstack", "production", "siv"]);
-assert.deepEqual(cases.filter(m => m[3]).map(m => m[1]), ["worker"]);
+assert.deepEqual(cases.map(m => m[1]), ["posthog", "etcd", "worker", "dubbo", "production", "siv"]);
+assert.deepEqual(cases.filter(m => m[3]).map(m => m[1]), ["posthog"]);
 for (const [,id,controls,,label,article,body] of cases) {
   assert.deepEqual([controls, label, article], [id, id, id]);
   if (id === "production") {
@@ -58,6 +58,9 @@ for (const [,id,controls,,label,article,body] of cases) {
     continue;
   }
   assert(body.includes('data-lang="siv"'));
+  assert.equal((body.match(/class="run-data"/g)||[]).length, 1);
+  assert.equal((body.match(/class="terminal (?:before|after)"/g)||[]).length, 2);
+  assert(body.includes('data-exit="1"') && body.includes('data-exit="0"'));
   assert(body.includes('aria-live="polite"') && body.includes("<b>FAIL</b>") && body.includes("<b>PASS</b>"));
   const versions = [...body.matchAll(/type="radio" name="(\w+)-version" id="([^"]+)" class="([^"]+)"( checked)?>\s*<label for="([^"]+)">/g)];
   assert.deepEqual(versions.map(m => m.slice(1)), [
@@ -143,6 +146,42 @@ async function run(hash){
  }
 }
 (async()=>{await run("");await run("#ideas");await run("#quickstart");await run("#network-iac");console.log("OK mock DOM, Tab and modifiers ignored, carousel designation after enhancement, accessible button names, JS read from artifact, no script loaded. Four slides, wrap, arrows, fragment at load and change, eight copies + eight selection fallbacks + reset. Static checks for field studies, code excerpts, versions, trace and production controls.");})().catch(e=>{console.error(e);process.exitCode=1});
+
+function testReplay(motion) {
+  let notify, watched, plays = 0;
+  class IntersectionObserver {
+    constructor(update, options) { notify = update; assert.equal(options.threshold, .6); }
+    observe(n) { watched = n; }
+    unobserve() { watched = null; }
+  }
+  const cmd = text.match(/class="term-command".*?<code>([^<]+)<[/]code>/)[1];
+  const command = {textContent:cmd, replaceChildren(...keys) {
+    assert.equal(keys.map(k=>k.textContent).join(""),cmd);
+    assert.deepEqual(keys.map(k=>k.pos),[...cmd].map((_,i)=>i));
+  }};
+  const replay={...el(),hidden:true}, details={open:false};
+  const panel={
+    querySelector: s=>({".term-command code":command, button:replay, details})[s],
+    classList:{add(k){assert.equal(k,"playing");plays++},remove(k){assert.equal(k,"playing")}}
+  };
+  const document={body:{dataset:{root:"./"}},querySelector:()=>null,
+    querySelectorAll:s=>s===".terminal"?[panel]:[],
+    createElement(tag){
+      assert.equal(tag,"span");
+      const key={style:{setProperty(name,i){assert.equal(name,"--pos");key.pos=i}}};
+      return key;
+    }};
+  vm.runInNewContext(js,{document,window:{IntersectionObserver},IntersectionObserver,
+    matchMedia:()=>({matches:motion})});
+  assert.equal(replay.hidden,!motion);
+  if(!motion){assert(!watched);return}
+  assert.equal(watched,panel);
+  notify([{target:panel,intersectionRatio:.05}]);assert.equal(plays,0);
+  notify([{target:panel,intersectionRatio:.8}]);assert.equal(plays,1);assert(!watched);
+  details.open=true;replay.events.click();assert(!details.open);assert.equal(plays,2);
+}
+testReplay(false);
+testReplay(true);
 
 // Exercise pointer input on the packaged curves with a deterministic frame clock.
 function testStrands() {

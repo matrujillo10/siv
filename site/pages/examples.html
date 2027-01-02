@@ -1,9 +1,66 @@
 <main id="main" class="listing" tabindex="-1">
 <header class="page-head"><h1>Examples</h1>
 <p>For prebuilt tools and bundled examples, see <a href="../index.html#install">Install SIV</a>. Use a matching source checkout and review local extractors before running commands from its root. Some examples contain intentional violations. For commands using <code>target/debug</code>, put Z3 on your <code>PATH</code> and <a href="../docs/tutorial.html#1-build-the-cli">build the CLI</a> first.</p>
-<nav aria-label="Examples on this page" class="jump"><a href="#worker">Celery startup</a><a href="#shipping">Django rollback</a><a href="#hidden-cycle">Hidden migration cycle</a><a href="#layers">Database boundaries</a><a href="#production">Production setup</a><a href="#backend-setup">Backend checks</a><a href="#survey">49 repositories</a><a href="#dubbo">Dubbo</a><a href="#cpython">CPython</a><a href="#tanstack">TanStack Query</a><a href="#field">API and architecture checks</a><a href="#governance">Governance</a><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
+<nav aria-label="Examples on this page" class="jump"><a href="#posthog">Django N+1</a><a href="#etcd">Kubernetes budget</a><a href="#upstream">11 fixes with timings</a><a href="#already-present">Existing violations</a><a href="#worker">Celery startup</a><a href="#shipping">Django rollback</a><a href="#hidden-cycle">Hidden migration cycle</a><a href="#layers">Database boundaries</a><a href="#production">Production setup</a><a href="#backend-setup">Backend checks</a><a href="#survey">49 repositories</a><a href="#dubbo">Dubbo</a><a href="#cpython">CPython</a><a href="#tanstack">TanStack Query</a><a href="#field">API and architecture checks</a><a href="#governance">Governance</a><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
 
 <h2 class="chapter">Changes that pass the obvious check</h2>
+<article class="ex" id="posthog">
+  <div class="ex-text">
+    <span class="kicker">PostHog · Django REST Framework</span>
+    <h3>Why did requesting five more edges add ten queries?</h3>
+    <p>The response only needed IDs. <a href="https://github.com/PostHog/posthog/blob/96dde23a89940960fbae14ce554409c4406e03db/products/data_modeling/backend/presentation/views/edge.py#L21-L24">Two serializer fields</a> read <code>source.id</code> and <code>target.id</code>. Django can fetch a whole node for each read. The <a href="https://github.com/PostHog/posthog/blob/96dde23a89940960fbae14ce554409c4406e03db/products/data_modeling/backend/models/edge.py#L59-L68">edge model</a> already stores both IDs.</p>
+    <p>Why is <code>edge.dag.name</code> safe here? <a href="https://github.com/PostHog/posthog/blob/96dde23a89940960fbae14ce554409c4406e03db/products/data_modeling/backend/presentation/views/edge.py#L79-L82">This view</a> joins <code>dag</code>. The rule looks for a serializer read whose foreign key the serving view did not load. A join elsewhere cannot satisfy it.</p>
+    <p><a href="https://github.com/PostHog/posthog/pull/111265">PostHog #111265</a> reports 11 queries for one edge and 21 for six. The fix reads <code>source_id</code> and <code>target_id</code> directly. SIV checks the declarations in 18 model and view files. The query counts come from the upstream authors.</p>
+    <p>With the source CLI, Z3 and Python 3.12, run the local cases first. The replay downloads two large GitHub archives and reads Python source without starting PostHog.</p>
+{{code:bash}}
+siv --project examples/field/survey/django \
+  test --integration
+python3 examples/field/survey/history.py posthog --cli
+{{/code}}
+    <p class="links"><a href="../docs/rules-code.html#list-queries">Count queries with SQLite</a><a href="#upstream">How we timed the runs</a></p>
+  </div>
+  <div class="ex-code">
+    {{file:examples/field/survey/django/policy/rules/batch_relations.siv|SIV rule for foreign key reads on list endpoints}}
+    <h4>What if we add a join instead?</h4>
+    <dl>
+      <dt>2 violations</dt><dd>Lines 22 and 23 in the parent. Three other relation reads have matching joins.</dd>
+      <dt>1 violation</dt><dd>Add only <code>source</code> to <code>select_related</code>. Line 23 still needs <code>target</code>.</dd>
+      <dt>0 violations</dt><dd>Join both nodes. Reading IDs directly also passes and avoids both joins.</dd>
+      <dt>1 violation</dt><dd>On the fixed version, drop the <code>dag</code> join. The getter on line 46 now lacks its preload.</dd>
+    </dl>
+    <p>The table shows the original commits. We tried the extra edits in disposable copies. The <a href="repo:examples/field/survey/django/README.md">extractor</a> sees class querysets and direct relations.</p>
+    {{runs:posthog}}
+  </div>
+</article>
+<article class="ex" id="etcd">
+  <div class="ex-text">
+    <span class="kicker">Bitnami · etcd Helm chart</span>
+    <h3>The backup job counted as a database pod.</h3>
+    <p>The budget requires 51% availability. Its selector matched both the database and a snapshot job. The job has no scale subresource. The <a href="https://github.com/bitnami/charts/pull/17001">upstream report</a> shows a pod count error and zero allowed disruptions.</p>
+    <p>We rendered one release with three replicas and backups enabled. SIV checked the <a href="https://github.com/bitnami/charts/blob/8efe67ae24e45af40c474317a2d9718d5150978f/bitnami/etcd/templates/pdb.yaml#L21-L22">budget selector</a> against the pod templates inside the StatefulSet and the <a href="https://github.com/bitnami/charts/blob/8efe67ae24e45af40c474317a2d9718d5150978f/bitnami/etcd/templates/cronjob.yaml#L18-L23">CronJob</a>. No cluster is required.</p>
+    <p>Build the standard Kubernetes extractor and run the local YAML fixtures. The replay needs <a href="repo:examples/field/survey/etcd/README.md">Helm 3.19.0</a>. It reads 44 files from each chart revision and renders three manifests locally.</p>
+{{code:bash}}
+cargo build --locked --target-dir target -p siv-cli -p siv-extract-k8s
+export PATH="$PWD/target/debug:$PATH"
+siv --project examples/field/survey/etcd \
+  test --integration
+python3 examples/field/survey/history.py etcd --cli
+{{/code}}
+    <p class="links"><a href="../docs/rules-infra.html#budget">Inspect the selectors</a><a href="#upstream">How we timed the runs</a></p>
+  </div>
+  <div class="ex-code">
+    {{file:examples/field/survey/etcd/policy/rules/etcd_only.siv|SIV rule for etcd budget membership}}
+    <h4>Four configurations, one rule</h4>
+    <dl>
+      <dt>PASS</dt><dd>Backups off in the parent. Only the database template exists.</dd>
+      <dt>FAIL</dt><dd>Enable backups. Two shared labels also select the backup job.</dd>
+      <dt>FAIL</dt><dd>Use only the new budget selector with the old database template. Neither matches.</dd>
+      <dt>PASS</dt><dd>Add the same component label to the StatefulSet and budget. The job keeps its own component.</dd>
+    </dl>
+    <p>Review the <a href="https://github.com/bitnami/charts/blob/6aa39d84cbe4cb887123d290298649dcca9e47a9/bitnami/etcd/README.md#upgrading">upgrade notes</a> before changing an immutable selector. The static check says nothing about the safety of a rollout.</p>
+    {{runs:etcd}}
+  </div>
+</article>
 <article class="ex" id="worker">
   <div class="ex-text">
     <span class="kicker">Upstream fix · Open Wearables</span>
@@ -15,7 +72,7 @@ siv --project examples/field/survey/celery test --integration
 python3 examples/field/survey/history.py worker
 {{/code}}
     <p>Both commands should exit 0. The replay expects exactly one finding in the parent at <code>save_sdk_sleep_task.py:15</code> and none after the fix.</p>
-    <p class="links"><a href="../docs/rules-code.html#worker-startup">Trace the import path</a><a href="repo:examples/field/survey/celery/README.md">Try a fresh Celery registry</a></p>
+    <p class="links"><a href="#runs-worker">See commits and timings</a><a href="../docs/rules-code.html#worker-startup">Trace the import path</a><a href="repo:examples/field/survey/celery/README.md">Try a fresh Celery registry</a></p>
   </div>
   <div class="ex-code">
     {{file:examples/field/survey/celery/policy/rules/task_imported.siv|SIV rule for worker startup}}
@@ -239,11 +296,108 @@ siv --project examples/field/production/migrations \
     <p>A missing parent is an invalid graph. Verification stops before evaluating either rule. A valid graph still needs an upgrade test on real data.</p>
   </div>
 </article>
+<section class="measured" aria-labelledby="upstream">
+  <h2 id="upstream" class="chapter">11 upstream fixes, measured on both commits</h2>
+  <p>We picked known fixes and ran the same SIV rule on each parent and changed revision. Every parent triggered the rule. Nine changes cleared every finding in scope. Two left other violations in place. This sample shows what the rules catch. It cannot estimate defect rates.</p>
+  <p><strong>Files</strong> counts the selected inputs SIV checked on that commit. Each violation is a rule finding. Multiple findings can share a cause. The first run starts with an empty project cache. The repeat uses that run’s cache.</p>
+  <p>Times are medians of five trials with <a href="https://github.com/matrujillo10/siv/tree/5392722ce6a4650474290e6c82d0292f25860e71">SIV 5392722</a>, release build on a shared Linux host. They include process startup, verification and reading the JSON report. Downloads, setup, rendering and certification are excluded.</p>
+  <p class="links"><a href="repo:examples/field/survey/history-times.csv">110 timing samples</a><a href="repo:examples/field/survey/history.json">Files, hashes and findings</a><a href="repo:examples/field/survey/history.md">Reproduce the runs</a></p>
+  <article class="run-pair" id="runs-posthog">
+    <div>
+      <h3>PostHog</h3>
+      <p>Two IDs loaded two objects per row. Reading the columns removed both lookups. Three other reads still have matching joins.</p>
+      <a href="https://github.com/PostHog/posthog/blob/96dde23a89940960fbae14ce554409c4406e03db/products/data_modeling/backend/presentation/views/edge.py#L22-L23">Before in source</a> · <a href="#posthog">How the rule works</a>
+    </div>
+    <div><p>Django · 5 then 3 reads</p>{{runs:posthog}}</div>
+  </article>
+  <article class="run-pair" id="runs-etcd">
+    <div>
+      <h3>Bitnami etcd</h3>
+      <p>A percentage budget selected the snapshot job. A component label separated it from the database.</p>
+      <a href="https://github.com/bitnami/charts/blob/8efe67ae24e45af40c474317a2d9718d5150978f/bitnami/etcd/templates/pdb.yaml#L21-L22">Before in source</a> · <a href="#etcd">How the rule works</a>
+    </div>
+    <div><p>Kubernetes · 1 budget · 3 rendered files</p>{{runs:etcd}}</div>
+  </article>
+  <article class="run-pair" id="runs-worker">
+    <div>
+      <h3>Open Wearables</h3>
+      <p>A test imported a task the worker missed. Importing the module during startup registered the missing task.</p>
+      <a href="https://github.com/the-momentum/open-wearables/blob/210a7f127fe026dd0cd1ea7f746dbf5553cd821c/backend/app/integrations/celery/tasks/save_sdk_sleep_task.py#L15">Before in source</a> · <a href="#worker">How the rule works</a>
+    </div>
+    <div><p>Celery · 34 task definitions</p>{{runs:worker}}</div>
+  </article>
+  <article class="run-pair" id="runs-dubbo">
+    <div>
+      <h3>Apache Dubbo</h3>
+      <p>Maven had no build order for four cycles. Removing one shared edge cleared eight declarations.</p>
+      <a href="https://github.com/apache/dubbo/blob/f48fbd829e256e6a7d0ee0f876a9e824abeb9e2e/dubbo-registry/dubbo-registry-api/pom.xml#L83-L87">Before in source</a> · <a href="#dubbo">How the rule works</a>
+    </div>
+    <div><p>Maven · 195 then 194 dependencies</p>{{runs:dubbo}}</div>
+  </article>
+  <article class="run-pair" id="runs-cpython">
+    <div>
+      <h3>CPython</h3>
+      <p>Identical method names hid one test from discovery. Renaming the second restored both.</p>
+      <a href="https://github.com/python/cpython/blob/4865c09cf3055de2f69abda27c9e971b0fcf98bd/Lib/test/test_dataclasses/__init__.py#L3692-L3742">Before in source</a> · <a href="#cpython">How the rule works</a>
+    </div>
+    <div><p>Python · 262 definitions in one test file</p>{{runs:cpython}}</div>
+  </article>
+  <article class="run-pair" id="runs-evervault">
+    <div>
+      <h3>Evervault JS</h3>
+      <p>A workspace resolved packages a registry install could not. The React Native fix cleared two private dependencies. Five declarations elsewhere still failed.</p>
+      <a href="https://github.com/evervault/evervault-js/blob/a37fde1de4061fac1a84156e8674a8b643c7a997/packages/react-native-v2/package.json#L56-L58">Before in source</a> · <a href="https://github.com/evervault/evervault-js/pull/1102">Upstream change</a>
+    </div>
+    <div><p>npm · 13 then 11 required links</p>{{runs:evervault}}</div>
+  </article>
+  <article class="run-pair" id="runs-gotop">
+    <div>
+      <h3>gotop</h3>
+      <p>Go skipped four tests. Only the path changed, from <code>uptime_tests.go</code> to <code>uptime_test.go</code>.</p>
+      <a href="https://github.com/nindalf/gotop/blob/52fe6f2ad88603290b52de19e9a3441a54e17ef2/uptime_tests.go#L25">Before in source</a> · <a href="https://github.com/nindalf/gotop/commit/3510e2403cc4b9aa3fdf950e94aaa0782326b57f">Upstream change</a>
+    </div>
+    <div><p>Go · 8 signatures</p>{{runs:gotop}}</div>
+  </article>
+  <article class="run-pair" id="runs-bevy">
+    <div>
+      <h3>Bevy</h3>
+      <p>The new example skipped the workspace lint policy. It opted into the shared table.</p>
+      <a href="https://github.com/bevyengine/bevy/blob/808991dfc5f6ce54ec39b2f20c2bf880df9e2f71/examples/large_scenes/zero_day/Cargo.toml#L1">Before in source</a> · <a href="https://github.com/bevyengine/bevy/commit/5aa1a5107a3c1102c9d419dc2d66b8c23cc87274">Upstream change</a>
+    </div>
+    <div><p>Cargo · 89 members</p>{{runs:bevy}}</div>
+  </article>
+  <article class="run-pair" id="runs-uv">
+    <div>
+      <h3>uv</h3>
+      <p>Six member manifests skipped shared lints. Each now opts in.</p>
+      <a href="https://github.com/astral-sh/uv/blob/b8c039166754e7906ca36ca356b7df8481c576b5/crates/pep440-rs/Cargo.toml#L1">Before in source</a> · <a href="https://github.com/astral-sh/uv/pull/4329">Upstream change</a>
+    </div>
+    <div><p>Cargo · 35 members</p>{{runs:uv}}</div>
+  </article>
+  <article class="run-pair" id="runs-datafusion-20577">
+    <div>
+      <h3>Apache DataFusion #20577</h3>
+      <p>Five members opted into lints. Both revisions fail because <code>proto</code> and <code>proto-common</code> still lack a table.</p>
+      <a href="https://github.com/apache/datafusion/blob/c63ca330d7ae5a2e9e053c5fdf017b500b3e1c21/datafusion-cli/Cargo.toml#L1">Before in source</a> · <a href="https://github.com/apache/datafusion/pull/20577">Upstream change</a>
+    </div>
+    <div><p>Cargo · 48 members</p>{{runs:datafusion-20577}}</div>
+  </article>
+  <article class="run-pair" id="runs-datafusion-24076">
+    <div>
+      <h3>Apache DataFusion #24076</h3>
+      <p>Three members lacked a lint table in this later parent. All three opted in. This pair starts from a different commit.</p>
+      <a href="https://github.com/apache/datafusion/blob/d813358848a555474a7af25c79ead10ba1c68cac/datafusion/proto-common/Cargo.toml#L1">Before in source</a> · <a href="https://github.com/apache/datafusion/pull/24076">Upstream change</a>
+    </div>
+    <div><p>Cargo · 49 members</p>{{runs:datafusion-24076}}</div>
+  </article>
+  <p>The Cargo rule checks for a lint table. A member can explicitly choose local settings or opt into workspace lints. A missing table is a policy violation only where a project requires that choice.</p>
+</section>
+
 <article class="ex" id="survey">
   <div class="ex-text">
     <h3>Five checks on 49 open source projects</h3>
     <p>We ran SIV independently on snapshots of public projects. We selected 39,855 files and made one change per trial. SIV detected all 51 edits and returned to the original findings after each restoration.</p>
-    <p>The maintainers’ historical fixes are a separate experiment. Of <a href="repo:examples/field/survey/history.md">nine changes we replayed</a>, seven cleared every finding in scope. Two fixed a specific issue while other findings remained.</p>
+    <p>The maintainers’ historical fixes are a separate experiment. Of <a href="repo:examples/field/survey/history.md">11 changes we replayed</a>, nine cleared every finding in scope. Two fixed a specific issue while other findings remained.</p>
     <p class="links"><a href="#observations">See the timing table</a><a href="repo:examples/field/survey/results.md">Read the results</a></p>
   </div>
   <div class="ex-code">
@@ -266,7 +420,7 @@ python3 examples/field/survey/run.py python
 {{code:bash}}
 python3 examples/field/survey/history.py dubbo
 {{/code}}
-    <p class="links"><a href="repo:examples/field/survey/history.md">Trace the return edge</a><a href="repo:examples/field/survey/java/README.md">What the Maven extractor sees</a></p>
+    <p class="links"><a href="#runs-dubbo">See commits and timings</a><a href="repo:examples/field/survey/history.md">Trace the return edge</a><a href="repo:examples/field/survey/java/README.md">What the Maven extractor sees</a></p>
   </div>
   <div class="ex-code">
     {{file:examples/field/survey/java/policy/rules/no_cycles.siv|SIV rule for dependency cycles}}
@@ -278,7 +432,7 @@ python3 examples/field/survey/history.py dubbo
   <div class="ex-text">
     <span class="kicker">Upstream fix · CPython</span>
     <h3>Two tests shared a name</h3>
-    <p>The second definition at line 3718 in the dataclass tests replaced an earlier method in the same class. CPython #132516 added <code>_with_weakref</code> to one name.</p>
+    <p>The second definition at line 3718 in the dataclass tests replaced an earlier method in the same class. <a href="https://github.com/python/cpython/pull/132516">CPython #132516</a> added <code>_with_weakref</code> to one name.</p>
     <p>We checked 262 definitions on each side. The duplicate count went from one to zero. This measures the source change. We didn’t run the CPython suite.</p>
     <p>From the checkout with the <a href="repo:examples/field/README.md">source CLI</a>, Python 3.12 and Z3, download and check the two pinned snapshots.</p>
 {{code:bash}}
@@ -289,6 +443,29 @@ python3 examples/field/survey/history.py cpython
   <div class="ex-code">
     {{file:examples/field/survey/python/policy/rules/unique_names.siv|SIV rule for duplicate test names}}
     <p>The extractor resolves names within the same class or module. Reusing a method name in two different test classes is fine.</p>
+    <div class="study-graph">
+        <div class="graph-head">
+          <div class="graph-result" aria-live="polite" aria-atomic="true">
+            <span class="before"><b>FAIL</b> Line 3718 shadows the first test</span>
+            <span class="after"><b>PASS</b> Both test names are distinct</span>
+          </div>
+          <fieldset>
+            <legend class="sr">Compare CPython test names</legend>
+            <input type="radio" name="cpython-version" id="cpython-before" class="sr" checked>
+            <label for="cpython-before">Before</label>
+            <input type="radio" name="cpython-version" id="cpython-after" class="sr change">
+            <label for="cpython-after">After fix</label>
+          </fieldset>
+        </div>
+        <div class="map">
+          <div class="definitions">
+            <span>test_dataclasses · TestSlots</span>
+            <code>test_dataclass_<wbr>derived_generic_<wbr>from_slotted_base</code>
+            <code>test_dataclass_<wbr>derived_generic_<wbr>from_slotted_base<wbr><ins class="after">_with_weakref</ins></code>
+          </div>
+        </div>
+      </div>
+    <p><a href="#runs-cpython">See the exact commits and timings</a></p>
   </div>
 </article>
 
@@ -307,12 +484,53 @@ python3 examples/field/survey/run.py --repo TanStack/query
   <div class="ex-code">
     {{file:examples/field/survey/typescript/policy/rules/workspace_links.siv|SIV rule for publishable workspace dependencies}}
     <p>Optional and bundled dependencies fall outside this policy. A private package used only for development can be intentional.</p>
+    <div class="study-graph">
+        <div class="graph-head">
+          <div class="graph-result" aria-live="polite" aria-atomic="true">
+            <span class="before"><b>FAIL</b> 6 unchanged manifests flagged</span>
+            <span class="after"><b>PASS</b> 0 findings in 28 manifests</span>
+          </div>
+          <fieldset>
+            <legend class="sr">Compare TanStack Query manifests</legend>
+            <input type="radio" name="tanstack-version" id="tanstack-before" class="sr" checked>
+            <label for="tanstack-before">Edited</label>
+            <input type="radio" name="tanstack-version" id="tanstack-after" class="sr change">
+            <label for="tanstack-after">Original</label>
+          </fieldset>
+        </div>
+        <div class="map">
+          <div class="packages">
+            <code>@tanstack/query-devtools</code>
+            <code class="before">"private": true</code><code class="after">publishable</code>
+            <p>Required by six devtools packages</p>
+            <ul><li>Angular</li><li>Preact</li><li>React</li><li>Solid</li><li>Svelte</li><li>Vue</li></ul>
+          </div>
+        </div>
+      </div>
+    <p>The <a href="https://github.com/TanStack/query/tree/3412fe3f76f9b7915cf3477427fd3e3f4b059e13">original snapshot</a> had zero findings in 28 manifests. The median first run took 224 ms. The local edit produced six findings in 222 ms. <a href="#runs-evervault">See an actual upstream fix for this rule</a>.</p>
+  </div>
+</article>
+
+<article class="ex" id="already-present">
+  <div class="ex-text">
+    <span class="kicker">Before any local edits</span>
+    <h3>Three duplicate names in PyTorch</h3>
+    <p>We checked 24,614 definitions in 937 test files out of 16,542 repository files at <a href="https://github.com/pytorch/pytorch/tree/e2d141dbde55c2a4370fac5165b0561b6af4798b">e2d141d</a>. Three names collided. The first run took 11.89 s and the repeat 192 ms, medians of three rounds.</p>
+    <p>Compare <a href="https://github.com/pytorch/pytorch/blob/e2d141dbde55c2a4370fac5165b0561b6af4798b/test/dynamo/test_functions.py#L691">line 691</a> and <a href="https://github.com/pytorch/pytorch/blob/e2d141dbde55c2a4370fac5165b0561b6af4798b/test/dynamo/test_functions.py#L1564">line 1564</a>. Both define <code>FunctionTests.test_dict_copy</code>. The second body replaces the first before a runner can discover it.</p>
+    <a href="repo:examples/field/survey/python/README.md">Inspect all three pairs and compare with Ruff →</a>
+  </div>
+  <div class="ex-code">
+    <span class="kicker">When a finding is intentional</span>
+    <h3>29 lint findings in Rerun</h3>
+    <p>At <a href="https://github.com/rerun-io/rerun/tree/5283a98b9479931e5fe5038394fc71a1202e1867">5283a98</a>, the Cargo check read 176 manifests in 353 ms and repeated in 78 ms. All 29 findings were examples. The project <a href="https://github.com/rerun-io/rerun/blob/5283a98b9479931e5fe5038394fc71a1202e1867/scripts/lint.py#L1808-L1812">deliberately excludes them</a>.</p>
+    <p>Exclude those paths when applying this policy to that project. The survey reports the observations under the same rule across repositories.</p>
+    <a href="repo:examples/field/survey/rust/README.md">Review the Cargo check →</a>
   </div>
 </article>
 
 <section class="trials" aria-labelledby="observations">
   <h3 id="observations">Compare the measured runs</h3>
-  <p>Each row shows the total files in one snapshot, the files selected and the number of subjects checked. <strong>Found</strong> counts existing findings. <strong>New</strong> counts the findings from one deliberate edit. Cargo and Ruff each appear twice.</p>
+  <p>Each row shows the total files in one snapshot, the files selected and the number of subjects checked. <strong>Existing</strong> counts violations on the original commit. <strong>Added</strong> counts new violations from one deliberate edit. Cargo and Ruff each appear twice.</p>
   <p>Four Python findings involved duplicate test names. All 29 Rust lint findings came from examples the maintainers deliberately exempt. Check which files belong in scope before making a rule block CI.</p>
   <p>Choose a repository to open the exact source tree. Times are median milliseconds over three rounds for a fresh project cache, an unchanged repeat and the edit. We excluded download and setup. <a href="repo:examples/field/survey/results.md">Check the method</a>.</p>
   {{survey}}

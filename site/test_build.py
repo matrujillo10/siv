@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tarfile
@@ -344,8 +345,8 @@ class BuildTest(unittest.TestCase):
         examples = (self.dist / "examples/index.html").read_text()
         survey = self.root / "examples/field/survey"
         history = json.loads((survey / "history.json").read_text())
-        self.assertEqual(len(history), 9)
-        self.assertEqual(sum(not pair["change"]["findings"] for pair in history.values()), 7)
+        self.assertEqual(len(history), 11)
+        self.assertEqual(sum(not pair["change"]["findings"] for pair in history.values()), 9)
         with (survey / "measurements.csv").open(newline="") as rows:
             trials = list(csv.DictReader(rows))
         self.assertIn(f'{len(trials)} controlled edits', landing)
@@ -354,11 +355,27 @@ class BuildTest(unittest.TestCase):
         def panel(name):
             return landing.split(f'id="{name}-case"', 1)[1].split('</article>', 1)[0]
 
-        for name, number in (("worker", 2228), ("dubbo", 10259), ("cpython", 132516)):
+        for name, number in (("posthog", 111265), ("etcd", 17001), ("worker", 2228), ("dubbo", 10259)):
             pair = history[name]
             self.assertEqual(pair["change"]["findings"], [])
             self.assertIn(f'https://github.com/{pair["repo"]}/pull/{number}', panel(name))
             self.assertIn(f'python3 examples/field/survey/history.py {name}', examples)
+        with (survey / "history-times.csv").open(newline="") as stream:
+            times = list(csv.DictReader(stream))
+        for key, case in history.items():
+            section = examples.split(f'id="runs-{key}">', 1)[1].split("</article>", 1)[0]
+            for side in ("parent", "change"):
+                pin = case[side]
+                href = f'https://github.com/{case["repo"]}/tree/{pin["rev"]}'
+                sample = [r for r in times if r["case"] == key and r["side"] == side]
+                elapsed = "".join(f"<td>{statistics.median(float(r[f]) for r in sample):,.0f} ms</td>"
+                                  for f in ("first_ms", "repeat_ms"))
+                color = "hit" if pin["findings"] else "clear"
+                expected = (f'{href}">{pin["rev"][:7]}</a></th><td>{pin["files"]}</td>'
+                            f'<td class="{color}">{len(pin["findings"])}</td>{elapsed}</tr>')
+                self.assertIn(expected, section)
+                if key in ("posthog", "etcd", "worker", "dubbo"):
+                    self.assertIn(expected, panel(key))
         worker = history["worker"]["parent"]
         self.assertEqual(worker["subjects"], history["worker"]["change"]["subjects"])
         self.assertIn(f'{worker["files"]} Python files', panel("worker"))
@@ -370,19 +387,87 @@ class BuildTest(unittest.TestCase):
         self.assertIn(f'{len(dubbo["findings"])} declarations', panel("dubbo"))
         self.assertIn(f'{dubbo["files"]} Maven files', panel("dubbo"))
         python = history["cpython"]["parent"]
-        self.assertIn(f'Line {python["findings"][0][1]} shadows', panel("cpython"))
-        self.assertIn(f'{python["subjects"]} functions', panel("cpython"))
+        self.assertIn(f'Line {python["findings"][0][1]} shadows', examples)
+        self.assertIn(f'{python["subjects"]} definitions', examples)
+        self.assertIn('test_functions.py#L691', examples)
+        self.assertIn('test_functions.py#L1564', examples)
         [query] = [row for row in trials if row["repo"] == "TanStack/query"]
-        self.assertIn(f'{query["planted"]} unchanged manifests', panel("tanstack"))
-        self.assertIn(f'{query["observed"]} findings in {query["files"]} manifests', panel("tanstack"))
+        self.assertIn(f'{query["planted"]} unchanged manifests', examples)
+        self.assertIn(f'{query["observed"]} findings in {query["files"]} manifests', examples)
         self.assertIn('python3 examples/field/survey/run.py --repo TanStack/query', examples)
         self.assertEqual(panel("production").split("<ul>")[1].split("</ul>")[0],
                          examples.split('<figure class="pilot-times">')[1].split("<ul>")[1].split("</ul>")[0])
+
+    def test_cli_excerpts_are_lines_of_the_complete_recorded_reports(self):
+        self.ok("--docs-only", "--check")
+        page = (self.dist / "index.html").read_text()
+        reports = json.loads((self.root / "site/recordings.json").read_text())
+        source = self.root / "examples/field/survey"
+        history = json.loads((source / "history.json").read_text())
+        self.assertEqual(page.count('class="terminal '), 12)
+        for name in ("posthog", "etcd", "worker", "dubbo", "siv", "shipping"):
+            start = 'class="boundary"' if name == "shipping" else f'id="{name}-case"'
+            section = page.split(start, 1)[1].split('class="terminal ', 3)
+            for block, side, ref, code in zip(section[1:3], ("before", "after"), ("parent", "change"),
+                                                (1, 0), strict=True):
+                raw = reports[name][side]
+                self.assertIn(f'data-exit="{code}"', block.partition(">")[0])
+                self.assertIn(html.escape(raw), block)
+                excerpt = re.search(r'class="excerpt"[^>]*>(.*?)</pre>', block, re.S)[1]
+                printed = html.unescape(re.sub(r"<[^>]*>", "", excerpt)).splitlines()
+                self.assertEqual(len(printed), 3)
+                self.assertIn("[FAIL]" if code else "[PASS]", printed[-1])
+                for line in printed:
+                    self.assertIn(line, raw.splitlines())
+                hits = [s for s in raw.splitlines() if "(violating entity:" in s]
+                if name == "siv":
+                    self.assertEqual(len(hits), code)
+                    if code:
+                        self.assertIn("crates/siv-ir/Cargo.toml:1:", hits[0])
+                        self.assertIn("(violating entity: siv-ir)", hits[0])
+                if name in history:
+                    expected = history[name][ref]
+                    self.assertIn(f'{expected["files"]} matched files', raw)
+                    self.assertEqual(len(hits), len(expected["findings"]))
+                    for key, line in expected["findings"]:
+                        path = expected.get("source_file") or key.split("#")[0]
+                        self.assertTrue(any(f"{path}:{line}:" in s and f"(violating entity: {key})" in s
+                                            for s in hits), (name, side, key, line))
+
+    def test_measurements_stay_with_the_recorded_revision(self):
+        self.ok("--docs-only", "--check")
+        page = (self.dist / "index.html").read_text()
+        table = page.split('aria-label="SIV workspace control"')[1].split("</table>")[0]
+        readme = (self.root / "siv/README.md").read_text()
+        reports = json.loads((self.root / "site/recordings.json").read_text())
+        revision = reports["siv_revision"]
+        survey = self.root / "examples/field/survey"
+        with (survey / "history-times.csv").open(newline="") as stream:
+            self.assertEqual({r["siv"] for r in csv.DictReader(stream)}, {revision})
+        link = f"https://github.com/matrujillo10/siv/tree/{revision}"
+        examples = (self.dist / "examples/index.html").read_text()
+        self.assertIn(f'href="{link}">SIV {revision[:7]}</a>', examples)
+        self.assertIn(f'SIV {revision[:7]}]({link})', (survey / "history.md").read_text())
+        self.assertIn(f'href="{link}">{revision[:7]}</a>', table)
+        self.assertIn(f'[{revision[:7]}]({link})', readme)
+        files = re.search(r"SIV checked (\d+)\s+files", readme)[1]
+        self.assertEqual(table.count(f"</th><td>{files}</td>"), 2)
+        for side in ("before", "after"):
+            self.assertIn(f"target . (required): {files} matched files", reports["siv"][side])
+
+    def test_timing_data_is_bound_to_the_exact_commit(self):
+        path = "examples/field/survey/history-times.csv"
+        data = (self.root / path).read_text()
+        rev = data.splitlines()[1].split(",")[2]
+        self.put(path, data.replace(rev, "0" * 40, 1), track=True)
+        self.stopped("Measurements do not match")
 
     def test_worked_examples_link_to_the_evidence(self):
         self.ok("--docs-only", "--check")
         home = (self.dist / "docs/index.html").read_text()
         for name, anchor, evidence in [
+            ("rules-code", "list-queries", "v.renders(r) and r.follows(fk)"),
+            ("rules-infra", "budget", "b.selects(j)"),
             ("rules-code", "worker-startup", "root.reaches(owner, via: imports)"),
             ("language", "go-signature", "var _ consumer = (*Router)(nil)"),
             ("language", "guide-change", "g.feature == a.feature"),
@@ -419,7 +504,7 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn("installs nothing", pages)
         self.assertNotIn("simulated flow", pages.lower())
         links = re.findall(r'href="https://github[.]com/matrujillo10/siv/(blob|tree)/main/([^"]+)"', pages)
-        self.assertEqual((len(links), len(set(links))), (203, 142))
+        self.assertEqual((len(links), len(set(links))), (215, 151))
         self.assertIn(("blob", "examples/field/survey/history.md"), links)
         self.assertIn(("blob", "skills/discover-rules/SKILL.md"), links)
         self.assertIn(("blob", "siv/README.md"), links)
@@ -454,7 +539,7 @@ class BuildTest(unittest.TestCase):
             self.assertIn(("blob", f"examples/field/{study}/{report}.md"), links)
             self.assertIn(f'href="examples/index.html#{study}"', (self.dist / "index.html").read_text())
             self.assertIn(f'href="../examples/index.html#{study}"', (self.dist / "docs/index.html").read_text())
-        self.assertEqual(sum(kind == "tree" for kind, _ in links), 20)
+        self.assertEqual(sum(kind == "tree" for kind, _ in links), 21)
         self.assertIn(("tree", "examples/governance"), links)
         self.assertIn('href="docs/cli.html#verifier-governance"', (self.dist / "index.html").read_text())
         self.assertIn("validation_exit_code", (self.dist / "docs/cli.html").read_text())
@@ -488,7 +573,10 @@ class BuildTest(unittest.TestCase):
         trials = trials.replace('/<wbr>', '/')
         for lane in ("go", "python", "typescript", "rust", "rust-cycles", "java"):
             self.assertIn(("blob", f"examples/field/survey/{lane}/README.md"), links)
-        pins = re.findall(r'<th scope="row"><a href="https://github[.]com/([^"]+)/tree/([a-f0-9]{40})">\1</a>', trials)
+        labeled = re.findall(r'<th scope="row"><a href="https://github[.]com/([^"]+)/tree/([a-f0-9]{40})">'
+                             r'\1 <code>([a-f0-9]{7})</code></a>', trials)
+        pins = [(repo, rev) for repo, rev, short in labeled if rev.startswith(short)]
+        trials = re.sub(r" <code>[a-f0-9]{7}</code>", "", trials)
         self.assertEqual((len(pins), len(set(pins))), (51, 49))
         self.assertIn('>kubernetes/kubernetes</a></th><td>32,129</td><td>13,904</td>', trials)
         self.assertEqual(trials.count('rust-lang/cargo</a></th>'), 2)

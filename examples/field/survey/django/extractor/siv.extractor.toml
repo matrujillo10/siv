@@ -1,0 +1,17 @@
+[package]
+name = "drf"
+version = "0.1.0"
+description = "Locate Django foreign keys, serializer reads and queryset loads"
+license = "Apache-2.0"
+
+[extractor]
+dependencies = []
+schema = "schema.siv"
+cache_scope = "per_target"
+file_patterns = ["**/*.py"]
+command = ["python3", "-I", "-B", "extract.py"]
+blind_spots = [
+  "One app with unique model, view and serializer names. Models must declare models.ForeignKey. Direct DRF ModelViewSet and ModelSerializer subclasses only. No aliases or inheritance resolution.",
+  "Only literal Meta.fields, relation.field sources and direct accesses in default SerializerMethodField getters. Only the first forward foreign key.",
+  "Class queryset only. Literal select_related and prefetch_related paths, no per-request changes, hidden helpers or actual query counting."
+]

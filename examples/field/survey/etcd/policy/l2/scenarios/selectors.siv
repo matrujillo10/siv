@@ -1,0 +1,19 @@
+scenario member on Quorum expect pass {
+  Budget db {}
+  Template member { kind: "StatefulSet" }
+  Template backup { kind: "CronJob" }
+  db.selects(member)
+}
+
+scenario both on Quorum expect { availability.etcd_only: fail } {
+  Budget db {}
+  Template member { kind: "StatefulSet" }
+  Template backup { kind: "CronJob" }
+  db.selects(member)
+  db.selects(backup)
+}
+
+scenario neither on Quorum expect { availability.etcd_only: fail } {
+  Budget db {}
+  Template member { kind: "StatefulSet" }
+}
