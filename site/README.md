@@ -61,8 +61,15 @@ covers all 11 pairs.
 `{{terminal:posthog}}` shows three lines of an actual SIV report. The
 expander preserves the full text. The CLI runs in a temporary project
 containing the selected files and the example packages. The browser
-only animates the captured text. To check a recording use the source
-CLI at `siv_revision`, with the examples from this checkout.
+only animates the captured text. CI runs the shipping and SIV workspace
+examples in fresh temporary copies. It compares all four exit codes and
+the complete standard output with these recordings. Run the same check
+locally with `python3 .github/scripts/check_examples.py target/debug/siv`
+after building `siv` and `siv-extract-sql`.
+
+The four upstream replays download source archives, so CI checks the
+published locations and counts offline. To reproduce their full reports,
+use the source CLI at `siv_revision` with the examples from this checkout.
 
 ```bash
 python3 examples/field/survey/history.py posthog --cli

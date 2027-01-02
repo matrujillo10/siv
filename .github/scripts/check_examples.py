@@ -311,6 +311,34 @@ def extractor(root):
     print("Extractor authoring, certification and cache options passed")
 
 
+def landing_reports(root, binary):
+    """Compare complete CLI output from fresh projects, including all blind spots."""
+    recordings = json.loads((ROOT / "site/recordings.json").read_text(encoding="utf-8"))
+    alias, = blocks("siv/README.md", "toml")
+    shipping = Path("examples/no-io-in-tx/shipping")
+    for side, code in (("before", 1), ("after", 0)):
+        # Each report was recorded without a warm cache. The sample Cargo
+        # manifests in examples and siv also contribute to the matched file count.
+        checkout = root / side
+        for name in ("crates", "siv", "stdlib", "examples"):
+            copy(name, checkout / name)
+        shutil.copyfile(ROOT / "Cargo.toml", checkout / "Cargo.toml")
+        if side == "before":
+            manifest = checkout / "crates/siv-ir/Cargo.toml"
+            manifest.write_text(manifest.read_text() + "\n" + alias)
+        else:
+            project = checkout / shipping
+            shutil.copyfile(project / "fixed/checkout.py", project / "app/checkout.py")
+
+        for case, args in (("siv", ()), ("shipping", ("--project", shipping))):
+            result = subprocess.run([binary, *args, "run"], cwd=checkout,
+                                    stdout=subprocess.PIPE, timeout=120)
+            if result.returncode != code or result.stdout != recordings[case][side].encode():
+                raise ValueError(f"CLI output or exit code changed for {case}/{side}. "
+                                 "Compare site/recordings.json with the commands in site/README.md.")
+    print("All four local landing reports match the CLI")
+
+
 def survey(root):
     # The tutorial has already copied the examples. Use only the two local
     # blocks that exercise the CLI directly, leaving network replays opt-in.
@@ -340,6 +368,7 @@ def main():
         survey(root)
         controllers(root / "imports")
         extractor(root / "functions")
+        landing_reports(root / "reports", binary)
 
 
 if __name__ == "__main__":

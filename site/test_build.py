@@ -424,9 +424,12 @@ class BuildTest(unittest.TestCase):
                 if name in history:
                     expected = history[name][ref]
                     self.assertIn(f'{expected["files"]} matched files', raw)
+                    hits = [s for s in raw.splitlines() if "(violating entity:" in s]
+                    self.assertEqual(len(hits), len(expected["findings"]))
                     for key, line in expected["findings"]:
-                        source = expected.get("source_file") or key.split("#")[0]
-                        self.assertIn(f"{source}:{line}:", raw)
+                        path = expected.get("source_file") or key.split("#")[0]
+                        self.assertTrue(any(f"{path}:{line}:" in s and f"(violating entity: {key})" in s
+                                            for s in hits), (name, side, key, line))
 
     def test_timing_data_is_bound_to_the_exact_commit(self):
         path = "examples/field/survey/history-times.csv"
