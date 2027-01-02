@@ -1,0 +1,4 @@
+metamodel history {
+  entity Revision {}
+  relation Revision.parent(Revision)
+}

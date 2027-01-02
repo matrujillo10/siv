@@ -1,0 +1,4 @@
+ruleset migrations {
+  use history.one_head
+  use history.valid_chain
+}

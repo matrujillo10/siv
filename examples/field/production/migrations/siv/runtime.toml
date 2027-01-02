@@ -1,0 +1,2 @@
+[extractors.revision-files]
+targets = ["versions"]

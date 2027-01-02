@@ -1,0 +1,20 @@
+predicate is_head(r: Revision) =
+  not exists child: Revision where child.parent(r)
+
+rule history.one_head on History {
+  summary "Keep a single migration head after merging branches"
+  docs "./docs/history.md"
+  invariant {
+    for tip: Revision
+    when is_head(tip)
+    assert count(r: Revision where is_head(r)) == 1
+  }
+}
+
+rule history.valid_chain on History {
+  summary "Require a nonempty history without parent cycles"
+  docs "./docs/history.md"
+  invariant {
+    assert exists(Revision) and acyclic(parent)
+  }
+}

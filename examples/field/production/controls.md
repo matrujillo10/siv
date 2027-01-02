@@ -78,7 +78,7 @@ rules demonstrate selected parts using new data, names and code.
 
 | Decision | Rules | Accept | Reject | Revisited | Differences |
 |---|---:|---:|---:|---:|---:|
-| Keep a single migration head and a matching revision marker | 8 | 6 | 20 | 0 | 6 |
+| [Keep a single migration head](migrations/README.md) and a matching revision marker | 8 | 6 | 20 | 0 | 6 |
 | [Check ownership keys independently of optional values](policy/rules/albums.siv) | 6 | 2 | 5 | 0 | 1 |
 | Require table documentation and supported data types | 10 | 2 | 4 | 0 | 0 |
 | Check primary keys, references, indexes and uniqueness | 10 | 2 | 6 | 0 | 0 |

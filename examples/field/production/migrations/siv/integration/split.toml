@@ -1,0 +1,8 @@
+[files]
+"versions/01_initial.py" = 'revision = "initial" ; down_revision = None'
+"versions/02_albums.py" = 'revision = "albums" ; down_revision = "initial"'
+"versions/03_tags.py" = 'revision = "tags" ; down_revision = "initial"'
+
+[expect]
+"history.one_head" = { fail = [["albums"], ["tags"]] }
+"history.valid_chain" = "pass"

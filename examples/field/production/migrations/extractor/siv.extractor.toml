@@ -1,0 +1,16 @@
+[package]
+name = "revision-files"
+version = "0.1.0"
+description = "Read revision IDs and parent links from Python metadata"
+license = "Apache-2.0"
+
+[extractor]
+schema = "schema.siv"
+dependencies = []
+cache_scope = "per_target"
+file_patterns = ["**/*.py"]
+command = ["python3", "-I", "-B", "extract.py"]
+blind_spots = [
+  "Metadata only. Each file must contain exactly two literal assignments, revision and down_revision.",
+  "No branch labels, depends_on, executable migrations or database state."
+]

@@ -1,0 +1,4 @@
+binder revisions {
+  bind revisions: history.Revision as History.Revision
+  bind relation history.Revision.parent as History.Revision.parent
+}

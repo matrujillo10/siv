@@ -1,0 +1,5 @@
+[rulesets]
+migration-policy = { path = "../policy" }
+
+[extractors]
+revision-files = { path = "../extractor" }
