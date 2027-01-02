@@ -161,6 +161,13 @@ After a build, optionally run `node site/test_search.cjs` to check the generated
 index with the actual search handler. It uses Node's built-in modules and a
 minimal DOM. Building the site still needs only Python and Git.
 
+To check the terminal in a real browser, build the site, then serve its
+parent directory with `python3 -m http.server 4174 --bind 127.0.0.1 -d site`.
+Open <http://127.0.0.1:4174/test_terminal.html> in Chromium. This local test
+pauses the HTML parser inside the first report control and forces layout.
+Expect `PASS` at both widths. A missing header can leave the verdict visible
+while hiding the command and the full report.
+
 ## Pages compatibility
 
 In the full build, keep the Git path `.github/workflows/ci.yml` in Markdown. Pages excludes
