@@ -547,9 +547,8 @@ class Site:
             f'<span>{seconds:.2f} s</span></li>' for name, seconds in medians.items()
         )
 
-    def terminals(self, name):
+    def terminals(self, name, recordings):
         """Animate literal lines from the reports. The full text is available without JS."""
-        recordings = json.loads(read_regular(SITE, "recordings.json"))
         if name not in {"posthog", "etcd", "worker", "dubbo", "shipping", "siv"}:
             raise BuildError(f"Unknown terminal {name}")
         command = "siv --project examples/no-io-in-tx/shipping run" if name == "shipping" else "siv run"
@@ -703,7 +702,14 @@ class Site:
                 raise BuildError("examples.html: expected one survey table placeholder")
             text = text.replace("{{survey}}", self.survey_tables())
         text = re.sub(r"repo:([^\"\s]+)", link, text)
-        text = re.sub(r"\{\{terminal:(\w+)\}\}", lambda m: self.terminals(m[1]), text)
+        if name == "index.html":
+            recordings = json.loads(read_regular(SITE, "recordings.json"))
+            counts = [re.findall(r"^ +target \. \(required\): (\d+) matched files$",
+                                 recordings["siv"][side], re.M) for side in ("before", "after")]
+            if len(counts[0]) != 1 or counts[0] != counts[1]:
+                raise BuildError("Workspace reports must agree on a single file count")
+            text = text.replace("{{workspace-files}}", counts[0][0])
+            text = re.sub(r"\{\{terminal:(\w+)\}\}", lambda m: self.terminals(m[1], recordings), text)
         if name == "docs.html":
             if text.count("{{references}}") != 1:
                 raise BuildError("docs.html: expected one reference directory")

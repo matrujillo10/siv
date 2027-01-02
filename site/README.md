@@ -61,15 +61,21 @@ covers all 11 pairs.
 `{{terminal:posthog}}` shows three lines of an actual SIV report. The
 expander preserves the full text. The CLI runs in a temporary project
 containing the selected files and the example packages. The browser
-only animates the captured text. CI runs the shipping and SIV workspace
-examples in fresh temporary copies. It compares all four exit codes and
-the complete standard output with these recordings. Run the same check
-locally with `python3 .github/scripts/check_examples.py target/debug/siv`
-after building `siv` and `siv-extract-sql`.
+only animates the captured text.
 
-The four upstream replays download source archives, so CI checks the
-published locations and counts offline. To reproduce their full reports,
-use the source CLI at `siv_revision` with the examples from this checkout.
+The shipping quickstart tracks the current checkout. CI runs both states
+in fresh copies and compares exit codes and standard output byte for byte.
+Run `python3 .github/scripts/check_examples.py target/debug/siv` after
+building `siv` and `siv-extract-sql` to check it locally.
+
+`siv_revision` pins the four upstream replays and the workspace control.
+CI checks their published locations and counts offline. The workspace
+table reads its file count from the two recordings. Adding another Cargo
+manifest today leaves those measurements intact. [Workspace tests](../siv/check.py)
+exercise the alias against the current checkout separately.
+
+To reproduce the upstream reports, use the CLI at `siv_revision` with
+the examples from this checkout.
 
 ```bash
 python3 examples/field/survey/history.py posthog --cli
@@ -78,9 +84,9 @@ python3 examples/field/survey/history.py posthog --cli
 For `etcd`, `worker` and `dubbo`, substitute the case name. The etcd
 replay needs Helm 3.19.0 and `siv-extract-k8s` on the path. For the
 [workspace control](../siv/README.md#what-the-alias-example-costs),
-run `siv run` in a new copy of that revision for each side, putting the
+run `siv run` in a fresh copy of `siv_revision` for each side, putting the
 local edit first. For [shipping](../examples/no-io-in-tx/shipping/README.md),
-run `siv --project examples/no-io-in-tx/shipping run` in each fresh copy.
+run `siv --project examples/no-io-in-tx/shipping run` in two fresh copies of HEAD.
 Use `fixed/checkout.py` in place of `app/checkout.py` for the second run.
 Review each report for local paths and private data before updating the
 JSON. The first state returns 1 and the second returns 0 for these six pairs.

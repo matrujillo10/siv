@@ -421,15 +421,35 @@ class BuildTest(unittest.TestCase):
                 self.assertIn("[FAIL]" if code else "[PASS]", printed[-1])
                 for line in printed:
                     self.assertIn(line, raw.splitlines())
+                hits = [s for s in raw.splitlines() if "(violating entity:" in s]
+                if name == "siv":
+                    self.assertEqual(len(hits), code)
+                    if code:
+                        self.assertIn("crates/siv-ir/Cargo.toml:1:", hits[0])
+                        self.assertIn("(violating entity: siv-ir)", hits[0])
                 if name in history:
                     expected = history[name][ref]
                     self.assertIn(f'{expected["files"]} matched files', raw)
-                    hits = [s for s in raw.splitlines() if "(violating entity:" in s]
                     self.assertEqual(len(hits), len(expected["findings"]))
                     for key, line in expected["findings"]:
                         path = expected.get("source_file") or key.split("#")[0]
                         self.assertTrue(any(f"{path}:{line}:" in s and f"(violating entity: {key})" in s
                                             for s in hits), (name, side, key, line))
+
+    def test_workspace_measurements_stay_with_the_recorded_revision(self):
+        self.ok("--docs-only", "--check")
+        page = (self.dist / "index.html").read_text()
+        table = page.split('aria-label="SIV workspace control"')[1].split("</table>")[0]
+        readme = (self.root / "siv/README.md").read_text()
+        reports = json.loads((self.root / "site/recordings.json").read_text())
+        revision = reports["siv_revision"]
+        link = f"https://github.com/matrujillo10/siv/tree/{revision}"
+        self.assertIn(f'href="{link}">{revision[:7]}</a>', table)
+        self.assertIn(f'[{revision[:7]}]({link})', readme)
+        files = re.search(r"SIV checked (\d+)\s+files", readme)[1]
+        self.assertEqual(table.count(f"</th><td>{files}</td>"), 2)
+        for side in ("before", "after"):
+            self.assertIn(f"target . (required): {files} matched files", reports["siv"][side])
 
     def test_timing_data_is_bound_to_the_exact_commit(self):
         path = "examples/field/survey/history-times.csv"
