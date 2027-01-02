@@ -101,13 +101,15 @@ class Evidence(unittest.TestCase):
 
     def test_historical_pairs_have_distinct_commits_and_measurable_results(self):
         pairs = history.PAIRS
-        self.assertEqual((len(pairs), len({p["repo"] for p in pairs.values()})), (8, 7))
+        self.assertEqual((len(pairs), len({p["repo"] for p in pairs.values()})), (9, 8))
+        # The task import example has a historical pair only, outside the 51 controlled trials.
+        replay_lanes = (*run.LANES, "celery")
         self.assertEqual({run.load(p["lane"]).RULE for p in pairs.values()},
-                         {run.load(lane).RULE for lane in run.LANES})
+                         {run.load(lane).RULE for lane in replay_lanes})
         for name, case in pairs.items():
             with self.subTest(case=name):
                 parent, change = case["parent"], case["change"]
-                self.assertIn(case["lane"], run.LANES)
+                self.assertIn(case["lane"], replay_lanes)
                 self.assertNotEqual(parent["rev"], change["rev"])
                 self.assertNotEqual(parent["sha256"], change["sha256"])
                 self.assertGreater(len(parent["findings"]), len(change["findings"]))
@@ -215,6 +217,26 @@ class Evidence(unittest.TestCase):
     def test_bypass_first_preserves_the_cached_original(self):
         result = run.run("python", run.load("python"), None, None, bypass_first=True)
         self.assertEqual(list(result["wall_ms"]), ["cold", "warm", "uncached_edit", "edit", "restored"])
+
+    def test_only_worker_imports_reach_tasks(self):
+        case = history.PAIRS["worker"]
+        module = run.load(case["lane"])
+        project, env = run.prepare(self.source, case["lane"], module, case)
+        siv = run.certify(project, module, env)
+        package = project / "source/backend/app/integrations/celery/tasks"
+        package.mkdir(parents=True)
+        jobs = package / "orders.py"
+        jobs.write_text("from celery import shared_task\n@shared_task()\ndef label(): pass\n")
+        entry = package / "__init__.py"
+        entry.write_text('__all__ = ["label"]\n')
+        hit = (jobs.relative_to(project).as_posix() + "#label", 2)
+        run.check_verdict(siv("run", "--profile", code=1), "export only", module.RULE, 2, 1, [hit])
+        entry.write_text("from .orders import label\n")
+        run.check_verdict(siv("run", "--profile"), "import only", module.RULE, 2, 1, [])
+        jobs.unlink()
+        error = siv("run", code=3)
+        self.assertEqual(error["phase"], "extraction")
+        self.assertIn("orders", error["message"])
 
     def test_history_replay_checks_the_subject_and_digest_offline(self):
         fixture = run.ROOT / "python/fixture/test_cart.py"

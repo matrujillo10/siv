@@ -23,3 +23,23 @@
 </div>
 <p>The <strong>ruleset</strong> selects the checks for this project. A second rule checks <a href="rules-code.html#imports">which modules can import one another</a>. A valid import cannot cancel a query violation.</p>
 {{file:examples/python-layers/siv/ruleset.siv|siv/ruleset.siv}}
+<h2 id="go-signature">A Go signature changes without adding an argument</h2>
+<p>A client expects the router to satisfy this interface. The assignment makes the compiler check it.</p>
+{{lines:examples/field/go-api/run.py:16-20|Client compiled by the Go API driver}}
+<p>In a temporary copy, change the third parameter from <code>http.HandlerFunc</code> to <code>func(http.ResponseWriter, *http.Request)</code> and convert it back inside the method. Existing code in the method still compiles. Go requires the method type to match the interface exactly, including the named parameter type.</p>
+{{lines:examples/field/go-api/policy/rules.siv:8-18|Compare methods across snapshots and check removals separately}}
+<p><code>api.compatible</code> iterates over current methods. <code>exists(previous.m)</code> limits the comparison to paired methods. A removed method never enters that loop. <code>api.preserve</code> iterates over the previous methods so it can catch deletions.</p>
+<p>From the checkout root, use Git, Go 1.20+, Python 3.12, Z3 and <a href="repo:examples/field/README.md">the source CLI on PATH</a>. The driver builds the extractor, checks the rule and separately compiles a client.</p>
+{{code:bash}}
+python3 examples/field/go-api/run.py
+{{/code}}
+<p>Expect the signature check to pass, fail after the edit, pass after a local repair and still fail under <code>--staged</code>. The index still holds the incompatible version. The argument count stays at three throughout.</p>
+<p>In the <a href="repo:examples/field/go-api/README.md">pinned HttpRouter exercise</a>, all four runs see 13 methods. Three existing argument counts remain baselined. Both failures identify <code>Router.HandlerFunc</code> at <code>src/router.go:356</code>. The extractor compares printed type expressions. A compiler can also resolve type aliases that this rule cannot.</p>
+<h2 id="guide-change">A different feature’s guide changed</h2>
+<p>A PR adds an <code>uppercase</code> parameter to <code>prints/api.py</code>. It edits <code>albums/guide.md</code> and adds whitespace in <code>prints/guide.md</code>. Both guide paths appear in the diff.</p>
+{{lines:examples/field/production/changes/policy/rules.siv:1-11|The feature key ties each public API to its own guide}}
+<p>The <a href="repo:examples/field/production/changes/extractor/extract.py">temporal extractor</a> pairs files by path and normalizes whitespace. <code>modified(g)</code> reflects that decision. The rule requires a nonblank, changed guide for the same feature. The album guide has the wrong key. The print guide has no substantive edit under the extractor’s definition.</p>
+{{code:bash}}
+python3 examples/field/production/changes/run.py
+{{/code}}
+<p>With the same source CLI, Git, Python 3.12 and Z3, the <a href="repo:examples/field/production/changes/README.md">driver</a> checks both the index and working tree. A local repair can pass while the staged files still fail. A single changed word could satisfy this rule. A reviewer still needs to read it.</p>

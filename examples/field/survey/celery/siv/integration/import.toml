@@ -1,0 +1,12 @@
+[files]
+"source/backend/app/integrations/celery/tasks/__init__.py" = "from .shipping import label"
+"source/backend/app/integrations/celery/tasks/shipping.py" = "from .orders import label"
+"source/backend/app/integrations/celery/tasks/orders.py" = """
+from celery import shared_task
+
+@shared_task
+def label(): pass
+"""
+
+[expect]
+"worker.task_imported" = "pass"

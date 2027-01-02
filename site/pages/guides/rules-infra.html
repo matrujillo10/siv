@@ -28,3 +28,18 @@ siv --project stdlib/examples/infra run --static
 <h2 id="project">Example project</h2>
 <p><a href="repo:stdlib/examples/infra/README.md">Project walkthrough</a> · <a href="repo:stdlib/examples/infra/siv/ruleset.siv">Active rules</a> · <a href="repo:stdlib/examples/infra/siv/binder.siv">Binder</a></p>
 <p class="note">Keep the Service and workload in the same target. This checks the declared manifests, not the state of a running cluster.</p>
+<h2 id="selector">The diff only changes the Service</h2>
+<p>A stable Deployment and a canary both have <code>app: checkout</code> on their pod templates. The stable container declares readiness. The canary only has a liveness probe. Start with a Service that selects the stable track.</p>
+{{lines:stdlib/examples/infra/selector.py:12-16|Original Service port and selector}}
+<p>Remove only <code>track: stable</code>. The Service still selects a workload. It now matches both. The readiness rule reaches a container in <code>deploy/k8s/canary.yaml</code>, even though nobody touched that file.</p>
+<p>Review <a href="repo:stdlib/examples/infra/selector.py">the driver</a> and <a href="repo:stdlib/k8s/README.md">the companion extractor</a>. From the checkout root, run</p>
+{{code:bash}}
+cargo build --locked --target-dir target -p siv-cli -p siv-extract-k8s
+export PATH="$PWD/target/debug:$PATH"
+python3 stdlib/examples/infra/selector.py
+{{/code}}
+<div class="query-results">
+<p><strong>Both tracks · FAIL</strong>Two containers checked, one finding on <code>canary/api</code>. The result is identical without the cache.</p>
+<p><strong>Stable only · PASS</strong>Restore the selector and only the stable container needs a probe. Both Deployments are unchanged.</p>
+</div>
+<p>Keep the Service and both Deployments in the same extraction target. A per-file scan of the Service could never find the missing probe. This check covers the selected manifests. It cannot tell whether exposing the canary was intentional.</p>

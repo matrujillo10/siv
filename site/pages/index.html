@@ -16,7 +16,56 @@
   </div>
   <fieldset class="study-selector">
     <legend class="sr">Choose a field study</legend>
-    <input class="sr" type="radio" name="study" id="study-dubbo" aria-controls="dubbo-case" checked>
+    <input class="sr" type="radio" name="study" id="study-worker" aria-controls="worker-case" checked>
+    <label for="study-worker">
+      <svg viewBox="0 0 30 30" aria-hidden="true"><rect x="3" y="3" width="9" height="9" rx="2"/><rect x="18" y="18" width="9" height="9" rx="2"/><path d="M12 7h6a5 5 0 0 1 5 5v6m-4-4 4 4 4-4M8 12v11h5m-4-4 4 4-4 4"/></svg>
+      <strong>Open Wearables</strong><small>Python · Task imports</small>
+    </label>
+    <article id="worker-case" class="study" aria-labelledby="worker-heading">
+      <div class="study-graph">
+        <div class="graph-head">
+          <div class="graph-result" aria-live="polite" aria-atomic="true">
+            <span class="before"><b>FAIL</b> 1 of 34 tasks unreachable</span>
+            <span class="after"><b>PASS</b> 34 of 34 tasks reachable</span>
+          </div>
+          <fieldset>
+            <legend class="sr">Compare Open Wearables task imports</legend>
+            <input type="radio" name="worker-version" id="worker-before" class="sr" checked>
+            <label for="worker-before">Before</label>
+            <input type="radio" name="worker-version" id="worker-after" class="sr change">
+            <label for="worker-after">After fix</label>
+          </fieldset>
+        </div>
+        <div class="map">
+          <div class="worker-graph">
+            <div class="import-row">
+              <div><small>Test process</small><code>test_save_sdk_sleep_task.py</code></div>
+              <span>imports</span>
+              <code>save_sdk_sleep</code>
+            </div>
+            <div class="import-row">
+              <div><small>Worker startup</small><code>tasks/__init__.py</code></div>
+              <span class="before">missing</span><span class="after">imports</span>
+              <code>save_sdk_sleep</code>
+            </div>
+            <div class="import-diff">
+              <code class="before"># No import path from tasks/__init__.py</code>
+              <code class="after">+ from .save_sdk_sleep_task import save_sdk_sleep</code>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="study-note">
+        <div class="provenance"><a href="https://github.com/the-momentum/open-wearables/pull/2228">Upstream fix · Open Wearables #2228 ↗</a></div>
+        <h3 id="worker-heading">The test imported the task. The worker didn’t.</h3>
+        <p>The API queued <code>save_sdk_sleep</code>. Importing it in a test could hide the missing registration. SIV follows imports from the package a fresh Celery worker loads.</p>
+        <a class="rule-file" href="repo:examples/field/survey/celery/policy/rules/task_imported.siv">task_imported.siv ↗</a>
+        {{lines:examples/field/survey/celery/policy/rules/task_imported.siv:4-12|SIV invariant for imports from worker startup}}
+        <a href="examples/index.html#worker">Replay the fix on 33 Python files →</a>
+      </div>
+    </article>
+
+    <input class="sr" type="radio" name="study" id="study-dubbo" aria-controls="dubbo-case">
     <label for="study-dubbo">
       <svg viewBox="0 0 30 30" aria-hidden="true"><path d="M12 6H7Q4 6 4 9V20Q4 24 9 24H13M18 6H22Q26 6 26 10V20Q26 24 22 24H18M10 3L13 6L10 9M20 21L17 24L20 27"/><circle cx="15" cy="15" r="3"/></svg>
       <strong>Apache Dubbo</strong><small>Java · Build cycles</small>
@@ -213,16 +262,16 @@
       </div>
     </article>
   </fieldset>
-  <p class="study-method">We ran SIV on public snapshots. Compare <a href="repo:examples/field/survey/history.md">eight upstream changes</a> with <a href="examples/index.html#observations">51 controlled edits</a> in disposable copies.</p>
+  <p class="study-method">We ran SIV on public snapshots. Compare <a href="repo:examples/field/survey/history.md">nine upstream changes</a> with <a href="examples/index.html#observations">51 controlled edits</a> in disposable copies.</p>
 </section>
 
 <section class="band inset" id="quickstart" tabindex="-1" aria-labelledby="h-quick">
   <div class="quick">
     <div class="quick-head">
       <span class="kicker">Quickstart · From source</span>
-      <h2 id="h-quick">“We already have this query.”</h2>
-      <p><code>service.py</code> repeats the SQL in <code>find_user()</code>. Rename a column and you have two copies to update. Run the Python example without a database.</p>
-      <p><a href="#install">Install the prebuilt CLI</a> · <a href="examples/index.html#layers">View the example</a></p>
+      <h2 id="h-quick">The order rolled back. Why did we buy a label?</h2>
+      <p>Django waits until commit to send the email. Python calls <code>buy_label()</code> immediately to build the callback. A rollback can undo the database write. It can’t cancel the purchase.</p>
+      <p><a href="#install">Install the prebuilt CLI</a> · <a href="examples/index.html#shipping">Run the rollback test</a></p>
     </div>
     <ol class="steps">
       <li><h3>Build the CLI</h3>
@@ -235,52 +284,48 @@ export PATH="$PWD/target/debug:$PATH"
 {{/code}}
       </li>
       <li><h3>Run the checks</h3>
-        <p>SIV runs this <a href="repo:examples/python-layers/extractor/extract.py">Python extractor</a>. Review it first, then run the command in the same shell.</p>
+        <p>Review the <a href="repo:examples/no-io-in-tx/extractors/python-transactions/src/extract.py">Python extractor</a>, then run this in the same shell. It reads the checkout and carrier modules without starting Django or making HTTP requests.</p>
 {{code:bash}}
-siv --project examples/python-layers run
+siv --project examples/no-io-in-tx/shipping run
 {{/code}}
-        <p><b class="bad-exit">Exit 1</b> is expected. <code>arch.queries_in_db</code> flags the direct query in <code>app/users/service.py:5</code>.</p></li>
+        <p><b class="bad-exit">Exit 1</b> is expected. SIV traces the transaction at <code>app/checkout.py:8</code> into <code>carrier.py</code>. Opening the connection and reading the response produce two findings for one purchase.</p></li>
       <li><h3>Check the fix</h3>
 {{code:bash}}
-python3 examples/python-layers/test_example.py
+python3 examples/no-io-in-tx/shipping/check.py
 {{/code}}
-        <p><b class="good-exit">Exit 0</b> means the tests caught the direct query and accepted the call to <code>find_user()</code> in a temporary copy.</p></li>
+        <p><b class="good-exit">Exit 0</b> means the repair passed. Did SIV lose the calls? The script removes <code>avoiding: AsyncBoundary</code> in a temporary copy. Both findings return on the fixed code.</p></li>
     </ol>
     <section class="boundary" aria-labelledby="query-title">
       <div class="boundary-head">
-        <h3 id="query-title">Only the database layer may run SQL.</h3>
+        <h3 id="query-title">What happens on rollback?</h3>
         <fieldset>
-          <legend class="sr">Compare the users service before and after the fix</legend>
+          <legend class="sr">Compare the purchase before and after the fix</legend>
           <input class="sr" type="radio" name="revision" id="original" aria-describedby="finding" checked>
           <label for="original">Before</label>
           <input class="sr" type="radio" name="revision" id="fixed" aria-describedby="resolved">
           <label for="fixed">After fix</label>
         </fieldset>
       </div>
+      <div class="callback">
+        <div class="eager">
+          {{lines:examples/no-io-in-tx/shipping/app/checkout.py:8-16|Before · checkout.py · eager purchase}}
+        </div>
+        <div class="deferred">
+          {{lines:examples/no-io-in-tx/shipping/fixed/checkout.py:8-17|After · checkout.py · pass the ID and defer both calls}}
+        </div>
+      </div>
       <div class="query-path" aria-hidden="true">
-        <div class="bypass"><code>conn.execute()</code></div>
-        <div class="endpoint">
-          <svg viewBox="0 0 32 32"><path d="m10 9-7 7 7 7m12-14 7 7-7 7M19 5l-6 22"/></svg>
-          <strong>Service</strong><code>service.py</code>
-        </div>
-        <div class="route"><code>find_user()</code></div>
-        <div class="endpoint db-layer">
-          <svg viewBox="0 0 32 32"><path d="m16 3 13 7-13 7-13-7zm-13 13 13 7 13-7M3 22l13 7 13-7"/></svg>
-          <strong>DB layer</strong><code>db/queries.py</code>
-        </div>
-        <div class="route"><code>execute()</code></div>
-        <div class="endpoint">
-          <svg viewBox="0 0 32 32"><ellipse cx="16" cy="7" rx="11" ry="4"/><path d="M5 7v18c0 5.5 22 5.5 22 0V7M5 16c0 5.5 22 5.5 22 0"/></svg>
-          <strong>PostgreSQL</strong><code>users</code>
-        </div>
+        <span>Save parcel</span><i></i>
+        <span class="eager">Buy label</span><span class="deferred">Queue callback</span><i></i>
+        <span>Roll back</span>
       </div>
       <div class="rule-preview">
-        <a href="docs/rules-code.html#queries"><code>queries_in_db.siv</code> <span>View rule →</span></a>
-        {{lines:examples/python-layers/policy/rules/queries_in_db.siv:6-9|SIV invariant for database calls}}
+        <a href="docs/tutorial.html#when-a-callback-argument-runs-before-commit"><code>no_io_in_tx.siv</code> <span>Follow the calls →</span></a>
+        {{lines:examples/no-io-in-tx/rules/no_io_in_tx.siv:5-9|SIV invariant for external I/O inside a transaction}}
       </div>
       <div class="outcome" aria-live="polite" aria-atomic="true">
-        <p id="finding"><b>FAIL</b> <span><code>app/users/service.py:5</code> runs SQL directly.</span></p>
-        <p id="resolved"><b>PASS</b> <span>The service reuses <code>find_user()</code>. All three queries live in <code>db/</code>.</span></p>
+        <p id="finding"><b>FAIL</b> <span>The order is gone. The carrier already received the purchase request.</span></p>
+        <p id="resolved"><b>PASS</b> <span>Rollback discards the callback. No label purchase. No email.</span></p>
       </div>
     </section>
   </div>
@@ -399,9 +444,10 @@ python3 examples/python-layers/test_example.py
         <p><b>FAIL</b> <span>Both <code>albums</code> and <code>tags</code> are heads. SIV reports each one so reviewers can find both files.</span></p>
         <p><b>PASS</b> <span>Check for conflicting changes, then add a merge revision with both heads as parents.</span></p>
         <details>
-          <summary>See how SIV finds a head</summary>
-          <p>The extractor reads revision IDs and their parents. Each edge points from child to parent. A separate rule rejects cycles, which can leave a whole branch without a head.</p>
-          {{lines:examples/field/production/migrations/policy/rules/history.siv:1-2|Head predicate}}
+          <summary>Can a broken history still have one head?</summary>
+          <p>Yes. Leave the merge in place and add two revisions that name each other as parents. Neither counts as a head. <code>history.one_head</code> still passes. <code>history.valid_chain</code> fails.</p>
+          {{lines:examples/field/production/migrations/policy/rules/history.siv:17-19|Invariant for a nonempty migration history without cycles}}
+          <p><a href="examples/index.html#hidden-cycle">Run the six-revision counterexample →</a></p>
         </details>
       </div>
     </article>
@@ -517,36 +563,40 @@ python3 examples/python-layers/test_example.py
   <div id="idea-list" aria-live="polite" aria-atomic="true">
     <article>
       <svg viewBox="0 0 200 86" aria-hidden="true">
-        <path style="fill:none" d="M45 43H82Q94 43 94 31V20Q94 10 106 10H153M94 43H153M82 43Q94 43 94 55V66Q94 76 106 76H153"/>
-        <rect x="17" y="29" width="28" height="28" rx="6"/><circle cx="163" cy="10" r="9"/><circle cx="163" cy="43" r="9"/><circle cx="163" cy="76" r="9"/>
+        <path style="fill:none" d="M20 22h160M20 64h160"/>
+        <circle cx="42" cy="22" r="9"/><circle cx="100" cy="22" r="9"/><circle cx="158" cy="22" r="9"/>
+        <circle cx="42" cy="64" r="9"/><circle cx="100" cy="64" r="9"/><rect x="148" y="54" width="20" height="20" rx="2"/>
       </svg>
-      <div><h3>Module boundaries</h3><p>A service may import any service. It can only import database code from its own module.</p></div>
-      <a href="docs/rules-code.html#imports">Check imports</a>
+      <div><h3>Three arguments. One broken Go client.</h3><p>Replace <code>http.HandlerFunc</code> with its underlying function type. The router method still takes three parameters. It no longer implements the client’s interface.</p></div>
+      <a href="docs/language.html#go-signature">Compile the client</a>
       <div class="idea-rule">
-        <span>Service clauses · excerpt · <a href="repo:examples/python-layers/policy/rules/module_imports.siv">module_imports.siv</a></span>
-        {{lines:examples/python-layers/policy/rules/module_imports.siv:10-12|Allowed service imports, excerpt from the assertion}}
+        <span>Compare the method with its PR base · <a href="repo:examples/field/go-api/policy/rules.siv">api.compatible</a></span>
+        {{lines:examples/field/go-api/policy/rules.siv:8-12|Temporal rule for a public method signature}}
       </div>
     </article>
     <article>
       <svg viewBox="0 0 200 86" aria-hidden="true">
-        <path d="m34 58 66 25 66-25-66-25Z"/><path d="m34 43 66 25 66-25-66-25Z"/><path d="m34 28 66 25 66-25-66-25Z"/>
+        <path style="fill:none" d="M24 17H176" stroke-dasharray="5 5"/><path style="fill:none" d="M36 17 100 65 164 49"/>
+        <circle cx="36" cy="17" r="7"/><circle cx="100" cy="65" r="7"/><circle cx="164" cy="49" r="7"/>
       </svg>
-      <div><h3>Tenant schemas</h3><p>Every tenant-scoped table must have a non-null tenant ID. The column name defaults to tenant_id.</p></div>
-      <a href="docs/rules-data.html#example">Inspect the schema</a>
+      <div><h3>Complexity went from 15 to 12 to 13.</h3><p>The baseline still allows 15. The previous PR brought the function down to 12. A second rule catches the increase to 13 while the function is over the limit of 10.</p></div>
+      <a href="docs/baselines.html#complexity">Replay the regression</a>
       <div class="idea-rule">
-        <span>Invariant · <a href="repo:stdlib/rulesets/data/rules/tenant_column.siv">tenant_column.siv</a></span>
-        {{lines:stdlib/rulesets/data/rules/tenant_column.siv:6-11|Tenant ID invariant with a configurable column name}}
+        <span>Compare against the last improvement · <a href="repo:examples/field/python-complexity/policy/rules.siv">code.progress</a></span>
+        {{lines:examples/field/python-complexity/policy/rules.siv:11-15|Temporal invariant for remaining complexity debt}}
       </div>
     </article>
     <article>
       <svg viewBox="0 0 200 86" aria-hidden="true">
-        <path d="M22 13H83M22 43H122M22 73H168"/><circle cx="88" cy="13" r="7"/><circle cx="127" cy="43" r="7"/><circle cx="173" cy="73" r="7"/>
+        <rect x="20" y="8" width="48" height="26" rx="4"/><rect x="20" y="52" width="48" height="26" rx="4"/>
+        <rect x="132" y="8" width="48" height="26" rx="4"/><rect x="132" y="52" width="48" height="26" rx="4"/>
+        <path style="fill:none" d="M68 21h64M68 65h64M30 21h28m84 44h28"/>
       </svg>
-      <div><h3>Service timeouts</h3><p>Timeouts must increase from worker to gateway to ingress.</p></div>
-      <a href="examples/index.html#timeouts">Compare scenarios</a>
+      <div><h3>Two guides changed. The new option is still undocumented.</h3><p>The print API gained a parameter. The album guide has new text. The print guide has new whitespace. Only a substantive edit to the matching guide counts.</p></div>
+      <a href="docs/language.html#guide-change">Check the staged files</a>
       <div class="idea-rule">
-        <span>Invariant · <a href="repo:examples/golden-set/packages/timeout-chain/rules/ordered.siv">ordered.siv</a></span>
-        {{lines:examples/golden-set/packages/timeout-chain/rules/ordered.siv:5-12|Timeout order invariant}}
+        <span>Match each changed API to its own guide · <a href="repo:examples/field/production/changes/policy/rules.siv">changes.guide</a></span>
+        {{lines:examples/field/production/changes/policy/rules.siv:4-10|Temporal invariant for feature-specific guide changes}}
       </div>
     </article>
     <article id="network-iac">
@@ -556,10 +606,10 @@ python3 examples/python-layers/test_example.py
         <path style="fill:none" d="M26 32h34m-8-8 8 8-8 8m75 14h35m-8-8 8 8-8 8M85 34h30M85 44h17M85 54h23"/>
       </svg>
       <div>
-        <h3>Kubernetes readiness</h3>
-        <p>Every non-init container in a workload selected by a Service must declare a readiness probe.</p>
+        <h3>A one-line selector change exposes the canary.</h3>
+        <p>Remove <code>track: stable</code> from a Kubernetes Service. It still matches the stable pods. It also selects the canary, whose container has only a liveness probe.</p>
       </div>
-      <a href="docs/rules-infra.html#example">Inspect the manifest</a>
+      <a href="docs/rules-infra.html#selector">Compare the selectors</a>
       <div class="idea-rule">
         <span>Invariant · <a href="repo:stdlib/rulesets/infra/rules/serving_workloads_have_readiness_probe.siv">serving_workloads_have_readiness_probe.siv</a></span>
         {{lines:stdlib/rulesets/infra/rules/serving_workloads_have_readiness_probe.siv:6-13|Readiness invariant}}
@@ -569,14 +619,14 @@ python3 examples/python-layers/test_example.py
 </section>
 
 <section class="engine" aria-labelledby="model">
-  <h2 id="model">Why did SIV flag line 5?</h2>
-  <p>The rule checks where SQL runs. A different query in the service would still fail. Two copies of the same query inside <code>db/</code> would pass.</p>
+  <h2 id="model">Why did SIV flag line 8?</h2>
+  <p>The transaction starts in <code>checkout.py</code>. The HTTP calls live in <code>carrier.py</code>. To review the change, you need both files and Python’s argument evaluation order.</p>
   <ol class="flow">
-    <li><strong>Extract</strong>The Python extractor reports the call to <code>execute()</code> in the users service as a <code>py.Query</code>.</li>
-    <li><strong>Map</strong>A binder maps those facts to your model. The call becomes a <code>Layers.Query</code> with <code>layer = "service"</code>.</li>
-    <li><strong>Evaluate</strong>SIV checks <code>query.layer == "db"</code> and reports the violation on line 5. <a href="docs/overview.html">Follow the example →</a></li>
+    <li><strong>Extract</strong>The Python extractor follows <code>ship → buy_label → urlopen</code>. Only the body of the registered callback waits for commit.</li>
+    <li><strong>Map</strong>The <a href="repo:examples/no-io-in-tx/shipping/siv/binder.siv">binder</a> marks post-commit hooks as <code>AsyncBoundary</code> nodes and connects the calls.</li>
+    <li><strong>Evaluate</strong>Can a transaction reach external I/O without crossing a boundary? SIV reports each matching pair at the transaction. <a href="#quickstart">Compare the paths →</a></li>
   </ol>
-  <p id="governance"><strong>What if the agent changes the rule?</strong> Allowing SQL in services would also clear the finding. With behavioral governance enabled, SIV compares both versions of the rule on the proposed code so reviewers can see which check changed. <a href="docs/cli.html#verifier-governance">Review rule changes →</a></p>
+  <p id="governance"><strong>What if the agent changes the rule?</strong> Removing a check can also clear a finding. With behavioral governance enabled, SIV compares both policies on the proposed code. <a href="docs/cli.html#verifier-governance">Review rule changes →</a></p>
   <p><strong>What if two rules contradict each other?</strong> SIV asks Z3 whether the rules can hold together within a bounded model. It reuses a successful result while the logical inputs stay the same. <a href="docs/architecture.html#consistency-levels">Check the solver limits →</a></p>
 </section>
 

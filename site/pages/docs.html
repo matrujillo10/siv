@@ -9,6 +9,19 @@
     </div>
   </header>
   <p class="docs-intro">System Invariant Verification (SIV) checks rules against facts extracted from source code, database schemas and infrastructure configuration.</p>
+  <section class="case-index" aria-labelledby="worked-examples">
+    <h2 id="worked-examples">Trace a failure across files</h2>
+    <ul>
+      <li><a href="rules-code.html#worker-startup">A test imports a Celery task the worker misses</a><span>Replay Open Wearables #2228.</span></li>
+      <li><a href="tutorial.html#when-a-callback-argument-runs-before-commit">A rolled-back order still buys a label</a><span>Trace a callback into the HTTP client.</span></li>
+      <li><a href="language.html#go-signature">A callback type change breaks a Go client</a><span>Compare the signatures and compile a client.</span></li>
+      <li><a href="language.html#guide-change">The PR updated the wrong guide</a><span>Compare a feature’s API and docs in the Git index.</span></li>
+      <li><a href="../examples/index.html#hidden-cycle">One migration head hides a cycle</a><span>Check a disconnected component.</span></li>
+      <li><a href="rules-infra.html#selector">A Service starts selecting the canary</a><span>Find a readiness failure in an unchanged file.</span></li>
+      <li><a href="baselines.html#complexity">A score of 13 fits the baseline and breaks the rule</a><span>Separate the original ceiling from the PR base.</span></li>
+      <li><a href="../examples/index.html#dubbo">One dependency closes four Maven cycles</a><span>Replay Apache Dubbo #10259.</span></li>
+    </ul>
+  </section>
   <section class="docs-topic">
     <h2>How SIV works</h2>
     <p>A <strong>fact</strong> is an observation about a project, such as a method call and its location. An <strong>invariant</strong> is a condition the team expects to hold. SIV checks whether the facts satisfy that condition.</p>
@@ -80,7 +93,7 @@
       <div><a href="extract-python.html">Python transactions</a><a href="extract-sql.html">SQL</a><a href="extract-k8s.html">Kubernetes</a><a href="extract-scip.html">SCIP</a><a href="python-sdk.html">Python SDK</a><a href="extractor-contract.html">Extractor contract</a></div>
     </details>
     <details><summary>Tutorials and project design</summary>
-      <div><a href="tutorial.html">Transaction tutorial · S3, inventory and shop</a><a href="../examples/index.html">Examples</a><a href="architecture.html">Architecture</a><a href="roadmap.html">Roadmap</a></div>
+      <div><a href="tutorial.html">Transaction tutorial · S3, shipping, inventory and shop</a><a href="../examples/index.html">Examples</a><a href="architecture.html">Architecture</a><a href="roadmap.html">Roadmap</a></div>
     </details>
   </section>
 </main>

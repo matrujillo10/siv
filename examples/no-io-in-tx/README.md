@@ -7,6 +7,7 @@ I/O unless the path crosses a recognized post-commit boundary. Read
 | Project | What to look for |
 | --- | --- |
 | [Quickstart](quickstart/app/) | Checkout calls the S3 audit helper in a second file. Defer the upload with Django’s `on_commit`. |
+| [Shipping](shipping/README.md) | The callback defers only the email. Verify the purchase path statically and observe it across an actual rollback. |
 | [Inventory sync](inventory-sync/app/) | On backends supporting `SELECT FOR UPDATE`, a row can stay locked during an HTTP read. [Fetch first](../../docs/tutorial.md#move-an-external-http-read-out-of-a-database-transaction), then check the revision inside the transaction. |
 | [Three-case shop](example-project/) | Seven findings across three transactions involving SMTP, HTTP, storage and a subprocess. The deferred alert and the clean module have no findings. |
 
@@ -15,6 +16,7 @@ and Python 3.10+ on `PATH`, run any command. Each original project exits 1.
 
 ```bash
 ./target/debug/siv --project examples/no-io-in-tx/quickstart run
+./target/debug/siv --project examples/no-io-in-tx/shipping run
 ./target/debug/siv --project examples/no-io-in-tx/inventory-sync run
 ./target/debug/siv --project examples/no-io-in-tx/example-project run
 ```

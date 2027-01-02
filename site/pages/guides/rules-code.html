@@ -1,5 +1,6 @@
-<h1 id="siv-stdlib-code">Service boundaries in two Python applications</h1>
-<p class="lead">In the first example, a team wants to show a site name on each user profile. The team writes a custom SIV rule that restricts SQL to <code>db/</code> modules. The diagram shows how their application handles the request.</p>
+<h1 id="siv-stdlib-code">Service boundaries and worker startup in Python</h1>
+<p class="lead">Follow a query across layers, inspect service imports or <a href="#worker-startup">trace a missing Celery task</a>.</p>
+<p>In the first example, a team wants to show a site name on each user profile. The team writes a custom SIV rule that restricts SQL to <code>db/</code> modules. The diagram shows how their application handles the request.</p>
 <figure class="module-map">
       <div class="map-entry"><code>app/main.py</code></div>
       <div class="map-grid" aria-hidden="true">
@@ -107,3 +108,19 @@ siv --project stdlib/examples/code run --static
 <p>To reproduce either alternative, use a separate copy of the example alongside the original. Replace its ruleset with one complete block above and use <code>exceptions orderdesk {}</code> in its exceptions file. The original exceptions refer to rules absent from the alternatives. Use the copy’s project path in the command.</p>
 <p><a href="repo:stdlib/examples/code/README.md">Project walkthrough</a> · <a href="repo:stdlib/examples/code/siv/ruleset.siv">Active rules</a> · <a href="repo:stdlib/examples/code/siv/binder.siv">Binder</a></p>
 <p class="note">Use the module names recorded by the indexer. Regenerate the <a href="extract-scip.html">SCIP index</a> after source changes. SIV cannot detect a stale index or recover imports the indexer did not resolve.</p>
+<h2 id="worker-startup">A Celery task that only the test imports</h2>
+<p>Open Wearables had a task named <code>save_sdk_sleep</code>. Calling the function in a unit test required importing its module. That import can register the task in the test process even when a new worker would miss it.</p>
+<p>Start with every task definition. If you start with modules already loaded at startup, the query can never find a missing one.</p>
+{{file:examples/field/survey/celery/policy/metamodel.siv|Two entities and two relations in the worker graph}}
+<p>The <a href="repo:examples/field/survey/celery/extractor/extract.py">extractor</a> reads every selected Python module, including modules nobody imports. Each <code>@shared_task</code> it recognizes contributes a task and a <code>defines</code> edge. The package initializer is the entry. A named relative import contributes an edge from the importing module to the imported module.</p>
+{{file:examples/field/survey/celery/policy/rules/task_imported.siv|Match the owner to the same task and require an import path from the entry}}
+<p>For each task, find a module that defines <em>that task</em>. Its owner can be the entry itself. Otherwise a path from the entry must reach the owner. A direct-import check would reject valid paths through intermediate modules.</p>
+<div class="query-results">
+<p><strong>Export only · FAIL</strong><code>__all__ = ["label"]</code> lists a name. A separate test module imports <code>orders</code>. Neither gives the initializer a path to the task.</p>
+<p><strong>Two imports · PASS</strong><code>__init__.py → shipping.py → orders.py</code> reaches the task. The initializer never mentions <code>orders</code> directly.</p>
+</div>
+<p>Review the extractor and use the source CLI from the repository root. These fixtures work offline with Python 3.12 and Z3. The first must identify the exact disconnected task. The second must pass.</p>
+{{code:bash}}
+siv --project examples/field/survey/celery test --integration
+{{/code}}
+<p><a href="../examples/index.html#worker">Replay Open Wearables #2228</a> or <a href="repo:examples/field/survey/celery/README.md">inspect the registry in a fresh process</a>. The static rule follows selected, explicit imports within one package. It cannot establish that Python loaded the module successfully, that discovery found every task or that a worker consumes the queue.</p>

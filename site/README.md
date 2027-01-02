@@ -24,6 +24,9 @@ revision. A release must pin them to a reviewed commit and verify anonymous acce
 
 The home page pairs recorded results with excerpts from checked-in SIV files.
 Keep the selector and the two versions of each example usable without JavaScript.
+The [shipping check](../examples/no-io-in-tx/shipping/README.md) compares both
+versions of the quickstart. The tutorial test runs it against the candidate CLI.
+The optional Django and Celery checks exercise runtime behavior independently.
 The [upstream replays](../examples/field/survey/history.md) compare the parent
 and fix. The [survey](../examples/field/survey/results.md) records controlled
 edits to pinned copies. The [production timings](../examples/field/production/measurements.md)

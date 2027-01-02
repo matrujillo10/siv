@@ -1,0 +1,10 @@
+{"kind":"header","schema_version":1}
+{"kind":"entity","type":"jobs.Module","id":"__init__.py","attrs":{"entry":true},"source_file":"__init__.py","line":1}
+{"kind":"entity","type":"jobs.Module","id":"bridge.py","attrs":{"entry":false},"source_file":"bridge.py","line":1}
+{"kind":"entity","type":"jobs.Module","id":"orders/jobs.py","attrs":{"entry":false},"source_file":"orders/jobs.py","line":1}
+{"kind":"entity","type":"jobs.Task","id":"orders/jobs.py#publish","attrs":{},"source_file":"orders/jobs.py","line":4}
+{"kind":"entity","type":"jobs.Task","id":"orders/jobs.py#cancel","attrs":{},"source_file":"orders/jobs.py","line":9}
+{"kind":"relation","name":"jobs.Module.imports","from":"__init__.py","to":"bridge.py","source_file":"__init__.py","line":1}
+{"kind":"relation","name":"jobs.Module.imports","from":"bridge.py","to":"orders/jobs.py","source_file":"bridge.py","line":1}
+{"kind":"relation","name":"jobs.Module.defines","from":"orders/jobs.py","to":"orders/jobs.py#publish","source_file":"orders/jobs.py","line":4}
+{"kind":"relation","name":"jobs.Module.defines","from":"orders/jobs.py","to":"orders/jobs.py#cancel","source_file":"orders/jobs.py","line":9}

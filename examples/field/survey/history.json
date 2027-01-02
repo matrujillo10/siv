@@ -354,5 +354,30 @@
         ]
       ]
     }
+  },
+  "worker": {
+    "lane": "celery",
+    "repo": "the-momentum/open-wearables",
+    "parent": {
+      "rev": "210a7f127fe026dd0cd1ea7f746dbf5553cd821c",
+      "files": 33,
+      "bytes": 178102,
+      "sha256": "be806b122629ee6abd1e0a033fc8977a7359583f280e37a7e0a8c1b2ac2ce370",
+      "subjects": 34,
+      "findings": [
+        [
+          "source/backend/app/integrations/celery/tasks/save_sdk_sleep_task.py#save_sdk_sleep",
+          15
+        ]
+      ]
+    },
+    "change": {
+      "rev": "d193e8d5663c1718ee41a47975757cb8e12d33a1",
+      "files": 33,
+      "bytes": 178172,
+      "sha256": "07e3e20ec2807a78c3198d96ce570361ca871eef12d35d78b5c7f429549ffa5e",
+      "subjects": 34,
+      "findings": []
+    }
   }
 }

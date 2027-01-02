@@ -1,0 +1,5 @@
+binder shipping {
+  bind py_tx.Callable where kind != "post_commit_hook" as Execution.CallNode
+  bind py_tx.Callable where kind == "post_commit_hook" as Execution.AsyncBoundary
+  bind relation py_tx.Callable.calls as Execution.CallNode.calls
+}

@@ -1,0 +1,2 @@
+[extractors.task-modules]
+targets = ["source/backend/app/integrations/celery/tasks"]

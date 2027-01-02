@@ -14,7 +14,8 @@ no claim that upstream runs SIV.
   Choose from five rules tried on 49 open source projects. See the
   [measurements](survey/results.md) and run the same one-file edits.
 - [Would it have caught a real issue?](survey/history.md)
-  Check the two sides of a change to CPython, Apache Dubbo or Bevy.
+  Trace the missing worker import in Open Wearables, or compare the two
+  sides of a change to CPython, Apache Dubbo or Bevy.
 - For individual API, architecture and regression checks, choose a
   walkthrough below.
 

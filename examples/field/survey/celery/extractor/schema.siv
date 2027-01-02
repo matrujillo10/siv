@@ -1,0 +1,6 @@
+metamodel jobs {
+  entity Module { entry: Bool }
+  entity Task {}
+  relation Module.imports(Module)
+  relation Module.defines(Task)
+}

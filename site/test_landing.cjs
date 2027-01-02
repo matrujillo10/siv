@@ -19,8 +19,12 @@ for (const [id, message, verdict] of [["original","finding","FAIL"],["fixed","re
   assert(text.includes('<label for="'+id+'">'));
   assert(text.includes('<p id="'+message+'"><b>'+verdict+'</b>'));
 }
-assert(text.includes('href="docs/rules-code.html#queries"'));
-assert(text.includes('href="examples/index.html#layers"'));
+assert(text.includes('href="docs/tutorial.html#when-a-callback-argument-runs-before-commit"'));
+assert(text.includes('href="examples/index.html#shipping"'));
+assert(text.includes('href="examples/index.html#hidden-cycle"'));
+for (const target of ["language.html#go-signature", "baselines.html#complexity", "language.html#guide-change", "rules-infra.html#selector"]) {
+  assert(text.includes('href="docs/' + target + '"'), target);
+}
 assert.match(text, /<h3>S3 before commit<\/h3>/);
 assert.match(text, /<h3>Potential connection exhaustion<\/h3>/);
 assert.doesNotMatch(text, /simulated flow|hundreds of agent-written PRs/i);
@@ -41,12 +45,12 @@ const js=read("assets/site.js");
 assert(js.includes("search-index") && !js.includes("fetch("));
 assert(text.includes('<div class="idea-controls" hidden>'));
 assert(!text.includes('aria-roledescription='));
-assert.equal((text.match(/type="radio"/g)||[]).length,24);
+assert.equal((text.match(/type="radio"/g)||[]).length,27);
 assert(text.includes('href="#quickstart"') && text.includes('href="#agent-start"'));
 assert(text.indexOf('id="field-studies"') < text.indexOf('id="quickstart"'));
 const cases = [...text.matchAll(/<input [^>]*name="study" id="study-(\w+)" aria-controls="(\w+)-case"( checked)?>\s*<label for="study-(\w+)">[\s\S]*?<\/label>\s*<article id="(\w+)-case" class="study"[^>]*>([\s\S]*?)<\/article>/g)];
-assert.deepEqual(cases.map(m => m[1]), ["dubbo", "cpython", "tanstack", "production", "siv"]);
-assert.deepEqual(cases.filter(m => m[3]).map(m => m[1]), ["dubbo"]);
+assert.deepEqual(cases.map(m => m[1]), ["worker", "dubbo", "cpython", "tanstack", "production", "siv"]);
+assert.deepEqual(cases.filter(m => m[3]).map(m => m[1]), ["worker"]);
 for (const [,id,controls,,label,article,body] of cases) {
   assert.deepEqual([controls, label, article], [id, id, id]);
   if (id === "production") {
@@ -103,8 +107,8 @@ async function run(hash){
    "cargo build --locked -p siv-cli --target-dir target &&",
    'export PATH="$PWD/target/debug:$PATH"',
  ].join("\n"));
- assert.equal(commands[1],"siv --project examples/python-layers run");
- assert.equal(commands[2],"python3 examples/python-layers/test_example.py");
+ assert.equal(commands[1],"siv --project examples/no-io-in-tx/shipping run");
+ assert.equal(commands[2],"python3 examples/no-io-in-tx/shipping/check.py");
  assert.match(commands[3],/skills\/discover-rules\/SKILL\.md.*Wait for my review before editing files\./);
  assert.match(commands[4],/brew install matrujillo10\/tools\/siv/);
  assert.match(commands[5],/sha256sum -c sivlang_0\.1\.1-1_amd64\.deb\.sha256 &&\s+sudo apt install \.\/sivlang_0\.1\.1-1_amd64\.deb/);

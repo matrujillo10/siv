@@ -6,7 +6,7 @@ fixture follows `begin()` → `finalize()` → `audit()` → `upload()` → `put
 Here you'll check the same upload helper in a smaller Django project, defer the
 call and verify that the extractor still sees both operations.
 
-[Build](#1-build-the-cli) · [Find the bug](#2-find-the-bug) · [Fix it](#3-defer-the-upload) · [Check coverage](#4-check-the-evidence) · [Verify the rule](#5-check-the-rule-with-z3) · [Inventory sync](#move-an-external-http-read-out-of-a-database-transaction) · [Three-case shop](#try-the-three-case-shop)
+[Build](#1-build-the-cli) · [Find the bug](#2-find-the-bug) · [Fix it](#3-defer-the-upload) · [Check coverage](#4-check-the-evidence) · [Verify the rule](#5-check-the-rule-with-z3) · [Eager callback arguments](#when-a-callback-argument-runs-before-commit) · [Inventory sync](#move-an-external-http-read-out-of-a-database-transaction) · [Three-case shop](#try-the-three-case-shop)
 
 ## 1. Build the CLI
 
@@ -233,6 +233,87 @@ The second still reports `FAIL` at `app/checkout.py:6` and exits 1.
 
 A consistent rule can catch a bug. If `check` cannot launch `z3`, it exits 3.
 You can still run the Python check.
+
+## When a callback argument runs before commit
+
+A developer sees `on_commit` in a review. They expect the carrier to buy
+a shipping label only after the order commits. Read the
+[checkout function](../examples/no-io-in-tx/shipping/app/checkout.py)
+in the order Python evaluates it.
+
+```python
+@transaction.atomic
+def ship(parcel):
+    parcel.save()
+    transaction.on_commit(
+        partial(
+            email_label,
+            buy_label(parcel.pk),
+        )
+    )
+```
+
+1. The transaction starts at `app/checkout.py:8`. The parcel gets its ID.
+2. Python calls `buy_label(parcel.pk)` to produce an argument for `partial`.
+   In [carrier.py](../examples/no-io-in-tx/shipping/app/carrier.py), line 6
+   sends the request and line 7 reads the response.
+3. Django receives a callback that can email the label. A rollback
+   discards that callback. The purchase request has already gone out.
+
+Run these separately from the SIV checkout. Review the
+[extractor](../examples/no-io-in-tx/extractors/python-transactions/src/extract.py)
+and [driver](../examples/no-io-in-tx/shipping/check.py) first.
+The first check intentionally exits 1. The driver expects that failure,
+then tests the fix in a temporary copy. Neither command runs the app.
+
+```bash
+export PATH="$PWD/target/debug:$PATH"
+./target/debug/siv --project examples/no-io-in-tx/shipping run
+python3 examples/no-io-in-tx/shipping/check.py
+```
+
+**Two findings, one purchase.** The [same invariant](../examples/no-io-in-tx/rules/no_io_in_tx.siv)
+evaluates two transaction/I/O pairs. Each failing tuple starts with
+`app.checkout.ship#tx@8`. Its second member identifies `urlopen` or
+`urlopen.read`. The call to `email_label` goes through the boundary.
+
+The [repair](../examples/no-io-in-tx/shipping/fixed/checkout.py) passes a
+value already in memory. The callback now owns both remote calls.
+
+```python
+def dispatch(parcel_id):
+    email_label(buy_label(parcel_id))
+
+
+@transaction.atomic
+def ship(parcel):
+    parcel.save()
+    transaction.on_commit(
+        partial(dispatch, parcel.pk)
+    )
+```
+
+### Prove that the calls are still visible
+
+A pass could also mean the extractor lost the callback edge. The driver
+keeps the repaired Python files unchanged and removes just
+`, avoiding: AsyncBoundary` from the rule in its temporary copy.
+
+| Policy on the fixed code | Findings at `app/checkout.py:12` |
+|---|---:|
+| Respect the post-commit boundary | 0 |
+| Follow all calls through `dispatch` | 2 |
+| Restore the boundary | 0 |
+
+The middle check finds both HTTP operations again. The driver expects
+that failure. It then restores the original code and verifies both findings
+return at line 8. Only the complete sequence exits 0.
+
+The [optional Django experiment](../examples/no-io-in-tx/shipping/README.md)
+uses an in-memory database and a fake HTTP transport to test the timing
+independently. Both rollbacks leave zero rows. Only the original sends a
+purchase request. The check says nothing about retries if the callback
+fails after the commit.
 
 ## Move an external HTTP read out of a database transaction
 

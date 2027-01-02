@@ -37,10 +37,7 @@ siv run
 <p>SIV matches the rule name and the ordered identifiers of the entities involved. The original query’s ID is <code>app/users/service.py:Query:execute:1</code>. The line number is a location hint. Adding a blank line preserves the match, but a different file or a change in call order can change the ID.</p>
 <p>Active exceptions apply before matching. Adding violations to an existing baseline requires <code>--allow-grow</code>. Review any change to the baseline alongside the source diff. <a href="cli.html#verifier-governance">Governance</a> can require approval for creating or growing a baseline.</p>
 </details>
-<details><summary>What if the same finding gets worse?</summary>
-<p>Suppose a function scores 15 against a complexity limit of 10. The author can opt into a measured ceiling with <code>allow baseline when f.complexity &lt;= baseline.f.complexity</code>. At 16 the original entry stops covering the finding. At 12 the entry still records 15.</p>
-<p>To prevent an increase from 12 to 13, compare the candidate with its pull request base in a separate temporal rule. The <a href="repo:examples/field/python-complexity/README.md">Starlette walkthrough</a> tests both decisions, including a stale ceiling after the function met the limit.</p>
-</details>
+<p><a href="#complexity">What if the same finding gets worse?</a> A measured baseline can limit how much an existing violation can grow.</p>
 <h2 id="prune">4. Fix the service and retire the entry</h2>
 <p>Restore the original controller so it delegates directly to the users service.</p>
 {{lines:examples/python-layers/app/users/controller.py:4-5|Original get_user() in app/users/controller.py}}
@@ -55,3 +52,20 @@ siv run
 {{/code}}
 <p><strong class="success-label">Exit 0 · both rules pass.</strong> Pruning removes the last entry and deletes this rule’s baseline file. Review the deletion with the service change. A new query that the extractor detects in the service or controller will block the build.</p>
 <p>Continue with <a href="rules-code.html#imports">imports between modules</a> to see why the users service may call the sites service directly but cannot import its database queries.</p>
+<h2 id="complexity">A regression that stays below the baseline</h2>
+<p>A function scored 15 when the team adopted a complexity limit of 10. One PR reduced it to 12. The next raises it to 13. The project needs two comparisons.</p>
+{{file:examples/field/python-complexity/policy/rules.siv|A frozen debt ceiling and a separate temporal rule}}
+<dl>
+<dt>Frozen value</dt><dd><code>baseline.f.complexity</code> stays at 15. The limit still fails at 13, but the recorded entry covers it. The rule reports <code>BASELINED</code>.</dd>
+<dt>PR base</dt><dd><code>previous.f.complexity</code> is 12. The candidate exceeds both the target of 10 and the previous score. <code>code.progress</code> fails. The change is blocked.</dd>
+</dl>
+<p>Run the local matrix from the repository root with Python 3.12, Git, Z3 and the <a href="repo:examples/field/README.md">source CLI on PATH</a>. It uses a disposable Git repository.</p>
+{{code:bash}}
+python3 examples/field/python-complexity/run.py
+{{/code}}
+<div class="query-results">
+<p><strong>12 → 13 · FAIL</strong>The new score stays under 15. The progress rule blocks giving back a point of the last improvement.</p>
+<p><strong>12 → 12 · ACCEPT</strong>The frozen ceiling covers the remaining debt. The progress check allows the function to stay level or improve.</p>
+</div>
+<p>If the score reaches 10, prune the resolved entry. Even if the stale ceiling of 15 remains, a future jump from 10 to 13 fails the progress check.</p>
+<p>Try the <a href="repo:examples/field/python-complexity/README.md">separate Starlette replay</a>. There the controlled edit raises the route compiler’s score from 15 to 16. It exceeds both limits, so both checks fail.</p>

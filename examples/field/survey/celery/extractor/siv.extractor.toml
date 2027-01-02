@@ -1,0 +1,17 @@
+[package]
+name = "task-modules"
+version = "0.1.0"
+description = "Read one Python task package without importing it"
+license = "Apache-2.0"
+
+[extractor]
+dependencies = []
+schema = "schema.siv"
+cache_scope = "per_target"
+file_patterns = ["**/*.py"]
+command = ["python3", "-I", "-B", "extract.py"]
+blind_spots = [
+  "Top-level functions decorated with shared_task imported from celery. No wrappers, class methods or runtime registration.",
+  "Only unconditional module-level relative imports naming a module in this package. No implicit parent imports, absolute imports or dynamic discovery.",
+  "A static path neither proves imports succeed nor checks worker configuration, routing or delivery."
+]

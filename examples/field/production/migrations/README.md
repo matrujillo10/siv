@@ -20,8 +20,8 @@ python3 examples/field/production/migrations/run.py
 ```
 
 The driver certifies both packages, checks the
-[split](siv/integration/split.toml) and [merged](siv/integration/merged.toml)
-fixtures and changes only a temporary copy. It models each tree by
+[split](siv/integration/split.toml), [merged](siv/integration/merged.toml)
+and [hidden cycle](siv/integration/hidden-cycle.toml) fixtures and changes only a temporary copy. It models each tree by
 changing the files present. A successful replay exits 0.
 
 | Files after the initial revision | Expected decision |
@@ -38,9 +38,21 @@ siv --project examples/field/production/migrations test --integration
 siv --project examples/field/production/migrations run --no-cache
 ```
 
-The first command checks both expected outcomes. The second evaluates the
+The first command checks the three integration fixtures. The second evaluates the
 checked-in tree including the merge revision. It reports four revisions,
 four parent edges and two passing rules.
+
+## Can a broken history have a single head?
+
+Keep the four merged revisions and add `left → right → left` as a separate
+component. Each arrow points to a parent. Both new revisions have a child,
+so neither counts as a head. The tip is still `join`.
+
+The [six-file fixture](siv/integration/hidden-cycle.toml) asks for two
+different verdicts on the **same graph**. `history.one_head` passes.
+`history.valid_chain` fails because `acyclic(parent)` is false. Each of
+the six parent references resolves. A missing parent would stop binding
+before either rule could run.
 
 ## How the setup works
 

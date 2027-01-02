@@ -1,0 +1,13 @@
+# Exporting a name alone cannot execute the decorator. An unreachable file also imports the task.
+[files]
+"source/backend/app/integrations/celery/tasks/__init__.py" = '__all__ = ["label"]'
+"source/backend/app/integrations/celery/tasks/test_orders.py" = "from .orders import label"
+"source/backend/app/integrations/celery/tasks/orders.py" = """
+from celery import shared_task
+
+@shared_task
+def label(): pass
+"""
+
+[expect]
+"worker.task_imported" = { fail = [["source/backend/app/integrations/celery/tasks/orders.py#label"]] }

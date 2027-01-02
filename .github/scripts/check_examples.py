@@ -58,6 +58,7 @@ def tutorial(root, binary):
     failing = {
         './target/debug/siv --project "$project" run',
         './target/debug/siv --project examples/no-io-in-tx/quickstart run',
+        './target/debug/siv --project examples/no-io-in-tx/shipping run',
         './target/debug/siv --project "$stock" run',
         './target/debug/siv --project "$shop" run',
     }
@@ -69,17 +70,22 @@ def tutorial(root, binary):
         script.append(line)
     if failing:
         raise ValueError(f"Missing expected violations: {failing}")
-    if len(steps) != 15:
+    if len(steps) != 16:
         raise ValueError("Review new tutorial steps and their expected outcomes")
     output = shell(root, "\n".join(script))
     failed, fixed, empty, solver, _diagram = blocks(path, "text")
     verify(output, failed.rstrip().removesuffix(" ..."), fixed.rstrip(), empty.rstrip(),
            solver.rstrip(), "[TEST PASS] ruleset='no-io-in-tx' rule='reliability.no_io_in_tx'",
            "entities=5 relations=4", "entities=6 relations=5",
+           "app/checkout.py:8:", "Eager argument: FAIL · 2 transaction/I/O pairs · 2 findings",
+           "Deferred purchase: PASS · 2 transaction/I/O pairs · 0 findings",
+           "Control including deferred paths: FAIL · 2 transaction/I/O pairs · 2 findings",
+           "Policy restored: PASS · 2 transaction/I/O pairs · 0 findings",
+           "Original restored: FAIL · 2 transaction/I/O pairs · 2 findings",
            "app/inventory.py:16:", "entities=5 relations=5", "total=4 pass=4")
     if output.count("entities=5 relations=4") != 2:
         raise ValueError("Unexpected quickstart or repaired inventory graph")
-    if output.count("(violating entity:") != 2 + 2 + 1 + 7:
+    if output.count("(violating entity:") != 2 + 2 + 2 + 1 + 7:
         raise ValueError("Unexpected number of transaction findings")
     print("Tutorial passed")
 
