@@ -39,6 +39,10 @@ for (const page of [text, read("docs/index.html"), read("examples/index.html")])
 }
 assert.doesNotMatch(text, /pause-motion|motion-toggle|Γ ⊨ φ/);
 const css=read("assets/site.css");
+// Chromium can lose the command and disclosure during incremental layout.
+// Moving the size query to the parent also reproduces it. See test_terminal.html.
+assert.doesNotMatch(css, /\.(?:terminal|study-graph|boundary)\s*\{[^}]*\bcontainer(?:-type)?\s*:[^;}]*\b(?:inline-)?size\b/i,
+  "Check the terminal controls under partial HTML loads before adding size containment");
 assert(css.includes("(prefers-reduced-motion: no-preference)"));
 assert(css.includes("animation: signal 5s linear infinite;"));
 const js=read("assets/site.js");
