@@ -22,6 +22,14 @@ The short edition keeps quoted code, the tutorial diagram and the docs index.
 Repository links use `main` for preview. They require public access to the matching
 revision. A release must pin them to a reviewed commit and verify anonymous access.
 
+The home page pairs recorded results with excerpts from checked-in SIV files.
+Keep the selector and the two versions of each example usable without JavaScript.
+The [upstream replays](../examples/field/survey/history.md) compare the parent
+and fix. The [survey](../examples/field/survey/results.md) records controlled
+edits to pinned copies. The [production timings](../examples/field/production/measurements.md)
+use a separate workload. Readers can run the commands from Examples to repeat
+the public checks. The browser only switches between the recorded states.
+
 Search maps `S3 before commit` and `checkout before commit` to the tutorial.
 `Why timing matters` opens the upload edit. SMTP points to the shop. The aliases apply after
 case and whitespace normalization. Individual words keep their usual behavior.

@@ -40,8 +40,8 @@
     controls.hidden = false;
   }
 
-  // Copy buttons, on shell commands only.
-  $$('.code[data-lang="bash"]').forEach((block) => {
+  // Copy only commands and the explicit onboarding prompt.
+  $$('.code[data-lang="bash"], .code[data-lang="prompt"]').forEach((block) => {
     const button = document.createElement("button");
     const name = `Copy ${$("pre", block).getAttribute("aria-label")}`;
     button.type = "button";
@@ -58,7 +58,7 @@
         done = "Selected";
       }
       button.textContent = done;
-      button.setAttribute("aria-label", done === "Copied" ? "Copied" : "Commands selected. Copy them with your keyboard.");
+      button.setAttribute("aria-label", done === "Copied" ? "Copied" : "Text selected. Copy it with your keyboard.");
       setTimeout(() => { button.textContent = "Copy"; button.setAttribute("aria-label", name); }, 2000);
     });
     block.append(button);

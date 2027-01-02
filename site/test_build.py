@@ -3,6 +3,7 @@
 Each build runs in a throwaway repository, made from this repository's committed files plus
 synthetic ones. Nothing is written to this working tree and no local file is planted in it.
 """
+import csv
 import html
 import json
 import os
@@ -296,9 +297,16 @@ class BuildTest(unittest.TestCase):
         landing = (self.dist / "index.html").read_text()
         readme = (self.root / "README.md").read_text()
         headline = re.search(r'<h1 align="center">(.+?)</h1>', readme)[1]
-        subtitle = re.search(r'<p align="center"><strong>([^<]+)</strong>', readme)[1]
-        self.assertIn(f'<h1 id="headline">{headline}</h1>', landing)
-        self.assertIn(subtitle, landing)
+        subtitle = re.search(r'<p align="center"><strong>([^<]+)</strong><br>\s*([^<]+)</p>', readme)
+        intro = landing.split('<section class="intro"', 1)[1].split('</section>', 1)[0]
+        self.assertIn(f'<h1 id="headline">{headline}</h1>', intro)
+        self.assertIn(f'<p>{subtitle[1]} <span>{subtitle[2]}</span></p>', intro)
+        quickstart = landing.split('id="quickstart"', 1)[1].split('id="agent-start"', 1)[0]
+        commands = re.findall(r"```sh\n(.*?)\n```", readme.split("## Field studies", 1)[0], re.S)
+        self.assertEqual(len(commands), 3)
+        rendered = html.unescape(re.sub(r"<[^>]*>", "", quickstart))
+        for command in commands:
+            self.assertIn(command, rendered)
         self.assertIn('src="docs/assets/siv-logo.svg"', readme)
         banner = (self.root / "docs/assets/siv-logo.svg").read_text()
         strands = r'pathLength="1000" d="([^"]+)"'
@@ -309,11 +317,46 @@ class BuildTest(unittest.TestCase):
         self.assertIn(mark, banner)
         self.assertIn("prefers-reduced-motion: no-preference", banner)
         example = self.root / "examples/python-layers"
-        self.assertIn("conn.execute(", (example / "app/users/service.py").read_text().splitlines()[4])
+        direct = (example / "app/users/service.py").read_text().splitlines()[4]
+        self.assertIn("conn.execute(", direct)
+        self.assertIn(direct.split("row = ", 1)[1], (example / "app/users/db/queries.py").read_text())
         self.assertIn("find_user(conn, user_id)", (example / "fixed/service.py").read_text())
         for term in ("app/users/service.py:5", "find_user()", "Extract", "Map", "Evaluate"):
             self.assertIn(term, landing)
             self.assertIn(term, (self.dist / "docs/index.html").read_text())
+
+    def test_landing_field_studies_match_recorded_runs(self):
+        self.ok("--docs-only", "--check")
+        landing = (self.dist / "index.html").read_text()
+        examples = (self.dist / "examples/index.html").read_text()
+        survey = self.root / "examples/field/survey"
+        history = json.loads((survey / "history.json").read_text())
+        self.assertEqual(len(history), 8)
+        with (survey / "measurements.csv").open(newline="") as rows:
+            trials = list(csv.DictReader(rows))
+        self.assertIn(f'{len(trials)} controlled edits', landing)
+        self.assertIn(f'{len({row["repo"] for row in trials})} open source projects', landing)
+
+        def panel(name):
+            return landing.split(f'id="{name}-case"', 1)[1].split('</article>', 1)[0]
+
+        for name, number in (("dubbo", 10259), ("cpython", 132516)):
+            pair = history[name]
+            self.assertEqual(pair["change"]["findings"], [])
+            self.assertIn(f'https://github.com/{pair["repo"]}/pull/{number}', panel(name))
+            self.assertIn(f'python3 examples/field/survey/history.py {name}', examples)
+        dubbo = history["dubbo"]["parent"]
+        self.assertIn(f'{len(dubbo["findings"])} declarations', panel("dubbo"))
+        self.assertIn(f'{dubbo["files"]} Maven files', panel("dubbo"))
+        python = history["cpython"]["parent"]
+        self.assertIn(f'Line {python["findings"][0][1]} shadows', panel("cpython"))
+        self.assertIn(f'{python["subjects"]} functions', panel("cpython"))
+        [query] = [row for row in trials if row["repo"] == "TanStack/query"]
+        self.assertIn(f'{query["planted"]} unchanged manifests', panel("tanstack"))
+        self.assertIn(f'{query["observed"]} findings in {query["files"]} manifests', panel("tanstack"))
+        self.assertIn('python3 examples/field/survey/run.py --repo TanStack/query', examples)
+        self.assertEqual(panel("production").split("<ul>")[1].split("</ul>")[0],
+                         examples.split('<figure class="pilot-times">')[1].split("<ul>")[1].split("</ul>")[0])
 
     def test_docs_only_links_and_scope(self):
         self.ok("--docs-only", "--check")
@@ -335,7 +378,7 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn("installs nothing", pages)
         self.assertNotIn("simulated flow", pages.lower())
         links = re.findall(r'href="https://github[.]com/matrujillo10/siv/(blob|tree)/main/([^"]+)"', pages)
-        self.assertEqual((len(links), len(set(links))), (162, 121))
+        self.assertEqual((len(links), len(set(links))), (180, 129))
         self.assertIn(("blob", "examples/field/survey/history.md"), links)
         self.assertIn(("blob", "skills/discover-rules/SKILL.md"), links)
         self.assertIn(("blob", "siv/README.md"), links)

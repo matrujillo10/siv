@@ -117,7 +117,7 @@ SOURCES = (
     "docs/", "examples/", "sdk/python/",
     "skills/discover-rules/SKILL.md", "skills/discover-rules/references/controller-imports.md",
     "skills/apply-rule/SKILL.md", "skills/create-rule/SKILL.md", "skills/create-extractor/SKILL.md",
-    "siv/README.md",
+    "siv/README.md", "siv/architecture/contracts.siv",
     "stdlib/examples/", "stdlib/presets/", "stdlib/rulesets/", "stdlib/k8s/", "stdlib/scip/", "stdlib/sql/",
 )
 PAGES = ("_shell.html", "index.html", "examples.html", "docs.html")
@@ -135,6 +135,9 @@ SEARCH_TERMS = {
         "migration", "heads", "binder", "setup",
     ],
     "examples/index.html#survey": ["open source", "survey", "python", "kubernetes", "cargo", "maven", "tanstack", "go", "typescript", "dubbo", "build cycles", "cpython"],
+    "examples/index.html#dubbo": ["maven", "dependency", "java"],
+    "examples/index.html#cpython": ["duplicate", "test", "names", "python"],
+    "examples/index.html#tanstack": ["workspace", "npm", "typescript", "private"],
     "docs/architecture.html#l0": ["python", "intrinsic", "consistency", "policy", "check"],
     "docs/architecture.html#l1": ["python", "composed", "consistency", "binder", "scope", "check"],
     "docs/architecture.html#l2": ["python", "fidelity", "certification", "test", "certify", "fixture", "declarative_exact"],
@@ -600,10 +603,13 @@ class Site:
                 return "#"
             return self.destination(page, path, anchor)
 
-        if name == "examples.html":
-            if text.count("{{survey}}") != 1 or text.count("{{pilot_times}}") != 1:
-                raise BuildError("examples.html: expected both field studies")
+        if name in ("index.html", "examples.html"):
+            if text.count("{{pilot_times}}") != 1:
+                raise BuildError(f"{name}: expected one production timing chart")
             text = text.replace("{{pilot_times}}", self.pilot_times())
+        if name == "examples.html":
+            if text.count("{{survey}}") != 1:
+                raise BuildError("examples.html: expected one survey table placeholder")
             text = text.replace("{{survey}}", self.survey_tables())
         text = re.sub(r"repo:([^\"\s]+)", link, text)
         if name == "docs.html":
@@ -619,12 +625,15 @@ class Site:
         self.shell(page, title, self.fragment(name, page), description, active, "is-" + Path(name).stem)
 
     def build(self):
-        self.template("index.html", "index.html", "SIV — Create better systems. Faster.",
-                      "Keep your AI agents aligned with your architecture. Verify system invariants as you code, in pre-commit hooks, and in CI.")
+        self.template("index.html", "index.html", "SIV — Build better systems. Faster.",
+                      "Write code review rules your team, AI agents and CI can run. Try a Python example, replay real fixes and see what it costs to run 210 rules on a production repo.")
         self.template("examples.html", "examples/index.html", "Examples | SIV", "Runnable SIV examples and the result to expect from each.", "examples")
         self.index.extend([
             ["Production case study", "210 rules in a production monorepo", "examples/index.html#production"],
             ["Production case study", "Running backend checks", "examples/index.html#backend-setup"],
+            ["Upstream fix", "Apache Dubbo build cycles", "examples/index.html#dubbo"],
+            ["Upstream fix", "CPython shadowed tests", "examples/index.html#cpython"],
+            ["Controlled edit", "TanStack Query package dependencies", "examples/index.html#tanstack"],
             ["Open source survey", "Five rules on 49 repositories", "examples/index.html#survey"],
         ])
         self.template("docs.html", "docs/index.html", "Documentation | SIV", "Learn how SIV checks invariants, configure a project and interpret findings.", "docs")

@@ -1,7 +1,7 @@
 <main id="main" class="listing" tabindex="-1">
 <header class="page-head"><h1>Examples</h1>
-<p>For prebuilt tools and bundled examples, see <a href="../index.html#quickstart">Install SIV</a>. Use a matching source checkout and review local extractors before running commands from its root. Some examples contain intentional violations. For commands using <code>target/debug</code>, put Z3 on your <code>PATH</code> and <a href="../docs/tutorial.html#1-build-the-cli">build the CLI</a> first.</p>
-<nav aria-label="Examples on this page" class="jump"><a href="#layers">Database boundaries</a><a href="#production">Production setup</a><a href="#backend-setup">Backend checks</a><a href="#survey">49 repositories</a><a href="#field">API and architecture checks</a><a href="#governance">Governance</a><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
+<p>For prebuilt tools and bundled examples, see <a href="../index.html#install">Install SIV</a>. Use a matching source checkout and review local extractors before running commands from its root. Some examples contain intentional violations. For commands using <code>target/debug</code>, put Z3 on your <code>PATH</code> and <a href="../docs/tutorial.html#1-build-the-cli">build the CLI</a> first.</p>
+<nav aria-label="Examples on this page" class="jump"><a href="#layers">Database boundaries</a><a href="#production">Production setup</a><a href="#backend-setup">Backend checks</a><a href="#survey">49 repositories</a><a href="#dubbo">Dubbo</a><a href="#cpython">CPython</a><a href="#tanstack">TanStack Query</a><a href="#field">API and architecture checks</a><a href="#governance">Governance</a><a href="#checkout">S3 before commit</a><a href="#inventory">Inventory sync</a><a href="#shop">Three-case shop</a><a href="#timeouts">Timeout chain</a><a href="#golden-set">Golden Set</a><a href="#data">SQL schema</a><a href="#infra">Kubernetes</a><a href="#code">Code structure</a></nav></header>
 
 <h2 class="chapter">Application architecture</h2>
 <article class="ex" id="layers">
@@ -161,19 +161,71 @@ siv --project examples/field/production/migrations \
 <article class="ex" id="survey">
   <div class="ex-text">
     <h3>Five checks on 49 open source projects</h3>
-    <p>We marked one package private in a copy of TanStack Query. SIV identified six unchanged manifests that still listed it as a required dependency. We made one edit per trial and restored the original. These independent experiments make no claim of upstream adoption.</p>
-    <p>Use Python 3.12, Z3 and the <a href="repo:examples/field/README.md">source CLI</a>. The first command works offline. The other two read pinned GitHub archives.</p>
-{{code:bash}}
-python3 examples/field/survey/run.py python
-python3 examples/field/survey/run.py --repo TanStack/query
-python3 examples/field/survey/history.py dubbo
-{{/code}}
-    <p class="links"><a href="repo:examples/field/survey/README.md">Choose a rule</a><a href="repo:examples/field/survey/results.md">Results by repository</a></p>
+    <p>We ran SIV independently on snapshots of public projects. We selected 39,855 files and made one change per trial. SIV detected all 51 edits and returned to the original findings after each restoration.</p>
+    <p>The maintainers’ historical fixes are a separate experiment. Of <a href="repo:examples/field/survey/history.md">eight changes we replayed</a>, six cleared every finding in scope. Two fixed a specific issue while other findings remained.</p>
+    <p class="links"><a href="#observations">See the timing table</a><a href="repo:examples/field/survey/results.md">Read the results</a></p>
   </div>
   <div class="ex-code">
-    {{file:examples/field/survey/java/policy/rules/no_cycles.siv|One rule for Maven and Cargo}}
-    <p>A dependency is on a cycle if following the build order leads back to that declaration. The <a href="repo:examples/field/survey/java/README.md">Maven example</a> includes test dependencies. The <a href="repo:examples/field/survey/rust-cycles/README.md">Cargo example</a> skips development dependencies that Cargo permits in cycles.</p>
-    <p>In <a href="repo:examples/field/survey/history.md">a real Apache Dubbo fix</a>, one dependency closed four loops. The same rule flagged eight declarations before the change and zero afterward. On Maven’s own build, the example saw no eligible dependencies because their versions were managed elsewhere.</p>
+    <h4>Start with a local example</h4>
+    <p>From the SIV checkout root with Python 3.12, Z3 and the <a href="repo:examples/field/README.md">source CLI</a> on your <code>PATH</code>, replay a duplicate name without downloading an upstream archive.</p>
+{{code:bash}}
+python3 examples/field/survey/run.py python
+{{/code}}
+    <p><a href="repo:examples/field/survey/README.md">Choose a rule</a> or follow a case below. These tests do not imply any project uses or endorses SIV.</p>
+  </div>
+</article>
+
+<article class="ex" id="dubbo">
+  <div class="ex-text">
+    <span class="kicker">Upstream fix · Apache Dubbo</span>
+    <h3>Four cycles shared one dependency</h3>
+    <p>We replayed Apache Dubbo #10259 against 106 Maven project files on each side. The configuration API reached the registry API directly and through three other modules. A single dependency led back to configuration.</p>
+    <p>Before the fix, SIV flagged eight declarations on those four cycles. The upstream fix touched three Maven project files. Only the return edge disappeared from the selected graph, and all eight findings cleared.</p>
+    <p>Use the <a href="repo:examples/field/README.md">source CLI</a>, Python 3.12 and Z3. This command reads two pinned GitHub archives.</p>
+{{code:bash}}
+python3 examples/field/survey/history.py dubbo
+{{/code}}
+    <p class="links"><a href="repo:examples/field/survey/history.md">Trace the return edge</a><a href="repo:examples/field/survey/java/README.md">What the Maven extractor sees</a></p>
+  </div>
+  <div class="ex-code">
+    {{file:examples/field/survey/java/policy/rules/no_cycles.siv|SIV rule for dependency cycles}}
+    <p>Each subject is a dependency declaration. Following the build order back to the same declaration proves it participates in a cycle. This example sees explicit local versions. Maven can resolve additional dependencies through profiles and inheritance.</p>
+  </div>
+</article>
+
+<article class="ex" id="cpython">
+  <div class="ex-text">
+    <span class="kicker">Upstream fix · CPython</span>
+    <h3>Two tests shared a name</h3>
+    <p>The second definition at line 3718 in the dataclass tests replaced an earlier method in the same class. CPython #132516 added <code>_with_weakref</code> to one name.</p>
+    <p>We checked 262 definitions on each side. The duplicate count went from one to zero. This measures the source change. We didn’t run the CPython suite.</p>
+    <p>From the checkout with the <a href="repo:examples/field/README.md">source CLI</a>, Python 3.12 and Z3, download and check the two pinned snapshots.</p>
+{{code:bash}}
+python3 examples/field/survey/history.py cpython
+{{/code}}
+    <p class="links"><a href="repo:examples/field/survey/history.md">Compare the revisions</a><a href="repo:examples/field/survey/python/README.md">Compare with Ruff</a></p>
+  </div>
+  <div class="ex-code">
+    {{file:examples/field/survey/python/policy/rules/unique_names.siv|SIV rule for duplicate test names}}
+    <p>The extractor resolves names within the same class or module. Reusing a method name in two different test classes is fine.</p>
+  </div>
+</article>
+
+<article class="ex" id="tanstack">
+  <div class="ex-text">
+    <span class="kicker">Controlled edit · TanStack Query</span>
+    <h3>One edit, six unchanged consumers</h3>
+    <p>We marked <code>@tanstack/query-devtools</code> private in a copy of the repository. Six unchanged manifests still required it. Checking only the edited file would miss every affected consumer.</p>
+    <p>This is an experiment we introduced. Restoring the manifest cleared all six new findings.</p>
+    <p>Use the <a href="repo:examples/field/README.md">source CLI</a>, Python 3.12 and Z3 to replay the edit on a pinned GitHub archive.</p>
+{{code:bash}}
+python3 examples/field/survey/run.py --repo TanStack/query
+{{/code}}
+    <p class="links"><a href="repo:examples/field/survey/typescript/README.md">Trace the six declarations</a><a href="#observations">Compare the runs</a></p>
+  </div>
+  <div class="ex-code">
+    {{file:examples/field/survey/typescript/policy/rules/workspace_links.siv|SIV rule for publishable workspace dependencies}}
+    <p>Optional and bundled dependencies fall outside this policy. A private package used only for development can be intentional.</p>
   </div>
 </article>
 
