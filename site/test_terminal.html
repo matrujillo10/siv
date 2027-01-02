@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Terminal layout regression</title>
+<pre id="result">Checking the built landing page…</pre>
+<script type="module">
+  const result = document.querySelector("#result");
+
+  async function read(path) {
+    const response = await fetch("dist/" + path, { cache: "no-store" });
+    if (!response.ok) throw new Error("Build the site before running this check");
+    return response.text();
+  }
+
+  // Force layout while the parser is inside the first summary. Chromium 156
+  // lost the controls at this boundary but still painted the verdict.
+  function check(page, width) {
+    const marker = "<summary><span>Full";
+    const cut = page.indexOf(marker, page.indexOf('class="terminal '));
+    if (cut < 0) throw new Error("Missing the terminal disclosure");
+    const frame = document.createElement("iframe");
+    frame.width = width;
+    frame.sandbox = "allow-same-origin";
+    document.body.append(frame);
+    const doc = frame.contentDocument;
+    const split = cut + marker.length;
+    doc.open();
+    doc.write(page.slice(0, split));
+    void doc.body.offsetWidth;
+    doc.write(page.slice(split));
+    doc.close();
+    const terminal = doc.querySelector(".terminal");
+    for (const part of [".term-title", ".term-command", "summary", ".excerpt"]) {
+      if (!terminal.querySelector(part)?.offsetWidth) throw new Error(width + "px lost " + part);
+    }
+    frame.remove();
+  }
+
+  try {
+    const html = await read("index.html");
+    const css = await read("assets/site.css");
+    const page = '<!doctype html><base href="./dist/"><style>' + css + "</style>" + html.slice(html.indexOf("<body"));
+    for (const width of [390, 1280]) check(page, width);
+    result.textContent = "PASS · terminal controls and output visible at 390px and 1280px";
+  } catch (error) {
+    result.textContent = "FAIL · " + error.message;
+    throw error;
+  }
+</script>

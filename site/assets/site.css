@@ -141,12 +141,17 @@ table.run-data { font-size: .88rem; color: #ecebf7; }
 
 /* Recorded CLI output. Expand the unedited report even when scripts are disabled. */
 .terminal {
-  min-width: 0; position: relative; container-type: inline-size; background: #090a10; border-top: 1px solid var(--rule);
+  min-width: 0; position: relative; background: #090a10; border-top: 1px solid var(--rule);
   font: .84rem/1.55 var(--mono); padding: 0 1.2rem 1rem;
 }
-.term-title { display: flex; gap: .85rem; align-items: center; height: 2.6rem; font: 500 .81rem var(--body); color: #c6c5d5; }
+/* Chromium can skip the controls when an inline-size container is parsed
+   in chunks. Reserve room for the summary on the right and let text wrap. */
+.term-title { display: flow-root; font: 500 .81rem/2.6rem var(--body); color: #c6c5d5; }
+.term-title::before { content: ""; float: right; width: min(9em, 100%); height: 2.6rem; }
+.term-title > * { display: inline-block; vertical-align: middle; line-height: normal; white-space: nowrap; }
+.term-title span, .term-title b { margin-right: .85rem; }
 .terminal:not(:has([open])) .term-title span + span, .terminal:has([open]) .term-title span:first-child { display: none; }
-.term-title b { font: inherit; font-family: var(--mono); }
+.term-title b { font: 500 1em var(--mono); }
 .terminal summary, .term-title button {
   font: 540 .82rem var(--body); color: #ccbdff; background: none; cursor: pointer; border: 0;
   padding: .4rem 0; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px;
@@ -169,18 +174,13 @@ table.run-data { font-size: .88rem; color: #ecebf7; }
   .terminal summary { right: .8rem; }
 }
 @media (max-width: 400px) {
-  .term-title { gap: .4rem; }
-  .term-title b { white-space: nowrap; }
+  .term-title span, .term-title b { margin-right: .4rem; }
   .term-title, .term-title button, .terminal summary { font-size: .73rem; }
   .terminal summary { right: .45rem; }
   .terminal { font-size: .74rem; }
 }
-@container (max-width: 20.5rem) {
+@media (max-width: 359px) {
   .term-title span { display: none; }
-}
-@container (max-width: 14rem) {
-  .term-title { height: 4.8rem; align-items: baseline; padding-top: .25rem; }
-  .terminal summary { top: 2.55rem; left: .8rem; right: auto; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .playing { --step: 80ms; --wait: .7s; }
