@@ -58,7 +58,7 @@ siv --project examples/no-io-in-tx/shipping run
 python3 examples/no-io-in-tx/shipping/check.py
 ```
 
-**Expect exit 0.** The [test](examples/no-io-in-tx/shipping/check.py) checks the original, the repair with and without cache and the restored original. It edits a temporary copy. The extractor reads Python without running the app. [Review what it can miss](examples/no-io-in-tx/extractors/python-transactions/README.md).
+**Expect exit 0.** The [test](examples/no-io-in-tx/shipping/check.py) checks the repair in a temporary copy. Then it removes just `avoiding: AsyncBoundary` from the rule. Both findings return. The extractor can still see the calls beyond the callback. [Review what it can miss](examples/no-io-in-tx/extractors/python-transactions/README.md).
 
 Already using the packaged 0.1.1 CLI? Use its [matching example](https://github.com/matrujillo10/siv/tree/00b169201fac10c0a8cfafe3546e4729f9a58c81/examples/python-layers). The commands here use the current source tree.
 

@@ -293,8 +293,22 @@ def ship(parcel):
     )
 ```
 
-The driver exits 0 after checking that the same two pairs pass, that a
-fresh run agrees, and that restoring the original restores both findings.
+### Prove that the calls are still visible
+
+A pass could also mean the extractor lost the callback edge. The driver
+keeps the repaired Python files unchanged and removes just
+`, avoiding: AsyncBoundary` from the rule in its temporary copy.
+
+| Policy on the fixed code | Findings at `app/checkout.py:12` |
+|---|---:|
+| Respect the post-commit boundary | 0 |
+| Follow all calls through `dispatch` | 2 |
+| Restore the boundary | 0 |
+
+The middle check finds both HTTP operations again. The driver expects
+that failure. It then restores the original code and verifies both findings
+return at line 8. Only the complete sequence exits 0.
+
 The [optional Django experiment](../examples/no-io-in-tx/shipping/README.md)
 uses an in-memory database and a fake HTTP transport to test the timing
 independently. Both rollbacks leave zero rows. Only the original sends a

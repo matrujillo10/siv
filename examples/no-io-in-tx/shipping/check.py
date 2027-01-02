@@ -1,4 +1,4 @@
-"""Compare the same transaction policy before and after the repair, without running Django."""
+"""Check the repair, then prove both HTTP operations remain visible without running Django."""
 import json
 from pathlib import Path
 import shutil
@@ -22,20 +22,35 @@ def check(project, label, expected, *flags):
     print(f"{label}: {rule['status']} · 2 transaction/I/O pairs · {len(actual)} findings")
 
 
+def findings(line):
+    return [("app/checkout.py", line, f"app.checkout.ship#tx@{line}", "io:app:urllib.request." + name)
+            for name in ("urlopen", "urlopen.read")]
+
+
 def main():
-    before = [("app/checkout.py", 8, "app.checkout.ship#tx@8", "io:app:urllib.request." + name)
-              for name in ("urlopen", "urlopen.read")]
     with tempfile.TemporaryDirectory() as temp:
         package = Path(temp) / "no-io-in-tx"
         shutil.copytree(HERE.parent, package, ignore=shutil.ignore_patterns(".siv", "__pycache__"))
         project = package / HERE.name
         checkout = project / "app/checkout.py"
-        check(project, "Eager argument", before)
+        check(project, "Eager argument", findings(8))
         shutil.copyfile(project / "fixed/checkout.py", checkout)
         check(project, "Deferred purchase", [])
         check(project, "Without cache", [], "--no-cache")
+        # A disconnected callback would also pass. As a control, follow every path
+        # in the repaired program, including those that cross the hook.
+        policy = package / "rules/no_io_in_tx.siv"
+        original = policy.read_text()
+        clause = ", avoiding: AsyncBoundary"
+        if original.count(clause) != 1:
+            raise AssertionError("Review the control against the current reachability rule")
+        policy.write_text(original.replace(clause, ""))
+        check(project, "Control including deferred paths", findings(12), "--no-cache")
+        policy.write_text(original)
+        check(project, "Policy restored", [])
+
         shutil.copyfile(HERE / "app/checkout.py", checkout)
-        check(project, "Original restored", before)
+        check(project, "Original restored", findings(8))
 
 
 if __name__ == "__main__":

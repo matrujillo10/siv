@@ -42,9 +42,25 @@ python3 examples/no-io-in-tx/shipping/check.py
 ```
 
 Expect exit 0. The [driver](check.py) asserts the exact transaction, targets
-and source location. It tests the repair with and without the cache, then
-restores the original in a temporary copy and checks that both findings
-return. It never edits this checkout.
+and source location. It tests the repair with and without the cache and
+restores the original at the end. It works in a temporary copy.
+
+### Could a broken extractor give the same pass?
+
+Yes. If the extractor lost the callback edge, the rule would see no
+path to the HTTP client. Counting two transaction/I/O pairs would
+still be possible. The driver also checks a control on the **fixed code**.
+
+| Check on the repaired function at line 12 | Findings |
+|---|---:|
+| `forbid tx.reaches(io, via: calls, avoiding: AsyncBoundary)` | 0 |
+| `forbid tx.reaches(io, via: calls)` | 2 |
+| Restore the original policy | 0 |
+
+The middle check deliberately follows the callback into `dispatch`. Its
+expected failure identifies both HTTP targets. This distinguishes a
+deferred path from a missing path. The broader check exists only in the
+temporary copy.
 
 ## Observe a rollback
 

@@ -79,6 +79,8 @@ def tutorial(root, binary):
            "entities=5 relations=4", "entities=6 relations=5",
            "app/checkout.py:8:", "Eager argument: FAIL · 2 transaction/I/O pairs · 2 findings",
            "Deferred purchase: PASS · 2 transaction/I/O pairs · 0 findings",
+           "Control including deferred paths: FAIL · 2 transaction/I/O pairs · 2 findings",
+           "Policy restored: PASS · 2 transaction/I/O pairs · 0 findings",
            "Original restored: FAIL · 2 transaction/I/O pairs · 2 findings",
            "app/inventory.py:16:", "entities=5 relations=5", "total=4 pass=4")
     if output.count("entities=5 relations=4") != 2:

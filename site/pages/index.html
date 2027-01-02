@@ -293,7 +293,7 @@ siv --project examples/no-io-in-tx/shipping run
 {{code:bash}}
 python3 examples/no-io-in-tx/shipping/check.py
 {{/code}}
-        <p><b class="good-exit">Exit 0</b> means SIV caught both calls, accepted the deferred version and caught them again when the script restored the original code. All edits happen in a temporary copy.</p></li>
+        <p><b class="good-exit">Exit 0</b> means the repair passed. Did SIV lose the calls? The script removes <code>avoiding: AsyncBoundary</code> in a temporary copy. Both findings return on the fixed code.</p></li>
     </ol>
     <section class="boundary" aria-labelledby="query-title">
       <div class="boundary-head">

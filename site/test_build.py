@@ -525,6 +525,7 @@ class BuildTest(unittest.TestCase):
             ("try-the-three-case-shop", "Try the three-case shop"),
         ):
             self.assertIn(f'id="{anchor}">{heading}</h', tutorial)
+        self.assertIn("Prove that the calls are still visible", tutorial)
         self.assertIn("Transaction tutorial", (self.dist / "docs/index.html").read_text())
         self.assertIn("Hands-on tutorial", tutorial)
         for page in ("index.html", "examples/index.html", "docs/overview.html"):

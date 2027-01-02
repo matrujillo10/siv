@@ -35,6 +35,7 @@ python3 examples/field/survey/history.py worker
 {{code:bash}}
 python3 examples/no-io-in-tx/shipping/check.py
 {{/code}}
+    <p>As a control, the driver keeps the repaired code and lets the rule follow calls through the callback. Both findings must return. A lost path would fail this control.</p>
     <p>To check the prediction, run the optional experiment in a Python environment with Django 5.2. It uses SQLite in memory and a fake carrier.</p>
 {{code:bash}}
 python3 examples/no-io-in-tx/shipping/observe.py
